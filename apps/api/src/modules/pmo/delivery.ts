@@ -22,7 +22,7 @@
 import { createHash } from 'node:crypto';
 import { FileStore, LockTimeoutError, type WorkUnitSnapshot } from '@dommaker/studio-shared';
 import { isValidGitBranch } from '@dommaker/studio-contract';
-import { execFileAsync } from '../../core/exec-async.js';
+import { execTrustedAgentGitAsync } from '../../core/exec-async.js';
 import { withDeliveryLegLock } from '../../core/delivery-leg-lock.js';
 import { projectService, resolveDeliveries, resolveDeliveryPolicy, LEG_STATUS, PROJECT_STATUS, type DeliveryLeg, type DeliveryLegStatus, type DeliveryPolicy, type ProjectData } from './project.service.js';
 import { RequirementService } from '../requirements/index.js';
@@ -461,14 +461,14 @@ async function mergeBranchIntoDefaultCapability(repo: string, branch: string, me
   }
   let currentBranch = '';
   try {
-    const stdout = await execFileAsync('git', ['-C', repo, 'rev-parse', '--abbrev-ref', 'HEAD'], { cwd: repo, timeout: GIT_OP_TIMEOUT_MS });
+    const stdout = await execTrustedAgentGitAsync(['-C', repo, 'rev-parse', '--abbrev-ref', 'HEAD'], { cwd: repo, timeout: GIT_OP_TIMEOUT_MS });
     currentBranch = stdout.trim();
   } catch (err) {
     return { ok: false, reason: 'no-repo', detail: `git 仓库不可用: ${getErrorMessage(err)}` };
   }
   let sourceCommit = '';
   try {
-    const stdout = await execFileAsync('git', ['-C', repo, 'rev-parse', '--verify', `${branch}^{commit}`], { cwd: repo, timeout: GIT_OP_TIMEOUT_MS });
+    const stdout = await execTrustedAgentGitAsync(['-C', repo, 'rev-parse', '--verify', `${branch}^{commit}`], { cwd: repo, timeout: GIT_OP_TIMEOUT_MS });
     sourceCommit = stdout.trim();
   } catch (err) {
     return { ok: false, reason: 'conflict', detail: `交付源分支读取失败: ${getErrorMessage(err)}` };
@@ -481,11 +481,11 @@ async function mergeBranchIntoDefaultCapability(repo: string, branch: string, me
   }
 
   try {
-    await execFileAsync('git', ['-C', repo, 'merge', '--no-ff', '-m', message, '--', branch], { cwd: repo, timeout: MERGE_TIMEOUT_MS });
+    await execTrustedAgentGitAsync(['-C', repo, 'merge', '--no-ff', '-m', message, '--', branch], { cwd: repo, timeout: MERGE_TIMEOUT_MS });
   } catch (err) {
     let conflictFiles: string[] = [];
     try {
-      const stdout = await execFileAsync('git', ['-C', repo, 'diff', '--name-only', '--diff-filter=U'], { cwd: repo, timeout: GIT_OP_TIMEOUT_MS });
+      const stdout = await execTrustedAgentGitAsync(['-C', repo, 'diff', '--name-only', '--diff-filter=U'], { cwd: repo, timeout: GIT_OP_TIMEOUT_MS });
       conflictFiles = stdout.split('\n').map(l => l.trim()).filter(Boolean);
     } catch { /* best-effort */ }
     return {
@@ -499,7 +499,7 @@ async function mergeBranchIntoDefaultCapability(repo: string, branch: string, me
 
   let deliverCommit = '';
   try {
-    const stdout = await execFileAsync('git', ['-C', repo, 'rev-parse', 'HEAD'], { cwd: repo, timeout: GIT_OP_TIMEOUT_MS });
+    const stdout = await execTrustedAgentGitAsync(['-C', repo, 'rev-parse', 'HEAD'], { cwd: repo, timeout: GIT_OP_TIMEOUT_MS });
     deliverCommit = stdout.trim();
   } catch (err) {
     return { ok: false, reason: 'conflict', sourceCommit, detail: `交付合并后无法读取 HEAD，未写交付回执: ${getErrorMessage(err)}` };

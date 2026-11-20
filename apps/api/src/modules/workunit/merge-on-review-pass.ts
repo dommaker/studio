@@ -43,7 +43,7 @@ import { LockTimeoutError, type FileStore } from '@dommaker/studio-shared';
 import { isValidGitBranch } from '@dommaker/studio-contract';
 import { logger } from '@dommaker/studio-shared/node';
 import { studioPath } from '@dommaker/studio-shared/studio-dir';
-import { execFileAsync } from '../../core/exec-async.js';
+import { execTrustedAgentGitAsync } from '../../core/exec-async.js';
 import { withDeliveryLegLock } from '../../core/delivery-leg-lock.js';
 import { ensurePmoIntegrationWorktree } from '@dommaker/studio-agent';
 import type { WorkUnitReview } from './workunit-review.js';
@@ -92,7 +92,7 @@ const MERGE_LLM_SUMMARY_CHARS = 500;
 /** worktree 是否有未提交改动（git 失败按 dirty 处理——宁可转人工也不丢数据） */
 async function listDirtyFiles(worktreePath: string, cwd: string): Promise<string[] | null> {
   try {
-    const stdout = await execFileAsync('git', ['-C', worktreePath, 'status', '--porcelain'], {
+    const stdout = await execTrustedAgentGitAsync(['-C', worktreePath, 'status', '--porcelain'], {
       cwd, timeout: GIT_OP_TIMEOUT_MS,
     });
     return stdout.split('\n').map(l => l.trim()).filter(Boolean);
@@ -104,7 +104,7 @@ async function listDirtyFiles(worktreePath: string, cwd: string): Promise<string
 /** 取冲突文件清单（merge/rebase 冲突现场，diff-filter=U；失败返回 []） */
 async function listConflictFiles(dir: string, cwd: string): Promise<string[]> {
   try {
-    const stdout = await execFileAsync('git', ['-C', dir, 'diff', '--name-only', '--diff-filter=U'], {
+    const stdout = await execTrustedAgentGitAsync(['-C', dir, 'diff', '--name-only', '--diff-filter=U'], {
       cwd, timeout: GIT_OP_TIMEOUT_MS,
     });
     return stdout.split('\n').map(l => l.trim()).filter(Boolean);
@@ -116,13 +116,13 @@ async function listConflictFiles(dir: string, cwd: string): Promise<string[]> {
 /** best-effort 清理 merge/rebase 现场（无现场时命令失败，吞掉） */
 async function abortMergeAndRebase(baseRepo: string, worktreePath?: string): Promise<void> {
   try {
-    await execFileAsync('git', ['-C', baseRepo, 'merge', '--abort'], {
+    await execTrustedAgentGitAsync(['-C', baseRepo, 'merge', '--abort'], {
       cwd: baseRepo, timeout: GIT_OP_TIMEOUT_MS,
     });
   } catch { /* best-effort */ }
   if (worktreePath) {
     try {
-      await execFileAsync('git', ['-C', worktreePath, 'rebase', '--abort'], {
+      await execTrustedAgentGitAsync(['-C', worktreePath, 'rebase', '--abort'], {
         cwd: baseRepo, timeout: GIT_OP_TIMEOUT_MS,
       });
     } catch { /* best-effort */ }
@@ -140,7 +140,7 @@ async function cleanupMergedWorktree(
   let cleaned = true;
   if (worktreePath) {
     try {
-      await execFileAsync('git', ['-C', baseRepo, 'worktree', 'remove', '--force', '--', worktreePath], {
+      await execTrustedAgentGitAsync(['-C', baseRepo, 'worktree', 'remove', '--force', '--', worktreePath], {
         cwd: baseRepo, timeout: GIT_OP_TIMEOUT_MS,
       });
     } catch (err) {
@@ -149,12 +149,12 @@ async function cleanupMergedWorktree(
     }
   }
   try {
-    await execFileAsync('git', ['-C', baseRepo, 'branch', '-d', '--', branch], {
+    await execTrustedAgentGitAsync(['-C', baseRepo, 'branch', '-d', '--', branch], {
       cwd: baseRepo, timeout: GIT_OP_TIMEOUT_MS,
     });
   } catch (err) {
     try {
-      await execFileAsync('git', ['-C', baseRepo, 'show-ref', '--verify', '--quiet', `refs/heads/${branch}`], {
+      await execTrustedAgentGitAsync(['-C', baseRepo, 'show-ref', '--verify', '--quiet', `refs/heads/${branch}`], {
         cwd: baseRepo, timeout: GIT_OP_TIMEOUT_MS,
       });
       cleaned = false;
@@ -180,11 +180,11 @@ async function postSystemMessage(
 
 /** 崩溃后从真实 Git 历史定位本 WU 的 merge commit；不能把后续 WU 的 HEAD 冒充本单回执。 */
 async function findMergeCommitFromHistory(mergeCwd: string, wuId: string, sourceBranch: string): Promise<string | null> {
-  const sourceOutput = await execFileAsync('git', ['-C', mergeCwd, 'rev-parse', sourceBranch], {
+  const sourceOutput = await execTrustedAgentGitAsync(['-C', mergeCwd, 'rev-parse', sourceBranch], {
     cwd: mergeCwd, timeout: GIT_OP_TIMEOUT_MS,
   });
   const sourceCommit = sourceOutput.trim();
-  const log = await execFileAsync('git', [
+  const log = await execTrustedAgentGitAsync([
     '-C', mergeCwd, 'log', '--merges', '--format=%H%x20%P%x20%s', '--ancestry-path', `${sourceCommit}..HEAD`,
   ], { cwd: mergeCwd, timeout: GIT_OP_TIMEOUT_MS });
   const matches = log.split('\n').filter(line => {
@@ -393,7 +393,7 @@ export async function mergeWorktreeBranchOnReviewPass(
     // #701：普通合并直接落在主 checkout，必须先证明它仍是创建 WU worktree 时记录的 base。
     let currentBranch: string | null = null;
     try {
-      const stdout = await execFileAsync('git', ['-C', baseRepo, 'rev-parse', '--abbrev-ref', 'HEAD'], {
+      const stdout = await execTrustedAgentGitAsync(['-C', baseRepo, 'rev-parse', '--abbrev-ref', 'HEAD'], {
         cwd: baseRepo, timeout: GIT_OP_TIMEOUT_MS,
       });
       currentBranch = stdout.trim();
@@ -423,7 +423,7 @@ export async function mergeWorktreeBranchOnReviewPass(
     let sourceAlreadyMerged = false;
     if (options.recovery) {
       try {
-        await execFileAsync('git', ['-C', mergeContext.cwd, 'merge-base', '--is-ancestor', branch, 'HEAD'], {
+        await execTrustedAgentGitAsync(['-C', mergeContext.cwd, 'merge-base', '--is-ancestor', branch, 'HEAD'], {
           cwd: mergeContext.cwd, timeout: GIT_OP_TIMEOUT_MS,
         });
         sourceAlreadyMerged = true;
@@ -475,7 +475,7 @@ export async function mergeWorktreeBranchOnReviewPass(
       if (sourceAlreadyMerged) {
         mergeCommit = await findMergeCommitFromHistory(mergeContext.cwd, wu.id, branch) ?? '';
       } else {
-        const stdout = await execFileAsync('git', ['-C', mergeContext.cwd, 'rev-parse', 'HEAD'], {
+        const stdout = await execTrustedAgentGitAsync(['-C', mergeContext.cwd, 'rev-parse', 'HEAD'], {
           cwd: mergeContext.cwd, timeout: GIT_OP_TIMEOUT_MS,
         });
         mergeCommit = stdout.trim();
@@ -504,13 +504,13 @@ export async function mergeWorktreeBranchOnReviewPass(
 
   if (options.recovery) {
     try {
-      await execFileAsync('git', ['-C', mergeContext.cwd, 'merge-base', '--is-ancestor', branch, mergeCommit], {
+      await execTrustedAgentGitAsync(['-C', mergeContext.cwd, 'merge-base', '--is-ancestor', branch, mergeCommit], {
         cwd: mergeContext.cwd, timeout: GIT_OP_TIMEOUT_MS,
       });
-      await execFileAsync('git', ['-C', mergeContext.cwd, 'merge-base', '--is-ancestor', mergeCommit, 'HEAD'], {
+      await execTrustedAgentGitAsync(['-C', mergeContext.cwd, 'merge-base', '--is-ancestor', mergeCommit, 'HEAD'], {
         cwd: mergeContext.cwd, timeout: GIT_OP_TIMEOUT_MS,
       });
-      await execFileAsync('git', ['-C', mergeContext.cwd, 'merge-base', '--is-ancestor', branch, 'HEAD'], {
+      await execTrustedAgentGitAsync(['-C', mergeContext.cwd, 'merge-base', '--is-ancestor', branch, 'HEAD'], {
         cwd: mergeContext.cwd, timeout: GIT_OP_TIMEOUT_MS,
       });
     } catch {
@@ -586,7 +586,7 @@ async function tryMergeWithRebaseRetry(
   worktreePath?: string,
 ): Promise<{ ok: true } | { ok: false; conflictFiles: string[]; scene: ConflictScene }> {
   try {
-    await execFileAsync('git', mergeArgs, { cwd: mergeCwd, timeout: MERGE_TIMEOUT_MS });
+    await execTrustedAgentGitAsync(mergeArgs, { cwd: mergeCwd, timeout: MERGE_TIMEOUT_MS });
     return { ok: true };
   } catch { /* 进入重试 */ }
 
@@ -599,7 +599,7 @@ async function tryMergeWithRebaseRetry(
   // 清理首次 merge 现场（rebase 重试的前提；终态失败现场在下方保留）
   await abortMergeAndRebase(mergeCwd);
   try {
-    await execFileAsync('git', ['-C', worktreePath, 'rebase', '--', baseBranch], {
+    await execTrustedAgentGitAsync(['-C', worktreePath, 'rebase', '--', baseBranch], {
       cwd: mergeCwd, timeout: REBASE_TIMEOUT_MS,
     });
   } catch {
@@ -610,7 +610,7 @@ async function tryMergeWithRebaseRetry(
   }
 
   try {
-    await execFileAsync('git', mergeArgs, { cwd: mergeCwd, timeout: MERGE_TIMEOUT_MS });
+    await execTrustedAgentGitAsync(mergeArgs, { cwd: mergeCwd, timeout: MERGE_TIMEOUT_MS });
     return { ok: true };
   } catch {
     // 二次 merge 冲突：取清单后保留现场（合并目标目录）交 LLM 解，不再 abort
@@ -683,7 +683,7 @@ async function resolveConflictSceneWithLlm(args: {
   // rebase 现场：LLM 完成 rebase（--continue 直到落完）后重放 merge（rebase 后应为干净合并）
   if (scene.state === 'rebase') {
     try {
-      await execFileAsync('git', mergeArgs, { cwd: mergeCwd, timeout: MERGE_TIMEOUT_MS });
+      await execTrustedAgentGitAsync(mergeArgs, { cwd: mergeCwd, timeout: MERGE_TIMEOUT_MS });
     } catch (err) {
       return fail(`rebase 解完后重放 merge 仍失败: ${getErrorMessage(err).slice(0, 200)}`);
     }
@@ -691,7 +691,7 @@ async function resolveConflictSceneWithLlm(args: {
 
   // 无冲突文件 ≠ 已合并：源分支必须真实进入目标 HEAD，否则不能把当前 HEAD 写成 merge receipt。
   try {
-    await execFileAsync('git', ['-C', mergeCwd, 'merge-base', '--is-ancestor', sourceBranch, 'HEAD'], {
+    await execTrustedAgentGitAsync(['-C', mergeCwd, 'merge-base', '--is-ancestor', sourceBranch, 'HEAD'], {
       cwd: mergeCwd, timeout: GIT_OP_TIMEOUT_MS,
     });
   } catch (err) {
@@ -868,7 +868,7 @@ export async function cleanupPrototypeWorktreeOnReviewPass(
         });
         return { attempted: true as const, removed: false };
       }
-      await execFileAsync('git', ['-C', capabilityRepo, 'worktree', 'remove', '--force', '--', worktreePath], {
+      await execTrustedAgentGitAsync(['-C', capabilityRepo, 'worktree', 'remove', '--force', '--', worktreePath], {
         cwd: capabilityRepo, timeout: GIT_OP_TIMEOUT_MS,
       });
       logger.info('[MergeOnReviewPass] prototype worktree removed (branch kept)', {

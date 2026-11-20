@@ -15,7 +15,7 @@ import * as fsSync from 'fs';
 import * as crypto from 'crypto';
 import * as os from 'os';
 import { getErrorMessage } from '@dommaker/studio-shared';
-import { logger, execSh } from '@dommaker/studio-shared/node';
+import { logger, execSh, assertTrustedAgentGitConfig, trustedAgentGitArgs, trustedAgentGitEnv } from '@dommaker/studio-shared/node';
 import { studioPath } from '@dommaker/studio-shared/studio-dir';
 
 import type { AgentTask } from './types.js';
@@ -24,10 +24,13 @@ import { buildClaudeDenyRules, writeProviderEnforcementConfigs } from './provide
 
 interface GitOptions { cwd: string; timeoutMs: number }
 
-/** 所有 Git 调用只走 execFile 参数数组，不经过 shell。 */
-function runGit(args: string[], opts: GitOptions): Promise<{ stdout: string; stderr: string }> {
+/** Agent 仓库 Git 调用使用可信配置覆盖，且只走 execFile 参数数组，不经过 shell。 */
+async function runGit(args: string[], opts: GitOptions): Promise<{ stdout: string; stderr: string }> {
+  await assertTrustedAgentGitConfig(args, opts.cwd);
   return new Promise((resolve, reject) => {
-    execFile('git', args, { cwd: opts.cwd, timeout: opts.timeoutMs, encoding: 'utf-8' }, (error, stdout, stderr) => {
+    execFile('git', trustedAgentGitArgs(args), {
+      cwd: opts.cwd, timeout: opts.timeoutMs, encoding: 'utf-8', env: trustedAgentGitEnv(),
+    }, (error, stdout, stderr) => {
       if (error) {
         const diagnostic = String(stderr).trim();
         if (diagnostic && !error.message.includes(diagnostic)) error.message += `\n${diagnostic}`;
@@ -52,7 +55,7 @@ function assertGitBranchShape(branch: string): void {
   const valid = Boolean(branch) && branch !== '@' && !branch.startsWith('-')
     && !branch.endsWith('/') && !branch.endsWith('.')
     && !branch.includes('..') && !branch.includes('@{') && !branch.includes('//')
-    && !/[\x00-\x20\x7f~^:?*\[\\"'`$;]/.test(branch)
+    && !/[\x00-\x20\x7f~^:?*[\\"'`$;]/.test(branch) // eslint-disable-line no-control-regex -- 分支词法必须拒绝控制字符
     && branch.split('/').every(part => part.length > 0 && !part.startsWith('.') && !part.endsWith('.lock'));
   if (!valid) throw new Error(`Invalid git branch name: ${branch}`);
 }
@@ -68,15 +71,15 @@ async function assertGitBranches(repoDir: string, branches: string[]): Promise<v
 /** 检测仓库默认分支名（不猜 main/master） */
 export function getDefaultBranch(cwd: string): string {
   try {
-    const remoteHead = execFileSync('git', ['symbolic-ref', 'refs/remotes/origin/HEAD'], {
-      cwd, encoding: 'utf-8', timeout: 5000, stdio: ['pipe', 'pipe', 'pipe'],
+    const remoteHead = execFileSync('git', trustedAgentGitArgs(['symbolic-ref', 'refs/remotes/origin/HEAD']), {
+      cwd, encoding: 'utf-8', timeout: 5000, stdio: ['pipe', 'pipe', 'pipe'], env: trustedAgentGitEnv(),
     }).trim();
     return remoteHead.replace('refs/remotes/origin/', '');
   } catch { /* no remote HEAD */ }
   for (const branch of ['main', 'master']) {
     try {
-      execFileSync('git', ['rev-parse', '--verify', '--end-of-options', `refs/heads/${branch}`], {
-        cwd, timeout: 5000, stdio: ['pipe', 'pipe', 'pipe'],
+      execFileSync('git', trustedAgentGitArgs(['rev-parse', '--verify', '--end-of-options', `refs/heads/${branch}`]), {
+        cwd, timeout: 5000, stdio: ['pipe', 'pipe', 'pipe'], env: trustedAgentGitEnv(),
       });
       return branch;
     } catch { /* branch doesn't exist */ }

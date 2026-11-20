@@ -134,7 +134,11 @@ function prepareWorktreePermissions(worktree: string, snapshots: PermissionSnaps
     if (stat.isDirectory()) {
       fs.chownSync(target, stat.uid, AGENT_GID);
       fs.chmodSync(target, (stat.mode & 0o7777) | 0o2770);
-      for (const entry of fs.readdirSync(target)) walk(path.join(target, entry));
+      for (const entry of fs.readdirSync(target)) {
+        // Git 元数据由独立的只读/提交 capability 管理，不能随源码目录一起放开。
+        if (target === worktree && entry === '.git') continue;
+        walk(path.join(target, entry));
+      }
       return;
     }
     const groupExecute = (stat.mode & 0o100) >> 3;
@@ -211,10 +215,10 @@ function writeSharedPermissionState(commonDir: string, state: SharedPermissionSt
   fs.renameSync(temporary, file);
 }
 
-/** Cross-process reference counting keeps a shared Git common dir writable until the last handle exits. */
-async function acquireSharedGitPermissions(commonDir: string): Promise<() => Promise<void>> {
+/** Cross-process reference counting keeps only the explicit commit targets writable until the last handle exits. */
+async function acquireSharedGitPermissions(commonDir: string, targets: string[]): Promise<() => Promise<void>> {
   const state = readSharedPermissionState(commonDir);
-  let changed = false;
+  const addedSnapshots: PermissionSnapshot[] = [];
   try {
     await withCommonPermissionLock(commonDir, () => {
       Object.assign(state, readSharedPermissionState(commonDir));
@@ -224,14 +228,21 @@ async function acquireSharedGitPermissions(commonDir: string): Promise<() => Pro
       if (Object.keys(state.owners).length === 0) {
         if (state.snapshots.length) restorePermissionSnapshots(state.snapshots);
         state.snapshots = [];
-        prepareWorktreePermissions(commonDir, state.snapshots);
-        changed = true;
+      }
+      const knownTargets = new Set(state.snapshots.map(snapshot => snapshot.target));
+      for (const target of targets) {
+        if (knownTargets.has(target) || !fs.existsSync(target)) continue;
+        const added: PermissionSnapshot[] = [];
+        prepareWorktreePermissions(target, added);
+        state.snapshots.push(...added);
+        addedSnapshots.push(...added);
+        knownTargets.add(target);
       }
       state.owners[process.pid] = (state.owners[process.pid] ?? 0) + 1;
       writeSharedPermissionState(commonDir, state);
     });
   } catch (error) {
-    if (changed) restorePermissionSnapshots(state.snapshots);
+    if (addedSnapshots.length) restorePermissionSnapshots(addedSnapshots);
     throw error;
   }
   let released = false;
@@ -253,7 +264,7 @@ async function acquireSharedGitPermissions(commonDir: string): Promise<() => Pro
   };
 }
 
-function assertSupported(opts: AgentSandboxOptions): string {
+function assertSupported(opts: Pick<AgentSandboxOptions, 'worktree' | 'platform'>): string {
   if ((opts.platform ?? process.platform) !== 'linux') {
     throw new Error(`unsupported Agent sandbox platform: ${opts.platform ?? process.platform}; refusing unsandboxed spawn`);
   }
@@ -267,9 +278,21 @@ function assertSupported(opts: AgentSandboxOptions): string {
   return worktree;
 }
 
-function resolveLinkedGitCommonDir(worktree: string, trustedCommonDir?: string): string | null {
+interface GitLayout {
+  commonDir: string;
+  gitDir: string;
+  linked: boolean;
+}
+
+function resolveGitLayout(worktree: string, trustedCommonDir?: string): GitLayout | null {
   const pointer = path.join(worktree, '.git');
-  if (!fs.existsSync(pointer) || !fs.lstatSync(pointer).isFile()) return null;
+  if (!fs.existsSync(pointer)) return null;
+  const stat = fs.lstatSync(pointer);
+  if (stat.isDirectory()) {
+    const gitDir = fs.realpathSync(pointer);
+    return { commonDir: gitDir, gitDir, linked: false };
+  }
+  if (!stat.isFile()) throw new Error(`unsafe Agent worktree git pointer: ${pointer}`);
   const match = fs.readFileSync(pointer, 'utf8').match(/^gitdir:\s*(.+)$/m);
   if (!match) throw new Error(`unsafe Agent worktree git pointer: ${pointer}`);
   const gitDir = fs.realpathSync(path.resolve(worktree, match[1].trim()));
@@ -285,15 +308,24 @@ function resolveLinkedGitCommonDir(worktree: string, trustedCommonDir?: string):
   if (resolved !== fs.realpathSync(trustedCommonDir)) {
     throw new Error(`untrusted Agent worktree git common dir: ${resolved}`);
   }
-  return resolved;
+  return { commonDir: resolved, gitDir, linked: true };
 }
 
-async function prepareSandboxPermissions(worktree: string, gitCommonDir: string | null): Promise<() => Promise<void>> {
+function gitCommitWriteTargets(layout: GitLayout): string[] {
+  return [
+    path.join(layout.commonDir, 'objects'),
+    path.join(layout.commonDir, 'refs'),
+    path.join(layout.commonDir, 'logs'),
+    layout.gitDir,
+  ].filter(target => fs.existsSync(target));
+}
+
+async function prepareSandboxPermissions(worktree: string, layout: GitLayout | null): Promise<() => Promise<void>> {
   const restoreWorktree = prepareWorktreePermissions(worktree);
-  if (!gitCommonDir) return async () => restoreWorktree();
+  if (!layout?.linked) return async () => restoreWorktree();
   let releaseCommon: (() => Promise<void>) | undefined;
   try {
-    releaseCommon = await acquireSharedGitPermissions(gitCommonDir);
+    releaseCommon = await acquireSharedGitPermissions(layout.commonDir, gitCommitWriteTargets(layout));
   } catch (error) {
     restoreWorktree();
     throw error;
@@ -318,7 +350,17 @@ function findExecutable(binary: string, pathEnv: string | undefined): string | n
   return null;
 }
 
-function addExecutableMounts(args: string[], provider: string, sourcePath: string | undefined, worktree: string): void {
+function resolvePnpmEntrypoint(sourcePath: string | undefined): string {
+  const binary = findExecutable('pnpm', sourcePath);
+  if (!binary) throw new Error('cannot resolve pnpm for verification sandbox');
+  if (!binary.includes(`${path.sep}corepack${path.sep}`)) return binary;
+  // Corepack shim 会在新的隔离 HOME 中解析/下载版本；直接使用宿主已安装的固定 pnpm。
+  const installed = path.resolve(path.dirname(binary), '..', '..', 'pnpm', 'bin', 'pnpm.cjs');
+  if (!fs.existsSync(installed)) throw new Error('cannot resolve installed pnpm entrypoint for verification sandbox');
+  return fs.realpathSync(installed);
+}
+
+function addExecutableMounts(args: string[], provider: string | null, sourcePath: string | undefined, worktree: string): void {
   const seen = new Set<string>();
   const mount = (source: string): void => {
     if (seen.has(source) || source.startsWith('/usr/') || source === '/usr') return;
@@ -326,8 +368,8 @@ function addExecutableMounts(args: string[], provider: string, sourcePath: strin
     if (!source.startsWith(worktree + path.sep)) addParentAccess(args, source);
     args.push('--ro-bind', source, source);
   };
-  const def = resolveProviderDefinition(provider);
-  const binary = def.binaries.map(candidate => findExecutable(candidate, sourcePath)).find(Boolean);
+  const binaries = provider === null ? ['pnpm'] : resolveProviderDefinition(provider).binaries;
+  const binary = binaries.map(candidate => findExecutable(candidate, sourcePath)).find(Boolean);
   if (binary) {
     const marker = `${path.sep}node_modules${path.sep}`;
     const index = binary.indexOf(marker);
@@ -544,10 +586,10 @@ async function availablePort(): Promise<number> {
 
 export async function prepareAgentSandbox(opts: AgentSandboxOptions): Promise<AgentSandboxHandle> {
   const worktree = assertSupported(opts);
-  const gitCommonDir = resolveLinkedGitCommonDir(worktree, opts.gitCommonDir);
+  const gitLayout = resolveGitLayout(worktree, opts.gitCommonDir);
   const sandboxHome = path.join(worktree, '.daemon', 'home');
   fs.mkdirSync(sandboxHome, { recursive: true });
-  const restorePermissions = await prepareSandboxPermissions(worktree, gitCommonDir);
+  const restorePermissions = await prepareSandboxPermissions(worktree, gitLayout);
   let identity: ReturnType<typeof issueAgentServiceIdentity> | undefined;
   let broker: Broker | undefined;
   try {
@@ -558,83 +600,166 @@ export async function prepareAgentSandbox(opts: AgentSandboxOptions): Promise<Ag
     broker = await startEgressBroker(opts.egress ?? resolveAgentEgress(opts.provider), identity.brokerMarker, [callbackHost], opts.faultInjector);
     opts.faultInjector?.('after-broker');
     const proxyPort = await availablePort();
+    const gitConfig = [
+      ['safe.directory', worktree],
+      ...(gitLayout ? [['safe.directory', gitLayout.commonDir]] : []),
+      ['core.hooksPath', '/dev/null'],
+      ['core.fsmonitor', 'false'],
+      ['gc.auto', '0'],
+      ['credential.helper', ''],
+    ];
     const env: NodeJS.ProcessEnv = {
-    ...opts.env,
-    HOME: sandboxHome,
-    USER: 'studio-agent',
-    LOGNAME: 'studio-agent',
-    XDG_CONFIG_HOME: path.join(sandboxHome, '.config'),
-    XDG_CACHE_HOME: path.join(sandboxHome, '.cache'),
-    XDG_DATA_HOME: path.join(sandboxHome, '.local/share'),
-    NPM_CONFIG_CACHE: path.join(sandboxHome, '.npm'),
-    STUDIO_AGENT_TOKEN: identity.token,
-    STUDIO_AGENT_CALLBACK_URL: callback,
-    HTTP_PROXY: `http://127.0.0.1:${proxyPort}`,
-    HTTPS_PROXY: `http://127.0.0.1:${proxyPort}`,
-    ALL_PROXY: `http://127.0.0.1:${proxyPort}`,
-    http_proxy: `http://127.0.0.1:${proxyPort}`,
-    https_proxy: `http://127.0.0.1:${proxyPort}`,
-    all_proxy: `http://127.0.0.1:${proxyPort}`,
-    NO_PROXY: '',
-    no_proxy: '',
-    NODE_USE_ENV_PROXY: '1',
-    NODE_NO_WARNINGS: '1',
-    // 仅信任宿主已校验并显式挂载的工作区/common-dir，避免 root-owned Git 拒绝低权限 Agent。
-    GIT_CONFIG_COUNT: gitCommonDir ? '2' : '1',
-    GIT_CONFIG_KEY_0: 'safe.directory',
-    GIT_CONFIG_VALUE_0: worktree,
-    ...(gitCommonDir ? {
-      GIT_CONFIG_KEY_1: 'safe.directory',
-      GIT_CONFIG_VALUE_1: gitCommonDir,
-    } : {}),
-  };
-  const args: string[] = [
-    '--unshare-net', '--unshare-pid', '--unshare-ipc', '--unshare-uts', '--unshare-cgroup-try',
-    '--die-with-parent', '--new-session',
-    '--ro-bind', '/usr', '/usr', '--ro-bind', '/bin', '/bin',
-    '--dir', '/etc', '--chmod', '755', '/etc',
-    '--ro-bind-try', '/etc/ssl', '/etc/ssl', '--ro-bind-try', '/etc/ca-certificates', '/etc/ca-certificates',
-    '--ro-bind-try', '/etc/localtime', '/etc/localtime',
-    '--ro-bind-try', '/lib', '/lib', '--ro-bind-try', '/lib64', '/lib64',
-    '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp', '--chmod', '1777', '/tmp',
-    '--dir', '/run', '--bind', broker.socketPath, '/run/studio-agent-egress.sock',
-    ...(gitCommonDir ? ['--bind', gitCommonDir, gitCommonDir] : []),
-    '--bind', worktree, worktree, '--chdir', worktree,
-  ];
-  addParentAccess(args, worktree);
-  if (gitCommonDir) addParentAccess(args, gitCommonDir);
-  addExecutableMounts(args, opts.provider, opts.env.PATH, worktree);
-  addHarnessMounts(args, worktree);
-  addCredentialMounts(args, opts.provider, os.homedir(), sandboxHome);
-  const ready = path.join('/tmp', `broker-ready-${randomBytes(6).toString('hex')}`);
-  const privilege = `/usr/bin/setpriv --reuid=${AGENT_UID} --regid=${AGENT_GID} --groups=${AGENT_GID} --no-new-privs`;
-  const forwarder = `${privilege} ${shellQuote(fs.realpathSync(process.execPath))} -e ${shellQuote(FORWARDER_SOURCE)} /run/studio-agent-egress.sock ${shellQuote(ready)} ${proxyPort}`;
-  const launcher = [
-    `${forwarder} &`, 'forwarder_pid=$!',
-    `trap 'kill "$forwarder_pid" 2>/dev/null || true' EXIT`,
-    `for i in $(seq 1 100); do [ -f ${shellQuote(ready)} ] && break; sleep 0.05; done`,
-    `[ -f ${shellQuote(ready)} ] || exit 125`,
-    `exec ${privilege} /bin/bash -c ${shellQuote(opts.command)}`,
-  ].join('\n');
-  let disposed = false;
-  return {
-    command: `bwrap ${args.map(shellQuote).join(' ')} -- /bin/bash -c ${shellQuote(launcher)}`,
-    env,
-    dispose: async () => {
-      if (disposed) return;
-      disposed = true;
-      revokeAgentServiceIdentity(identity!.token);
-      let failure: unknown;
-      try { await broker!.close(); } catch (error) { failure = error; }
-      try { await restorePermissions(); } catch (error) { failure ??= error; }
-      if (failure) throw failure;
-    },
-  };
+      ...opts.env,
+      HOME: sandboxHome,
+      USER: 'studio-agent',
+      LOGNAME: 'studio-agent',
+      XDG_CONFIG_HOME: path.join(sandboxHome, '.config'),
+      XDG_CACHE_HOME: path.join(sandboxHome, '.cache'),
+      XDG_DATA_HOME: path.join(sandboxHome, '.local/share'),
+      NPM_CONFIG_CACHE: path.join(sandboxHome, '.npm'),
+      STUDIO_AGENT_TOKEN: identity.token,
+      STUDIO_AGENT_CALLBACK_URL: callback,
+      HTTP_PROXY: `http://127.0.0.1:${proxyPort}`,
+      HTTPS_PROXY: `http://127.0.0.1:${proxyPort}`,
+      ALL_PROXY: `http://127.0.0.1:${proxyPort}`,
+      http_proxy: `http://127.0.0.1:${proxyPort}`,
+      https_proxy: `http://127.0.0.1:${proxyPort}`,
+      all_proxy: `http://127.0.0.1:${proxyPort}`,
+      NO_PROXY: '',
+      no_proxy: '',
+      NODE_USE_ENV_PROXY: '1',
+      NODE_NO_WARNINGS: '1',
+      // 仅信任宿主已校验并显式挂载的工作区/common-dir，避免 root-owned Git 拒绝低权限 Agent。
+      GIT_CONFIG_COUNT: String(gitConfig.length),
+      ...Object.fromEntries(gitConfig.flatMap(([key, value], index) => [
+        [`GIT_CONFIG_KEY_${index}`, key],
+        [`GIT_CONFIG_VALUE_${index}`, value],
+      ])),
+    };
+    const args: string[] = [
+      '--unshare-net', '--unshare-pid', '--unshare-ipc', '--unshare-uts', '--unshare-cgroup-try',
+      '--die-with-parent', '--new-session',
+      '--ro-bind', '/usr', '/usr', '--ro-bind', '/bin', '/bin',
+      '--dir', '/etc', '--chmod', '755', '/etc',
+      '--ro-bind-try', '/etc/ssl', '/etc/ssl', '--ro-bind-try', '/etc/ca-certificates', '/etc/ca-certificates',
+      '--ro-bind-try', '/etc/localtime', '/etc/localtime',
+      '--ro-bind-try', '/lib', '/lib', '--ro-bind-try', '/lib64', '/lib64',
+      '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp', '--chmod', '1777', '/tmp',
+      '--dir', '/run', '--bind', broker.socketPath, '/run/studio-agent-egress.sock',
+      '--bind', worktree, worktree,
+    ];
+    if (gitLayout?.linked) {
+      args.push('--ro-bind', gitLayout.commonDir, gitLayout.commonDir);
+      for (const target of gitCommitWriteTargets(gitLayout)) args.push('--bind', target, target);
+      for (const config of ['config', 'config.worktree']) {
+        const target = path.join(gitLayout.gitDir, config);
+        // 即使宿主尚未创建 config.worktree，也用空文件占住挂载点，禁止 Agent 新建。
+        args.push('--ro-bind', fs.existsSync(target) ? target : '/dev/null', target);
+      }
+    }
+    if (gitLayout) args.push('--ro-bind', path.join(worktree, '.git'), path.join(worktree, '.git'));
+    args.push('--chdir', worktree);
+    addParentAccess(args, worktree);
+    if (gitLayout?.linked) addParentAccess(args, gitLayout.commonDir);
+    addExecutableMounts(args, opts.provider, opts.env.PATH, worktree);
+    addHarnessMounts(args, worktree);
+    addCredentialMounts(args, opts.provider, os.homedir(), sandboxHome);
+    const ready = path.join('/tmp', `broker-ready-${randomBytes(6).toString('hex')}`);
+    const privilege = `/usr/bin/setpriv --reuid=${AGENT_UID} --regid=${AGENT_GID} --groups=${AGENT_GID} --no-new-privs`;
+    const forwarder = `${privilege} ${shellQuote(fs.realpathSync(process.execPath))} -e ${shellQuote(FORWARDER_SOURCE)} /run/studio-agent-egress.sock ${shellQuote(ready)} ${proxyPort}`;
+    const launcher = [
+      `${forwarder} &`, 'forwarder_pid=$!',
+      `trap 'kill "$forwarder_pid" 2>/dev/null || true' EXIT`,
+      `for i in $(seq 1 100); do [ -f ${shellQuote(ready)} ] && break; sleep 0.05; done`,
+      `[ -f ${shellQuote(ready)} ] || exit 125`,
+      `exec ${privilege} /bin/bash -c ${shellQuote(opts.command)}`,
+    ].join('\n');
+    let disposed = false;
+    return {
+      command: `bwrap ${args.map(shellQuote).join(' ')} -- /bin/bash -c ${shellQuote(launcher)}`,
+      env,
+      dispose: async () => {
+        if (disposed) return;
+        disposed = true;
+        revokeAgentServiceIdentity(identity!.token);
+        let failure: unknown;
+        try { await broker!.close(); } catch (error) { failure = error; }
+        try { await restorePermissions(); } catch (error) { failure ??= error; }
+        if (failure) throw failure;
+      },
+    };
   } catch (error) {
     if (identity) revokeAgentServiceIdentity(identity.token);
     if (broker) {
       try { await broker.close(); } catch { /* preserve initialization failure */ }
     }
+    try { await restorePermissions(); } catch { /* preserve initialization failure */ }
+    throw error;
+  }
+}
+
+export interface VerificationSandboxOptions {
+  command: string;
+  worktree: string;
+  env: NodeJS.ProcessEnv;
+  platform?: NodeJS.Platform;
+}
+
+/** WU 检查不携带 provider/Studio 身份，也不建立任何网络出口或 Git 写 capability。 */
+export async function prepareVerificationSandbox(opts: VerificationSandboxOptions): Promise<AgentSandboxHandle> {
+  const worktree = assertSupported(opts);
+  const sandboxHome = path.join(worktree, '.daemon', 'home');
+  fs.mkdirSync(sandboxHome, { recursive: true });
+  const restorePermissions = prepareWorktreePermissions(worktree);
+  try {
+    const env: NodeJS.ProcessEnv = {
+      ...opts.env,
+      HOME: sandboxHome,
+      USER: 'studio-verification',
+      LOGNAME: 'studio-verification',
+      XDG_CONFIG_HOME: path.join(sandboxHome, '.config'),
+      XDG_CACHE_HOME: path.join(sandboxHome, '.cache'),
+      XDG_DATA_HOME: path.join(sandboxHome, '.local/share'),
+      NPM_CONFIG_CACHE: path.join(sandboxHome, '.npm'),
+      npm_config_manage_package_manager_versions: 'false',
+      npm_config_verify_deps_before_run: 'false',
+      NODE_NO_WARNINGS: '1',
+    };
+    const args: string[] = [
+      '--unshare-net', '--unshare-pid', '--unshare-ipc', '--unshare-uts', '--unshare-cgroup-try',
+      '--die-with-parent', '--new-session',
+      '--ro-bind', '/usr', '/usr', '--ro-bind', '/bin', '/bin',
+      '--dir', '/etc', '--chmod', '755', '/etc',
+      '--ro-bind-try', '/etc/ssl', '/etc/ssl', '--ro-bind-try', '/etc/ca-certificates', '/etc/ca-certificates',
+      '--ro-bind-try', '/etc/localtime', '/etc/localtime',
+      '--ro-bind-try', '/lib', '/lib', '--ro-bind-try', '/lib64', '/lib64',
+      '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp', '--chmod', '1777', '/tmp',
+      '--dir', '/run', '--bind', worktree, worktree,
+    ];
+    const gitPointer = path.join(worktree, '.git');
+    if (fs.existsSync(gitPointer)) {
+      const stat = fs.lstatSync(gitPointer);
+      if (!stat.isFile() && !stat.isDirectory()) throw new Error(`unsafe verification worktree git pointer: ${gitPointer}`);
+      args.push('--ro-bind', gitPointer, gitPointer);
+    }
+    args.push('--chdir', worktree);
+    addParentAccess(args, worktree);
+    addExecutableMounts(args, null, opts.env.PATH, worktree);
+    const command = opts.command.startsWith('pnpm ')
+      ? `${shellQuote(fs.realpathSync(process.execPath))} ${shellQuote(resolvePnpmEntrypoint(opts.env.PATH))} --config.manage-package-manager-versions=false --config.verify-deps-before-run=false ${opts.command.slice('pnpm '.length)}`
+      : opts.command;
+    const privilege = `/usr/bin/setpriv --reuid=${AGENT_UID} --regid=${AGENT_GID} --groups=${AGENT_GID} --no-new-privs`;
+    let disposed = false;
+    return {
+      command: `bwrap ${args.map(shellQuote).join(' ')} -- ${privilege} /bin/bash -c ${shellQuote(command)}`,
+      env,
+      dispose: async () => {
+        if (disposed) return;
+        disposed = true;
+        await restorePermissions();
+      },
+    };
+  } catch (error) {
     try { await restorePermissions(); } catch { /* preserve initialization failure */ }
     throw error;
   }

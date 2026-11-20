@@ -75,7 +75,7 @@ worktree/
 
 `buildSessionEnv` 改为 `buildProviderSpawnEnv` 显式 allowlist：只带通用运行变量和当前 CLI/provider 的凭证、base URL/model；Deploy/JWT/Admin/通知等控制面秘密永不继承，`parameters.extraEnv` 也只接受固定非敏感执行元数据。`execSh` 同时传 `inheritProcessEnv:false`，避免底层默认合回完整宿主 env。`IS_SANDBOX=1` 仍只负责 Claude root guard，本身不作为隔离机制。
 
-`runner-lightweight` 每次真实 CLI 执行都经 `prepareAgentSandbox`：Linux root 下 `bwrap` 隔离 mount/PID/network + `setpriv` 降权，uid/gid/groups 均为 65534；worktree 可写采用快照恢复策略（预备时 gid 65534 group 写，dispose/失败恢复原 uid/gid/mode，含 `.git`），系统运行库、当前 provider、真实 harness shim/依赖和必要凭证只读。网络只经 Unix-socket egress broker 的 host+port allowlist；plain HTTP 由 broker 注入 Agent 不可去除的独立来源标记，loopback/Studio callback CONNECT 拒绝。初始化失败回滚身份/server/目录/权限，dispose 幂等。非 Linux 或无法建立独立 OS 身份时直接拒绝 spawn。worktree 内 `bypassPermissions`/hook 配置仍可被 Agent 改写，但不能扩大外层边界。短期单用途凭证能力未被 provider 证实：现有 provider token/OAuth 文件仍可能是长期可重放凭证，不宣称已变成短期凭证。
+`runner-lightweight` 每次真实 CLI 执行都经 `prepareAgentSandbox`：Linux root 下 `bwrap` 隔离 mount/PID/network + `setpriv` 降权，uid/gid/groups 均为 65534；源码 worktree 可写采用快照恢复策略，`.git` pointer 与可信 common-dir 控制面只读，仅 linked worktree 的 objects/refs/logs/当前管理目录取得提交所需写面，dispose/失败恢复既有 owner/mode，不把权限恢复当作内容恢复。系统运行库、当前 provider、真实 harness shim/依赖和必要凭证只读。网络只经 Unix-socket egress broker 的 host+port allowlist；plain HTTP 由 broker 注入 Agent 不可去除的独立来源标记，loopback/Studio callback CONNECT 拒绝。初始化失败回滚身份/server/目录/权限，dispose 幂等。非 Linux 或无法建立独立 OS 身份时直接拒绝 spawn。宿主侧 worktree 创建与复用 Git 调用同样使用 shared 可信配置覆盖。短期单用途凭证能力未被 provider 证实：现有 provider token/OAuth 文件仍可能是长期可重放凭证，不宣称已变成短期凭证。
 
 provider=kimi 且 `<worktree>/.kimi-code/config.toml` 存在时仍注入 `KIMI_CODE_HOME=<worktree>/.kimi-code`；其 credentials/oauth 链接目标由沙箱按当前 provider 只读挂载，不再回退读取整个全局 home。
 

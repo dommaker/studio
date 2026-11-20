@@ -17,7 +17,7 @@ import {
 import { isValidGitBranch } from '@dommaker/studio-contract';
 import { logger } from '@dommaker/studio-shared/node';
 import { studioPath } from '@dommaker/studio-shared/studio-dir';
-import { execFileAsync } from '../../core/exec-async.js';
+import { execTrustedAgentGitAsync } from '../../core/exec-async.js';
 import { withDeliveryLegLock } from '../../core/delivery-leg-lock.js';
 import { withExecutionRepo } from '../../utils/execution-repo-policy.js';
 import { issueMandate, SYSTEM_PRINCIPAL } from './mandate.js';
@@ -151,7 +151,7 @@ interface LegacyMergeFact {
 }
 
 async function git(repo: string, args: string[]): Promise<string> {
-  return execFileAsync('git', ['-C', repo, ...args], { cwd: repo, timeout: GIT_TIMEOUT_MS });
+  return execTrustedAgentGitAsync(['-C', repo, ...args], { cwd: repo, timeout: GIT_TIMEOUT_MS });
 }
 
 function isNotAncestor(error: unknown): boolean {

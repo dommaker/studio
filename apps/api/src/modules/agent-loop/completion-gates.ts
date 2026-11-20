@@ -21,7 +21,7 @@ import { readdir, stat } from 'fs/promises';
 import { join } from 'path';
 import { withAttestation } from '@dommaker/studio-shared';
 import { withDirectoryCapability } from '@dommaker/studio-shared/node';
-import { execFileAsync } from '../../core/exec-async.js';
+import { execTrustedAgentGitAsync } from '../../core/exec-async.js';
 import {
   verifyTddChain,
   verifyPhaseFormat,
@@ -39,7 +39,7 @@ import { logger } from '@dommaker/studio-shared/node';
  * 普通 git 调用失败返回 false；调用方负责在目录 capability 内执行。 */
 export async function hasUncommittedChanges(cwd: string): Promise<boolean> {
   try {
-    const out = await execFileAsync('git', ['status', '--porcelain'], { cwd, timeout: 5000 });
+    const out = await execTrustedAgentGitAsync(['status', '--porcelain'], { cwd, timeout: 5000 });
     return out.trim().length > 0;
   } catch {
     return false;
@@ -49,7 +49,7 @@ export async function hasUncommittedChanges(cwd: string): Promise<boolean> {
 /** §10.5: 读取 worktree 当前 HEAD hash（普通失败返回 null；调用方负责 capability） */
 export async function readHeadHash(cwd: string): Promise<string | null> {
   try {
-    return (await execFileAsync('git', ['rev-parse', 'HEAD'], { cwd, timeout: 5000 })).trim() || null;
+    return (await execTrustedAgentGitAsync(['rev-parse', 'HEAD'], { cwd, timeout: 5000 })).trim() || null;
   } catch {
     return null;
   }
@@ -60,7 +60,7 @@ export async function readHeadHash(cwd: string): Promise<string | null> {
 export async function countBranchCommits(cwd: string, baseBranch: string): Promise<number | null> {
   return withDirectoryCapability(cwd, async capabilityCwd => {
     try {
-      const out = (await execFileAsync('git', ['rev-list', '--count', `${baseBranch}..HEAD`], {
+      const out = (await execTrustedAgentGitAsync(['rev-list', '--count', `${baseBranch}..HEAD`], {
         cwd: capabilityCwd, timeout: 5000,
       })).trim();
       const n = Number.parseInt(out, 10);
@@ -261,7 +261,7 @@ export function parseWuGitLog(output: string): CommitInput[] {
 async function defaultReadWuCommits(worktreePath: string, baseBranch: string): Promise<CommitInput[] | null> {
   return withDirectoryCapability(worktreePath, async capabilityPath => {
     try {
-      const out = await execFileAsync('git', [
+      const out = await execTrustedAgentGitAsync([
         'log', `${baseBranch}..HEAD`,
         "--format=%x1e%H%x1f%s%x1f%P%x1f%(trailers)",
         '--name-only',

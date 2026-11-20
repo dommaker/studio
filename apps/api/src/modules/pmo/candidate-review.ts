@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { parseChannels, type EffectRecord, type FileStore, type WorkUnitSnapshot } from '@dommaker/studio-shared';
 import { isValidGitBranch } from '@dommaker/studio-contract';
 import { logger } from '@dommaker/studio-shared/node';
-import { execFileAsync } from '../../core/exec-async.js';
+import { execTrustedAgentGitAsync } from '../../core/exec-async.js';
 import { getStore } from '../../core/store.js';
 import { isSystemRole } from '../../core/system-role.js';
 import { withExecutionRepo } from '../../utils/execution-repo-policy.js';
@@ -84,7 +84,7 @@ export async function buildPmoCandidate(
     await withRepo(gitRepo, async capabilityRepo => {
       const { getDefaultBranch } = await import('@dommaker/studio-agent');
       const baseBranch = getDefaultBranch(capabilityRepo);
-      const stdout = await execFileAsync('git', ['-C', capabilityRepo, 'rev-parse', '--verify', `${branch}^{commit}`], {
+      const stdout = await execTrustedAgentGitAsync(['-C', capabilityRepo, 'rev-parse', '--verify', `${branch}^{commit}`], {
         cwd: capabilityRepo, timeout: GIT_OP_TIMEOUT_MS,
       });
       const headCommit = stdout.trim();

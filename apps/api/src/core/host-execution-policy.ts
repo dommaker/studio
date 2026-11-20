@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { execFile } from '@dommaker/studio-shared/node';
+import { execSh, prepareVerificationSandbox } from '@dommaker/studio-shared/node';
 
 export const HOST_CHECK_TIMEOUT_MS = 600_000;
 export const HOST_CHECK_MAX_BUFFER = 1024 * 1024;
@@ -64,20 +64,29 @@ export function resolveHostPath(projectRoot: string, candidate: string): string 
 }
 
 /** 仅执行服务端登记的固定 argv；检查名、环境、超时与输出上限均不接受调用方覆盖。
- * cwd 必须来自已校验目录 capability，禁止再 realpath 回原始路径。 */
+ * cwd 必须来自已校验目录 capability；沙箱在建立 namespace 前固定其真实路径。 */
 export async function runHostCheck(check: HostCheckName, cwd: string): Promise<void> {
   const args = (HOST_CHECKS as Record<string, readonly string[]>)[check];
   if (!args) throw new Error(`未登记的宿主检查: ${check}`);
-  await execFile('pnpm', [...args], {
-    cwd,
-    timeoutMs: HOST_CHECK_TIMEOUT_MS,
-    maxBuffer: HOST_CHECK_MAX_BUFFER,
-    killProcessGroup: true,
-    inheritProcessEnv: false,
+  const handle = await prepareVerificationSandbox({
+    command: ['pnpm', ...args].join(' '),
+    worktree: cwd,
     env: {
       PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
       CI: '1',
       NO_COLOR: '1',
     },
   });
+  try {
+    await execSh(handle.command, {
+      cwd,
+      timeoutMs: HOST_CHECK_TIMEOUT_MS,
+      maxBuffer: HOST_CHECK_MAX_BUFFER,
+      killProcessGroup: true,
+      inheritProcessEnv: false,
+      env: handle.env,
+    });
+  } finally {
+    await handle.dispose();
+  }
 }

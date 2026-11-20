@@ -7,7 +7,7 @@ import {
   type WorkUnitSnapshot,
 } from '@dommaker/studio-shared';
 import { withDirectoryCapability } from '@dommaker/studio-shared/node';
-import { execFileAsync } from '../../core/exec-async.js';
+import { execTrustedAgentGitAsync } from '../../core/exec-async.js';
 import { verificationFromMetadata, type WorkUnitData } from './workunit-crud.js';
 import { parseWuMetadata } from './wu-metadata.js';
 import { consumeTranscript, parseTranscriptStepRef, reconcileTranscriptAssignments, transcriptStepRef } from '../transcripts/index.js';
@@ -42,9 +42,9 @@ export async function readRecoveryRepository(root: string): Promise<RecoveryRepo
     return await withDirectoryCapability(root, async cwd => {
       try {
         const [branch, commit, status] = await Promise.all([
-          execFileAsync('git', ['rev-parse', '--abbrev-ref', 'HEAD'], { cwd, timeout: 5000 }),
-          execFileAsync('git', ['rev-parse', 'HEAD'], { cwd, timeout: 5000 }),
-          execFileAsync('git', ['status', '--porcelain'], { cwd, timeout: 5000 }),
+          execTrustedAgentGitAsync(['rev-parse', '--abbrev-ref', 'HEAD'], { cwd, timeout: 5000 }),
+          execTrustedAgentGitAsync(['rev-parse', 'HEAD'], { cwd, timeout: 5000 }),
+          execTrustedAgentGitAsync(['status', '--porcelain'], { cwd, timeout: 5000 }),
         ]);
         return {
           root,
