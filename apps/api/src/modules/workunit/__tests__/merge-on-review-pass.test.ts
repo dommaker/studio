@@ -7,16 +7,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { eventBus, FileStore, WorkUnitSnapshotConflictError } from '@dommaker/studio-shared';
+import { trustedAgentGitArgs } from '@dommaker/studio-shared/node';
 import { WorkUnitService, waitForReviewPassSettled } from '../workunit-review.js';
 import type { WorkUnitMetadata } from '../workunit.types.js';
 import type { WorkUnitData } from '../workunit-crud.js';
 import { mergeWorktreeBranchOnReviewPass, recoverWorktreeMerges, cleanupPrototypeWorktreeOnReviewPass } from '../merge-on-review-pass.js';
 import { EffectService } from '../effects.js';
 
-const { mockExecSh, mockExecFile, mockHostExecFile, mockPostWuSystemMessage, mockResolvePmoProjectId, mockSystemExecRun, mockLoadSingleSkill, mockDispatchMonitorAlerts } = vi.hoisted(() => ({
+const { mockExecSh, mockExecFile, mockHostExecFile, mockPrepareVerificationSandbox, mockPostWuSystemMessage, mockResolvePmoProjectId, mockSystemExecRun, mockLoadSingleSkill, mockDispatchMonitorAlerts } = vi.hoisted(() => ({
   mockExecSh: vi.fn(),
   mockExecFile: vi.fn(),
   mockHostExecFile: vi.fn(),
+  mockPrepareVerificationSandbox: vi.fn(),
   mockPostWuSystemMessage: vi.fn(),
   mockResolvePmoProjectId: vi.fn(),
   mockSystemExecRun: vi.fn(),
@@ -33,7 +35,7 @@ vi.mock('child_process', async (importOriginal) => {
 
 vi.mock('@dommaker/studio-shared/node', async (importOriginal) => {
   const orig = await importOriginal() as Record<string, unknown>;
-  return { ...orig, execFile: mockHostExecFile, execSh: mockExecSh };
+  return { ...orig, execFile: mockHostExecFile, execSh: mockExecSh, prepareVerificationSandbox: mockPrepareVerificationSandbox };
 });
 
 // 2026-08 归因统一：merge-on-review-pass 经 lazy import 的 resolvePmoProjectIdForWU 重解析
@@ -112,10 +114,11 @@ function mockGit(): void {
     opts: { cwd: string; timeout: number },
     cb: (error: Error | null, stdout: string, stderr: string) => void,
   ) => {
-    if (args.includes('--git-common-dir')) return cb(null, `${REPO}/.git\n`, '');
-    if (args.includes('--abbrev-ref')) return cb(null, `${currentCheckout}\n`, '');
-    if (args[0] === 'worktree' && args[1] === 'add') fs.mkdirSync(args[3], { recursive: true });
-    mockExecSh(`git ${args.join(' ')}`, { cwd: opts.cwd, timeoutMs: opts.timeout }).then(
+    const gitArgs = args.slice(trustedAgentGitArgs([]).length);
+    if (gitArgs.includes('--git-common-dir')) return cb(null, `${REPO}/.git\n`, '');
+    if (gitArgs.includes('--abbrev-ref')) return cb(null, `${currentCheckout}\n`, '');
+    if (gitArgs[0] === 'worktree' && gitArgs[1] === 'add') fs.mkdirSync(gitArgs[3], { recursive: true });
+    mockExecSh(`git ${gitArgs.join(' ')}`, { cwd: opts.cwd, timeoutMs: opts.timeout }).then(
       (result: { stdout: string; stderr: string }) => cb(null, result.stdout, result.stderr),
       (error: Error) => cb(error, '', ''),
     );
@@ -135,6 +138,9 @@ beforeEach(async () => {
   vi.clearAllMocks();
   currentCheckout = BASE;
   mockHostExecFile.mockResolvedValue({ stdout: '', stderr: '' });
+  mockPrepareVerificationSandbox.mockImplementation(async (opts: { command: string; env: NodeJS.ProcessEnv }) => ({
+    command: opts.command, env: opts.env, dispose: vi.fn(),
+  }));
   // 归属解析 mock 默认实现：按创建期戳 metadata.pmoId 解析（坏 JSON / 无戳 → null）
   mockResolvePmoProjectId.mockImplementation(async (wu: { metadata?: string | null }) => {
     try {
@@ -323,7 +329,7 @@ describe('B3b-ii: 评审通过后自动合并', () => {
     expect(mergeCmd).not.toContain(`git -C '${REPO}'`);
     expect(mockExecFile).toHaveBeenCalledWith(
       'git',
-      ['-C', expect.stringContaining('pmo-proj-1'), 'merge', '--no-ff', '-m', `merge: ${wu.id} 实现登录接口`, '--', BRANCH],
+      [...trustedAgentGitArgs([]), '-C', expect.stringContaining('pmo-proj-1'), 'merge', '--no-ff', '-m', `merge: ${wu.id} 实现登录接口`, '--', BRANCH],
       expect.objectContaining({ cwd: expect.stringContaining('pmo-proj-1') }), expect.any(Function),
     );
     // mergeCommit 读集成交合 HEAD
@@ -717,12 +723,10 @@ describe('B3b-ii: 评审通过后自动合并', () => {
     fs.writeFileSync(path.join(REPO, 'package.json'), JSON.stringify({ scripts: { typecheck: 'tsc' } }));
     fs.writeFileSync(path.join(REPO, 'pnpm-lock.yaml'), '');
     mockExecSh.mockImplementation(async (cmd: string) => {
+      if (cmd === 'pnpm exec tsc --noEmit') throw Object.assign(new Error('exit 1'), { stderr: 'TS2322: type mismatch in merged code' });
       if (cmd.includes('rev-parse HEAD')) return { stdout: `${HEAD}\n`, stderr: '' };
       return { stdout: '', stderr: '' };
     });
-    mockHostExecFile.mockRejectedValueOnce(
-      Object.assign(new Error('exit 1'), { stderr: 'TS2322: type mismatch in merged code' }),
-    );
     const wu = await createWu(worktreeMeta());
 
     const outcome = await mergeWorktreeBranchOnReviewPass(wuService, wu, fileStore);
@@ -731,7 +735,7 @@ describe('B3b-ii: 评审通过后自动合并', () => {
     const cmds = calledCommands();
     // merge 成功 + verify 在合并目标目录跑过；红 → 不删 worktree、不删分支
     expect(cmds.some(c => c.includes('merge --no-ff'))).toBe(true);
-    expect(mockHostExecFile).toHaveBeenCalledWith('pnpm', ['exec', 'tsc', '--noEmit'], expect.objectContaining({ cwd: expect.stringMatching(/^\/proc\/\d+\/fd\/\d+$/) }));
+    expect(mockExecSh).toHaveBeenCalledWith('pnpm exec tsc --noEmit', expect.objectContaining({ cwd: expect.stringMatching(/^\/proc\/\d+\/fd\/\d+$/) }));
     expect(cmds.some(c => c.includes('worktree remove'))).toBe(false);
     expect(cmds.some(c => c.includes('branch -d'))).toBe(false);
     // 无冲突 → 不走 LLM 解冲突
@@ -788,8 +792,8 @@ describe('B3b-ii: 评审通过后自动合并', () => {
 
     expect(outcome).toEqual({ attempted: true, merged: true, mergeCommit: HEAD });
     // verify 固定 argv 在合并目标目录（非 worktree）依次跑过
-    expect(mockHostExecFile).toHaveBeenCalledWith('pnpm', ['exec', 'vitest', 'run'], expect.objectContaining({ cwd: expect.stringMatching(/^\/proc\/\d+\/fd\/\d+$/) }));
-    expect(mockHostExecFile).toHaveBeenCalledWith('pnpm', ['exec', 'tsc', '--noEmit'], expect.objectContaining({ cwd: expect.stringMatching(/^\/proc\/\d+\/fd\/\d+$/) }));
+    expect(mockExecSh).toHaveBeenCalledWith('pnpm exec vitest run', expect.objectContaining({ cwd: expect.stringMatching(/^\/proc\/\d+\/fd\/\d+$/) }));
+    expect(mockExecSh).toHaveBeenCalledWith('pnpm exec tsc --noEmit', expect.objectContaining({ cwd: expect.stringMatching(/^\/proc\/\d+\/fd\/\d+$/) }));
     const meta = JSON.parse((await wuService.getById(wu.id))!.metadata!) as WorkUnitMetadata;
     expect(meta.mergedAt).toBeDefined();
   });

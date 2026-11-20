@@ -6,11 +6,17 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 
-const { mockExecFile, mockExecSh } = vi.hoisted(() => ({ mockExecFile: vi.fn(), mockExecSh: vi.fn() }));
+const { mockExecFile, mockExecSh, mockPrepareVerificationSandbox, mockDispose } = vi.hoisted(() => ({
+  mockExecFile: vi.fn(),
+  mockExecSh: vi.fn(),
+  mockPrepareVerificationSandbox: vi.fn(),
+  mockDispose: vi.fn(),
+}));
 vi.mock('@dommaker/studio-shared/node', async importOriginal => ({
   ...await importOriginal<typeof import('@dommaker/studio-shared/node')>(),
   execFile: mockExecFile,
   execSh: mockExecSh,
+  prepareVerificationSandbox: mockPrepareVerificationSandbox,
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
 
@@ -32,6 +38,12 @@ beforeEach(() => {
   previousWorktreesDir = process.env.WORKTREES_DIR;
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wu-verify-'));
   process.env.WORKTREES_DIR = tmpDir;
+  mockPrepareVerificationSandbox.mockImplementation(async (opts: { command: string; env: NodeJS.ProcessEnv }) => ({
+    command: opts.command,
+    env: opts.env,
+    dispose: mockDispose,
+  }));
+  mockExecSh.mockResolvedValue({ stdout: '', stderr: '' });
 });
 afterEach(() => {
   if (previousWorktreesDir === undefined) delete process.env.WORKTREES_DIR;
@@ -87,47 +99,46 @@ describe('resolveVerifyCommands', () => {
 });
 
 describe('runWuVerification', () => {
-  it('恶意 package script 只启用检查，不进入 shell 或成为宿主 argv', async () => {
+  it('恶意 package script 只启用检查，不进入固定沙箱命令', async () => {
     const worktree = createWorktree();
     writePkg({ test: 'host-side-effect-must-not-run --from-package-script' }, {}, worktree);
-    mockExecFile.mockResolvedValue({ stdout: '', stderr: '' });
 
     await runWuVerification(wu(), {}, worktree);
 
-    expect(mockExecSh).not.toHaveBeenCalled();
-    expect(mockExecFile).toHaveBeenCalledTimes(1);
-    expect(mockExecFile).toHaveBeenCalledWith('pnpm', ['exec', 'vitest', 'run'], expect.any(Object));
-    expect(JSON.stringify(mockExecFile.mock.calls)).not.toContain('host-side-effect-must-not-run');
+    expect(mockPrepareVerificationSandbox).toHaveBeenCalledWith(expect.objectContaining({ command: 'pnpm exec vitest run' }));
+    expect(JSON.stringify(mockPrepareVerificationSandbox.mock.calls)).not.toContain('host-side-effect-must-not-run');
+    expect(mockExecSh).toHaveBeenCalledTimes(1);
+    expect(mockExecFile).not.toHaveBeenCalled();
   });
 
   it('伪造 worktree 在 spawn 前拒绝', async () => {
     await expect(runWuVerification(wu(), { verifyCommands: ['custom-command'] }, tmpDir))
       .rejects.toThrow(/worktree/);
+    expect(mockPrepareVerificationSandbox).not.toHaveBeenCalled();
     expect(mockExecFile).not.toHaveBeenCalled();
     expect(mockExecSh).not.toHaveBeenCalled();
   });
 
-  it('合法 worktree 全绿，三个固定模板均按预期 argv 调用', async () => {
+  it('合法 worktree 全绿，三个固定模板均在沙箱运行并恢复权限', async () => {
     const worktree = createWorktree();
     writePkg({ test: 't', typecheck: 'tsc', lint: 'l' }, {}, worktree);
-    mockExecFile.mockResolvedValue({ stdout: '', stderr: '' });
 
     const r = await runWuVerification(wu(), { verifyCommands: ['custom-command'] }, worktree);
 
     expect(r).toEqual({ ran: ['test', 'typecheck', 'lint'], source: 'convention' });
-    expect(mockExecFile.mock.calls.map(call => call.slice(0, 2))).toEqual([
-      ['pnpm', ['exec', 'vitest', 'run']],
-      ['pnpm', ['exec', 'tsc', '--noEmit']],
-      ['pnpm', ['exec', 'eslint', '.']],
+    expect(mockPrepareVerificationSandbox.mock.calls.map(call => call[0].command)).toEqual([
+      'pnpm exec vitest run',
+      'pnpm exec tsc --noEmit',
+      'pnpm exec eslint .',
     ]);
-    expect(mockExecFile.mock.calls[0][2].cwd).toMatch(/^\/proc\/\d+\/fd\/\d+$/);
-    expect(mockExecSh).not.toHaveBeenCalled();
+    expect(mockExecSh.mock.calls[0][1].cwd).toMatch(/^\/proc\/\d+\/fd\/\d+$/);
+    expect(mockExecFile).not.toHaveBeenCalled();
+    expect(mockDispose).toHaveBeenCalledTimes(3);
   });
 
   it('篡改项目 scripts 与 Agent metadata 仍不能注入自定义命令、cwd 或 env', async () => {
     const worktree = createWorktree();
     writePkg({ test: 'custom-command --injected', custom: 'custom-command' }, {}, worktree);
-    mockExecFile.mockResolvedValue({ stdout: '', stderr: '' });
 
     const r = await runWuVerification(wu(), {
       verifyCommands: ['custom-command'],
@@ -136,19 +147,20 @@ describe('runWuVerification', () => {
     } as WorkUnitMetadata, worktree);
 
     expect(r).toEqual({ ran: ['test'], source: 'convention' });
-    expect(mockExecFile).toHaveBeenCalledTimes(1);
-    expect(mockExecFile).toHaveBeenCalledWith('pnpm', ['exec', 'vitest', 'run'], expect.objectContaining({
+    expect(mockPrepareVerificationSandbox).toHaveBeenCalledTimes(1);
+    expect(mockPrepareVerificationSandbox.mock.calls[0][0].command).toBe('pnpm exec vitest run');
+    expect(mockPrepareVerificationSandbox.mock.calls[0][0].env).not.toHaveProperty('INJECTED');
+    expect(mockExecSh).toHaveBeenCalledWith('pnpm exec vitest run', expect.objectContaining({
       cwd: expect.stringMatching(/^\/proc\/\d+\/fd\/\d+$/),
       inheritProcessEnv: false,
     }));
-    expect(mockExecFile.mock.calls[0][2].env).not.toHaveProperty('INJECTED');
-    expect(mockExecSh).not.toHaveBeenCalled();
+    expect(mockExecFile).not.toHaveBeenCalled();
   });
 
   it('任一失败即短路：ran 只含已通过项，failure 带检查名与输出尾部', async () => {
     const worktree = createWorktree();
     writePkg({ test: 't', typecheck: 'tsc', lint: 'l' }, {}, worktree);
-    mockExecFile
+    mockExecSh
       .mockResolvedValueOnce({ stdout: '', stderr: '' })
       .mockRejectedValueOnce({ stderr: 'assert failed', message: 'exit 1' });
 
@@ -157,23 +169,25 @@ describe('runWuVerification', () => {
     expect(r.ran).toEqual(['test']);
     expect(r.failure?.command).toBe('typecheck');
     expect(r.failure?.tail).toContain('assert failed');
-    expect(mockExecFile).toHaveBeenCalledTimes(2);
+    expect(mockExecSh).toHaveBeenCalledTimes(2);
+    expect(mockDispose).toHaveBeenCalledTimes(2);
   });
 
   it('无命令可跑 → ran 空、无 failure（跳过验证维持现状）', async () => {
     const worktree = createWorktree();
     const r = await runWuVerification(wu(), {}, worktree);
     expect(r).toEqual({ ran: [], source: 'convention' });
+    expect(mockPrepareVerificationSandbox).not.toHaveBeenCalled();
     expect(mockExecFile).not.toHaveBeenCalled();
     expect(mockExecSh).not.toHaveBeenCalled();
   });
 
   it('合并后验证可使用服务端合并场景 cwd', async () => {
     writePkg({ test: 't' });
-    mockExecFile.mockResolvedValue({ stdout: '', stderr: '' });
     const r = await runWuVerification(wu(), {}, tmpDir, { cwdProvenance: 'merge-target' });
     expect(r.ran).toEqual(['test']);
-    expect(mockExecFile).toHaveBeenCalledTimes(1);
-    expect(mockExecSh).not.toHaveBeenCalled();
+    expect(mockPrepareVerificationSandbox).toHaveBeenCalledTimes(1);
+    expect(mockExecSh).toHaveBeenCalledTimes(1);
+    expect(mockExecFile).not.toHaveBeenCalled();
   });
 });

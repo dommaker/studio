@@ -127,26 +127,33 @@ describe('Linux Agent runner boundary', () => {
     expect(handle.env.JWT_SECRET).toBeUndefined();
   }, 20_000);
 
-  it.skipIf(!hasLinuxSandbox)('uses only gid 65534 for .git writes and restores pre-existing ownership/mode on dispose', async () => {
+  it.skipIf(!hasLinuxSandbox)('keeps trusted Git config and hooks read-only while restoring source ownership/mode', async () => {
     const gitDir = path.join(worktree, '.git');
     const gitConfig = path.join(gitDir, 'config');
-    fs.mkdirSync(gitDir, { mode: 0o750 });
+    const gitHook = path.join(gitDir, 'hooks', 'pre-commit');
+    fs.mkdirSync(path.dirname(gitHook), { recursive: true, mode: 0o750 });
     fs.writeFileSync(gitConfig, '[core]\n', { mode: 0o640 });
+    fs.writeFileSync(gitHook, '# original hook\n', { mode: 0o750 });
     fs.chmodSync(worktree, 0o755);
-    const before = [worktree, gitDir, gitConfig].map(target => {
+    const before = [worktree, gitDir, gitConfig, gitHook].map(target => {
       const stat = fs.statSync(target);
       return { target, gid: stat.gid, mode: stat.mode & 0o7777 };
     });
     handle = await prepareAgentSandbox({
-      command: "printf '# agent-write\\n' >> .git/config && echo new > new-file && id",
+      command: [
+        "! printf '# agent-write\\n' >> .git/config",
+        "! printf '# agent-hook\\n' > .git/hooks/pre-commit",
+        'echo new > new-file && id',
+      ].join(' && '),
       worktree, provider: 'claude', executionId: 'exec-permissions-sec05', env: { PATH: process.env.PATH }, egress: [],
     });
     const { stdout } = await execSh(handle.command, {
       cwd: worktree, env: handle.env, inheritProcessEnv: false, timeoutMs: 10_000,
     });
     expect(stdout).toMatch(/uid=65534 gid=65534 groups=65534\n/);
-    expect(fs.readFileSync(gitConfig, 'utf8')).toContain('# agent-write');
-    expect(fs.statSync(gitConfig).gid).toBe(65534);
+    expect(fs.readFileSync(gitConfig, 'utf8')).toBe('[core]\n');
+    expect(fs.readFileSync(gitHook, 'utf8')).toBe('# original hook\n');
+    expect(fs.statSync(gitConfig).gid).not.toBe(65534);
     await handle.dispose();
     await handle.dispose();
     for (const original of before) {
@@ -157,9 +164,12 @@ describe('Linux Agent runner boundary', () => {
     expect(fs.statSync(path.join(worktree, 'new-file')).gid).toBe(65534);
   });
 
-  it.skipIf(!hasLinuxSandbox)('mounts a linked worktree common dir and permits scoped Git commits', async () => {
+  it.skipIf(!hasLinuxSandbox)('permits linked-worktree commits without exposing trusted Git control files', async () => {
     const repo = path.join(root, 'repo');
     const commonDir = path.join(repo, '.git');
+    const objectsDir = path.join(commonDir, 'objects');
+    const gitConfig = path.join(commonDir, 'config');
+    const gitHook = path.join(commonDir, 'hooks', 'pre-commit');
     fs.mkdirSync(repo);
     execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });
     execFileSync('git', ['config', 'user.email', 'e2e@studio.local'], { cwd: repo });
@@ -168,10 +178,21 @@ describe('Linux Agent runner boundary', () => {
     execFileSync('git', ['add', 'README.md'], { cwd: repo });
     execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: repo });
     execFileSync('git', ['worktree', 'add', '-q', '-b', 'task', worktree, 'main'], { cwd: repo });
-    const originalMode = fs.statSync(commonDir).mode & 0o7777;
+    fs.writeFileSync(gitHook, '# trusted hook\n');
+    const configBefore = fs.readFileSync(gitConfig, 'utf8');
+    const pointerBefore = fs.readFileSync(path.join(worktree, '.git'), 'utf8');
+    const worktreeConfig = path.join(commonDir, 'worktrees', path.basename(worktree), 'config.worktree');
+    const originalMode = fs.statSync(objectsDir).mode & 0o7777;
 
     handle = await prepareAgentSandbox({
-      command: "git status --short && git -c user.email=e2e@studio.local -c user.name=E2E commit --allow-empty -q -m sandbox",
+      command: [
+        'echo tracked > tracked.txt && git add -- tracked.txt',
+        'git -c user.email=e2e@studio.local -c user.name=E2E commit -q -m sandbox',
+        `! printf '# agent-write\\n' >> ${JSON.stringify(gitConfig)}`,
+        `! printf '# agent-hook\\n' > ${JSON.stringify(gitHook)}`,
+        `! printf '[core]\\n' > ${JSON.stringify(worktreeConfig)}`,
+        "! printf 'gitdir: /tmp/rogue\\n' > .git",
+      ].join(' && '),
       worktree, gitCommonDir: commonDir, provider: 'claude', executionId: 'exec-linked-worktree-sec05', env: { PATH: process.env.PATH }, egress: [],
     });
     const other = await prepareAgentSandbox({
@@ -181,11 +202,16 @@ describe('Linux Agent runner boundary', () => {
       cwd: worktree, env: handle.env, inheritProcessEnv: false, timeoutMs: 10_000,
     })).resolves.toBeDefined();
     expect(execFileSync('git', ['log', '-1', '--format=%s'], { cwd: worktree, encoding: 'utf-8' }).trim()).toBe('sandbox');
+    expect(execFileSync('git', ['show', 'HEAD:tracked.txt'], { cwd: worktree, encoding: 'utf-8' })).toBe('tracked\n');
+    expect(fs.readFileSync(gitConfig, 'utf8')).toBe(configBefore);
+    expect(fs.readFileSync(gitHook, 'utf8')).toBe('# trusted hook\n');
+    expect(fs.readFileSync(worktreeConfig, 'utf8')).toBe('');
+    expect(fs.readFileSync(path.join(worktree, '.git'), 'utf8')).toBe(pointerBefore);
 
     await handle.dispose();
-    expect(fs.statSync(commonDir).mode & 0o7777).not.toBe(originalMode);
+    expect(fs.statSync(objectsDir).mode & 0o7777).not.toBe(originalMode);
     await other.dispose();
-    expect(fs.statSync(commonDir).mode & 0o7777).toBe(originalMode);
+    expect(fs.statSync(objectsDir).mode & 0o7777).toBe(originalMode);
 
     const rogue = path.join(root, 'rogue', '.git', 'worktrees', 'worktree');
     fs.mkdirSync(rogue, { recursive: true });
@@ -207,7 +233,7 @@ describe('Linux Agent runner boundary', () => {
     execFileSync('git', ['add', 'README.md'], { cwd: repo });
     execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: repo });
     execFileSync('git', ['worktree', 'add', '-q', '-b', 'task', worktree, 'main'], { cwd: repo });
-    const originalMode = fs.statSync(commonDir).mode & 0o7777;
+    const originalMode = fs.statSync(path.join(commonDir, 'objects')).mode & 0o7777;
     const implementation = path.resolve(__dirname, '../agent-sandbox.ts');
     const competitor = path.join(root, 'competitor.mjs');
     fs.writeFileSync(competitor, `
@@ -230,7 +256,7 @@ describe('Linux Agent runner boundary', () => {
       runNodeScript(competitor, [worktree, commonDir, 'exec-process-a']),
       runNodeScript(competitor, [worktree, commonDir, 'exec-process-b']),
     ]);
-    expect(fs.statSync(commonDir).mode & 0o7777).toBe(originalMode);
+    expect(fs.statSync(path.join(commonDir, 'objects')).mode & 0o7777).toBe(originalMode);
   }, 20_000);
 
   it.skipIf(!hasLinuxSandbox)('executes the real provider-hooks harness shim inside the sandbox', async () => {

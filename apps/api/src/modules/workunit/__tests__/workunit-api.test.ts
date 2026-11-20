@@ -9,10 +9,13 @@ import { eventBus, FileStore } from '@dommaker/studio-shared';
 import { WorkUnitService } from '../workunit-review.js';
 import { getChannelMessageService } from '../../channels/channel-message.service.js';
 
-const { mockHostExecFile, mockExecSh } = vi.hoisted(() => ({ mockHostExecFile: vi.fn(), mockExecSh: vi.fn() }));
+const { mockHostExecFile, mockExecSh, mockPrepareVerificationSandbox } = vi.hoisted(() => {
+  const execSh = vi.fn();
+  return { mockHostExecFile: execSh, mockExecSh: execSh, mockPrepareVerificationSandbox: vi.fn() };
+});
 vi.mock('@dommaker/studio-shared/node', async (importOriginal) => {
   const orig = await importOriginal() as Record<string, unknown>;
-  return { ...orig, execFile: mockHostExecFile, execSh: mockExecSh };
+  return { ...orig, execFile: mockHostExecFile, execSh: mockExecSh, prepareVerificationSandbox: mockPrepareVerificationSandbox };
 });
 
 describe('WorkUnit API service', () => {
@@ -27,6 +30,9 @@ describe('WorkUnit API service', () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wu-test-'));
     fileStore = new FileStore(tmpDir);
     service = new WorkUnitService(fileStore);
+    mockPrepareVerificationSandbox.mockImplementation(async (opts: { command: string; env: NodeJS.ProcessEnv }) => ({
+      command: opts.command, env: opts.env, dispose: vi.fn(),
+    }));
 
     // Inject same FileStore into channelMessageService for cross-store consistency
     getChannelMessageService().setFileStore(fileStore);
@@ -752,11 +758,10 @@ describe('WorkUnit API service', () => {
       expect(result).toMatchObject({ kind: 'verified' });
       if (result.kind !== 'verified') return;
       expect(result.report).toMatchObject({ commands: ['test'], source: 'convention' });
-      expect(mockHostExecFile).toHaveBeenCalledWith('pnpm', ['exec', 'vitest', 'run'], expect.objectContaining({
+      expect(mockExecSh).toHaveBeenCalledWith('pnpm exec vitest run', expect.objectContaining({
         cwd: expect.stringMatching(/^\/proc\/\d+\/fd\/\d+$/),
         inheritProcessEnv: false,
       }));
-      expect(mockExecSh).not.toHaveBeenCalled();
 
       const after = await service.getById(wu.id);
       const meta = JSON.parse(after!.metadata ?? '{}');

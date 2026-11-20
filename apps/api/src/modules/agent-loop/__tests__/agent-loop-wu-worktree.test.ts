@@ -7,6 +7,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { v4 as uuidv4 } from 'uuid';
 import { FileStore, type ChannelMessageData } from '@dommaker/studio-shared';
+import { trustedAgentGitArgs } from '@dommaker/studio-shared/node';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
 import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
 
@@ -25,14 +26,14 @@ vi.mock('child_process', () => ({
   }),
 }));
 
-const { mockHostExecFile, mockExecSh } = vi.hoisted(() => ({
-  mockHostExecFile: vi.fn(),
-  mockExecSh: vi.fn(),
-}));
+const { mockHostExecFile, mockExecSh, mockPrepareVerificationSandbox } = vi.hoisted(() => {
+  const execSh = vi.fn();
+  return { mockHostExecFile: execSh, mockExecSh: execSh, mockPrepareVerificationSandbox: vi.fn() };
+});
 
 vi.mock('@dommaker/studio-shared/node', async (importOriginal) => {
   const orig = await importOriginal() as Record<string, unknown>;
-  return { ...orig, execFile: mockHostExecFile, execSh: mockExecSh };
+  return { ...orig, execFile: mockHostExecFile, execSh: mockExecSh, prepareVerificationSandbox: mockPrepareVerificationSandbox };
 });
 
 const { mockResolveWorkspaceRoot, mockGetWorkspaceRecord } = vi.hoisted(() => ({
@@ -170,6 +171,9 @@ describe('B3b-i: 每 WU worktree 隔离 + 自动验证', () => {
       };
     });
     mockHostExecFile.mockResolvedValue({ stdout: 'ok', stderr: '' });
+    mockPrepareVerificationSandbox.mockImplementation(async (opts: { command: string; env: NodeJS.ProcessEnv }) => ({
+      command: opts.command, env: opts.env, dispose: vi.fn(),
+    }));
     mockResolvePmoBranchForWU.mockResolvedValue(null);
     mockResolvePmoProjectIdForWU.mockResolvedValue(null);
     mockEnsureBranchExists.mockResolvedValue(undefined);
@@ -477,7 +481,7 @@ describe('B3b-i: 每 WU worktree 隔离 + 自动验证', () => {
 
     expect(mockExecFile).toHaveBeenCalledWith(
       'git',
-      ['status', '--porcelain'],
+      [...trustedAgentGitArgs([]), 'status', '--porcelain'],
       expect.objectContaining({ cwd: expect.stringMatching(/^\/proc\/\d+\/fd\/\d+$/) }),
       expect.any(Function),
     );
@@ -528,9 +532,9 @@ describe('B3b-i: 每 WU worktree 隔离 + 自动验证', () => {
 
     await loop().recordResult({ workUnit: wu }, { action: 'complete', summary: '做完了' });
 
-    expect(mockHostExecFile).toHaveBeenCalledTimes(2);
-    expect(mockHostExecFile).toHaveBeenNthCalledWith(1, 'pnpm', ['exec', 'vitest', 'run'], expect.objectContaining({ cwd: expect.stringMatching(/^\/proc\/\d+\/fd\/\d+$/), timeoutMs: 600_000 }));
-    expect(mockHostExecFile).toHaveBeenNthCalledWith(2, 'pnpm', ['exec', 'tsc', '--noEmit'], expect.objectContaining({ cwd: expect.stringMatching(/^\/proc\/\d+\/fd\/\d+$/), timeoutMs: 600_000 }));
+    expect(mockExecSh).toHaveBeenCalledTimes(2);
+    expect(mockExecSh).toHaveBeenNthCalledWith(1, 'pnpm exec vitest run', expect.objectContaining({ cwd: expect.stringMatching(/^\/proc\/\d+\/fd\/\d+$/), timeoutMs: 600_000 }));
+    expect(mockExecSh).toHaveBeenNthCalledWith(2, 'pnpm exec tsc --noEmit', expect.objectContaining({ cwd: expect.stringMatching(/^\/proc\/\d+\/fd\/\d+$/), timeoutMs: 600_000 }));
     expect((await wuService.getById(wu.id))!.status).toBe('in_review');
     const meta = await metaOf(wu.id);
     expect(meta.verifyReport).toMatchObject({ commands: ['test', 'typecheck'], source: 'convention' });
@@ -548,10 +552,10 @@ describe('B3b-i: 每 WU worktree 隔离 + 自动验证', () => {
 
     await loop().recordResult({ workUnit: wu }, { action: 'complete', summary: '做完了' });
 
-    expect(mockHostExecFile.mock.calls.map(c => c.slice(0, 2))).toEqual([
-      ['pnpm', ['exec', 'vitest', 'run']],
-      ['pnpm', ['exec', 'tsc', '--noEmit']],
-      ['pnpm', ['exec', 'eslint', '.']],
+    expect(mockExecSh.mock.calls.map(c => c[0])).toEqual([
+      'pnpm exec vitest run',
+      'pnpm exec tsc --noEmit',
+      'pnpm exec eslint .',
     ]);
     expect((await metaOf(wu.id)).verifyReport?.source).toBe('convention');
     expect((await wuService.getById(wu.id))!.status).toBe('in_review');
@@ -563,7 +567,7 @@ describe('B3b-i: 每 WU worktree 隔离 + 自动验证', () => {
 
     await loop().recordResult({ workUnit: wu }, { action: 'complete', summary: '做完了' });
 
-    expect(mockHostExecFile.mock.calls.map(c => c.slice(0, 2))).toEqual([['pnpm', ['exec', 'vitest', 'run']]]);
+    expect(mockExecSh.mock.calls.map(c => c[0])).toEqual(['pnpm exec vitest run']);
     expect((await wuService.getById(wu.id))!.status).toBe('in_review');
   });
 
@@ -647,7 +651,7 @@ describe('B3b-i: 每 WU worktree 隔离 + 自动验证', () => {
     await loop().recordResult({ workUnit: wu }, { action: 'progress', summary: '继续中' });
 
     expect(mockHostExecFile).toHaveBeenCalledTimes(1);
-    expect(mockHostExecFile).toHaveBeenCalledWith('pnpm', ['exec', 'vitest', 'run'], expect.objectContaining({ cwd: expect.stringMatching(/^\/proc\/\d+\/fd\/\d+$/), timeoutMs: 600_000 }));
+    expect(mockExecSh).toHaveBeenCalledWith('pnpm exec vitest run', expect.objectContaining({ cwd: expect.stringMatching(/^\/proc\/\d+\/fd\/\d+$/), timeoutMs: 600_000 }));
     expect((await wuService.getById(wu.id))!.status).toBe('in_review');
     const meta = await metaOf(wu.id);
     expect(meta.attestations?.l1?.verdict).toBe('approved');

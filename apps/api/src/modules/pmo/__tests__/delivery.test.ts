@@ -10,6 +10,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { FileStore, type MandateRecord, type WorkUnitSnapshot } from '@dommaker/studio-shared';
+import { trustedAgentGitArgs } from '@dommaker/studio-shared/node';
 import { getDeliveryStatus, deliverProject, markProjectDelivered } from '../delivery.js';
 import type { ProjectData } from '../project.service.js';
 
@@ -426,7 +427,7 @@ describe('deliverProject（PMO-b 交付守卫）', () => {
     const cmds = mockExecSh.mock.calls.map(c => c[0] as string);
     expect(cmds.some(c => c.includes('merge --no-ff') && c.includes('PMO-11') && c.includes('deliver: PMO-11'))).toBe(true);
     expect(mockExecFile).toHaveBeenCalledWith(
-      'git', ['-C', '/repo/x', 'merge', '--no-ff', '-m', 'deliver: PMO-11', '--', 'PMO-11'],
+      'git', [...trustedAgentGitArgs([]), '-C', '/repo/x', 'merge', '--no-ff', '-m', 'deliver: PMO-11', '--', 'PMO-11'],
       expect.objectContaining({ cwd: '/repo/x' }), expect.any(Function),
     );
     expect(deps.updateProject).toHaveBeenCalledWith('proj-1', expect.objectContaining({

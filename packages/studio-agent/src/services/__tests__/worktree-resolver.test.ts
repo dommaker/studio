@@ -48,7 +48,13 @@ vi.mock('fs/promises', async (importOriginal) => {
   };
 });
 
-vi.mock('@dommaker/studio-shared/node', () => ({ execSh: mockExecSh, logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }));
+vi.mock('@dommaker/studio-shared/node', () => ({
+  execSh: mockExecSh,
+  logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+  assertTrustedAgentGitConfig: vi.fn().mockResolvedValue(undefined),
+  trustedAgentGitArgs: (args: string[]) => args,
+  trustedAgentGitEnv: () => ({}),
+}));
 
 vi.mock('@dommaker/studio-shared/studio-dir', () => ({
   studioPath: mockStudioPath,
