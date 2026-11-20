@@ -149,6 +149,49 @@ describe('workflow 静态安全门', () => {
     expect(steps[publishIndex]?.run).toContain('--registry=https://registry.npmjs.org');
   });
 
+  it('Release 在安装依赖前拒绝未合入远端 master 的 tag，并最小化凭证暴露', () => {
+    const workflow = loadWorkflow('release.yml');
+    const job = workflow.jobs?.publish;
+    expect(job?.permissions).toEqual({ contents: 'read' });
+    const steps = job?.steps ?? [];
+    const ancestryIndex = steps.findIndex((step) => step.name === 'Verify tag is on remote master');
+    const installIndex = steps.findIndex((step) => step.run?.includes('pnpm install'));
+    expect(ancestryIndex).toBeGreaterThan(-1);
+    expect(installIndex).toBeGreaterThan(ancestryIndex);
+    const publishIndex = steps.findIndex((step) => step.run?.includes('pnpm publish'));
+    for (const [index, step] of steps.entries()) {
+      if (index === publishIndex) expect(step.env?.NODE_AUTH_TOKEN).toBe('${{ secrets.NPM_TOKEN }}');
+      else expect(step.env?.NODE_AUTH_TOKEN).toBeUndefined();
+    }
+
+    const ancestry = steps[ancestryIndex]?.run;
+    expect(ancestry).toBeTruthy();
+    const repo = mkdtempSync(join(tmpdir(), 'release-ancestry-'));
+    try {
+      const runGit = (args: string[]) => spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
+      expect(runGit(['init', '-q', '-b', 'master']).status).toBe(0);
+      runGit(['config', 'user.email', 'release@example.invalid']);
+      runGit(['config', 'user.name', 'Release Test']);
+      expect(runGit(['commit', '--allow-empty', '-qm', 'master']).status).toBe(0);
+      expect(runGit(['remote', 'add', 'origin', repo]).status).toBe(0);
+      const masterSha = runGit(['rev-parse', 'HEAD']).stdout.trim();
+      expect(runGit(['checkout', '-qb', 'unmerged']).status).toBe(0);
+      expect(runGit(['commit', '--allow-empty', '-qm', 'unmerged']).status).toBe(0);
+      const unmergedSha = runGit(['rev-parse', 'HEAD']).stdout.trim();
+      const verify = (sha: string) => spawnSync('bash', ['-c', ancestry!], {
+        cwd: repo,
+        env: { ...process.env, GITHUB_SHA: sha },
+        encoding: 'utf8',
+      });
+      expect(verify(masterSha).status).toBe(0);
+      const rejected = verify(unmergedSha);
+      expect(rejected.status).not.toBe(0);
+      expect(rejected.stderr).toContain('not an ancestor of origin/master');
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
   it('Dependabot 每周持续更新 npm 与 GitHub Actions', () => {
     const config = yaml.load(readFileSync(join(process.cwd(), '.github/dependabot.yml'), 'utf8')) as {
       updates?: Array<{ 'package-ecosystem'?: string; schedule?: { interval?: string } }>;

@@ -1,4 +1,21 @@
-## [2026-05-26]
+## [Unreleased]
+
+### Added
+- npm 单包分发：`@dommaker/studio` 内置 CLI、API server、预构建 Web 与 17 个内置 skills。
+- `studio run web` 一体启动入口，含首启检测、数据迁移、端口顺延和 npm 产物完整性检查。
+- 频道、PMO、知识、监控与角色记忆等主链路功能及性能投影。
+
+### Changed
+- 数据区 schema 升级至 v9，首启自动建立 webhook 台账、WU/read-model 投影与交付锁布局。
+- 运行时依赖升级至 `@dommaker/harness` 4.x、Zod 4、UUID 11。
+
+### Security
+- 默认监听回环地址，收紧 daemon 密钥目录与文件权限，并补齐发布依赖审计和 secret scan。
+
+## [0.1.0] - 2026-05-26
+
+> 历史说明：该 tag 的 Release workflow 在 Build 阶段失败，未发布到 npm；首个公开 npm 版本由后续 0.2.0 首发承载。
+
 
 ### Added
 - full studio release pipeline + docs gitignore

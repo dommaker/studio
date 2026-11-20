@@ -7,6 +7,8 @@ on:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     strategy:
       matrix:
         node-version: ['20', '22']
@@ -17,10 +19,29 @@ jobs:
           # 发布前同样扫描完整历史，而非仅当前 tag 的工作树
           fetch-depth: 0
 
+      - name: Verify tag is on remote master
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin master:refs/remotes/origin/master
+          tag_commit="$(git rev-parse "$GITHUB_SHA^{commit}")"
+          if ! git merge-base --is-ancestor "$tag_commit" origin/master; then
+            echo "Tag commit $tag_commit is not an ancestor of origin/master; refusing to publish" >&2
+            exit 1
+          fi
+
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '${{ matrix.node-version }}'
           registry-url: 'https://registry.npmjs.org'
+
+      - name: Verify tag matches package version
+        run: |
+          package_version="$(node -p "require('./package.json').version")"
+          tag_version="${GITHUB_REF_NAME#v}"
+          if [ "$tag_version" != "$package_version" ]; then
+            echo "Tag v$package_version required for package.json $package_version, got $GITHUB_REF_NAME" >&2
+            exit 1
+          fi
 
       - name: Enable the packageManager-pinned pnpm
         run: corepack enable
