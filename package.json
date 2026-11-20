@@ -8,13 +8,14 @@
     "url": "git+https://github.com/dommaker/studio.git"
   },
   "publishConfig": {
-    "access": "public"
+    "access": "public",
+    "registry": "https://registry.npmjs.org"
   },
   "bin": {
-    "studio": "./bin/studio"
+    "studio": "./bin/studio.mjs"
   },
   "files": [
-    "bin/studio",
+    "bin/studio.mjs",
     "dist-npm"
   ],
   "workspaces": [
@@ -41,7 +42,6 @@
     "dev:stop": "./scripts/dev/stop.sh",
     "dev:status": "./scripts/dev/status.sh",
     "dev:logs": "./scripts/dev/logs.sh",
-    "=== 生产环境 ===": "生产部署/启停脚本在 /root/projects/studio-config（scripts/prod/* + scripts/auto-deploy.sh），流程见该仓 SHIP.md；本仓只保留通用 start",
     "start": "npx tsx apps/api/src/index.ts",
     "=== 数据库 ===": "(Spec 4 Phase 4 — DB已移除, 全部使用 FileStore)",
     "=== 单独启动 ===": "",
@@ -57,7 +57,6 @@
     "gen:agents-md": "node scripts/gen-agents-md.mjs",
     "gen:required-dirs": "node scripts/gen-required-dirs.mjs",
     "agents-md:sync": "npx harness sync-docs --agents && node scripts/gen-agents-md.mjs",
-    "postinstall": "node -e \"const fs=require('fs'),{execSync}=require('child_process');if(fs.existsSync('scripts/harness-sync.js'))execSync('node scripts/harness-sync.js',{stdio:'inherit'})\"",
     "prepare": "node scripts/harness-sync.js"
   },
   "devDependencies": {

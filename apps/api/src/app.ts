@@ -1,4 +1,7 @@
 // Express 应用配置
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
@@ -136,6 +139,25 @@ export async function registerRoutes(): Promise<void> {
 
   // OpenAPI 文档（Phase 4：/api/docs 复活——contract zod schema 派生，路由表为端点源）
   mountApiDocs(app, routes);
+
+  // npm 本地形态：API 之后托管预构建前端，非 API 页面深链回退到 SPA index。
+  // 无前端产物时保持原有 JSON 404；API 与错误处理链不经过 SPA fallback。
+  const frontendDist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'frontend', 'dist');
+  const frontendIndex = path.join(frontendDist, 'index.html');
+  if (fs.existsSync(frontendIndex)) {
+    const serveFrontend = express.static(frontendDist);
+    const isApiPath = (requestPath: string) => requestPath === '/api' || requestPath.startsWith('/api/');
+    app.use((req: any, res: any, next: any) => {
+      if (isApiPath(req.path)) return next();
+      serveFrontend(req, res, next);
+    });
+    app.get(/.*/, (req: any, res: any, next: any) => {
+      if (isApiPath(req.path) || !req.accepts('html')) return next();
+      res.sendFile(frontendIndex, (error: Error | null) => {
+        if (error) next(error);
+      });
+    });
+  }
 
   // 404 处理 - 必须在所有路由之后
   app.use((req: any, res: any) => {

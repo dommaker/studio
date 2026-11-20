@@ -1,8 +1,8 @@
 /**
  * studio run web 活端口 e2e（#571）— 默认 skip，STUDIO_E2E_LIVE=1 才跑（#219 门禁同构）。
  *
- * 全链路验证：tsx 起 CLI → 首启检测块输出 → 显式 --port 命中 → health 200 →
- * web 静态产物可访问 → SIGINT 优雅退出（前台进程 Ctrl-C 即停）。
+ * 全链路验证：tsx 起 CLI → 首启检测块输出 → 显式 --port 命中 → health/readyz 200 →
+ * 首页与 SPA 深链可访问、API 404 不变 → SIGINT 优雅退出（前台进程 Ctrl-C 即停）。
  *
  * 注：tsx 形态下 app.ts/本模块的 frontend dist 解析到 apps/api/frontend/dist
  * （bundle/tsc 形态为 <pkg>/apps/api/frontend/dist，路径约定同构），测试在该位置
@@ -60,11 +60,11 @@ describe.skipIf(!LIVE)('studio run web e2e', () => {
     child.stdout?.on('data', (d) => { stdoutBuf += d.toString(); });
     child.stderr?.on('data', (d) => { stdoutBuf += d.toString(); });
 
-    // 等 health 就绪（首启含 secrets/defaults/harness 自举，放宽到 90s）
+    // 等完整启动链就绪（首启含 secrets/defaults/harness 自举，放宽到 90s）
     const deadline = Date.now() + 90_000;
     for (;;) {
       try {
-        const res = await fetch(`http://127.0.0.1:${port}/api/v1/health`, { signal: AbortSignal.timeout(2000) });
+        const res = await fetch(`http://127.0.0.1:${port}/readyz`, { signal: AbortSignal.timeout(2000) });
         if (res.ok) return;
       } catch { /* not ready */ }
       if (Date.now() > deadline) throw new Error(`server did not become ready.\n--- output ---\n${stdoutBuf}`);
@@ -91,10 +91,31 @@ describe.skipIf(!LIVE)('studio run web e2e', () => {
     expect(res.status).toBe(200);
   });
 
+  it('liveness 与 readiness 均就绪', async () => {
+    const health = await fetch(`http://127.0.0.1:${port}/health`, { signal: AbortSignal.timeout(5000) });
+    expect(health.status).toBe(200);
+    expect(await health.json()).toMatchObject({ status: 'ok' });
+    const ready = await fetch(`http://127.0.0.1:${port}/readyz`, { signal: AbortSignal.timeout(5000) });
+    expect(ready.status).toBe(200);
+    expect(await ready.json()).toMatchObject({ status: 'ready' });
+  });
+
   it('web 静态产物可访问（SPA index）', async () => {
     const res = await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(5000) });
     expect(res.status).toBe(200);
     expect(await res.text()).toContain('studio-e2e');
+  });
+
+  it('SPA 回退可访问且不吞掉 API 404', async () => {
+    const spa = await fetch(`http://127.0.0.1:${port}/channels/example`, { signal: AbortSignal.timeout(5000) });
+    expect(spa.status).toBe(200);
+    expect(await spa.text()).toContain('studio-e2e');
+
+    const missingApi = await fetch(`http://127.0.0.1:${port}/api/v1/not-a-route`, { signal: AbortSignal.timeout(5000) });
+    expect(missingApi.status).toBe(404);
+    expect(await missingApi.json()).toEqual({
+      error: { code: 'NOT_FOUND', message: 'Route GET /api/v1/not-a-route not found' },
+    });
   });
 
   it('SIGINT 优雅退出（Ctrl-C 即停）', async () => {

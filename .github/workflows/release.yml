@@ -7,6 +7,9 @@ on:
 jobs:
   publish:
     runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        node-version: ['20', '22']
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -16,7 +19,7 @@ jobs:
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: '22'
+          node-version: '${{ matrix.node-version }}'
           registry-url: 'https://registry.npmjs.org'
 
       - name: Enable the packageManager-pinned pnpm
@@ -37,7 +40,25 @@ jobs:
       - name: Test
         run: pnpm test
 
-      - name: Publish
-        run: pnpm publish --no-git-checks
+      - name: Web live e2e
+        run: pnpm exec vitest run --config vitest.e2e.config.ts apps/api/src/cli/__tests__/run-web.e2e.test.ts
+        env:
+          STUDIO_E2E_LIVE: '1'
+
+      - name: Pack release artifact
+        run: |
+          mkdir -p "$RUNNER_TEMP/npm-artifact"
+          tarball_name="$(npm pack --silent --pack-destination "$RUNNER_TEMP/npm-artifact" | tail -n 1)"
+          echo "TARBALL=$RUNNER_TEMP/npm-artifact/$tarball_name" >> "$GITHUB_ENV"
+
+      - name: Smoke the release artifact
+        run: pnpm exec vitest run --config vitest.e2e.config.ts scripts/__tests__/npm-artifact.e2e.test.ts
+        env:
+          STUDIO_E2E_LIVE: '1'
+          NPM_ARTIFACT_TARBALL: "$TARBALL"
+
+      - name: Publish the tested artifact
+        if: matrix.node-version == '22'
+        run: pnpm publish "$TARBALL" --no-git-checks --registry=https://registry.npmjs.org
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

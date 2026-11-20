@@ -1,7 +1,7 @@
 # Agent Studio
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Node.js](https://img.shields.io/badge/node-%3E%3D18-339933?logo=node.js&logoColor=white)](https://nodejs.org)
+[![Node.js](https://img.shields.io/badge/node-%3E%3D20-339933?logo=node.js&logoColor=white)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-%3E%3D8-F69220?logo=pnpm&logoColor=white)](https://pnpm.io)
 
 **多智能体协作平台** —— 人在频道里 **@角色** 派活，角色（持久 AgentProfile，由 agent CLI 执行）在**隔离的 git worktree** 里干活，产物经**自动验证**、**独立评审**后**自动合并**回主干，进度自动回写 PMO 项目。数据存储全部走 FileStore（`~/.studio/`），无数据库依赖。
@@ -50,9 +50,17 @@ Studio 不复刻 CLI 能力（@文件、diff 预览等不做），只产出任�
 
 ## 快速开始
 
-前置要求：Node.js >= 18、pnpm >= 8、git；至少安装一家 agent CLI（**claude / kimi / codex / opencode**，provider 配置见 `packages/studio-shared/src/providers.ts`）。
+前置要求：Node.js >= 20、git；至少安装一家 agent CLI（**claude / kimi / codex / opencode**，provider 配置见 `packages/studio-shared/src/providers.ts`）。
 
 ```bash
+npm install -g @dommaker/studio
+studio run web             # API + Web，默认 http://127.0.0.1:3001
+```
+
+Monorepo 开发使用 packageManager 固定的 pnpm：
+
+```bash
+corepack enable
 pnpm install
 pnpm dev                 # 各包 watch 模式
 # 或起完整开发实例（API + Web，缺省端口 13001/13000）：
@@ -60,12 +68,10 @@ pnpm dev:start           # 配套 dev:stop / dev:status / dev:logs
 ```
 
 ```bash
-./bin/studio up          # 启动 API（preflight 自检，托管前端 dist，http://localhost:3001）
+./bin/studio.mjs up        # 启动 API（preflight 自检，托管前端 dist，http://localhost:3001）
 pnpm test                # vitest 全量
 pnpm typecheck           # tsc-gate 类型门禁
 ```
-
-生产 API 由 systemd `studio-api.service` 管理；部署/启停自动化在私有运维仓，详见 [scripts/README.md](scripts/README.md)。
 
 ## 项目结构
 
@@ -116,7 +122,7 @@ packages/
 | `DEEPSEEK_API_KEY` / `OPENAI_API_KEY` / `LLM_API_KEY` | 内部 LLM 调用密钥，按序探测 |
 | `WECOM_WEBHOOK_URL` | 企业微信告警 webhook（可选） |
 
-完整变量清单（存储路径、开关、通知渠道等）见 [.env.example](.env.example)；执行任务的 agent CLI 密钥由各 CLI 自身管理。运行时可执行 `./bin/studio config` 查看/修改。
+完整变量清单（存储路径、开关、通知渠道等）见 [.env.example](.env.example)；执行任务的 agent CLI 密钥由各 CLI 自身管理。运行时可执行 `studio config` 查看/修改。
 
 ## 文档地图
 

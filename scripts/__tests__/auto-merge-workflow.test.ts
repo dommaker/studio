@@ -16,7 +16,12 @@ type Step = {
 type Workflow = {
   jobs?: Record<
     string,
-    { if?: string; permissions?: Record<string, string>; steps?: Step[] }
+    {
+      if?: string;
+      permissions?: Record<string, string>;
+      strategy?: { matrix?: { 'node-version'?: string[] } };
+      steps?: Step[];
+    }
   >;
 };
 
@@ -117,6 +122,31 @@ describe('workflow 静态安全门', () => {
     expect(steps.some((step) => step.run?.includes(
       'pnpm audit --prod --audit-level high --registry=https://registry.npmjs.org',
     ))).toBe(true);
+  });
+
+  it('Release 在最低与发布 Node 上运行真实产物门禁，并发布已验收 tarball 到 npm 官方源', () => {
+    const workflow = loadWorkflow('release.yml');
+    const job = workflow.jobs?.publish;
+    expect(job).toBeDefined();
+    expect(job!.strategy?.matrix?.['node-version']).toEqual(['20', '22']);
+    const steps = job!.steps ?? [];
+    const setup = steps.find((step) => step.uses?.startsWith('actions/setup-node@'));
+    expect(setup?.with?.['node-version']).toBe('${{ matrix.node-version }}');
+
+    const live = steps.find((step) => step.run?.includes('run-web.e2e.test.ts'));
+    expect(live?.env?.STUDIO_E2E_LIVE).toBe('1');
+    const artifact = steps.findIndex((step) => step.run?.includes('npm-artifact.e2e.test.ts'));
+    const publishIndex = steps.findIndex((step) => step.run?.includes('pnpm publish'));
+    expect(artifact).toBeGreaterThan(-1);
+    expect(steps[artifact]?.env?.STUDIO_E2E_LIVE).toBe('1');
+    expect(steps[artifact]?.env?.NPM_ARTIFACT_TARBALL).toBe('$TARBALL');
+    const pack = steps.find((step) => step.name === 'Pack release artifact');
+    expect(pack?.run).toContain('npm pack --silent');
+    expect(pack?.run).toContain('tail -n 1');
+    expect(publishIndex).toBeGreaterThan(artifact);
+    expect(steps[publishIndex]?.if).toBe("matrix.node-version == '22'");
+    expect(steps[publishIndex]?.run).toContain('pnpm publish "$TARBALL"');
+    expect(steps[publishIndex]?.run).toContain('--registry=https://registry.npmjs.org');
   });
 
   it('Dependabot 每周持续更新 npm 与 GitHub Actions', () => {

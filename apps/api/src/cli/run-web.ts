@@ -5,10 +5,10 @@
 // 数据区迁移钩子（#572 迁移框架落地后挂入）：接入点在本函数 PREFLIGHT 之前、
 // 首启检测块之后——迁移失败 = 拒绝启动（契约 §5）。
 //
-// frontend dist 路径约定与 app.ts:133 一致（<模块目录上溯>/frontend/dist）：
+// frontend dist 路径约定与 app.ts registerRoutes() 一致（<模块目录上溯>/frontend/dist）：
 // src/tsc 形态本文件在 .../cli/ 下 → 上溯两级 = apps/api/frontend/dist；
 // esbuild bundle 形态 cli/ 被拍平，bundle 直接在 .../dist/ → 上溯一级 = dist-npm/apps/api/frontend/dist。
-// tsx 直跑 src 形态下 web 静态托管本就不工作（dev 走独立 vite），此处不另开分支。
+// tsx 直跑 src 时同样可托管 apps/api/frontend/dist；独立 vite 开发形态不经此入口。
 
 import * as path from 'node:path';
 import * as fs from 'node:fs';

@@ -21,8 +21,9 @@
 
 ## 注意事项
 
-- **npm 单包形态 = esbuild bundle**（`scripts/build-npm.mjs` → `dist-npm/`，根 package.json files 白名单 `bin/studio` + `dist-npm`）：workspace 包代码全部内嵌，npm 依赖保持 external（= 根 dependencies，metafile 校验内嵌零 node_modules）。`bin/studio` 薄入口：bundle 存在则 import，否则 monorepo fallback 到 tsx 跑源。
-- **两个 bundle 相对路径约定**：frontend dist = `<bundle>/../frontend/dist`（与 app.ts:133 同表达式）；内置 skill 正本 = `<bundle>/../skills`（seed.ts defaultSourceDir 上溯一级约定）。改 dist-npm 布局三处要一起动。
+- **npm 单包形态 = esbuild bundle**（`scripts/build-npm.mjs` → `dist-npm/`，根 package.json files 白名单 `bin/studio.mjs` + `dist-npm`）：workspace 包代码全部内嵌，npm 依赖保持 external（= 根 dependencies，metafile 校验内嵌零 node_modules）。`bin/studio.mjs` 显式 ESM 薄入口：bundle 存在则 import，否则 monorepo fallback 到 tsx 跑源。
+- **两个 bundle 相对路径约定**：frontend dist = `<bundle>/../frontend/dist`；内置 skill 正本 = `<bundle>/../skills`（seed.ts defaultSourceDir 上溯一级约定）。改 dist-npm 布局三处要一起动。`app.ts registerRoutes()` 在 API 路由后托管 frontend dist，仅非 API 的 GET/HEAD 页面请求回退 SPA index，API 404 与 errorHandler 顺序不变。
+- **真实产物门禁**：`scripts/__tests__/npm-artifact.e2e.test.ts` 执行 pack → 隔离全局安装 → CLI → run web → 首页/SPA/API 404/health/readyz/错误响应。Release 在 Node 20 与 22 运行，Node 22 发布通过验收的同一份 tarball；Web live e2e 同由 Release 以 `STUDIO_E2E_LIVE=1` 实际执行。**坑**：`npm pack --silent` 的 stdout 仍可能带 lifecycle 构建日志，调用方只取末行作为 tarball 文件名。
 - **坑（esbuild 提升）**：index.ts 顶部的 `import 'dotenv/config'` 被 esbuild 提升到 bundle 顶层 → 任何 CLI 动词都会加载 **cwd 的 .env**；其中 PORT 对 `run web` 是显式语义（占用即拒启）。在含 PORT 的仓库目录下跑 `studio run web` 不带 --port 会被 .env 的 PORT 卡住。
 - **apps/api 的 tsc dist 不能被 node 直跑**（tsconfig module ESNext 而包无 `type: module`，产物含 ESM import + 裸 require/__dirname）——npm 形态不走 tsc dist，`pnpm start`/`dev` 走 tsx；不要再给 tsc dist 加 bin 指向（apps/api bin 已于 #571 移除）。
 - CJS 遗迹：部分模块仍有 `require(...)` 惰性调用——bundle 靠 banner 的 createRequire 兜底，dev 靠 tsx；改 ESM 化时逐文件处理，别指望 tsc 产物直接跑。
