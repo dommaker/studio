@@ -1,6 +1,8 @@
-# Release 链可信、可恢复、无并发冲突
+---
+status: done
+---
 
-来源：`.scratch/studio-0.2.0-release-hardening/issues/02-release-trust-recovery.md`。
+# Release 链可信、可恢复、无并发冲突
 
 ## 测试边界
 
