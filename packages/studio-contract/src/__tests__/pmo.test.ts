@@ -155,11 +155,16 @@ describe('okrSchema', () => {
     expect(okrSchema.parse(okrRow)).toEqual(okrRow);
   });
 
-  it('detail / mutation 形状：detail 带 Company null + Execution + _count；mutation 无 projectCount', () => {
+  it('detail / mutation 形状：detail 使用 linkedProjects + projectCount；mutation 无 projectCount', () => {
     const { projectCount: _p, ...mutation } = okrRow;
+    const detail = {
+      ...mutation,
+      linkedProjects: [{ id: 'PMO-1', status: 'active', startedAt: '2026-11-01T00:00:00.000Z', completedAt: '2026-11-02T00:00:00.000Z' }],
+      projectCount: 1,
+    };
     expect(okrMutationResultSchema.parse(mutation)).toEqual(mutation);
-    expect(okrDetailSchema.parse({ ...mutation, Company: null, Execution: [{ id: 'e1' }], _count: { Execution: 1 } })).toBeTruthy();
-    expect(okrDetailSchema.safeParse({ ...mutation, Company: {}, Execution: [], _count: { Execution: 0 } }).success).toBe(false);
+    expect(okrDetailSchema.parse(detail)).toEqual(detail);
+    expect(okrDetailSchema.safeParse({ ...mutation, Company: null, Execution: [{ id: 'PMO-1' }], _count: { Execution: 1 } }).success).toBe(false);
   });
 });
 

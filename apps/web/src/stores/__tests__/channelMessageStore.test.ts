@@ -194,7 +194,7 @@ describe('channelMessageStore', () => {
     });
   });
 
-  describe('applyMessageUpdated（#315 全量本体优先 / legacy patch）', () => {
+  describe('applyMessageUpdated（#315 全量本体）', () => {
     it('全量 message 本体原位替换', async () => {
       const m1 = msg('m1', 0, { content: '旧内容' });
       mockListMessages.mockResolvedValue({ data: { data: { messages: [m1], hasMore: false } } });
@@ -206,27 +206,11 @@ describe('channelMessageStore', () => {
       expect(sliceOf()!.messages[0]).toEqual(full);
     });
 
-    it('legacy patch：仅 meta 整体替换、骨架不假复活；带 content 复活清 degraded', async () => {
-      const m1 = msg('m1', 0, { content: '', meta: {}, degraded: true });
-      mockListMessages.mockResolvedValue({ data: { data: { messages: [m1], hasMore: false } } });
-      const store = useChannelMessageStore.getState();
-      await store.fetchMessages('ch-1');
-
-      store.applyMessageUpdated('ch-1', { messageId: 'm1', meta: { status: 'done' } });
-      expect(sliceOf()!.messages[0].degraded).toBe(true);
-      expect(sliceOf()!.messages[0].content).toBe('');
-      expect(sliceOf()!.messages[0].meta).toEqual({ status: 'done' });
-
-      store.applyMessageUpdated('ch-1', { messageId: 'm1', content: '更新后', meta: { status: 'done' } });
-      expect(sliceOf()!.messages[0].degraded).toBe(false);
-      expect(sliceOf()!.messages[0].content).toBe('更新后');
-    });
-
     it('无匹配 id / 缺切片 → 不动其他消息', () => {
       const store = useChannelMessageStore.getState();
       store.applyMessageSent('ch-1', msg('m1', 0));
       store.applyMessageUpdated('ch-1', { messageId: 'ghost', message: msg('ghost', 9) });
-      store.applyMessageUpdated('ch-2', { messageId: 'm1', content: '他频道' });
+      store.applyMessageUpdated('ch-2', { messageId: 'm1', message: msg('m1', 0, { channelId: 'ch-2', content: '他频道' }) });
       expect(sliceOf()!.messages.map(m => m.id)).toEqual(['m1']);
       expect(sliceOf('ch-2')).toBeUndefined();
     });
@@ -236,10 +220,7 @@ describe('channelMessageStore', () => {
       store.applyMessageSent('ch-1', msg('m1', 0));
       const stateBefore = useChannelMessageStore.getState();
       const messagesBefore = sliceOf()!.messages;
-      // 三条未命中路径：全量本体 / legacy patch / 空负载
       store.applyMessageUpdated('ch-1', { messageId: 'ghost', message: msg('ghost', 9) });
-      store.applyMessageUpdated('ch-1', { messageId: 'ghost', meta: { status: 'done' } });
-      store.applyMessageUpdated('ch-1', {});
       expect(useChannelMessageStore.getState()).toBe(stateBefore);
       expect(sliceOf()!.messages).toBe(messagesBefore);
     });
@@ -606,7 +587,10 @@ describe('channelMessageStore', () => {
       expect(slice.byId?.get('reply')?.id).toBe('reply');
       expect(slice.threadIndex?.get('anchor')).toEqual(['anchor', 'reply']);
       const before = slice.byId;
-      store.applyMessageUpdated('ch-1', { messageId: 'reply', content: '局部更新' });
+      store.applyMessageUpdated('ch-1', {
+        messageId: 'reply',
+        message: msg('reply', 1, { replyToId: 'anchor', content: '局部更新' }),
+      });
       expect(sliceOf()!.byId).toBe(before);
       expect(sliceOf()!.byId?.get('reply')?.content).toBe('局部更新');
     });

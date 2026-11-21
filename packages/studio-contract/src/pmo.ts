@@ -186,7 +186,7 @@ export const okrSchema = z.object({
 });
 export type Okr = z.infer<typeof okrSchema>;
 
-/** OKR 详情（GET /okr/:id）：列表行去 projectCount + 关联占位/最近关联/计数 */
+/** OKR 详情（GET /okr/:id）：列表行 + 最近 10 个关联 PMO 项目投影 */
 export const okrDetailSchema = z.object({
   id: z.string(),
   companyId: z.string(),
@@ -198,16 +198,14 @@ export const okrDetailSchema = z.object({
   keyResults: z.array(okrKeyResultSchema),
   createdAt: z.string(),
   updatedAt: z.string(),
-  /** Prisma 时代遗留占位，恒 null */
-  Company: z.null(),
-  /** 最近 10 个关联项目投影（Prisma 时代遗留键名；原 executions jsonl 投影已退役） */
-  Execution: z.array(z.object({
-    id: z.string().optional(),
-    status: z.string().optional(),
-    startTime: z.string().optional(),
-    endTime: z.string().optional(),
+  linkedProjects: z.array(z.object({
+    id: z.string(),
+    status: z.string(),
+    startedAt: z.string().optional(),
+    completedAt: z.string().optional(),
   })),
-  _count: z.object({ Execution: z.number() }),
+  /** 关联 PMO 项目总数，不受 linkedProjects 的 10 条上限影响 */
+  projectCount: z.number(),
 });
 export type OkrDetail = z.infer<typeof okrDetailSchema>;
 

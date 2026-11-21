@@ -8,7 +8,7 @@
 // - 首拉替换 / 同频道 refetch 合并（#328），hasMore 仅当本地最老消息落在最新一页内才以响应为准
 //   （页的 hasMore 描述头部方向，直接覆盖会错误重置 prepend 方向状态）
 // - SSE 逐条直写（写批处理已裁决不做，ADR 2026-09-12 实测帧成本 <1ms）：
-//   message_sent 有序插入（#287）/ message_updated 全量本体优先、legacy 增量 patch（#315）
+//   message_sent 有序插入（#287）/ message_updated 只消费全量本体（#315）
 // - loadMore 以最老非 pending 消息 id 为游标 prepend（#319/#486）
 // - sendMessage 乐观 pending：成功原位替换、失败回滚上抛（#486）
 // - syncPruning 数据层降级（#326）：planPrune 判定 + 200ms 防抖整页水合（不触碰 hasMore）
@@ -140,7 +140,7 @@ interface ChannelMessageState {
   loadMore: (channelId: string) => Promise<boolean>;
   /** SSE channel.message_sent：有序插入 + id 去重（含 #520 回执计时起点） */
   applyMessageSent: (channelId: string, message: ChannelMessage) => void;
-  /** SSE channel.message_updated：全量本体原位替换 / legacy 增量 patch */
+  /** SSE channel.message_updated：全量本体原位替换 */
   applyMessageUpdated: (channelId: string, data: ChannelMessageUpdatedPayload) => void;
   /** #486 乐观回显：成功返回服务端本体；失败回滚 pending + 上抛；空内容返回 null。
       #632：intent 透传归属预览条的显式选择（'new-task' / 'plain'；undefined = 自动合并判定） */
@@ -439,22 +439,13 @@ export const useChannelMessageStore = create<ChannelMessageState>((set, get) => 
     set(st => {
       const cur = st.channels[channelId];
       if (!cur) return st;
-      const targetId = data.message?.id ?? data.messageId;
-      const index = cur ? indexOf(cur) : null;
-      const position = targetId && index ? index.itemIndex.get(targetId) : undefined;
-      if (!targetId || !index || position === undefined) return st;
+      const targetId = data.message.id;
+      const index = indexOf(cur);
+      const position = index.itemIndex.get(targetId);
+      if (position === undefined) return st;
       const previous = index.byId.get(targetId)!;
-      let next = previous;
-      if (data.message) {
-        // #315：全量 message 本体的 meta 为后端合并后真值，消除增量 meta 整体替换丢旧 key 的分叉
-        next = data.message as ChannelMessage;
-      } else if (data.messageId) {
-        next = {
-          ...previous,
-          meta: (data.meta as Record<string, unknown> | undefined) ?? previous.meta,
-          ...(data.content != null ? { content: data.content, degraded: false } : {}),
-        };
-      }
+      // #315：全量 message 本体的 meta 为后端合并后真值，消除增量 meta 整体替换丢旧 key 的分叉
+      const next = data.message as ChannelMessage;
       const messages = [...cur.messages];
       messages[position] = next;
       const structural = previous.replyToId !== next.replyToId || previous.workUnitId !== next.workUnitId

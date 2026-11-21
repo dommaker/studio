@@ -153,6 +153,36 @@ describe('#448 问题2: OKR 撞重返回 409', () => {
   });
 });
 
+describe('OKR 详情公开 contract', () => {
+  it('以业务字段返回现有关联 PMO 项目，不暴露 Prisma 遗留外壳', async () => {
+    const created = await createOkr(uniqueQuarter(), 'okr-linked-project');
+    expect(created.status).toBe(201);
+    const { data: { id } } = (await created.json()) as { data: { id: string } };
+
+    const project = await fetch(`${baseUrl}/project`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ companyId: 'co-cache-test', title: 'linked-project', okrId: id }),
+    });
+    expect(project.status).toBe(201);
+    const { data: linkedProject } = (await project.json()) as { data: { id: string; status: string } };
+
+    const response = await fetch(`${baseUrl}/okr/${id}`);
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as {
+      data: {
+        linkedProjects: Array<{ id: string; status: string }>;
+        projectCount: number;
+      };
+    };
+    expect(body.data.projectCount).toBe(1);
+    expect(body.data.linkedProjects).toEqual([{ id: linkedProject.id, status: linkedProject.status }]);
+    expect(body.data).not.toHaveProperty('Company');
+    expect(body.data).not.toHaveProperty('Execution');
+    expect(body.data).not.toHaveProperty('_count');
+  });
+});
+
 describe('SEC-04 OKR quarter 严格格式', () => {
   const invalidQuarters = ['../outside', '2026-Q0', '2026-Q5', '2026-q1', '26-Q1', '2026-Q1-extra', '2026-Q1\n'];
 

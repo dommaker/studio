@@ -8,9 +8,11 @@
 ### Changed
 - 数据区 schema 升级至 v9，首启自动建立 webhook 台账、WU/read-model 投影与交付锁布局。
 - 运行时依赖升级至 `@dommaker/harness` 4.x、Zod 4、UUID 11。
+- OKR 详情公开 contract 改用 `linkedProjects` / `projectCount` 与项目业务时间字段，移除 Prisma 时代的 `Company` / `Execution` / `_count` 外壳。
 
 ### Removed
 - 移除请求已不存在 API 的 `studio task`、`studio agent`、旧 `knowledge list/show/search` 与 `approve/reject`，以及空 `studio db` 和误导性的 `studio dev`。
+- 前端 `channel.message_updated` 只消费强制全量 `message`，移除无生产发射方的增量 patch fallback；服务端 additive 字段不变。
 - 移除旧 Prisma/PostgreSQL 巡检、不可工作的 dist 启动脚本和未接线的手工性能 baseline；现行 `scripts/perf/` 性能门保留。
 
 ### Security

@@ -131,39 +131,24 @@ describe('useChannelMessages 降级/水合', () => {
     expect(mockListMessages).not.toHaveBeenCalled();
   });
 
-  it('legacy message_updated patch 命中骨架 → 带 content 才复活并清 degraded 标记', async () => {
+  it('message_updated 全量本体命中骨架 → 原位复活并清 degraded 标记', async () => {
     let handler: (m: SseMessage) => void = () => {};
     mockOnEvent.mockImplementation((h: (m: SseMessage) => void) => { handler = h; return () => {}; });
     const list = batch(10);
     const result = await renderLoaded(list);
     act(() => result.current.syncPruning('m8'));
     expect(result.current.messages[0].degraded).toBe(true);
+    const full = { ...list[0], content: '更新后', meta: { status: 'done' } };
     act(() => handler({
       event_id: 'ev-1',
       event_type: 'channel.message_updated',
       timestamp: iso(1),
-      data: { channelId: 'ch-1', messageId: 'm1', content: '更新后', meta: { status: 'done' } },
+      data: { channelId: 'ch-1', messageId: 'm1', content: '更新后', meta: { status: 'done' }, message: full },
     }));
     const m1 = result.current.messages[0];
     expect(m1.content).toBe('更新后');
-    expect(m1.degraded).toBe(false);
-  });
-
-  it('legacy patch 只带 meta 不带 content → 骨架不假复活（空正文不应渲染为全量行）', async () => {
-    let handler: (m: SseMessage) => void = () => {};
-    mockOnEvent.mockImplementation((h: (m: SseMessage) => void) => { handler = h; return () => {}; });
-    const result = await renderLoaded(batch(10));
-    act(() => result.current.syncPruning('m8'));
-    act(() => handler({
-      event_id: 'ev-2',
-      event_type: 'channel.message_updated',
-      timestamp: iso(1),
-      data: { channelId: 'ch-1', messageId: 'm1', meta: { status: 'done' } },
-    }));
-    const m1 = result.current.messages[0];
-    expect(m1.degraded).toBe(true);
-    expect(m1.content).toBe('');
     expect(m1.meta).toEqual({ status: 'done' });
+    expect(m1.degraded).toBeUndefined();
   });
 
   it('水合 in-flight 期间到达的触发重排而非丢弃', async () => {
