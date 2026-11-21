@@ -17,6 +17,15 @@ export function isExternalExposure(env: ExposureEnvironment): boolean {
     || declaredBoolean(env, 'STUDIO_TRUSTED_REVERSE_PROXY');
 }
 
+export function shouldEnableLurkWall(env: ExposureEnvironment): boolean {
+  return (env.STUDIO_AUTH || 'none') === 'on';
+}
+
+export function isTrustedReverseProxy(env: ExposureEnvironment): boolean {
+  return declaredBoolean(env, 'STUDIO_TRUSTED_REVERSE_PROXY')
+    || declaredBoolean(env, 'CLOUDFLARED_ENABLED');
+}
+
 /** Validate the complete, already-loaded startup configuration before opening any listener. */
 export function assertExposurePolicy(env: ExposureEnvironment): void {
   const auth = env.STUDIO_AUTH || 'none';

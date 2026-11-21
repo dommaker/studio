@@ -9,14 +9,17 @@ import rateLimit from 'express-rate-limit';
 import type { Request } from 'express';
 
 /**
- * 回环直连（本机 daemon/脚本，对端 127.0.0.1）不参与限频——它们共享
- * 同一个 IP 桶，限频会误伤内部调用。公网流量经 nginx 单跳代理，
- * req.ip 为真实客户端（需 app.set('trust proxy', 1)）。
+ * 本机 daemon/脚本直连不参与限频。经同机可信反代到达的公网流量虽然
+ * socket 也是回环，但解析后的 req.ip 是真实客户端，仍须按客户端限频。
  */
 export const isLoopbackIp = (ip: string | undefined): boolean =>
   ip === '127.0.0.1' || ip === '::1' || ip === '::ffff:127.0.0.1';
 
-export const skipLoopback = (req: Request): boolean => isLoopbackIp(req.ip);
+export const skipLoopback = (req: Request): boolean =>
+  isLoopbackIp(req.socket.remoteAddress) && isLoopbackIp(req.ip);
+
+// 未信任代理时有意忽略 XFF，不把客户端可控转发头当成配置错误。
+const IGNORE_UNTRUSTED_XFF = { xForwardedForHeader: false };
 
 /**
  * MCP tools 速率限制
@@ -27,6 +30,7 @@ export const mcpRateLimit = rateLimit({
   max: 60, // 每窗口最大请求数
   standardHeaders: true, // 返回 RateLimit-* headers
   legacyHeaders: false,
+  validate: IGNORE_UNTRUSTED_XFF,
   // 不使用自定义 keyGenerator，使用默认的 IP 限制
   skip: skipLoopback,
   message: {
@@ -44,6 +48,7 @@ export const apiRateLimit = rateLimit({
   max: 120,
   standardHeaders: true,
   legacyHeaders: false,
+  validate: IGNORE_UNTRUSTED_XFF,
   skip: skipLoopback,
   message: {
     error: 'Too many requests, please try again later',
@@ -60,6 +65,7 @@ export const authRateLimit = rateLimit({
   max: 10,
   standardHeaders: true,
   legacyHeaders: false,
+  validate: IGNORE_UNTRUSTED_XFF,
   message: {
     error: 'Too many login attempts, please try again later',
   },
@@ -75,6 +81,7 @@ export const refreshRateLimit = rateLimit({
   max: 20,
   standardHeaders: true,
   legacyHeaders: false,
+  validate: IGNORE_UNTRUSTED_XFF,
   message: {
     error: 'Too many refresh attempts, please try again later',
   },

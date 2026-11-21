@@ -19,12 +19,9 @@ import { apiRateLimit } from './middleware/rate-limit.js';
 import { isReady, readyTimestamp } from './bootstrap/readiness.js';
 import { localNetworkGuard } from './middleware/local-network.js';
 import { streamTicketAuth } from './middleware/stream-ticket.js';
+import { isTrustedReverseProxy, shouldEnableLurkWall } from './bootstrap/exposure-policy.js';
 
 export const app = express();
-
-// 单跳反代（nginx/cloudflared 同机）：req.ip 取 X-Forwarded-For 真实客户端，
-// rate limit 才能按客户端分桶（此前全站共享 127.0.0.1 一个桶）
-app.set('trust proxy', 1);
 
 // 中间件
 // 2026-08-25 安全收口：HSTS / COOP 启用（站点 HTTPS-only，HTTP 仅 301）；
@@ -91,10 +88,12 @@ app.get('/metrics', async (req: any, res: any, next: any) => {
  * 注册所有 API 路由（异步，启动时调用一次）
  */
 export async function registerRoutes(): Promise<void> {
+  // 仅显式声明的同机单跳反代可提供真实客户端 IP；直连请求的转发头一律不可信。
+  app.set('trust proxy', isTrustedReverseProxy(process.env) ? 'loopback' : false);
   // 限定 SSE/附件 GET 的单用途票据先于 Lurk Wall 投影 Session；其他 query token 一律忽略。
   app.use('/api/v1', streamTicketAuth);
-  // Lurk Wall: read-gate — production only, skip in dev/test
-  if (process.env.NODE_ENV === 'production') {
+  // Lurk Wall 由认证策略决定，环境名称不构成访问控制旁路。
+  if (shouldEnableLurkWall(process.env)) {
     const PUBLIC_API = new Set([
       '/auth/login',
       '/auth/guest-session',

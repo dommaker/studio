@@ -13,6 +13,7 @@ import { WorkUnitService } from '../workunit/index.js';
 import { getStore } from '../../core/store.js';
 import { createLazyService } from '../../utils/services.js';
 import { ReplayGuard, REPLAY_TTL_MS } from '../../core/replay-guard.js';
+import { isAuthorizedInteraction } from './interaction-authorization.js';
 
 const router = express.Router();
 const getWorkUnitService = createLazyService(() => new WorkUnitService(getStore()));
@@ -116,6 +117,11 @@ router.post('/interactions', async (req: Request, res: Response): Promise<void> 
   const interactionId = typeof body.id === 'string' ? body.id.trim() : '';
   if (!interactionId) {
     res.status(400).send('Interaction id required');
+    return;
+  }
+  // 来源授权必须先于 ReplayGuard claim：未授权请求既不执行业务，也不消费 interaction id。
+  if (body.type !== InteractionType.PING && !isAuthorizedInteraction(body)) {
+    res.status(403).json({ error: 'interaction source not authorized' });
     return;
   }
   const guard = new ReplayGuard(getStore());
