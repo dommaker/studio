@@ -2,14 +2,14 @@
 
 ### 职责
 
-阅览室（#155 T5）：跨项目 `.studio/` 文档面的聚合只读层。缺省遍历全部有 `gitRepo` 的 PMO 项目，读各仓 `.studio/` 下的 `specs/`、`research/`、`CONTEXT.md` + 仓根 `docs/adr/`（ADR 例外：2026-08-21 落点模型裁决，原 `.studio/adr/` 废止，#305 适配；`?project=` 收窄单项目）；`legacy-sdd/<slug>/` 三层遗产 SDD 文档打 `legacy: true` 标记只读展示。无写路径——文档随各仓演进，变更历史 = git 历史。
+阅览室（#155 T5）：跨项目 `.studio/` 文档面的聚合只读层。缺省遍历全部有 `gitRepo` 的 PMO 项目，读各仓 `.studio/` 下的 `specs/`、`research/`、`CONTEXT.md` + 仓根 `docs/adr/`（ADR 例外：2026-08-21 落点模型裁决，原 `.studio/adr/` 废止，#305 适配；`?project=` 收窄单项目）；`legacy-sdd/<slug>/` 三层遗产 SDD 默认排除，只有 `includeArchived=true` 才进入列表/搜索，详情始终可按 id 只读直达。无写路径——文档随各仓演进，变更历史 = git 历史。
 
 ### 核心导出
 
 | 导出 | 文件 | 说明 |
 | --- | --- | --- |
-| `libraryRoutes` | `library.routes.ts` | Express 路由，注册 `/api/v1/library` 下的 GET 列表（query: project/search）、GET /:id 详情端点（只读，无 PUT/POST/DELETE）。契约驱动迁移（2026-10 批次 4/7）：defineRoute 化——`{ success, data }` 壳的 success 标志退役 → `{ data }` 壳；错误统一 `{ error: { code, message } }`；契约正本 = `packages/studio-contract/src/library.ts` |
-| `listLibraryDocs` | `library.service.ts` | 跨仓聚合文档列表（`{ projectId?, search? }`），返回 `LibraryListItem[]`（id = `projectId:relPath`，projectId 为 PMO 项目真值） |
+| `libraryRoutes` | `library.routes.ts` | Express 路由，注册 `/api/v1/library` 下的 GET 列表（query: project/search/includeArchived）、GET /:id 详情端点（只读，无 PUT/POST/DELETE）。契约驱动迁移（2026-10 批次 4/7）：defineRoute 化——`{ success, data }` 壳的 success 标志退役 → `{ data }` 壳；错误统一 `{ error: { code, message } }`；契约正本 = `packages/studio-contract/src/library.ts` |
+| `listLibraryDocs` | `library.service.ts` | 跨仓聚合文档列表（`{ projectId?, search?, includeArchived? }`），返回 `LibraryListItem[]`（id = `projectId:relPath`，projectId 为 PMO 项目真值）；legacy 默认排除 |
 | `getLibraryDoc` | `library.service.ts` | 按 `projectId:relPath` 取详情；防路径穿越（resolve 后必须落在对应文档面根内：`.studio/` 根或仓根 `docs/adr/`）；legacy 文档带 requirement/design/task 三段 |
 
 ### 依赖关系

@@ -6,9 +6,14 @@ import type { LibraryListItem, LibraryDocDetail } from '@dommaker/studio-contrac
 import { api } from './client';
 
 export type { LibraryListItem, LibraryDocDetail };
+export interface LibraryListParams {
+  search?: string;
+  project?: string;
+  includeArchived?: boolean;
+}
 
 export const libraryApi = {
-  list: (params?: { search?: string; project?: string }) =>
+  list: (params?: LibraryListParams) =>
     api.get<{ data: LibraryListItem[] }>('/library', { params }),
   getDoc: (id: string) =>
     api.get<{ data: LibraryDocDetail }>(`/library/${encodeURIComponent(id)}`),

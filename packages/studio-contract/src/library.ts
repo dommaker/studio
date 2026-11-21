@@ -56,10 +56,12 @@ export type LibraryDocDetail = z.infer<typeof libraryDocDetailSchema>;
 
 // ── 请求：query ──
 
-/** GET /（project 收窄单项目；search 匹配 title/正文，大小写不敏感） */
+/** GET /（project 收窄单项目；search 匹配 title/正文；legacy 默认排除，includeArchived=true 显式加入） */
 export const listLibraryDocsQuerySchema = z.object({
   project: z.string().optional(),
   search: z.string().optional(),
+  includeArchived: z.enum(['true', 'false']).optional()
+    .transform(value => value === undefined ? undefined : value === 'true'),
 });
 export type ListLibraryDocsQuery = z.infer<typeof listLibraryDocsQuerySchema>;
 

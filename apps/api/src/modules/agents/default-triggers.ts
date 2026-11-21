@@ -70,7 +70,7 @@ export function registerDefaultTriggers(registry: TriggerScheduler): void {
       target: 'WorkUnit',
       payload: {
         type: 'analysis',
-        scope: '审查 README.md 与 docs/ 手写文档（清单由 agent 自行定位）同当前代码结构/行为的一致性；产出差异清单（doc/行/文档声称/代码现状/建议）发频道；机械类差异同时给出 sync-docs 重生成命令。',
+        scope: '以 docs/INDEX.md 的现行清单审查 README.md 与 docs/ 手写文档同当前代码结构/行为的一致性；docs/_archive/ 与 .studio/legacy-sdd/ 仅在显式历史任务中读取，不作当前决策依据。产出差异清单（doc/行/文档声称/代码现状/建议）发频道；机械类差异同时给出 sync-docs 重生成命令。',
         assigneeRole: 'studio', // 系统维护任务钉死 studio 角色执行（独占认领，消除竞争；docs/issues/2026-08-03-unattended-token-burn.md）
       },
     },

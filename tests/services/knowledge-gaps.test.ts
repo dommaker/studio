@@ -10,17 +10,13 @@ import * as path from 'path';
 import * as os from 'os';
 import * as fs from 'fs';
 
-const EVENTS_DIR = path.join(os.tmpdir(), 'test-events-' + Date.now());
 const PROJECT_ROOT = path.join(os.tmpdir(), 'test-project-' + Date.now());
 
 beforeEach(() => {
-  fs.mkdirSync(EVENTS_DIR, { recursive: true });
-  process.env.EVENTS_DIR = EVENTS_DIR;
   process.env.PROJECT_ROOT = PROJECT_ROOT;
 });
 
 afterEach(() => {
-  fs.rmSync(EVENTS_DIR, { recursive: true, force: true });
   fs.rmSync(PROJECT_ROOT, { recursive: true, force: true });
 });
 
@@ -178,9 +174,9 @@ const DEFAULT_TIMEOUT = 600;
     const envContent = `
 # 服务端口
 PORT=13001
-# 执行超时
-DEFAULT_EXECUTION_TIMEOUT=600
-MAX_EXECUTION_TIMEOUT=3600
+# 通用阈值
+WORK_TIMEOUT=600
+MAX_RETRY_LIMIT=3600
 # 非阈值不捕获
 JWT_SECRET=some-secret
 LOG_LEVEL=debug
@@ -207,8 +203,8 @@ LOG_LEVEL=debug
     }
 
     expect(rules.length).toBe(2);
-    expect(rules[0]).toMatchObject({ name: 'env:default_execution_timeout', value: '600' });
-    expect(rules[1]).toMatchObject({ name: 'env:max_execution_timeout', value: '3600' });
+    expect(rules[0]).toMatchObject({ name: 'env:work_timeout', value: '600' });
+    expect(rules[1]).toMatchObject({ name: 'env:max_retry_limit', value: '3600' });
     // JWT_SECRET and LOG_LEVEL should NOT be captured
     expect(rules.every(r => !r.name.includes('jwt'))).toBe(true);
   });

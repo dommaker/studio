@@ -103,7 +103,6 @@ export async function setup() {
         NODE_ENV: 'test',
         STUDIO_HOME: isolatedRoot,
         STUDIO_DATA_DIR: path.join(isolatedRoot, 'data'),
-        STUDIO_EVENTS_DIR: path.join(isolatedRoot, 'events'),
       },
       stdio: ['ignore', 'pipe', 'pipe'],
       // 方案 A：独立进程组，teardown 用负 pid 杀整组，信号直达真正的 server 进程

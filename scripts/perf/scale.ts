@@ -495,14 +495,15 @@ async function runScale(opts: ScaleOptions): Promise<ScaleReport> {
 
     log('真实 AgentLoop（假 Executor）');
     const loopRole = role('role-loop');
+    const { WorkUnitService, issueMandate } = await import('../../apps/api/src/modules/workunit/index.js');
     const wu = await store.createSnapshotGuarded({
       id: 'wu-agent-loop', parentId: null, type: 'task', scope: 'perf real AgentLoop', assigneeId: null,
       status: 'unassigned', failureType: null, retryCount: 0, timeoutAt: null, channelId: null,
       projectPath: null, workspaceId: null, metadata: '{}', createdAt: '2020-01-01T00:00:00.000Z',
       updatedAt: new Date().toISOString(), claimedAt: null, completedAt: null,
+      mandate: issueMandate({ workUnitId: 'wu-agent-loop', metadata: {} }),
     }, () => true);
     if (!wu) throw new Error('无法创建 AgentLoop WU');
-    const { WorkUnitService } = await import('../../apps/api/src/modules/workunit/index.js');
     const workUnits = new WorkUnitService(store);
     const executor = {
       execute: async () => ({

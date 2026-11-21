@@ -5,7 +5,7 @@
  * - 本地分支（缺 id 的 show / 未知子命令 / upsert 缺参）不发请求直接输出；
  * - 需要请求的分支在 API 不可达（ECONNREFUSED）时输出 "API server not running"。
  * 导入前将 PORT 指到端口 19141（API 常量在模块加载时计算），
- * HOME 指向临时目录避免读取真实 ~/.studio session-token。
+ * HOME 指向临时目录隔离测试文件。
  * 注意：文件末尾的 happy-path describe 会在 19141 起 stub server，
  * 依赖执行顺序——ECONNREFUSED 用例必须排在它之前。
  */
@@ -51,13 +51,13 @@ afterEach(() => {
 
 describe('apiCommand 本地分支（不发请求）', () => {
   it('show 缺 id → usage 错误', async () => {
-    await data.apiCommand('knowledge', ['show']);
-    expect(errs.join('\n')).toContain('Usage: studio knowledge show <id>');
+    await data.apiCommand('channels', ['show']);
+    expect(errs.join('\n')).toContain('Usage: studio channels show <id>');
   });
 
   it('未知子命令 → 默认用法行', async () => {
-    await data.apiCommand('tasks', []);
-    expect(logs.join('\n')).toContain('studio tasks <list|show|search>');
+    await data.apiCommand('channels', []);
+    expect(logs.join('\n')).toContain('studio channels <list|show|search>');
   });
 });
 
@@ -79,9 +79,11 @@ describe('studioKnowledge 本地分支（不发请求）', () => {
     expect(errs.join('\n')).toContain('Failed to read file');
   });
 
-  it('list/show/search 委托 apiCommand（未知子命令 → 用法行）', async () => {
-    await data.studioKnowledge([]);
-    expect(logs.join('\n')).toContain('studio knowledge <list|show|search');
+  it('旧 list/show/search 不再委托，只展示现行 knowledge 用法', async () => {
+    await data.studioKnowledge(['search', 'keyword']);
+    const out = logs.join('\n');
+    expect(out).toContain('studio knowledge <upsert|sync-status>');
+    expect(out).not.toContain('list|show|search');
   });
 });
 

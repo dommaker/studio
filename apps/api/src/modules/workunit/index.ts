@@ -18,7 +18,7 @@ export type { EffectHandlerContext, EffectProjection, EffectRecoveryResult } fro
 export { scanGateEscalationReminders } from './gate-escalation.js';
 export { initInReviewInbox } from './in-review-inbox.js';
 export { migrateLegacyWorkUnits } from './legacy-migration.js';
-export { assertMandateActive, assertMandateAllows } from './mandate.js';
+export { assertMandateActive, assertMandateAllows, issueMandate } from './mandate.js';
 export { loadRecoveryPacket } from './recovery.js';
 export type { RecoveryPacket, RecoveryRepositoryState } from './recovery.js';
 export { MAX_TIMEOUT_RELEASES, pidStartMatchesInstance, scanTimedOutWorkUnits } from './timeout-release.js';

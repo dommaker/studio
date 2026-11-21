@@ -35,7 +35,6 @@ const isolatedRoot = fs.mkdtempSync(path.join(tmpDir, 'studio-test-data-'));
 // 真实 ~/.studio（89 处，#172 skill-loader 同类事故）。
 process.env.STUDIO_HOME = isolatedRoot;
 process.env.STUDIO_DATA_DIR = path.join(isolatedRoot, 'data');
-process.env.STUDIO_EVENTS_DIR = path.join(isolatedRoot, 'events');
 
 // ARCH-02/04：仅注册轻量 loader；首次实际取端口时才加载对应实现。
 // 非消费方测试（尤其局部 shared/node mock）不会提前求值完整生产模块图。
@@ -61,7 +60,7 @@ beforeEach(registerTestPortLoaders);
 const realHome = process.env.HOME;
 if (realHome) {
   const prodRoot = path.resolve(realHome, '.studio');
-  const resolved = [process.env.STUDIO_HOME, process.env.STUDIO_DATA_DIR, process.env.STUDIO_EVENTS_DIR]
+  const resolved = [process.env.STUDIO_HOME, process.env.STUDIO_DATA_DIR]
     .map((p) => path.resolve(p!));
   if (resolved.some((p) => p === prodRoot || p.startsWith(prodRoot + path.sep))) {
     throw new Error(

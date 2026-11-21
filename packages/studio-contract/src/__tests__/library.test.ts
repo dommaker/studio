@@ -42,9 +42,12 @@ describe('libraryKindSchema', () => {
 });
 
 describe('请求 / 响应壳', () => {
-  it('GET / query：project/search 均可选', () => {
+  it('GET / query：project/search/includeArchived 均可选，归档显式开启', () => {
     expect(listLibraryDocsQuerySchema.parse({}).project).toBeUndefined();
     expect(listLibraryDocsQuerySchema.parse({ project: 'PMO-7', search: '登录' }).search).toBe('登录');
+    expect(listLibraryDocsQuerySchema.parse({}).includeArchived).toBeUndefined();
+    expect(listLibraryDocsQuerySchema.parse({ includeArchived: 'true' }).includeArchived).toBe(true);
+    expect(listLibraryDocsQuerySchema.parse({ includeArchived: 'false' }).includeArchived).toBe(false);
   });
 
   it('list / detail 响应 = { data } 壳（success 标志退役）', () => {

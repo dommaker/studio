@@ -1,5 +1,5 @@
 // ── 服务管理域（2026-07-20 自 studio-cli.ts 按命令域拆分）──
-// studio up / dev / status / stop / restart / logs / db
+// studio up / status / stop / restart / logs
 
 import { execSync } from 'child_process';
 import * as fs from 'fs';
@@ -35,7 +35,6 @@ export async function studioUp(configPath?: string) {
 
   // 1. 确保数据目录（#571：共用 bootstrap；events/ ensureDir 已随契约 §8 收编移除）
   ensureDataDirs(STUDIO_DIR);
-  const ANALYST_DIR = path.join(STUDIO_DIR, '.analyst');
   const DAEMON_DIR = path.join(STUDIO_DIR, '.daemon');
   const WORKTREES_DIR = path.join(STUDIO_DIR, 'worktrees');
 
@@ -67,8 +66,6 @@ export async function studioUp(configPath?: string) {
   }
 
   // 4. 设置默认环境变量（不覆盖已配置的值）
-  // DATABASE_URL removed (Spec 4 Phase 4) — FileStore only
-  if (!process.env.ANALYST_DIR) process.env.ANALYST_DIR = ANALYST_DIR;
   if (!process.env.DAEMON_DIR) process.env.DAEMON_DIR = DAEMON_DIR;
   // KNOWLEDGE_DIR = harness hook 知识目录（非 FileKnowledgeStore 的 data 根 knowledge/），
   // 缺省归数据根 harness-knowledge（#571 / 契约 §8）；events/ 双口径已收编，不再注入 EVENTS_DIR
@@ -174,29 +171,7 @@ export async function studioStatus() {
     console.log('  Channels:  ❌');
   }
 
-  // 3. Agent list
-  try {
-    const agentResp = await fetch(`${baseUrl}/agents`);
-    const { data: agents } = await agentResp.json() as { data: Array<{ type: string; name: string }> };
-    console.log(`  Agents:    ${agents.length} (${agents.map((a: any) => a.type).join(', ') || 'none'})`);
-  } catch {
-    console.log('  Agents:    ❌');
-  }
-
-  // 4. G5: Model routing history
-  try {
-    const r = await fetch(`${baseUrl}/metrics/routing`);
-    const { data: routes } = await r.json() as { data: Array<{ time: string; classified: string; final: string; taskType: string }> };
-    if (routes.length > 0) {
-      console.log(`  Routing:   ${routes.length} recent decisions`);
-      for (const rt of routes.slice(-3)) {
-        const indicator = rt.classified !== rt.final ? '🔧' : '🤖';
-        console.log(`    ${indicator} ${rt.taskType}: auto→${rt.classified}, final→${rt.final}`);
-      }
-    }
-  } catch { /* optional */ }
-
-  // 5. G4: Trajectory eval（D18: 统一事件文件，StudioEvent 形态）
+  // 3. G4: Trajectory eval（D18: 统一事件文件，StudioEvent 形态）
   try {
     const fs = await import('fs');
     const { resolveStudioEventsFile, parseStudioEventPayload } = await import('@dommaker/studio-shared');
@@ -272,9 +247,4 @@ export async function studioLogs() {
     } catch {}
     if (!found) console.log('No log files found. Server may not have been started via studio up.');
   }
-}
-
-// studio db command removed (Spec 4 Phase 4) — Prisma eliminated, use FileStore
-export async function studioDb() {
-  console.log('DB commands removed — all data is stored in ~/.studio/ via FileStore.');
 }

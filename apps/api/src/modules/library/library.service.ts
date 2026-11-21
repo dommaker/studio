@@ -5,7 +5,7 @@
  * 缺省遍历全部有 gitRepo 的 PMO 项目，读各仓 `.studio/` 下的
  * specs/、research/、CONTEXT.md + 仓根 docs/adr/（ADR 例外：2026-08-21
  * 落点模型裁决，原 .studio/adr/ 约定废止）；legacy-sdd/<slug>/ 三层遗产
- * 文档打 legacy: true 标记只读展示。`?project=` 收窄到单项目。
+ * 默认排除，includeArchived=true 才进入列表/搜索，详情仍可只读直达。
  *
  * 写侧判死：library 无任何写路径——文档随仓演进，变更历史 = git 历史。
  * 单仓读失败（目录不存在/权限）不炸整体，跳过并 logger.warn。
@@ -122,7 +122,7 @@ async function listLibraryProjects(projectId?: string): Promise<LibraryProject[]
 }
 
 /** 扫单个项目仓的 .studio/，产出全部 list item（含 legacy） */
-async function scanProjectDocs(project: LibraryProject): Promise<Array<{ item: LibraryListItem; body: string }>> {
+async function scanProjectDocs(project: LibraryProject, includeArchived = false): Promise<Array<{ item: LibraryListItem; body: string }>> {
   const studioRoot = path.join(project.gitRepo, '.studio');
   const results: Array<{ item: LibraryListItem; body: string }> = [];
   const base = { projectId: project.id, pmoNumber: project.pmoNumber };
@@ -172,26 +172,28 @@ async function scanProjectDocs(project: LibraryProject): Promise<Array<{ item: L
     });
   }
 
-  // legacy-sdd/<slug>/ 三层遗产文档（只读展示）
-  const legacyBase = legacySddDir(project.gitRepo);
-  for (const slug of await listLegacySddDocs(legacyBase)) {
-    const req = await readLegacyMarkdownDoc(legacyBase, slug, 'requirement');
-    if (!req) continue;
-    const relPath = `${LEGACY_PREFIX}${slug}`;
-    results.push({
-      item: {
-        id: `${project.id}:${relPath}`,
-        title: req.meta.title ?? slug,
-        kind: 'legacy',
-        legacy: true,
-        ...base,
-        path: relPath,
-        status: req.meta.status,
-        tags: req.meta.tags,
-        updatedAt: req.meta.updatedAt ?? req.meta.createdAt ?? '',
-      },
-      body: req.body,
-    });
+  // legacy-sdd 仅显式归档查询时扫描；详情仍可按 id 直达只读翻阅。
+  if (includeArchived) {
+    const legacyBase = legacySddDir(project.gitRepo);
+    for (const slug of await listLegacySddDocs(legacyBase)) {
+      const req = await readLegacyMarkdownDoc(legacyBase, slug, 'requirement');
+      if (!req) continue;
+      const relPath = `${LEGACY_PREFIX}${slug}`;
+      results.push({
+        item: {
+          id: `${project.id}:${relPath}`,
+          title: req.meta.title ?? slug,
+          kind: 'legacy',
+          legacy: true,
+          ...base,
+          path: relPath,
+          status: req.meta.status,
+          tags: req.meta.tags,
+          updatedAt: req.meta.updatedAt ?? req.meta.createdAt ?? '',
+        },
+        body: req.body,
+      });
+    }
   }
 
   return results;
@@ -206,6 +208,7 @@ async function scanProjectDocs(project: LibraryProject): Promise<Array<{ item: L
 export async function listLibraryDocs(filters: {
   projectId?: string;
   search?: string;
+  includeArchived?: boolean;
 }): Promise<LibraryListItem[]> {
   const projects = await listLibraryProjects(filters.projectId);
   const docs: LibraryListItem[] = [];
@@ -214,7 +217,7 @@ export async function listLibraryDocs(filters: {
   for (const project of projects) {
     let scanned: Array<{ item: LibraryListItem; body: string }>;
     try {
-      scanned = await scanProjectDocs(project);
+      scanned = await scanProjectDocs(project, filters.includeArchived);
     } catch (err) {
       // 单仓失败不炸整体
       logger.warn('[Library] Scan project failed, skipped', { projectId: project.id, gitRepo: project.gitRepo, error: String(err) });

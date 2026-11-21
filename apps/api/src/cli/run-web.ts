@@ -48,7 +48,6 @@ export async function studioRunWeb(rawArgs: string[]): Promise<void> {
   ensureDaemonSecrets(daemonDir);
 
   // 2. 默认环境变量（不覆盖显式配置）
-  if (!process.env.ANALYST_DIR) process.env.ANALYST_DIR = path.join(STUDIO_DIR, '.analyst');
   if (!process.env.DAEMON_DIR) process.env.DAEMON_DIR = daemonDir;
   if (!process.env.WORKTREES_DIR) process.env.WORKTREES_DIR = path.join(STUDIO_DIR, 'worktrees');
   // KNOWLEDGE_DIR 缺省由 index.ts 经 utils/runtime-paths 归数据根（harness-knowledge）

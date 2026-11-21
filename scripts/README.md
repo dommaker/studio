@@ -1,91 +1,37 @@
 # Scripts 使用指南
 
-## 目录结构
-
-```
-scripts/
-├── dev/          # 开发环境脚本
-│   ├── start.sh      # 启动开发环境（vite + API）
-│   ├── stop.sh       # 停止开发环境
-│   ├── status.sh     # 状态检查
-│   └── logs.sh       # 查看日志
-│
-└── tools/        # 工具脚本
-    ├── health-check.sh
-    ├── status.sh
-    └── *.ts          # 各种检查脚本
-```
-
-> 生产环境的部署/启停脚本维护在私有运维仓，不随本仓发布。
-> 生产 API 由 systemd `studio-api.service` 统一管理（`Restart=always`），
-> 禁止用 pm2 / nohup 等方式另起进程（多监管者会互相抢端口）。
-
----
-
-## npm 命令
-
-### 开发环境
+## 开发环境
 
 ```bash
-npm run dev:start     # 启动开发环境（API:3001, Web:3000）
-npm run dev:stop      # 停止开发环境
-npm run dev:status    # 状态检查
-npm run dev:logs      # 查看日志
+pnpm dev:start     # 启动 API（13001）与 Web（13000），数据根为 ~/.studio-dev
+pnpm dev:stop      # 停止开发环境
+pnpm dev:status    # 查看开发进程状态
+pnpm dev:logs      # 查看开发日志
 ```
 
-### 生产环境
+也可分别运行：
 
 ```bash
-npm start                            # 直接以前台方式启动 API（等价 npx tsx apps/api/src/index.ts）
-systemctl restart studio-api.service # 线上重启（部署自动化由私有运维仓负责）
+pnpm dev:api       # 只启动 API（tsx watch）
+pnpm dev:web       # 只启动前端（vite）
+pnpm dev           # 并行启动 workspace 开发命令
 ```
 
-### 单独启动（调试用）
+## 构建、测试与性能门
 
 ```bash
-npm run dev:api       # 只启动 API
-npm run dev:web       # 只启动前端
-npm run build:api     # 只构建 API
-npm run build:web     # 只构建前端
+pnpm build         # 构建全部 workspace
+pnpm build:npm     # 构建 npm 单包产物
+pnpm typecheck     # 运行 tsc-gate
+pnpm test          # 运行 Vitest
+pnpm perf:gate     # 运行现行性能门
 ```
 
----
+`scripts/perf/` 是性能基准与门禁的现行实现；`baseline.json` 和 `gate-thresholds.json` 由这些命令实际读取，不应作为旧文件清理。
 
-## 环境区分
+## 其他入口
 
-| 环境 | 端口 | 前端方式 | 命令 |
-|------|------|----------|------|
-| **开发** | 3001 + 3000 | vite dev | `npm run dev:*` |
-| **生产** | 13101 | nginx 静态 | systemd 管理，部署脚本在私有运维仓 |
-
----
-
-## 快速操作
-
-### 启动开发调试
-
-```bash
-npm run dev:start
-# → http://localhost:3000
-```
-
-### 重启线上服务
-
-```bash
-systemctl restart studio-api.service
-```
-
----
-
-## 日志位置
-
-```
-/tmp/studio-api-dev.log        # 开发 API 日志
-/tmp/studio-web-dev.log        # 开发 Web 日志
-journalctl -u studio-api.service   # 生产 API 日志（systemd journal）
-/var/log/nginx/error.log       # nginx 错误日志
-```
-
----
-
-*整理时间: 2026-04-26（2026-07-24 更新：生产脚本移出本仓，生产进程 systemd 统一管理）*
+- `scripts/build-npm.mjs`：构建 `dist-npm/`。
+- `scripts/gen-agents-md.mjs`：重建模块索引。
+- `scripts/gen-required-dirs.mjs`：生成必需目录占位文件。
+- `bin/tsc-gate.js`：源码开发回退与类型检查基础设施，保留。

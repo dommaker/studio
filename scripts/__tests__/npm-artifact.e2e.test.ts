@@ -123,9 +123,13 @@ describe.skipIf(!LIVE)('npm artifact', () => {
     expect(entries.every((entry) => !/(?:^|\/)(?:\.env(?:\..*)?|id_rsa|[^/]+\.(?:pem|key))$/.test(entry))).toBe(true);
   });
 
-  it('runs the isolated global CLI without the monorepo fallback', () => {
+  it('runs the isolated global CLI without obsolete commands or monorepo fallback', () => {
     expect(helpOutput).toContain('Studio CLI');
     expect(helpOutput).toContain('studio run web');
+    expect(helpOutput).toContain('studio knowledge <upsert|sync-status>');
+    for (const removed of ['studio task', 'studio agent', 'studio db', 'studio dev', 'studio approve', 'studio reject', 'list|show|search']) {
+      expect(helpOutput).not.toContain(removed);
+    }
   });
 
   it('serves the real homepage and SPA fallback', async () => {

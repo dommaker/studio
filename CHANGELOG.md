@@ -9,6 +9,10 @@
 - 数据区 schema 升级至 v9，首启自动建立 webhook 台账、WU/read-model 投影与交付锁布局。
 - 运行时依赖升级至 `@dommaker/harness` 4.x、Zod 4、UUID 11。
 
+### Removed
+- 移除请求已不存在 API 的 `studio task`、`studio agent`、旧 `knowledge list/show/search` 与 `approve/reject`，以及空 `studio db` 和误导性的 `studio dev`。
+- 移除旧 Prisma/PostgreSQL 巡检、不可工作的 dist 启动脚本和未接线的手工性能 baseline；现行 `scripts/perf/` 性能门保留。
+
 ### Security
 - 默认监听回环地址，收紧 daemon 密钥目录与文件权限，并补齐发布依赖审计和 secret scan。
 

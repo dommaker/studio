@@ -1,12 +1,11 @@
 #!/usr/bin/env node
-// Studio CLI — 统一入口（2026-05-09: Docker/tmux 已移除）
-// studio up / studio project add / studio workon
-// 2026-07-20: 按命令域拆分子模块（shared/server/dev/workflow/data/config/admin），本文件保留入口/分发/门面
+// Studio CLI — 统一入口
+// studio run web / studio up / studio project add / studio workon
+// 2026-07-20: 按命令域拆分子模块（shared/server/dev/data/config/admin），本文件保留入口/分发/门面
 
 import { extractConfigFlag } from './shared.js';
-import { studioUp, studioStatus, studioStop, studioRestart, studioLogs, studioDb } from './server.js';
+import { studioUp, studioStatus, studioStop, studioRestart, studioLogs } from './server.js';
 import { studioTest, studioBuild } from './dev.js';
-import { studioApprove, studioReject } from './workflow.js';
 import { apiCommand, studioKnowledge, studioEnv, studioMcp, studioHarnessCli } from './data.js';
 import { studioConfig } from './config.js';
 import { studioProject, studioWorkon } from './admin.js';
@@ -29,15 +28,6 @@ async function main() {
     case 'up':
       await studioUp(configPath);
       break;
-    case 'dev':
-      // 开发模式：独立 DB 隔离测试数据，端口 3001，tsx 热重载
-      // 知识引擎 (RKB/KnowledgeBus) 独立运行，不污染生产
-      console.log('Starting in dev mode (isolated DB, port 3001)...');
-      if (!process.env.PORT) process.env.PORT = '3001';
-      if (!process.env.NODE_ENV) process.env.NODE_ENV = 'development';
-      // FileStore auto-creates directories — no DB needed
-      await studioUp(configPath);
-      break;
     case 'project':
       studioProject(args.slice(1));
       break;
@@ -53,9 +43,6 @@ async function main() {
     case 'logs':
       await studioLogs();
       break;
-    case 'db':
-      await studioDb();
-      break;
     case 'build':
       studioBuild();
       break;
@@ -65,23 +52,11 @@ async function main() {
     case 'test':
       await studioTest();
       break;
-    case 'approve':
-      await studioApprove();
-      break;
-    case 'reject':
-      await studioReject();
-      break;
     case 'knowledge':
       await studioKnowledge(args.slice(1));
       break;
     case 'channel':
       await apiCommand('channels', args.slice(1));
-      break;
-    case 'task':
-      await apiCommand('tasks', args.slice(1));
-      break;
-    case 'agent':
-      await apiCommand('agents', args.slice(1));
       break;
     case 'env':
       await studioEnv();
@@ -114,7 +89,7 @@ async function main() {
       console.log('    studio up                 Start Studio server');
       console.log('    studio stop               Stop Studio server');
       console.log('    studio restart            Restart Studio server');
-      console.log('    studio status             Health check (server + DB + agents)');
+      console.log('    studio status             Health check (server + channels + trajectory)');
       console.log('    studio logs               View server logs (tail -f)');
       console.log('');
       console.log('  开发:');
@@ -122,22 +97,15 @@ async function main() {
       console.log('    studio test               Quick API E2E test (8 checks)');
       console.log('');
       console.log('  数据:');
-      console.log('    studio knowledge <list|show|search|upsert|sync-status>  Knowledge base');
+      console.log('    studio knowledge <upsert|sync-status>  Knowledge base');
       console.log('    studio channel <list>      Channel list');
-      console.log('    studio task <queue|run>    Task management');
-      console.log('    studio agent <status>      Agent status');
       console.log('    studio env <show>          Environment snapshot');
       console.log('    studio mcp <tools|health|install>  MCP Server management / install read-only MCP into agent');
       console.log('    studio skill <list>        Skills list');
-    console.log('    studio skill validate <dir>       Validate skill directory (local, offline)');
-    console.log('    studio skill export <name> [dir]  Export skill from data dir (local, offline)');
-    console.log('    studio skill install <dir>        Install skill into data dir (local, offline)');
+      console.log('    studio skill validate <dir>       Validate skill directory (local, offline)');
+      console.log('    studio skill export <name> [dir]  Export skill from data dir (local, offline)');
+      console.log('    studio skill install <dir>        Install skill into data dir (local, offline)');
       console.log('    studio harness <check>     Harness constraint check');
-      console.log('');
-      console.log('  审批:');
-      console.log('    studio approve list       List all pending approvals');
-      console.log('    studio approve <type> <id> Approve');
-      console.log('    studio reject <type> <id>  Reject');
       console.log('');
       console.log('  配置:');
       console.log('    studio config list        View API keys (masked)');

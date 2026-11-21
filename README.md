@@ -80,12 +80,10 @@ apps/
   api/            # 后端：Express 路由 + AgentLoop 编排 + FileStore 持久化
   web/            # 前端：React + Vite + Tailwind，频道/PMO/知识库 UI
 packages/
-  studio-agent/   # agent CLI 执行与 runner 协议
-  studio-audit/   # 审计与告警通知
-  studio-notification/ # 通知渠道
-  studio-shared/  # 共享类型、FileStore、provider 配置
-  studio-skill/   # skill 解析与注入
-  studio-spec/    # SDD 规格与门禁校验
+  studio-agent/    # agent CLI 执行与 runner 协议
+  studio-contract/ # API 契约与统一响应壳
+  studio-shared/   # 共享类型、FileStore、provider 配置
+  studio-skill/    # skill 解析与注入
 ```
 
 ## 内置角色
@@ -128,12 +126,16 @@ packages/
 
 | 文档 | 作用 |
 |------|------|
-| [docs/vision-2026.md](docs/vision-2026.md) | 定位与主干设计共识（宪法），含三期演进路线 |
-| [docs/plans/](docs/plans/) | 演进计划（活跃计划带 status frontmatter；历史计划在 [_archive/](docs/plans/_archive/)，见 [约定](docs/plans/README.md)） |
-| [docs/sdd/](docs/sdd/) | 变更规格（SDD），按变更立项 |
+| [docs/INDEX.md](docs/INDEX.md) | 现行权威文档索引；失效文档不作现行能力展示 |
+| [docs/vision-2026.md](docs/vision-2026.md) | 定位与主干设计共识（宪法） |
+| [docs/cli-reference.md](docs/cli-reference.md) | 当前真实可用的 CLI 命令 |
+| [docs/architecture/target-architecture.md](docs/architecture/target-architecture.md) | 模块边界与 API 契约正本 |
+| [docs/architecture/data-directory-contract.md](docs/architecture/data-directory-contract.md) | FileStore 数据区布局与迁移纪律 |
+| [docs/plans/](docs/plans/) | 活跃演进计划；历史计划仅作历史参考 |
+| `.studio/specs/` | 当前冻结需求规格；`.studio/legacy-sdd/` 为显式只读历史归档 |
 | [CAPABILITIES.md](CAPABILITIES.md) | 能力清单（自动维护） |
-| [AGENTS.md](AGENTS.md) | agent 导读、治理契约与模块索引（机器维护生成段 + 手写 PRESERVE 段） |
-| [scripts/README.md](scripts/README.md) | 脚本与运维命令细节 |
+| [AGENTS.md](AGENTS.md) | agent 导读、治理契约与模块索引 |
+| [scripts/README.md](scripts/README.md) | 开发、构建、测试与性能门 |
 
 ## License
 

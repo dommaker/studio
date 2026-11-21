@@ -1,10 +1,10 @@
 // ── 数据域（2026-07-20 自 studio-cli.ts 按命令域拆分）──
-// studio knowledge / channel / task / agent / skill / env / mcp / harness
+// studio knowledge / channel / skill / env / mcp / harness
 // ── API helper: all data commands call the HTTP API ──
 
 import { execSync } from 'child_process';
 import * as fs from 'fs';
-import { getCompanyId, getToken } from './shared.js';
+import { getCompanyId } from './shared.js';
 
 const API_ORIGIN = `http://localhost:${process.env.PORT || 3001}`;
 const API = `${API_ORIGIN}/api/v1`;
@@ -20,7 +20,6 @@ export async function apiCommand(resource: string, args: string[]) {
   const sub = args[0];
   const cid = getCompanyId();
   try {
-    await getToken();
     switch (sub) {
       case 'list': {
         const url = `/${resource}?companyId=${cid}&limit=20`;
@@ -31,10 +30,7 @@ export async function apiCommand(resource: string, args: string[]) {
       case 'show': {
         const id = args[1];
         if (!id) { console.error(`Usage: studio ${resource} show <id>`); return; }
-        const path = resource === 'knowledge'
-          ? `/${resource}/detail/${id}`
-          : `/${resource}/${id}`;
-        console.log(JSON.stringify(await apiGet(path), null, 2));
+        console.log(JSON.stringify(await apiGet(`/${resource}/${id}`), null, 2));
         break;
       }
       case 'search': {
@@ -46,7 +42,7 @@ export async function apiCommand(resource: string, args: string[]) {
         console.log(JSON.stringify(await apiGet(`/${resource}?companyId=${cid}&status=pending`), null, 2));
         break;
       default:
-        console.log(`studio ${resource} <list|show|search${resource === 'knowledge' ? '|upsert|sync-status' : ''}>`);
+        console.log(`studio ${resource} <list|show|search>`);
     }
   } catch (e: any) {
     if (e?.cause?.code === 'ECONNREFUSED') {
@@ -69,12 +65,11 @@ function parseFlags(args: string[]): Record<string, string> {
 
 /**
  * studio knowledge 入口：upsert / sync-status 走内部端点（harness#110 前置①，
- * 替代 harness 侧 knowledgeUpsert/knowledgeSyncStatus），其余子命令委托 apiCommand。
+ * 替代 harness 侧 knowledgeUpsert/knowledgeSyncStatus）。
  */
 export async function studioKnowledge(args: string[]) {
   const sub = args[0];
   try {
-    await getToken();
     switch (sub) {
       case 'upsert': {
         const flags = parseFlags(args.slice(1));
@@ -122,7 +117,7 @@ export async function studioKnowledge(args: string[]) {
         break;
       }
       default:
-        await apiCommand('knowledge', args);
+        console.log('studio knowledge <upsert|sync-status>');
     }
   } catch (e: any) {
     if (e?.cause?.code === 'ECONNREFUSED') {
@@ -135,7 +130,6 @@ export async function studioKnowledge(args: string[]) {
 
 export async function studioEnv() {
   try {
-    await getToken();
     const data = await apiGet('/knowledge/gaps/environment');
     const item = (data as any)?.data?.[0] || data;
     console.log(JSON.stringify(item, null, 2));
@@ -153,7 +147,6 @@ export async function studioMcp(args: string[]) {
     return mcpInstall(args.slice(1));
   }
   try {
-    await getToken();
     switch (sub) {
       case 'tools':
         console.log(JSON.stringify(await apiGet('/mcp/tools'), null, 2));

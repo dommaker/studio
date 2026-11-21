@@ -1,6 +1,6 @@
 # 数据目录契约（`~/.studio`）
 
-日期：2026-09-16　状态：冻结（方案 §7 人审通过，2026-09-16）　来源：#570（设计定稿），依据 `docs/plans/2026-09-npm-local-form.md` §3.2–3.4 + `docs/research/2026-09-npm-local-form-survey.md` 摸底事实。
+日期：2026-09-16　状态：冻结（方案 §7 人审通过，2026-09-16）　来源：#570（设计定稿），依据历史参考 `docs/plans/_archive/2026-09-npm-local-form.md` §3.2–3.4 + `docs/research/2026-09-npm-local-form-survey.md` 摸底事实。
 
 本文是 `~/.studio` 数据区的唯一权威契约：位置、内容清单、可改纪律、变更纪律、版本迁移框架、网络面与首启/端口策略。`packages/studio-shared/src/file-store.ts` 头注释与根 `AGENTS.md` 仅挂指针，不再各自维护布局描述。
 

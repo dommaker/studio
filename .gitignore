@@ -63,6 +63,13 @@ apps/web/e2e/.auth.json
 
 # Spec source (ignored; docs/adr/ 豁免——决策记录是公共面永久导航件，须常规追踪，2026-08-21)
 docs/*
+# 当前公共导航、CLI 参考与归档规则须入 git；归档正文保持默认检索隔离
+!docs/INDEX.md
+!docs/README.md
+!docs/cli-reference.md
+!docs/_archive/
+docs/_archive/*
+!docs/_archive/README.md
 !docs/adr/
 # 依赖更新纪律是公共协作文档；其余 docs/agents 本机资料仍忽略
 !docs/agents/
@@ -80,13 +87,6 @@ docs/specs/ui/*
 # Scratch workspace (ignored)
 .scratch/
 
-# PM2 配置（可能包含敏感信息）
-ecosystem.config.cjs
-.env.pm2
-start-pm2.sh
-start-pm2.sh
-packages/studio-prisma/prisma/test.db
-packages/studio-prisma/prisma/test.db
 e2e/.auth.json
 
 # Session data (private)

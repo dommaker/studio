@@ -13,7 +13,7 @@
  * 启动方式：子进程跑真实 API（tsx apps/api/src/index.ts），env 完全隔离：
  *   HOME=<tmp>/home（~/.studio、providers.json、FileStore、agentHome 全部落在 tmp）
  *   PORT=临时空闲端口  REPO_DIR/VPS_WORKSPACE_ROOT=<tmp git 仓库>
- *   WORKTREES_DIR/EVENTS_DIR/KNOWLEDGE_DIR=<tmp>  CLOUDFLARED_ENABLED=false
+ *   WORKTREES_DIR/KNOWLEDGE_DIR=<tmp>  CLOUDFLARED_ENABLED=false
  *
  * 已知时序（agent-loop.ts）：NEED_INPUT 后 loop 睡 dynamicInterval=30s 再
  * observe；workunit.created 有 EVENT trigger 即时唤醒。首轮 ~秒级，回复后
@@ -208,7 +208,6 @@ async function bootApi(): Promise<void> {
       STUDIO_CONFIG_DIR: studioDir,
       PATH: `${path.join(tmpRoot, 'bin')}:${process.env.PATH}`,
       WORKTREES_DIR: path.join(tmpRoot, 'worktrees'),
-      EVENTS_DIR: path.join(tmpRoot, 'events'),
       KNOWLEDGE_DIR: path.join(tmpRoot, 'knowledge'),
       REPO_DIR: repoDir,
       VPS_WORKSPACE_ROOT: repoDir,

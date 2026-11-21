@@ -13,6 +13,9 @@ describe('libraryApi（阅览室）', () => {
 
     libraryApi.list({ search: 'adr', project: 'studio' });
     expect(mockGet).toHaveBeenCalledWith('/library', { params: { search: 'adr', project: 'studio' } });
+
+    libraryApi.list({ includeArchived: true });
+    expect(mockGet).toHaveBeenCalledWith('/library', { params: { includeArchived: true } });
   });
 
   it('getDoc → GET /library/:id（id 做 encodeURIComponent）', () => {
