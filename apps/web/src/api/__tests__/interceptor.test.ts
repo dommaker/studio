@@ -149,6 +149,37 @@ describe('api interceptor', () => {
       );
     });
 
+    it('does not restore Operator credentials when logout wins during an in-flight refresh', async () => {
+      setAuthStorage('operator-token', 'operator-refresh');
+      const { api } = await import('../index.js');
+      let callCount = 0;
+      api.defaults.adapter = async (config) => {
+        callCount += 1;
+        if (callCount === 1) {
+          const error = new Error('Unauthorized') as AxiosError;
+          error.response = { status: 401, data: { error: 'Unauthorized' } };
+          error.config = { ...config, _retry: false };
+          throw error;
+        }
+        return { data: { ok: true }, status: 200, statusText: 'OK', headers: {}, config };
+      };
+      let resolveRefresh!: (response: AxiosResponse) => void;
+      const postSpy = vi.spyOn(axios, 'post').mockImplementation(() => new Promise<AxiosResponse>((resolve) => {
+        resolveRefresh = resolve;
+      }));
+
+      const request = api.get('/tasks');
+      await vi.waitFor(() => expect(postSpy).toHaveBeenCalledOnce());
+      setAuthStorage('guest-token', null);
+      resolveRefresh({
+        data: { data: { accessToken: 'restored-operator-token', refreshToken: 'restored-operator-refresh' } },
+      } as AxiosResponse);
+
+      await expect(request).rejects.toThrow();
+      expect(callCount).toBe(1);
+      expect(JSON.parse(store['auth-storage']).state).toMatchObject({ token: 'guest-token', refreshToken: null });
+    });
+
     it('rejects when no refresh token is stored', async () => {
       setAuthStorage('old-token', null);
       const { api } = await import('../index.js');

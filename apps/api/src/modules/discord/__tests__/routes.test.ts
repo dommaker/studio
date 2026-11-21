@@ -17,7 +17,7 @@ import express from 'express';
 import type { Server } from 'node:http';
 import { generateKeyPairSync, sign } from 'node:crypto';
 
-const { mockFileStore, mockUnclaim, mockUpdateMetadata, mockClose, mockAgentStop, mockEventBusPublish } = vi.hoisted(() => ({
+const { mockFileStore, mockUnclaim, mockUpdateMetadata, mockClose, mockAgentStop, mockEventBusPublish, mockTriggerRequirement } = vi.hoisted(() => ({
   mockFileStore: {
     getIndex: vi.fn(),
     updateMetadata: vi.fn(),
@@ -33,6 +33,7 @@ const { mockFileStore, mockUnclaim, mockUpdateMetadata, mockClose, mockAgentStop
   mockClose: vi.fn(),
   mockAgentStop: vi.fn(),
   mockEventBusPublish: vi.fn(),
+  mockTriggerRequirement: vi.fn(),
 }));
 
 vi.mock('@dommaker/studio-shared', async (importOriginal) => {
@@ -50,6 +51,10 @@ vi.mock('../../workunit/workunit-review.js', () => ({
 
 vi.mock('@dommaker/studio-agent', () => ({
   agentRunner: { stop: mockAgentStop },
+}));
+
+vi.mock('../command-runner.js', () => ({
+  triggerRequirement: mockTriggerRequirement,
 }));
 
 import router from '../routes.js';
@@ -89,8 +94,23 @@ describe('discord interactions 路由（#538 写路径收口）', () => {
   let base: string;
   let replayLedger: unknown = null;
 
+  const allowlistKeys = [
+    'DISCORD_ALLOWED_GUILD_IDS',
+    'DISCORD_ALLOWED_CHANNEL_IDS',
+    'DISCORD_ALLOWED_USER_IDS',
+    'DISCORD_ALLOWED_ROLE_IDS',
+  ] as const;
+
+  function resetAllowlists() {
+    process.env.DISCORD_ALLOWED_GUILD_IDS = 'allowed-guild';
+    process.env.DISCORD_ALLOWED_CHANNEL_IDS = 'private-channel';
+    process.env.DISCORD_ALLOWED_USER_IDS = 'allowed-user';
+    process.env.DISCORD_ALLOWED_ROLE_IDS = 'allowed-role';
+  }
+
   beforeAll(async () => {
     process.env.DISCORD_PUBLIC_KEY = PUBLIC_KEY_HEX;
+    resetAllowlists();
     const app = express();
     app.use(express.raw({ type: () => true }));
     app.use('/discord', router);
@@ -104,11 +124,13 @@ describe('discord interactions 路由（#538 写路径收口）', () => {
 
   afterAll(async () => {
     delete process.env.DISCORD_PUBLIC_KEY;
+    allowlistKeys.forEach(key => delete process.env[key]);
     await new Promise<void>(resolve => server.close(() => resolve()));
   });
 
   beforeEach(() => {
     vi.clearAllMocks();
+    resetAllowlists();
     replayLedger = null;
     mockFileStore.withLock.mockImplementation(async (_path, fn) => fn());
     mockFileStore.readJsonUncached.mockImplementation(async () => structuredClone(replayLedger));
@@ -118,10 +140,14 @@ describe('discord interactions 路由（#538 写路径收口）', () => {
     mockClose.mockResolvedValue(true);
     mockUnclaim.mockResolvedValue({});
     mockUpdateMetadata.mockResolvedValue({});
+    mockTriggerRequirement.mockResolvedValue('created');
   });
 
-  async function postInteraction(payload: unknown, opts?: { badSignature?: boolean; timestamp?: string }) {
-    const body = JSON.stringify(payload);
+  async function postInteraction(payload: unknown, opts?: { badSignature?: boolean; timestamp?: string; withDefaultAllowedChannel?: boolean }) {
+    const sourcedPayload = opts?.withDefaultAllowedChannel === false || typeof payload !== 'object' || payload === null
+      ? payload
+      : { channel_id: 'private-channel', ...payload };
+    const body = JSON.stringify(sourcedPayload);
     const timestamp = opts?.timestamp ?? String(Math.floor(Date.now() / 1000));
     const signature = opts?.badSignature ? 'deadbeef' : signBody(body, timestamp);
     return fetch(`${base}/interactions`, {
@@ -152,6 +178,87 @@ describe('discord interactions 路由（#538 写路径收口）', () => {
     expect(mockClose).not.toHaveBeenCalled();
     expect(mockFileStore.writeJson).not.toHaveBeenCalled();
     expect(mockFileStore.commitSnapshot).not.toHaveBeenCalled();
+  });
+
+  const unauthorizedSource = {
+    guild_id: 'other-guild',
+    channel_id: 'other-channel',
+    member: { user: { id: 'other-user' }, roles: ['other-role'] },
+  };
+
+  it.each([
+    ['run', {
+      id: 'unauthorized-run', type: 2, ...unauthorizedSource,
+      data: { name: 'studio', options: [{ name: 'run', options: [{ name: 'requirement', value: 'do not create' }] }] },
+    }],
+    ['stop', {
+      id: 'unauthorized-stop', type: 2, ...unauthorizedSource,
+      data: { name: 'studio', options: [{ name: 'stop', options: [{ name: 'execution_id', value: 'wu-1' }] }] },
+    }],
+    ['retry', { ...button('retry:wu-1:3'), ...unauthorizedSource }],
+    ['retry-new', { ...button('retry-new:wu-1'), ...unauthorizedSource }],
+    ['abandon', { ...button('abandon:wu-1'), ...unauthorizedSource }],
+  ])('合法签名但未授权来源不能执行 %s，且先于 ReplayGuard 拒绝', async (_action, interaction) => {
+    const first = await postInteraction(interaction, { withDefaultAllowedChannel: false });
+    const replay = await postInteraction(interaction, { withDefaultAllowedChannel: false });
+
+    expect(first.status).toBe(403);
+    expect(replay.status).toBe(403);
+    expect(mockTriggerRequirement).not.toHaveBeenCalled();
+    expect(mockUnclaim).not.toHaveBeenCalled();
+    expect(mockUpdateMetadata).not.toHaveBeenCalled();
+    expect(mockClose).not.toHaveBeenCalled();
+    expect(mockAgentStop).not.toHaveBeenCalled();
+    expect(mockFileStore.getIndex).not.toHaveBeenCalled();
+    expect(mockFileStore.writeJson).not.toHaveBeenCalled();
+    expect(mockFileStore.commitSnapshot).not.toHaveBeenCalled();
+    expect(mockFileStore.commitRemoval).not.toHaveBeenCalled();
+    expect(replayLedger).toBeNull();
+  });
+
+  it('空 allowlist 对非 PING interaction fail-closed', async () => {
+    allowlistKeys.forEach(key => delete process.env[key]);
+
+    const res = await postInteraction(button('retry:wu-no-config:2'));
+
+    expect(res.status).toBe(403);
+    expect(mockUnclaim).not.toHaveBeenCalled();
+    expect(mockFileStore.writeJson).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['guild', { guild_id: 'allowed-guild', channel_id: 'other-channel' }],
+    ['channel', { guild_id: 'other-guild', channel_id: 'private-channel' }],
+    ['user', { channel_id: 'other-channel', member: { user: { id: 'allowed-user' }, roles: [] } }],
+    ['role', { channel_id: 'other-channel', member: { user: { id: 'other-user' }, roles: ['allowed-role'] } }],
+  ])('任一 %s allowlist 命中即可执行授权操作', async (_dimension, source) => {
+    const res = await postInteraction({ ...button(`retry:wu-authorized-${_dimension}:2`), ...source }, { withDefaultAllowedChannel: false });
+
+    expect(res.status).toBe(200);
+    expect(mockUnclaim).toHaveBeenCalledTimes(1);
+  });
+
+  it('PING 无来源字段仍可完成 URL 验证', async () => {
+    const res = await postInteraction({ id: 'discord-ping', type: 1 }, { withDefaultAllowedChannel: false });
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ type: 1 });
+  });
+
+  it('授权撤销后重放仍先拒绝，不回放旧成功响应', async () => {
+    const interaction = button('retry:wu-revoked:2');
+    const first = await postInteraction(interaction);
+    expect(first.status).toBe(200);
+    process.env.DISCORD_ALLOWED_GUILD_IDS = 'other-guild';
+    process.env.DISCORD_ALLOWED_CHANNEL_IDS = 'other-channel';
+    process.env.DISCORD_ALLOWED_USER_IDS = 'other-user';
+    process.env.DISCORD_ALLOWED_ROLE_IDS = 'other-role';
+
+    const replay = await postInteraction(interaction);
+
+    expect(replay.status).toBe(403);
+    expect(mockUnclaim).toHaveBeenCalledTimes(1);
+    expect(mockUpdateMetadata).toHaveBeenCalledTimes(1);
   });
 
   it('retry 按钮 → unclaim 回池 + updateMetadata 语义口合并（resumeAfterRetry + extraRounds），零直写', async () => {

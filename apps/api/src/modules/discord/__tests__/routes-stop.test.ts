@@ -40,6 +40,7 @@ vi.mock('../../../daemon/studio-daemon.js', () => ({
 const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
 const publicKeyHex = publicKey.export({ format: 'der', type: 'spki' }).subarray(-32).toString('hex');
 process.env.DISCORD_PUBLIC_KEY = publicKeyHex;
+process.env.DISCORD_ALLOWED_CHANNEL_IDS = 'private-channel';
 
 import discordRoutes from '../routes.js';
 
@@ -65,6 +66,7 @@ function stopCommand(executionId: string) {
   return {
     id: `interaction-stop-${executionId}`,
     type: 2, // APPLICATION_COMMAND
+    channel_id: 'private-channel',
     data: {
       name: 'studio',
       options: [{ name: 'stop', options: [{ name: 'execution_id', value: executionId }] }],
