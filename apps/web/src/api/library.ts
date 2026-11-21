@@ -2,18 +2,13 @@
 // P3-a 自 api/index.ts 拆出。
 // 契约驱动迁移（2026-10 批次 4/7）：类型 import 自 contract；响应统一 `{ data }` 壳
 // （原 `{ success, data }` 壳的 success 标志退役——res.data.data 读取两形态兼容，不变）。
-import type { LibraryListItem, LibraryDocDetail } from '@dommaker/studio-contract';
+import type { LibraryListItem, LibraryDocDetail, ListLibraryDocsQuery } from '@dommaker/studio-contract';
 import { api } from './client';
 
 export type { LibraryListItem, LibraryDocDetail };
-export interface LibraryListParams {
-  search?: string;
-  project?: string;
-  includeArchived?: boolean;
-}
 
 export const libraryApi = {
-  list: (params?: LibraryListParams) =>
+  list: (params?: Partial<ListLibraryDocsQuery>) =>
     api.get<{ data: LibraryListItem[] }>('/library', { params }),
   getDoc: (id: string) =>
     api.get<{ data: LibraryDocDetail }>(`/library/${encodeURIComponent(id)}`),

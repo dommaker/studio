@@ -8,8 +8,8 @@
 import { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { LIBRARY_DOC_STATUS_COLORS, LIBRARY_DOC_STATUS_LABELS } from '@dommaker/studio-shared/web';
+import type { ListLibraryDocsQuery } from '@dommaker/studio-contract';
 import { libraryApi } from '../api';
-import type { LibraryListParams } from '../api/library';
 import { maintenanceApi } from '../api/maintenance';
 import { usePmoDataStore } from '../stores/pmoDataStore';
 import { useAsyncData } from '../hooks/useAsyncData';
@@ -79,7 +79,7 @@ export function LibraryPage() {
 
   // 文档列表：deps 渲染期重置（切条件当帧清数据回骨架，替代原 fetchDocs 内同步 setLoading）
   const docsQ = useAsyncData(async () => {
-    const params: LibraryListParams = {};
+    const params: Partial<ListLibraryDocsQuery> = {};
     if (query.search) params.search = query.search;
     if (query.projectId) params.project = query.projectId;
     if (query.includeArchived) params.includeArchived = true;
