@@ -215,9 +215,6 @@ export interface WorkUnitMetadata {
   // PMO-b（决策 3）：WU 归属 PMO 的集成分支（agent-loop 首 step 落档；
   // 非空时 merge-on-review-pass 合到 PMO 分支的集成交合 worktree，而非 baseRepo 当前分支）
   pmoBranch?: string;
-  // @deprecated 2026-08 归因统一：pmoProjectId 已移出解析链、agent-loop 不再落档
-  // （原为 pmoBranch 同批的冗余缓存，生产存量为零）；归属项目 id 经 resolvePmoProjectIdForWU 重解析
-  pmoProjectId?: string;
   // B3b-i COMPLETE 前自动验证（SEC-01 起只执行服务端固定模板）
   /** @deprecated 遗留数据字段；不再作为执行定义，REST 也禁止写入。 */
   verifyCommands?: string[];
@@ -255,7 +252,6 @@ export interface WorkUnitMetadata {
     summary?: string;         // LLM 输出摘要（截断，成功时落）
     error?: string;           // 失败原因（spawn 失败/超时/仍有残留冲突/重放 merge 失败）
   };
-  knowledgeExtractedAt?: string; // legacy 触达哨兵；#716 起不再写入或作为成功/去重依据，成功看 knowledge-extraction Effect/Receipt
   memoryExtractedAt?: string;    // #99: WU 收尾角色记忆批量提取成功时间戳（区别于 legacy knowledgeExtractedAt）
   matchedSkills?: string[];   // 决策 7: step 时域匹配命中并实际注入的 skill 名（agent-loop 落盘，度量用）
   lastCommitHash?: string;    // §10.5: PROGRESS 无提交监视 — 上次观察到的 worktree HEAD

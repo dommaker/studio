@@ -9,8 +9,7 @@ import type { Project } from './types';
 import { DELIVERY_POLICY_LABELS, PROJECT_STATUS_COLORS, PROJECT_STATUS_LABELS } from './projectDisplay';
 
 interface ProjectCardProps {
-  // 契约 Project + 本组件专有可选字段（OKR 后端不下发——前端历史遗留字段，不入契约）
-  project: Project & { OKR?: { id: string; title: string } };
+  project: Project;
   wuStats: Record<string, { finished: number; total: number }>;
   channels: Channel[];
   handlePublishClick: (e: React.MouseEvent, projectId: string) => void;
@@ -50,16 +49,11 @@ export function ProjectCard({ project, wuStats, channels, handlePublishClick }: 
         </div>
       </div>
 
-      {/* 右档：任务完成度 / OKR / 进度 / 发起讨论，右对齐成列 */}
+      {/* 右档：任务完成度 / 进度 / 发起讨论，右对齐成列 */}
       {/* 🆕 AC-6: 任务完成度徽章（#399 §8.3：WU→「任务」；数据缺失/为 0 不显示） */}
       {wuStats[project.id] && wuStats[project.id].total > 0 && (
         <span className="text-xs px-1.5 py-0.5 rounded u-surface-2 u-text-2 shrink-0">
           任务 {wuStats[project.id].finished}/{wuStats[project.id].total}
-        </span>
-      )}
-      {project.OKR && (
-        <span className="text-xs px-2 py-0.5 rounded u-accent-dim shrink-0 max-w-40 truncate">
-          {project.OKR.title}
         </span>
       )}
       <div className="pmo-progress">

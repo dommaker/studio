@@ -261,6 +261,23 @@ describe('AC-5: PMO 驾驶舱', { testTimeout: 15000 }, () => {
     await screen.findByText('WU 详情页');
   });
 
+  it('契约外历史字段不渲染，复制路径只使用 gitBranch fallback', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    mockGetProject.mockResolvedValue({ data: { data: {
+      ...mockProject,
+      gitBranch: 'PMO-11',
+      worktreePath: '/tmp/legacy-worktree',
+      OKR: { id: 'okr-1', title: '历史 OKR', quarter: '2026-Q4' },
+    } } });
+    renderDetail();
+
+    fireEvent.click(await screen.findByRole('button', { name: '复制路径' }));
+
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('~/.studio/worktrees/PMO-11'));
+    expect(screen.queryByText(/历史 OKR/)).toBeNull();
+  });
+
   it('空态：无 WU → 管道空态；无动态 → 暂无动态', async () => {
     mockGetChain.mockResolvedValue({
       data: { data: { requirement: { id: 'REQ-0011', title: '驾驶舱' }, workunits: [] } },
