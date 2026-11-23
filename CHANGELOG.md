@@ -8,7 +8,7 @@
 ### Changed
 - 数据区 schema 升级至 v9，首启自动建立 webhook 台账、WU/read-model 投影与交付锁布局。
 - 运行时依赖升级至 `@dommaker/harness` 4.x、Zod 4、UUID 11。
-- OKR 详情公开 contract 改用 `linkedProjects` / `projectCount` 与项目业务时间字段，移除 Prisma 时代的 `Company` / `Execution` / `_count` 外壳。
+- OKR 详情公开 contract 移除 Prisma 时代的 `Company` / `Execution` / `_count` 外壳；迁移映射：`Execution → linkedProjects`、`_count.Execution → projectCount`、`Execution[].startTime → linkedProjects[].startedAt`、`Execution[].endTime → linkedProjects[].completedAt`，`Company` 无替代字段。
 
 ### Removed
 - 移除遗留的 `SkillLoader.init()`；调用方按 `loader.init(prisma) → loader.refresh()` 迁移，同步强制从磁盘刷新。
