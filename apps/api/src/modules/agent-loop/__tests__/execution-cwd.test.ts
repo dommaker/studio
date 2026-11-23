@@ -16,7 +16,7 @@ function makeWu(overrides: Partial<WorkUnitData> = {}): WorkUnitData {
   return {
     id: 'wu-1', parentId: null, type: 'task', scope: '实现功能', assigneeId: 'instance-1',
     status: 'active', failureType: null, retryCount: 0, timeoutAt: null,
-    channelId: null, projectPath: null, workspaceId: null, metadata: null,
+    channelId: null, projectPath: null, metadata: null,
     createdAt: new Date(), updatedAt: new Date(), claimedAt: null, completedAt: null,
     ...overrides,
   };

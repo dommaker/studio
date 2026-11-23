@@ -49,7 +49,7 @@ WorkUnit 核心域: 任务单元 CRUD、认领与状态机; F5 双向沟通的 N
 ### 注意事项
 
 - **#738 旧 metadata 字段读取边界**：`pmoProjectId`/`knowledgeExtractedAt` 不再在 `WorkUnitMetadata` 显式声明；开放索引签名仍原样保留旧磁盘 JSON 键，项目归属经 `resolvePmoProjectIdForWU` 重解析，知识提取成功只看 Effect/Receipt。`memoryExtractedAt` 等活字段不变。
-- **#743 `workspaceId` legacy 边界**：字段不参与执行 cwd，但仍存于快照、REST/SSE 契约和更新入口，并由 review、delegation、analysis、auditor 等派生单链继续抄传；当前 web 无展示消费。已确认从未上线且无外部使用者，#760 直接删除字段及专用代码，历史事件不重写，由通用 replay 兼容旧键。
+- **#760 `workspaceId` 已删除**：`WorkUnitSnapshot`、公开 DTO、create/update 输入、REST/SSE/OpenAPI 契约均不再有该字段；review、delegation、analysis、路由展开不抄传，trigger UPDATE 不收该键。历史事件不重写，含旧键与不含旧键的事件均可经通用 replay 加载，`snapshotToData` 不映射旧键。
 - **#700/#701 等待、确认血缘与腿校验**：`WaitingGate.bind-ownership` 同时清除 waitingReason，避免后续 blocked 再误入工程问答；plan 非空 confirm TASK 必须显式 `{title,leg,ac,blockedBy}`（空清单合法，analysis 字符串契约不变），路由先经 review 端口 `validatePlanConfirm` 校验唯一 PMO 腿，非法返回 400 INVALID_CONFIRM 且不调用 reviewPassed；合法后持久化 `analysisTaskDetails`，子 WU 另落 `analysisTaskIndex` 作为同名任务的位置去重键。
 - **review 子 WU 全 provider 会话隔离（#699）**：`clearSessionBookkeeping()` 同时清除 Claude 使用的 `sessionId` 与 Kimi/Codex/OpenCode 续用所信的 `cliSessionId`；ReviewDispatcher 建单测试按四种 provider 参数化，直接断言子 WU 不携带父真实 CLI 会话号。新增执行簿记字段必须同步 22 字段清单与 `wu-metadata.test.ts`；#713 起父 pendingReplies/waitingForInput/waitingQuestion 也不进入评审子单，不能绕过该回归面。
 - **#714 Assignment 呈现游标**：`AssignmentRecord.presentedContext` 是内部 typed 段 revision 映射，不进开放 metadata 或公开 AssignmentSummary。`ExecutionJournal.recordStepResult` 只在非失败结果且真实 CLI session 可确定时，同事务写游标与 `cliSessionId`；linked Assignment 只有在该真实号一致时才可继承，session-replacement 从空游标开始。

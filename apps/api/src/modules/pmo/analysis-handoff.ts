@@ -315,7 +315,6 @@ export class AnalysisHandoff {
       ...(defaultAssigneeId ? { assigneeId: defaultAssigneeId } : {}),
       channelId: fresh.channelId,
       parentId: fresh.id,
-      workspaceId: fresh.workspaceId ?? null,
       reqId: fresh.reqId ?? null,
       metadata: {
         creationMode: 'analysis-breakdown',

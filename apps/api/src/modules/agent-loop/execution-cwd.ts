@@ -16,8 +16,8 @@ export interface ExecutionCwdDeps {
 /**
  * B3a 归属链：执行根目录解析 — 唯一来源是 metadata.workspaceRoot
  * （Requirement→PMO gitRepo / 文件引用 / 频道默认工程 / 人工回复绑定的直接路径）。
- * #481：wu.workspaceId 不再参与 cwd 决策（F6「按 workspaceId 查 workspace 记录」
- * 旧路径已退役——记录的 root 是启动时一次性抄件，退出执行面）。
+ * #481：F6「按 workspaceId 查 workspace 记录」旧路径已退役；
+ * #760：WU legacy workspaceId 已删除，记录的 root 不再进入执行面。
  */
 export function resolveExecutionWorkspaceRoot(metadata: WorkUnitMetadata): string | null {
   if (typeof metadata.workspaceRoot === 'string' && metadata.workspaceRoot.length > 0) {

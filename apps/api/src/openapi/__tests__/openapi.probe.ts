@@ -90,6 +90,7 @@ async function main(): Promise<void> {
     }
     const schema = op.responses['200'].content?.['application/json'].schema;
     if (!schema?.properties?.data?.items?.properties?.id) fail('workunits 列表', '分页响应壳未映射到 WorkUnit 形状');
+    if (JSON.stringify(schema).includes('workspaceId')) fail('workunits 列表', 'legacy workspaceId 仍暴露在响应');
     if (op.security) fail('workunits 列表', 'open 端点不应有 security');
   }
 
@@ -101,6 +102,13 @@ async function main(): Promise<void> {
     }
     if (!op.security) fail('workunits 创建', 'authNotGuest 端点应有 security');
     if (!op.responses['401'] || !op.responses['403']) fail('workunits 创建', 'authNotGuest 应有 401+403 响应');
+  }
+
+  // PUT /api/v1/workunits/:id：legacy workspaceId 不再有公开写口
+  {
+    const op = getOp('put', '/api/v1/workunits/:id');
+    if (JSON.stringify(op.requestBody).includes('workspaceId')) fail('workunits 更新', 'legacy workspaceId 仍暴露在 requestBody');
+    if (JSON.stringify(op.responses['200']).includes('workspaceId')) fail('workunits 更新', 'legacy workspaceId 仍暴露在响应');
   }
 
   // admin 端点：GET /api/v1/monitoring/stats → 401+403

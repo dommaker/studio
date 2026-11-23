@@ -122,6 +122,7 @@ describe('ReviewDispatcher (AC-4.1 ~ AC-4.5 + F4)', () => {
     expect(child).toBeDefined();
     expect(child!.assigneeId).toBeNull();
     expect(child!.status).toBe('unassigned');
+    expect(child).not.toHaveProperty('workspaceId');
     const meta = metaOf(child!.metadata);
     expect(meta.excludeAssignee).toBe(executorProfile.id);
     expect(meta.selfReview).toBeUndefined();

@@ -266,9 +266,9 @@ describe('WU metadata.fileRefs 落档 + 归属 rung（#285，决策 #249 §4）'
     expect(metadata.ownershipSource).toBe('file-refs');
     expect(metadata.workspaceRoot).toBe('/repo/chore');
     expect(metadata.fileRefs).toEqual([{ repo: '/repo/chore', path: 'src/a.ts' }]);
-    // WU 主字段 workspaceId 不再取频道默认
+    // WU legacy workspaceId 已删除，不再取频道默认
     const index = await fileStore.getIndex();
-    expect(index.find(w => w.id === message.workUnitId)!.workspaceId).toBeNull();
+    expect(index.find(w => w.id === message.workUnitId)).not.toHaveProperty('workspaceId');
   });
 
   it('#632 intent=new-task 建 WU 路径：同样写 metadata.fileRefs（该路径不做归属解析）', async () => {

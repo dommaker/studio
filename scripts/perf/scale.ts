@@ -252,7 +252,7 @@ async function runScale(opts: ScaleOptions): Promise<ScaleReport> {
       const snap = {
         id: `wu-${i}`, parentId: null, type: i === 2 ? 'analysis' : 'task', scope: `perf scale ${i}`, assigneeId: null,
         status, failureType: null, retryCount: 0, timeoutAt: null,
-        channelId, projectPath: null, workspaceId: null,
+        channelId, projectPath: null,
         metadata: i === 1 ? JSON.stringify({ count: 0, waitingForInput: true, waitingQuestion: 'perf waiting question', waitingSince: new Date(now).toISOString() }) : '{"count":0}',
         createdAt: new Date(now - (opts.scale.workUnits - i) * 1000).toISOString(),
         updatedAt: new Date(now - (opts.scale.workUnits - i) * 1000).toISOString(), claimedAt: null,
@@ -499,7 +499,7 @@ async function runScale(opts: ScaleOptions): Promise<ScaleReport> {
     const wu = await store.createSnapshotGuarded({
       id: 'wu-agent-loop', parentId: null, type: 'task', scope: 'perf real AgentLoop', assigneeId: null,
       status: 'unassigned', failureType: null, retryCount: 0, timeoutAt: null, channelId: null,
-      projectPath: null, workspaceId: null, metadata: '{}', createdAt: '2020-01-01T00:00:00.000Z',
+      projectPath: null, metadata: '{}', createdAt: '2020-01-01T00:00:00.000Z',
       updatedAt: new Date().toISOString(), claimedAt: null, completedAt: null,
       mandate: issueMandate({ workUnitId: 'wu-agent-loop', metadata: {} }),
     }, () => true);

@@ -24,7 +24,7 @@ function snapshot(id: string, createdAtMs: number): WorkUnitSnapshot {
   return {
     id, parentId: null, type: 'task', scope: `shared-${id}`, assigneeId: null,
     status: 'unassigned', failureType: null, retryCount: 0, timeoutAt: null,
-    channelId: CHANNEL_ID, projectPath: null, workspaceId: null, metadata: null,
+    channelId: CHANNEL_ID, projectPath: null, metadata: null,
     createdAt: new Date(createdAtMs).toISOString(), updatedAt: new Date().toISOString(),
     claimedAt: null, completedAt: null,
   };
@@ -102,6 +102,12 @@ describe('PERF-03 AgentLoop 单观察协调器', () => {
       for (const resolve of resolvers) resolve(snapshots);
       await Promise.allSettled([first, awakened]);
     }
+  });
+
+  it('观察结果不透传 legacy workspaceId', async () => {
+    const view = await observers(1)[0].observe();
+
+    expect(view.unassigned[0]).not.toHaveProperty('workspaceId');
   });
 
   it('同一 index version 的顺序观察复用 fold/排序结果，不重复读取', async () => {

@@ -270,7 +270,7 @@ describe('B5: 会话数上限（MAX_SESSIONS_PER_WU=5，#95 2→5）', () => {
     const sessionId = first.metadataUpdates!.sessionId as string;
 
     // 第二 step：档案有 sessionId → 续用（#94：cwd 解析不出时 claude 无法校验会话文件，
-    // 按续用处理、交给 CLI 错误 + 降级兜底；本用例 WU 无 workspaceId/workspaceRoot → cwd=null）
+    // 按续用处理、交给 CLI 错误 + 降级兜底；本用例 WU 无 workspaceRoot → cwd=null）
     const wu2 = await createActiveWu({ sessionCount: 1, sessionId });
     const second = await stepOf(agentLoop)({ workUnit: wu2 });
     expect(second.metadataUpdates!.sessionResumes).toBe(1);

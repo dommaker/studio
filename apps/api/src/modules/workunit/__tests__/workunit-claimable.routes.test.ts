@@ -45,7 +45,6 @@ const wu = (id: string, status: string, metadata: Record<string, unknown> | null
   timeoutAt: null,
   channelId: 'ch-1',
   projectPath: null,
-  workspaceId: null,
   reqId: null,
   metadata: metadata ? JSON.stringify(metadata) : null,
   createdAt: new Date(),

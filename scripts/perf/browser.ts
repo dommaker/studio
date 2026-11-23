@@ -123,7 +123,7 @@ function seedBrowserData(home: string, matrix: BrowserMatrix): void {
   const snapshots = Array.from({ length: matrix.detailVisits }, (_, i) => ({
     id: `browser-wu-${i}`, parentId: null, type: 'task', scope: `浏览器长会话 ${i}`, assigneeId: null,
     status: 'unassigned', failureType: null, retryCount: 0, timeoutAt: null, channelId: 'perf-long',
-    projectPath: null, workspaceId: null, metadata: '{}', createdAt: new Date(now - i * 1000).toISOString(),
+    projectPath: null, metadata: '{}', createdAt: new Date(now - i * 1000).toISOString(),
     updatedAt: new Date(now - i * 1000).toISOString(), claimedAt: null, completedAt: null,
   }));
   fs.writeFileSync(path.join(wuDir, 'index.json'), `${snapshots.map(row => JSON.stringify(row)).join('\n')}\n`);

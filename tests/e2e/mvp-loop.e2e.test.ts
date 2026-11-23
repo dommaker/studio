@@ -351,8 +351,8 @@ describe('一期验收：MVP 闭环 e2e（fake provider）', () => {
 
     const wu = await getWorkUnit(workUnitId);
     expect(wu.channelId).toBe(channelId);
-    // #481：机器指针退役——WU 不再落 workspaceId；频道默认工程经归属链落 metadata.workspaceRoot
-    expect(wu.workspaceId ?? null).toBeNull();
+    // #760：WU legacy workspaceId 已删除；频道默认工程经归属链落 metadata.workspaceRoot
+    expect(wu).not.toHaveProperty('workspaceId');
     expect(wu.status).not.toBe('blocked'); // 有归属（channel-default-path）→ 不挂起
     // mention 指名落 assigneeId=profile id；但认领后 claim 会把 assigneeId 改写为
     // 认领实例 id（by design，见 workunit-crud.claim 注释），roleId 冗余快照到

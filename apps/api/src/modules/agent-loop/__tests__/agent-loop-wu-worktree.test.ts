@@ -528,7 +528,7 @@ describe('B3b-i: 每 WU worktree 隔离 + 自动验证', () => {
     const wu = await createWu('feature', {
       workspaceRoot: repoRoot, worktreePath: WT(),
       verifyCommands: ['test', './scripts/ci.sh'],
-    }, { workspaceId: 'ws-1' });
+    });
 
     await loop().recordResult({ workUnit: wu }, { action: 'complete', summary: '做完了' });
 

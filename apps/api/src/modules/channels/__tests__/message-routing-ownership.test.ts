@@ -81,7 +81,7 @@ describe('B3a: 无归属 → NEED_INPUT 挂起问人', () => {
     const wu = await findWu(msg.workUnitId!);
     expect(wu).toBeTruthy();
     expect(wu!.status).toBe('blocked');
-    expect(wu!.workspaceId ?? null).toBeNull();
+    expect(wu).not.toHaveProperty('workspaceId');
     const meta = metaOf(wu!);
     expect(meta.waitingForInput).toBe(true);
     expect(meta.waitingReason).toBe('ownership');
@@ -130,7 +130,7 @@ describe('B3a: 归属解析优先级接线', () => {
 
     const wu = await findWu(msg.workUnitId!);
     expect(wu!.status).toBe('unassigned'); // 有归属 → 不挂起
-    expect(wu!.workspaceId ?? null).toBeNull(); // gitRepo 路径不经 workspace 记录
+    expect(wu).not.toHaveProperty('workspaceId'); // gitRepo 路径不经 workspace 记录
     const meta = metaOf(wu!);
     expect(meta.ownershipSource).toBe('requirement');
     expect(meta.workspaceRoot).toBe('/data/b3a-repo');
@@ -149,7 +149,7 @@ describe('B3a: 归属解析优先级接线', () => {
 
     const wu = await findWu(msg.workUnitId!);
     expect(wu!.status).toBe('blocked');
-    expect(wu!.workspaceId ?? null).toBeNull(); // 机器指针不再落 WU
+    expect(wu).not.toHaveProperty('workspaceId'); // 机器指针不再落 WU
     const meta = metaOf(wu!);
     expect(meta.ownershipSource).toBe('none');
     expect(meta.waitingReason).toBe('ownership');
@@ -163,7 +163,7 @@ describe('B3a: 归属解析优先级接线', () => {
 
     const wu = await findWu(msg.workUnitId!);
     expect(wu!.status).toBe('unassigned');
-    expect(wu!.workspaceId ?? null).toBeNull();
+    expect(wu).not.toHaveProperty('workspaceId');
     const meta = metaOf(wu!);
     expect(meta.ownershipSource).toBe('channel-default-path');
     expect(meta.workspaceRoot).toBe('/data/channel-repo');

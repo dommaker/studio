@@ -83,6 +83,7 @@ describe('#466: WorkUnit create() routing.implement expansion', () => {
     expect(child.assigneeId).toBe(executorProfileId);
     expect(child.status).toBe('unassigned');
     expect(child.channelId).toBe('ch-routing');
+    expect(child).not.toHaveProperty('workspaceId');
   });
 
   it('profile 无 acceptedTypes → 子 WU type 回退为 task', async () => {

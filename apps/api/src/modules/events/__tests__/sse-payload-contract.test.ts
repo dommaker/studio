@@ -92,7 +92,7 @@ describe('桥事件 wire round-trip 过契约', () => {
     const snapshot = {
       id: 'wu-1', parentId: null, type: 'task', scope: 's', assigneeId: null,
       status: 'in_progress', failureType: null, retryCount: 0, timeoutAt: null,
-      channelId: 'ch-1', projectPath: null, workspaceId: null, reqId: null,
+      channelId: 'ch-1', projectPath: null, reqId: null,
       assigneeRoleId: null, metadata: null,
       createdAt: TS, updatedAt: TS, claimedAt: TS, completedAt: null,
     };

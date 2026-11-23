@@ -94,11 +94,11 @@ describe('zodToOpenAPISchema 真实 contract schema 冒烟', () => {
   it('workUnitSchema 产出合法 object schema（必填键集合与 parity 语义一致）', () => {
     const out = zodToOpenAPISchema(workUnitSchema);
     expect(out.type).toBe('object');
-    // WorkUnit interface 必填字段（workspaceId/reqId/assigneeRoleId/claimable 为可选）
+    // WorkUnit interface 必填字段（reqId/assigneeRoleId/claimable 为可选）
     for (const key of ['id', 'parentId', 'type', 'scope', 'status', 'createdAt', 'updatedAt']) {
       expect(out.required).toContain(key);
     }
-    for (const key of ['workspaceId', 'reqId', 'assigneeRoleId', 'claimable']) {
+    for (const key of ['reqId', 'assigneeRoleId', 'claimable']) {
       expect(out.required).not.toContain(key);
     }
     expect(out.properties?.parentId).toEqual({ type: 'string', nullable: true });

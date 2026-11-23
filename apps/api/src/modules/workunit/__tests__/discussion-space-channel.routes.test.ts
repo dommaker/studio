@@ -44,7 +44,6 @@ const wu = (id: string, channelId: string | null) => ({
   timeoutAt: null,
   channelId,
   projectPath: null,
-  workspaceId: null,
   reqId: null,
   metadata: null,
   createdAt: new Date(),

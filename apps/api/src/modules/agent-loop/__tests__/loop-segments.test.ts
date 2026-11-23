@@ -47,7 +47,7 @@ const instance: RuntimeInstanceRow = {
 const workUnit: WorkUnitData = {
   id: 'wu-1', parentId: null, type: 'task', scope: 'step context', assigneeId: instance.id,
   status: 'active', failureType: null, retryCount: 0, timeoutAt: null, channelId: null,
-  projectPath: null, workspaceId: null, reqId: null, metadata: null,
+  projectPath: null, reqId: null, metadata: null,
   createdAt: new Date(), updatedAt: new Date(), claimedAt: new Date(), completedAt: null,
 };
 

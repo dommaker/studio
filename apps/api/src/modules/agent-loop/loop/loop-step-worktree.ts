@@ -31,7 +31,7 @@ export async function resolveStepWorktree(
   // F6 → B3a: WorkUnit 绑定工程 → 解析执行根目录，经 parameters.workspaceRoot
   // 传给 agent-runner（resolveWorkspace Priority 1：直接以该目录为 cwd）。
   // #481：唯一来源是 metadata.workspaceRoot（B3a 归属链：Requirement→PMO gitRepo /
-  // 文件引用 / 频道默认工程 / 人工回复绑定）；wu.workspaceId 不再参与 cwd 决策。
+  // 文件引用 / 频道默认工程 / 人工回复绑定）；WU legacy workspaceId 已随 #760 删除。
   // 都没有 → 不传，由 runner 落共享工作目录（REPO_DIR）或隔离 scratch。
   //
   // B3b-i（决策 D1）：代码类 WU（task/bug/feature/refactor）解析出 git 仓库根后，

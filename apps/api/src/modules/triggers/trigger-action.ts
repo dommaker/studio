@@ -222,7 +222,7 @@ export async function executeExecuteAction(
  */
 const UPDATE_FIELD_WHITELIST = [
   'type', 'scope', 'assigneeId', 'channelId', 'parentId', 'projectPath',
-  'workspaceId', 'reqId', 'failureType', 'retryCount', 'timeoutAt', 'completedAt',
+  'reqId', 'failureType', 'retryCount', 'timeoutAt', 'completedAt',
 ] as const;
 
 /** YAML/JSON 配置里的日期是 ISO 字符串；UpdateWorkUnitInput 要 Date（patchSnapshot 调 toISOString） */

@@ -12,7 +12,7 @@ import {
 const snapshot: WorkUnitSnapshot = {
   id: 'wu-1', parentId: null, type: 'task', scope: 'port test', assigneeId: null,
   status: 'unassigned', failureType: null, retryCount: 0, timeoutAt: null,
-  channelId: null, projectPath: null, workspaceId: null, reqId: 'req-1',
+  channelId: null, projectPath: null, reqId: 'req-1',
   assigneeRoleId: null, metadata: null, createdAt: '2026-01-01T00:00:00.000Z',
   updatedAt: '2026-01-01T00:00:00.000Z', claimedAt: null, completedAt: null,
 };

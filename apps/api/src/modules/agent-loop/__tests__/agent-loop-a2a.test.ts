@@ -118,7 +118,7 @@ describe('A2A P1: DELEGATE / complete 守卫 / 新鲜度检查 / 花名册', () 
     const wu = await wuService.create({
       scope: '实现登录功能', channelId, type: 'task',
       status: 'active', assigneeId: 'instance-a',
-      workspaceId: 'ws-1', reqId: 'REQ-0001',
+      reqId: 'REQ-0001',
       ...(metadata ? { metadata } : {}),
     });
     const anchor: ChannelMessageData = {
@@ -186,7 +186,7 @@ describe('A2A P1: DELEGATE / complete 守卫 / 新鲜度检查 / 花名册', () 
         rootId: parent.id, depth: 0, chain: [profileA.id], delegationCount: 1,
       });
 
-      // 子 WU：parentId/assigneeId=profileId/继承 channelId+reqId+workspaceId/unassigned/collab
+      // 子 WU：parentId/assigneeId=profileId/继承 channelId+reqId/unassigned/collab
       const children = (await wuService.list({ parentId: parent.id })).data;
       expect(children).toHaveLength(1);
       const child = children[0];
@@ -194,7 +194,7 @@ describe('A2A P1: DELEGATE / complete 守卫 / 新鲜度检查 / 花名册', () 
       expect(child.status).toBe('unassigned');
       expect(child.channelId).toBe(channelId);
       expect(child.reqId).toBe('REQ-0001');
-      expect(child.workspaceId).toBe('ws-1');
+      expect(child).not.toHaveProperty('workspaceId');
       expect(child.scope).toBe('审查 /repo/studio/src/login.ts 的实现');
       const childMeta = JSON.parse(child.metadata!) as WorkUnitMetadata;
       expect(childMeta.creationMode).toBe('agent-delegate');

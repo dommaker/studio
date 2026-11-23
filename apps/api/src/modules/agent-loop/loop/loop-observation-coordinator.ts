@@ -41,7 +41,7 @@ function toWorkUnitData(s: WorkUnitSnapshot): WorkUnitData {
     id: s.id, parentId: s.parentId, type: s.type, scope: s.scope,
     assigneeId: s.assigneeId, status: s.status, failureType: s.failureType,
     retryCount: s.retryCount, timeoutAt: s.timeoutAt ? new Date(s.timeoutAt) : null,
-    channelId: s.channelId, projectPath: s.projectPath, workspaceId: s.workspaceId ?? null, metadata: s.metadata,
+    channelId: s.channelId, projectPath: s.projectPath, metadata: s.metadata,
     createdAt: new Date(s.createdAt), updatedAt: new Date(s.updatedAt),
     claimedAt: s.claimedAt ? new Date(s.claimedAt) : null,
     completedAt: s.completedAt ? new Date(s.completedAt) : null,

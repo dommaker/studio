@@ -2,7 +2,7 @@
  * AgentLoop 执行 cwd 解析（#481：F6「WU 绑定 workspace → 记录 root 当 cwd」已退役）
  *
  * - metadata.workspaceRoot 是执行根目录的唯一来源（B3a 归属链直接路径）
- * - wu.workspaceId 不再参与 cwd 决策——即便真实 workspace 记录存在也不读
+ * - #760 起 WU workspaceId 已删除；运行时旧输入即便命中真实 workspace 记录也不产生 cwd 效果
  * - 未绑定 → 不传 workspaceRoot（行为不变）
  * - runLoop 空闲分支（updateIdleState）刷新 lastHeartbeat，且按 45s 节流
  */
@@ -139,9 +139,10 @@ describe('AgentLoop 执行 cwd 解析（#481）+ idle heartbeat', () => {
     return mockExecuteLightweight.mock.calls[0][0];
   }
 
-  it('#481 退役锚点：workspaceId 绑定（真实记录存在）不再参与 cwd 决策 → 不传 workspaceRoot', async () => {
+  it('#760：运行时旧输入 workspaceId（真实记录存在）不产生 cwd 效果 → 不传 workspaceRoot', async () => {
     const loop = new AgentLoop(makeRole(), fileStore);
-    const wu = await workUnitService.create({ scope: 'bound task', channelId: null, workspaceId: wsId });
+    const input = { scope: 'bound task', channelId: null, workspaceId: wsId };
+    const wu = await workUnitService.create(input);
 
     const task = await runStep(loop, wu.id);
 
@@ -178,9 +179,10 @@ describe('AgentLoop 执行 cwd 解析（#481）+ idle heartbeat', () => {
     expect(task.parameters.workspaceRoot).toBeUndefined();
   });
 
-  it('bound to missing workspace record → no workspaceRoot (fallback, no crash)', async () => {
+  it('运行时旧输入指向缺失 workspace 记录 → no workspaceRoot (fallback, no crash)', async () => {
     const loop = new AgentLoop(makeRole(), fileStore);
-    const wu = await workUnitService.create({ scope: 'stale binding', channelId: null, workspaceId: 'ws-f6-missing' });
+    const input = { scope: 'stale binding', channelId: null, workspaceId: 'ws-f6-missing' };
+    const wu = await workUnitService.create(input);
 
     const task = await runStep(loop, wu.id);
 

@@ -147,7 +147,7 @@ describe('approve — onApprove 建未指派 task 工单（自旧 card-decision 
     expect(wu!.type).toBe('task');
     expect(wu!.status).toBe('unassigned');
     expect(wu!.assigneeId ?? null).toBeNull();
-    expect(wu!.workspaceId ?? null).toBeNull();
+    expect(wu).not.toHaveProperty('workspaceId');
     const metadata = typeof wu!.metadata === 'string' ? JSON.parse(wu!.metadata) : wu!.metadata;
     expect(metadata.creationMode).toBe('card-decision');
     expect(metadata.originalMessageId).toBe(cardMessageId);

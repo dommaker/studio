@@ -25,7 +25,7 @@ const TEMPLATE_WUS = [
   {
     id: 'wu-a', parentId: null, type: 'task', scope: '父任务', assigneeId: 'agent-1',
     status: 'closed', failureType: null, retryCount: 0, timeoutAt: null,
-    channelId: 'ch-1', projectPath: null, workspaceId: null, reqId: null,
+    channelId: 'ch-1', projectPath: null, reqId: null,
     metadata: '{"title":"父任务"}', createdAt: '2026-08-01T00:00:00.000Z',
     updatedAt: '2026-08-02T00:00:00.000Z', claimedAt: '2026-08-01T01:00:00.000Z',
     completedAt: '2026-08-02T00:00:00.000Z',
@@ -33,7 +33,7 @@ const TEMPLATE_WUS = [
   {
     id: 'wu-b', parentId: 'wu-a', type: 'review', scope: '子评审', assigneeId: null,
     status: 'done', failureType: null, retryCount: 0, timeoutAt: null,
-    channelId: 'ch-1', projectPath: null, workspaceId: null, reqId: null,
+    channelId: 'ch-1', projectPath: null, reqId: null,
     metadata: '{}', createdAt: '2026-08-01T00:00:00.000Z',
     updatedAt: '2026-08-02T00:00:00.000Z', claimedAt: null,
     completedAt: '2026-08-02T00:00:00.000Z',
@@ -41,7 +41,7 @@ const TEMPLATE_WUS = [
   {
     id: 'wu-c', parentId: null, type: 'analysis', scope: '分析', assigneeId: null,
     status: 'pending', failureType: null, retryCount: 0, timeoutAt: null,
-    channelId: null, projectPath: null, workspaceId: null, reqId: null,
+    channelId: null, projectPath: null, reqId: null,
     metadata: '{}', createdAt: '2026-08-01T00:00:00.000Z',
     updatedAt: '2026-08-01T00:00:00.000Z', claimedAt: null, completedAt: null,
   },

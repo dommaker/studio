@@ -129,7 +129,6 @@ export const workUnitSchema = z.object({
   timeoutAt: z.string().nullable(),
   channelId: z.string().nullable(),
   projectPath: z.string().nullable(),
-  workspaceId: z.string().nullable().optional(),
   reqId: z.string().nullable().optional(),
   assigneeRoleId: z.string().nullable().optional(),
   metadata: z.string().nullable(),
@@ -266,7 +265,7 @@ const updateWorkUnitMetadataSchema = restWorkUnitMetadataSchema.superRefine((met
   }
 });
 
-/** POST / 建单（路由只透传这些字段；workspaceId/reqId 等列由机制路径写入，REST 不收） */
+/** POST / 建单（路由只透传这些字段；reqId 等列由机制路径写入，REST 不收） */
 export const createWorkUnitBodySchema = z.object({
   scope: z.string().min(1),
   type: z.string().optional(),
@@ -290,7 +289,6 @@ export const updateWorkUnitBodySchema = z.object({
   channelId: z.string().nullable().optional(),
   parentId: z.string().nullable().optional(),
   projectPath: z.string().nullable().optional(),
-  workspaceId: z.string().nullable().optional(),
   reqId: z.string().nullable().optional(),
   failureType: z.string().nullable().optional(),
   retryCount: z.number().optional(),

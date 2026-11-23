@@ -84,7 +84,6 @@ export async function handleDelegateBranch(
       assigneeId: gate.target.id, // unassigned 语义 = 目标 profile id（同 @mention 点名，§1.2-b）
       channelId: wu.channelId,
       projectPath: wu.projectPath,
-      workspaceId: wu.workspaceId ?? null,
       reqId: wu.reqId ?? null,
       status: 'unassigned',
       metadata: {

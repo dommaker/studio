@@ -1,6 +1,6 @@
 // §10.5 提交守卫：COMPLETE 打回（worktree 有未提交改动）+ PROGRESS 连续无新提交监视
 // 真实 FileStore（tmpdir）+ 真实 WorkUnitService；git 调用（execSync）、CLI 执行 mock
-// #481：共享根经 metadata.workspaceRoot 注入（wu.workspaceId 不再参与 cwd 决策）
+// #481/#760：共享根只经 metadata.workspaceRoot 注入，WU legacy workspaceId 已删除
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';

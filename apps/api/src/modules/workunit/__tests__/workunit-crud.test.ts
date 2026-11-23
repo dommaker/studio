@@ -77,7 +77,6 @@ function makeSnapshot(overrides: Partial<WorkUnitSnapshot> = {}): WorkUnitSnapsh
     timeoutAt: null,
     channelId: null,
     projectPath: null,
-    workspaceId: null,
     reqId: null,
     metadata: null,
     createdAt: '2026-08-01T00:00:00.000Z',
@@ -87,6 +86,34 @@ function makeSnapshot(overrides: Partial<WorkUnitSnapshot> = {}): WorkUnitSnapsh
     ...overrides,
   };
 }
+
+describe('#760 legacy workspaceId 删除', () => {
+  it('snapshotToData 不把历史快照旧键映射进公开 DTO', () => {
+    const snap = makeSnapshot();
+    (snap as Record<string, unknown>).workspaceId = 'ws-legacy';
+
+    expect(snapshotToData(snap)).not.toHaveProperty('workspaceId');
+  });
+
+  it('create 忽略运行时输入旧键，不写入新快照或公开 DTO', async () => {
+    const input = { scope: '旧键建单', workspaceId: 'ws-legacy' };
+
+    const wu = await service.create(input);
+
+    expect(wu).not.toHaveProperty('workspaceId');
+    expect(await findSnapshot(wu.id)).not.toHaveProperty('workspaceId');
+  });
+
+  it('update 忽略运行时输入旧键，不写回快照或公开 DTO', async () => {
+    const wu = await service.create({ scope: '旧键更新' });
+    const input = { workspaceId: 'ws-legacy' };
+
+    const updated = await service.update(wu.id, input);
+
+    expect(updated).not.toHaveProperty('workspaceId');
+    expect(await findSnapshot(wu.id)).not.toHaveProperty('workspaceId');
+  });
+});
 
 // ── snapshotToData ──
 
@@ -101,7 +128,6 @@ describe('snapshotToData 转换边界', () => {
       timeoutAt: '2026-08-01T02:00:00.000Z',
       channelId: 'ch-1',
       projectPath: '/tmp/proj',
-      workspaceId: 'ws-1',
       reqId: 'REQ-0001',
       metadata: '{"priority":"high"}',
       claimedAt: '2026-08-01T01:30:00.000Z',
@@ -120,7 +146,6 @@ describe('snapshotToData 转换边界', () => {
     expect(data.retryCount).toBe(2);
     expect(data.channelId).toBe('ch-1');
     expect(data.projectPath).toBe('/tmp/proj');
-    expect(data.workspaceId).toBe('ws-1');
     expect(data.reqId).toBe('REQ-0001');
     // metadata 原样透传（不解析）
     expect(data.metadata).toBe('{"priority":"high"}');
@@ -135,9 +160,8 @@ describe('snapshotToData 转换边界', () => {
     expect(data.completedAt!.toISOString()).toBe('2026-08-01T03:00:00.000Z');
   });
 
-  it('空值边界：可空日期 null → null；缺省 workspaceId/reqId（旧快照）→ null', () => {
+  it('空值边界：可空日期 null → null；缺省 reqId（旧快照）→ null', () => {
     const snap = makeSnapshot();
-    delete (snap as Record<string, unknown>).workspaceId;
     delete (snap as Record<string, unknown>).reqId;
 
     const data = snapshotToData(snap);
@@ -145,7 +169,6 @@ describe('snapshotToData 转换边界', () => {
     expect(data.timeoutAt).toBeNull();
     expect(data.claimedAt).toBeNull();
     expect(data.completedAt).toBeNull();
-    expect(data.workspaceId).toBeNull();
     expect(data.reqId).toBeNull();
     expect(data.metadata).toBeNull();
   });
@@ -167,7 +190,6 @@ describe('create', () => {
     expect(wu.parentId).toBeNull();
     expect(wu.channelId).toBeNull();
     expect(wu.projectPath).toBeNull();
-    expect(wu.workspaceId).toBeNull();
     expect(wu.reqId).toBeNull();
     expect(wu.failureType).toBeNull();
     expect(wu.timeoutAt).toBeNull();
@@ -190,7 +212,6 @@ describe('create', () => {
       channelId: 'ch-1',
       parentId: 'wu-parent',
       projectPath: '/tmp/proj',
-      workspaceId: 'ws-1',
       reqId: 'REQ-0042',
       failureType: 'crash',
       retryCount: 3,
@@ -203,7 +224,6 @@ describe('create', () => {
     expect(wu.status).toBe('active');
     expect(wu.assigneeId).toBe('inst-1');
     expect(wu.parentId).toBe('wu-parent');
-    expect(wu.workspaceId).toBe('ws-1');
     expect(wu.reqId).toBe('REQ-0042');
     expect(wu.failureType).toBe('crash');
     expect(wu.retryCount).toBe(3);

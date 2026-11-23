@@ -161,6 +161,21 @@ describe('WorkUnitStore（直接单元测试）', () => {
       expect(onDisk).toEqual(rebuilt);
     });
 
+    it('含旧 workspaceId 与不含旧键的历史事件均可 replay，且不改写 events.jsonl', async () => {
+      const withLegacyKey = makeWuSnapshot('wu-legacy');
+      (withLegacyKey as Record<string, unknown>).workspaceId = 'ws-legacy';
+      const withoutLegacyKey = makeWuSnapshot('wu-current');
+      await store.appendEvent(createdEvent(withLegacyKey));
+      await store.appendEvent(createdEvent(withoutLegacyKey));
+      const eventsBefore = fs.readFileSync(eventsPath(), 'utf-8');
+
+      const rebuilt = await store.rebuildIndex();
+
+      expect(rebuilt).toEqual([withLegacyKey, withoutLegacyKey]);
+      expect((await store.getIndex()).map(row => row.id)).toEqual(['wu-legacy', 'wu-current']);
+      expect(fs.readFileSync(eventsPath(), 'utf-8')).toBe(eventsBefore);
+    });
+
     it('按事件顺序合并部分更新，保留未触及字段（timeoutAt/scope）', async () => {
       const timeoutAt = new Date(Date.now() + 3600_000).toISOString();
       await store.appendEvent(createdEvent(makeWuSnapshot('wu1', { timeoutAt, retryCount: 1 })));

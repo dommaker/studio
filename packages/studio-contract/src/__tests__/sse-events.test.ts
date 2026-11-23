@@ -55,7 +55,6 @@ const workunit = {
   timeoutAt: null,
   channelId: 'ch-1',
   projectPath: null,
-  workspaceId: null,
   reqId: null,
   assigneeRoleId: null,
   metadata: null,
@@ -123,6 +122,11 @@ describe('workunit / requirement 桥事件负载', () => {
   it('workunit.created / status_changed：{ workunit } 全量快照（snapshotToData wire 形态 + claimable）', () => {
     expect(workunitEventPayloadSchema.parse({ workunit })).toEqual({ workunit });
     expect(() => workunitEventPayloadSchema.parse({ workunit: { id: 'wu-1' } })).toThrow();
+  });
+
+  it('workunit 事件剥离 legacy workspaceId，不再公开该字段', () => {
+    const parsed = workunitEventPayloadSchema.parse({ workunit: { ...workunit, workspaceId: 'ws-legacy' } });
+    expect(parsed.workunit).not.toHaveProperty('workspaceId');
   });
 
   it('workunit:removed：{ id, channelId }（#538 删除出声，channelId 可 null）', () => {

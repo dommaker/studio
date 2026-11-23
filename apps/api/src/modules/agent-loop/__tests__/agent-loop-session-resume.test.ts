@@ -3,7 +3,7 @@
 // ~/.claude/projects/<cwd-slug>/<sessionId>.jsonl 存在（cwd = 本步最终 workspaceRoot）；
 // 续用步报「会话不存在」→ 换发新 sessionId 降级重试一次。
 // HOME 经 vi.stubEnv 指向 tmpdir 造会话文件；真实 FileStore（tmpdir）+ 真实 WorkUnitService；
-// CLI 执行 mock；#481：执行根经 metadata.workspaceRoot 注入（wu.workspaceId 不再参与 cwd 决策）。
+// CLI 执行 mock；#481/#760：执行根只经 metadata.workspaceRoot 注入，WU legacy workspaceId 已删除。
 // #543：降级重试序收编 loop/step-retry-policy 后，重试细节断言（占额/簿记/prompt 重算）
 // 移 loop/__tests__/step-retry-policy.test.ts 直测（fake executor），本文件只留整类构造的
 // 续用判定/形态接线与降级路径冒烟。

@@ -43,7 +43,6 @@ const wuRow = {
   timeoutAt: null,
   channelId: 'ch-1',
   projectPath: null,
-  workspaceId: null,
   reqId: null,
   assigneeRoleId: null,
   metadata: null,
@@ -57,8 +56,14 @@ describe('workUnitSchema', () => {
   it('接受后端 wire 形状（含可选项缺失/claimable 列表标记）', () => {
     expect(workUnitSchema.parse(wuRow)).toEqual(wuRow);
     expect(workUnitSchema.parse({ ...wuRow, claimable: true }).claimable).toBe(true);
-    const { workspaceId: _w, reqId: _r, assigneeRoleId: _a, ...sparse } = wuRow;
+    const { reqId: _r, assigneeRoleId: _a, ...sparse } = wuRow;
     expect(workUnitSchema.safeParse(sparse).success).toBe(true);
+  });
+
+  it('legacy workspaceId 不进入实体或创建/更新输入的公开解析结果', () => {
+    expect(workUnitSchema.parse({ ...wuRow, workspaceId: 'ws-legacy' })).not.toHaveProperty('workspaceId');
+    expect(createWorkUnitBodySchema.parse({ scope: 'x', workspaceId: 'ws-legacy' })).not.toHaveProperty('workspaceId');
+    expect(updateWorkUnitBodySchema.parse({ workspaceId: 'ws-legacy' })).not.toHaveProperty('workspaceId');
   });
 
   it('缺必填字段/类型错误 → 拒绝', () => {

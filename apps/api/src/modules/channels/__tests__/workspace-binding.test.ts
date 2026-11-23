@@ -54,11 +54,11 @@ beforeEach(async () => {
 });
 
 describe('routeMessage workspace binding（#481：机器指针退役）', () => {
-  it('workspaceId=null when channel has no default and none given', async () => {
+  it('does not write legacy workspaceId when channel has no default and none given', async () => {
     const msg = await routeMessage(channelId, '@Agent do this', undefined, { fs: fileStore });
 
     const wu = await findWu(msg.workUnitId!);
-    expect(wu!.workspaceId ?? null).toBeNull();
+    expect(wu).not.toHaveProperty('workspaceId');
   });
 
   it('thread reply does not create/bind WorkUnit (unchanged)', async () => {
@@ -79,12 +79,12 @@ describe('F6: convert-to-task workspace binding（B4：机器指针停落）', (
     return msgId;
   }
 
-  it('workspaceId=null when channel has no default', async () => {
+  it('does not write legacy workspaceId when channel has no default', async () => {
     const msgId = await createSourceMessage();
     const service = new ConvertToTaskService(fileStore);
 
     const wu = await service.convert(channelId, msgId, { title: 'task' });
 
-    expect(wu.workspaceId ?? null).toBeNull();
+    expect(wu).not.toHaveProperty('workspaceId');
   });
 });

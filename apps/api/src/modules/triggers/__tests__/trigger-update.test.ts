@@ -105,6 +105,24 @@ describe('Trigger UPDATE action', () => {
     expect((updatedSnapshot as Record<string, unknown>).hack).toBeUndefined();
   });
 
+  it('#760：workspaceId 不在 UPDATE 白名单，旧键配置零写入', async () => {
+    mockFileStore.getIndex.mockResolvedValue([seedSnapshot()]);
+
+    const action: TriggerAction = {
+      type: 'UPDATE',
+      target: 'workunit',
+      config: {
+        query: { id: 'test-wu-1' },
+        update: { workspaceId: 'ws-legacy' },
+      },
+    };
+
+    await executeUpdateAction(action, {});
+
+    expect(mockFileStore.commitSnapshot).not.toHaveBeenCalled();
+    expect(mockFileStore.updateMetadata).not.toHaveBeenCalled();
+  });
+
   it('metadata 走 updateMetadata 增量合并（不整写覆盖既有键）', async () => {
     mockFileStore.getIndex.mockResolvedValue([seedSnapshot({ metadata: '{"a":1}' })]);
 

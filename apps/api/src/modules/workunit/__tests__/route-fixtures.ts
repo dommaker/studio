@@ -11,7 +11,6 @@ export function validWorkUnit(overrides: Record<string, unknown> = {}) {
     timeoutAt: null,
     channelId: null,
     projectPath: null,
-    workspaceId: null,
     reqId: null,
     assigneeRoleId: null,
     metadata: null,

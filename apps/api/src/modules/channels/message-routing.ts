@@ -75,8 +75,8 @@ export interface DispatchContext {
  * > 无归属：WU 照常创建但立即 NEED_INPUT 挂起（blocked + waitingForInput，
  * waitingReason='ownership'），并向频道发 Studio 系统消息问人；
  * 线程回复经 waiting-input 解析绑定工程后复活。
- * #481：显式 workspaceId 与频道 defaultWorkspaceId（默认执行机器）两级已退役，
- * WU 不再落机器指针（workspaceId 字段仅历史记录展示用，无执行语义）。
+ * #481：显式 workspaceId 与频道 defaultWorkspaceId（默认执行机器）两级已退役；
+ * #759/#760：两个 legacy 字段已删除，不再落库或公开。
  *
  * REQ 需求编号（vision §5.3）：@mention 派发时绑定需求 —
  * ctx.reqId 显式指定 > 消息文本 #REQ-XXXX token > 自动新建（best-effort）。

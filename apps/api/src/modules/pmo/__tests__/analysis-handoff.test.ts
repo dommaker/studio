@@ -165,6 +165,7 @@ describe('AnalysisHandoff（PMO 分析接力）', () => {
     expect(children.every(c => c.type === 'task')).toBe(true);
     expect(children.every(c => c.status === 'unassigned')).toBe(true);
     expect(children.every(c => c.channelId === 'ch-test')).toBe(true);
+    expect(children.every(c => !('workspaceId' in c))).toBe(true);
     const scopes = children.map(c => c.scope).sort();
     expect(scopes).toEqual(['实现登录接口', '补登录单测'].sort());
     // PMO 溯源元数据继承

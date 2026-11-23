@@ -124,7 +124,7 @@ describe('AgentLoop agentStep via Executor interface', () => {
     mockExecuteLightweight.mockResolvedValue(makeResult());
 
     // #94: 续用判定只信档案 metadata.sessionId（不再读 instance 槽位）；本用例 WU 无
-    // workspaceId/workspaceRoot → cwd=null → claude 无法校验会话文件按续用处理，
+    // workspaceRoot → cwd=null → claude 无法校验会话文件按续用处理，
     // 避开新建分支的会话签发，保持既有 exec 逻辑断言聚焦 Executor 接口形状。
     const instance = {
       id: 'instance-exec', roleId: mockRole.id, sessionId: 'sess-existing',

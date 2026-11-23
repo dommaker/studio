@@ -96,12 +96,12 @@ describe('P1: review WU 守卫豁免', () => {
   async function setupReviewWu(metadata?: WorkUnitMetadata) {
     const parent = await wuService.create({
       scope: '实现登录功能', channelId, type: 'task',
-      status: 'active', assigneeId: 'instance-dev', workspaceId: 'ws-1',
+      status: 'active', assigneeId: 'instance-dev',
       metadata: { worktreePath: '/tmp/fake-worktree' },
     });
     const reviewWu = await wuService.create({
       scope: '评审登录功能实现', channelId, type: 'review',
-      status: 'active', assigneeId: 'instance-reviewer', workspaceId: 'ws-1',
+      status: 'active', assigneeId: 'instance-reviewer',
       parentId: parent.id,
       ...(metadata ? { metadata } : {}),
     });
@@ -169,7 +169,7 @@ describe('P1: review WU 守卫豁免', () => {
   it('代码类 WU stepCount 超 15 → 强制 in_review（原行为不回归）', async () => {
     const wu = await wuService.create({
       scope: '实现登录功能', channelId, type: 'task',
-      status: 'active', assigneeId: 'instance-dev', workspaceId: 'ws-1',
+      status: 'active', assigneeId: 'instance-dev',
       metadata: { stepCount: 15 },
     });
 

@@ -30,7 +30,6 @@ export interface CreateWorkUnitInput {
   channelId?: string | null;
   parentId?: string | null;
   projectPath?: string | null;
-  workspaceId?: string | null;  // F6: 绑定工程（显式指定或频道默认）
   reqId?: string | null;        // REQ 需求编号（vision §5.3：显式/#REQ-XXXX/自动新建）
   failureType?: string;
   retryCount?: number;
@@ -50,7 +49,6 @@ export interface UpdateWorkUnitInput {
   channelId?: string | null;
   parentId?: string | null;
   projectPath?: string | null;
-  workspaceId?: string | null;
   reqId?: string | null;        // REQ 需求编号
   failureType?: string | null;
   retryCount?: number;
@@ -101,7 +99,6 @@ export interface WorkUnitData {
   timeoutAt: Date | null;
   channelId: string | null;
   projectPath: string | null;
-  workspaceId?: string | null;  // F6: 绑定工程（旧 WorkUnit 无此字段 → null）
   reqId?: string | null;        // REQ 需求编号（旧 WorkUnit 无此字段 → null）
   assigneeRoleId?: string | null;  // 认领时冗余的认领方 roleId 快照（旧 WorkUnit 无此字段 → null）
   metadata: string | null;
@@ -231,7 +228,6 @@ export function snapshotToData(s: WorkUnitSnapshot): WorkUnitData {
     timeoutAt: s.timeoutAt ? new Date(s.timeoutAt) : null,
     channelId: s.channelId,
     projectPath: s.projectPath,
-    workspaceId: s.workspaceId ?? null,
     reqId: s.reqId ?? null,
     assigneeRoleId: s.assigneeRoleId ?? null,
     metadata: s.metadata,
@@ -282,7 +278,6 @@ function inputToSnapshot(
     timeoutAt: input.timeoutAt?.toISOString() ?? null,
     channelId: input.channelId ?? null,
     projectPath: input.projectPath ?? null,
-    workspaceId: input.workspaceId ?? null,
     reqId: input.reqId ?? null,
     assigneeRoleId: null,  // 认领快照仅在 claim 时写入（create 无认领方 roleId 来源）
     metadata: input.metadata ? JSON.stringify(input.metadata) : null,
@@ -317,7 +312,6 @@ function patchSnapshot(
     channelId: input.channelId !== undefined ? input.channelId : existing.channelId,
     parentId: input.parentId !== undefined ? input.parentId : existing.parentId,
     projectPath: input.projectPath !== undefined ? input.projectPath : existing.projectPath,
-    workspaceId: input.workspaceId !== undefined ? input.workspaceId : existing.workspaceId ?? null,
     reqId: input.reqId !== undefined ? input.reqId : existing.reqId ?? null,
     failureType: input.failureType !== undefined ? input.failureType : existing.failureType,
     retryCount: input.retryCount ?? existing.retryCount,
@@ -555,7 +549,6 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
       status: 'unassigned',
       channelId: parent.channelId,
       parentId: parent.id,
-      workspaceId: parent.workspaceId ?? null,
       reqId: parent.reqId ?? null,
       metadata: childMeta,
     });

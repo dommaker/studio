@@ -41,6 +41,7 @@
 ### 注意事项
 
 - **类型消费走 dist**：package.json `types` 指向 `dist/*.d.ts`（runtime 入口才是 src），改本包类型后须 `pnpm --filter @dommaker/studio-shared build` 重建 dist，否则下游 tsc-gate 报 TS2339（新字段不可见）。
+- **#760 WU legacy 字段删除**：`WorkUnitSnapshot.workspaceId` 类型声明已删；事件归约仍是通用对象合并，含旧键的历史 events 可 replay 且不被改写，旧键不进入公开 DTO 或产生业务效果。
 - **#706 typed Mandate**：`WorkUnitSnapshot.mandate` 与 Assignment 一样是 WU 事件流中的可选强类型事实，旧事件缺字段仍可重建；不进入开放 metadata，也不新增数据目录。`MandateRecord/Principal/Source/HistoryEntry` 经 file-store 与包根类型出口导出。
 - **#714 presented cursor**：`PresentedContextCursor` 是 section→内容 SHA-256 映射，`AssignmentRecord.presentedContext` 可选保存，旧事件缺省兼容；真实 session 绑定由 Assignment `cliSessionId` 承担，不复制进游标。类型经 file-store 与包根出口导出，改类型后按上条重建 dist。
 - **#707 typed Effect/Receipt**：`WorkUnitSnapshot.effects/effectReceipts` 记录持久副作用意图、重试与终局/恢复回执，和 WU 状态共用 `commitSnapshot`；旧事件缺省为空，schema v6 是仅抬版空迁移。`EffectStatus/EffectRecord/EffectReceipt` 经 file-store 与包根类型出口导出。#708 additive 增加 `merge` kind，复用同一记录承载 Git 合并与 deferred cleanup；#709 增加 `external-reply` 与可选 payload，固定回复正文和 messageId，无迁移。
