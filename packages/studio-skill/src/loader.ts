@@ -71,15 +71,6 @@ export class SkillLoader {
   }
 
   /**
-   * Initialize — no-op, kept for backward compatibility.
-   * Skills are loaded from disk only.
-   */
-  init(_prisma?: any): void {
-    this.cacheTime = 0; // trigger refresh on next load()
-    this.refreshCache(); // eager first load
-  }
-
-  /**
    * Force refresh cache from disk.
    * Public API for scenarios where skills may have changed (e.g., test setup, admin reload).
    */
@@ -231,5 +222,5 @@ export class SkillLoader {
   }
 }
 
-/** 单例 — 需要调用 init(prisma) 才能使用 DB */
+/** 单例 — 首次 load() 时从磁盘懒加载，refresh() 可强制刷新 */
 export const skillLoader = new SkillLoader();

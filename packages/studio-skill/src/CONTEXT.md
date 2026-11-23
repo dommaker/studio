@@ -10,7 +10,7 @@
 | --- | --- | --- |
 | `SkillDefinition` | `types.ts` | Skill 类型定义，包含 id、name、description、agentTypes、requires、tools、tier（#361 起透传 frontmatter，缺省 standard）、prompt |
 | `LoadOptions` | `loader.ts` | `load()` 的参数接口：agentType、exclude |
-| `SkillLoader` | `loader.ts` | 技能加载器类，支持缓存（5 分钟 TTL）和懒加载 |
+| `SkillLoader` | `loader.ts` | 技能加载器类，支持缓存（5 分钟 TTL）、懒加载和 `refresh()` 同步强制刷新 |
 | `skillLoader` | `loader.ts` | `SkillLoader` 的单例实例 |
 | `seedBuiltinSkills` | `seed.ts` | 内置 skill 同步：缺→拷贝、未改→覆盖升级、无台账且与正本一致→收养写台账（#225）、用户改过/无台账不一致→不动；best-effort 不 throw |
 | `hashSkillDir` | `seed.ts` | skill 目录树内容 hash（sha256，排序相对路径+逐文件内容） |

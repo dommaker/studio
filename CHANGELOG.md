@@ -11,6 +11,7 @@
 - OKR 详情公开 contract 改用 `linkedProjects` / `projectCount` 与项目业务时间字段，移除 Prisma 时代的 `Company` / `Execution` / `_count` 外壳。
 
 ### Removed
+- 移除遗留的 `SkillLoader.init()`；调用方按 `loader.init(prisma) → loader.refresh()` 迁移，同步强制从磁盘刷新。
 - 移除请求已不存在 API 的 `studio task`、`studio agent`、旧 `knowledge list/show/search` 与 `approve/reject`，以及空 `studio db` 和误导性的 `studio dev`。
 - 前端 `channel.message_updated` 只消费强制全量 `message`，移除无生产发射方的增量 patch fallback；服务端 additive 字段不变。
 - 移除旧 Prisma/PostgreSQL 巡检、不可工作的 dist 启动脚本和未接线的手工性能 baseline；现行 `scripts/perf/` 性能门保留。
