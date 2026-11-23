@@ -11,6 +11,7 @@
 import * as path from 'path';
 import * as fs from 'fs/promises';
 import * as fsSync from 'fs';
+import { getConstraintsMeta } from '@dommaker/harness';
 import { writeStudioEvent } from '@dommaker/studio-shared';
 import { parseSessionMetrics } from '@dommaker/studio-shared/harness';
 import { logger } from '@dommaker/studio-shared/node';
@@ -190,15 +191,10 @@ let _constraintSize = 0;
 export async function getConstraintMeta(): Promise<{ hash: string; size: number }> {
   if (_constraintHash) return { hash: _constraintHash, size: _constraintSize };
   try {
-    const { execSync } = await import('child_process');
-    const output = execSync('npx harness constraints --json 2>/dev/null || node -e "console.log(JSON.stringify({hash:\\"unknown\\",textSize:{total:0}}))"', {
-      encoding: 'utf-8', timeout: 10_000, stdio: 'pipe',
-    });
-    const meta = JSON.parse(output);
+    const meta = getConstraintsMeta();
     _constraintHash = meta.hash || 'unknown';
-    // harness 1.10.0（ADR-0029）：constraints 元数据不再含 textSize（文本注入层已关停），
-    // 注入文本度量恒 0 属预期；hash/counts 照旧。
-    _constraintSize = meta.textSize?.total || 0;
+    // harness 1.10.0（ADR-0029）起文本注入层已关停，注入文本度量恒 0；hash/counts 照旧。
+    _constraintSize = 0;
   } catch {
     _constraintHash = 'unknown';
   }

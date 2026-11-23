@@ -9,7 +9,7 @@
  *     approve → 追加进目标仓 `.harness/constraints.yml`（append，不动既有条目）
  *     + git commit 留痕（trailer `Governance-Approved: <提案号>`，同退休 applier 口径）。
  *   - action='upgrade'（子项 8）：应用层→通用层升级提案，见 propose-upgrade 端点
- *     （harness/constraints.routes.ts）；approve → spawn harness `constraints pack-proposal`。
+ *     （harness/constraints.routes.ts）；approve → 调 harness `packProposal` 库函数。
  *
  * 防重复提案：提案记录本身即消耗标记——扫描时跳过已有任何状态提案引用的 entryId
  * （含已驳回：人判不做约束即终局，不再骚扰），不回写知识条目。
@@ -23,7 +23,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import yaml from 'js-yaml';
-import { getEffectiveConstraints, type KnowledgeEntry } from '@dommaker/harness';
+import { getEffectiveConstraints, packProposal, type KnowledgeEntry } from '@dommaker/harness';
 import { FileStore } from '@dommaker/studio-shared';
 import { studioPath } from '@dommaker/studio-shared/studio-dir';
 import {
@@ -33,7 +33,7 @@ import {
   type ReviewProposalAdapter,
 } from '../review-proposal/index.js';
 import { submitProposal } from '../review-proposal/index.js';
-import { resolveHarnessBin, runCmd } from './applier.js';
+import { runCmd } from './applier.js';
 import { logger } from '@dommaker/studio-shared/node';
 
 /** 约束提案载荷（行形态：{ kind:'proposal', ... } 落 constraint-proposals.jsonl） */
@@ -200,34 +200,18 @@ async function applyNewConstraint(p: ConstraintProposal): Promise<{ detail: stri
 }
 
 /**
- * action='upgrade' 落点（子项 8）：spawn 本仓 node_modules harness CLI
- * `constraints pack-proposal <id> -p <repoRoot>`（harness ≥1.12.0；与退休 applier 同一
- * 解析纪律，不走 npx）。材料落 `<repoRoot>/.harness/reports/proposal-<id>-<yyyymmdd>.md`；
- * 跨零点日期边界兜底取同 id 最新材料文件。不自动开 GitHub issue（人工兜底）。
+ * action='upgrade' 落点（子项 8）：harness 库函数生成材料并返回路径与正文；
+ * 产物目录和命名规律完全归 harness。不自动开 GitHub issue（人工兜底）。
  */
-async function applyUpgradeProposal(p: ConstraintProposal): Promise<{ materialPath: string }> {
+function applyUpgradeProposal(p: ConstraintProposal): { materialPath: string; content: string } {
   if (!path.isAbsolute(p.repoRoot) || !fs.existsSync(p.repoRoot) || !fs.statSync(p.repoRoot).isDirectory()) {
     throw new Error(`invalid repoRoot: ${p.repoRoot}（必须是存在的绝对路径目录）`);
   }
-  const res = await runCmd(process.execPath, [
-    resolveHarnessBin(), 'constraints', 'pack-proposal', p.constraintId, '-p', p.repoRoot,
-  ]);
-  if (res.code !== 0) {
-    throw new Error(`harness constraints pack-proposal ${p.constraintId} failed (exit ${res.code}): ${(res.stderr || res.stdout).slice(0, 400)}`);
+  const result = packProposal(p.repoRoot, p.constraintId);
+  if (!result) {
+    throw new Error(`harness pack-proposal ${p.constraintId} failed: unknown constraint`);
   }
-  const date = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-  const dir = path.join(p.repoRoot, '.harness', 'reports');
-  let materialPath = path.join(dir, `proposal-${p.constraintId}-${date}.md`);
-  if (!fs.existsSync(materialPath)) {
-    const candidates = fs.existsSync(dir)
-      ? fs.readdirSync(dir).filter(f => f.startsWith(`proposal-${p.constraintId}-`)).sort()
-      : [];
-    if (candidates.length === 0) {
-      throw new Error(`pack-proposal exit 0 但未找到材料文件（${dir}/proposal-${p.constraintId}-*.md）`);
-    }
-    materialPath = path.join(dir, candidates[candidates.length - 1]);
-  }
-  return { materialPath };
+  return result;
 }
 
 /** 升级材料回帖 #系统（纯文本 agent 消息；频道缺失/发信失败静默，不阻断 executed 结果） */
@@ -235,11 +219,12 @@ async function postUpgradeMaterialNote(
   fileStore: FileStore,
   p: ConstraintProposal,
   materialPath: string,
+  materialContent: string,
 ): Promise<void> {
   try {
     const channel = (await fileStore.listChannels({ name: '#系统' }))[0] ?? null;
     if (!channel) return;
-    const head = fs.readFileSync(materialPath, 'utf-8').slice(0, 800);
+    const head = materialContent.slice(0, 800);
     const content = [
       `⬆️ 约束升级材料已生成（提案 ${p.id}）`,
       '',
@@ -385,10 +370,10 @@ export function registerConstraintReviewAdapter(deps: {
           return { status: 'failed', error: String(err instanceof Error ? err.message : err) };
         }
       }
-      // action='upgrade'（子项 8）：spawn pack-proposal 打包脱敏材料 → 回帖 #系统
+      // action='upgrade'（子项 8）：packProposal 打包脱敏材料 → 回帖 #系统
       try {
-        const { materialPath } = await applyUpgradeProposal(p);
-        await postUpgradeMaterialNote(deps.fileStore, p, materialPath);
+        const { materialPath, content } = applyUpgradeProposal(p);
+        await postUpgradeMaterialNote(deps.fileStore, p, materialPath, content);
         return { status: 'executed', data: { proposalId: p.id, constraintId: p.constraintId, materialPath } };
       } catch (err) {
         return { status: 'failed', error: String(err instanceof Error ? err.message : err) };

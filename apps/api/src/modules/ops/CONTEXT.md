@@ -27,7 +27,7 @@
 - `monitor-alerts.ts` — 告警分发/Triage 升级（指纹冷却去重 w4h/c1h）
 - `monitor-reports.ts` — 轨迹评估 + dailyReflection 编排（采集段顺序调用 + 频道卡片/Discord/事件落盘；采集实现已抽出）
 - `monitor-reflection-collectors.ts` — dailyReflection 采集段（2026-10-17 自 monitor-reports 抽出，纯平移零行为变更）：会话活动 / 7 天交互模式（含 pattern_report 落盘 + 偏好更新）/ git 变更 / 知识积累 / 知识消费（含 .consumption-stats.json 落盘）/ 知识质量审计 / 知识索引快照 / 周日画像，各段自兜异常；session:summary payload 读口径经共享类型 `SessionSummaryPayload` 定型（studio-shared/studio-events.ts，写入方 session-summary-generator 同源）
-- `monitor-lifecycle.ts` — 知识沉淀闸门+每日 TTL 清理（#653 起 studio-events.jsonl 清理已删——事件保留执法归 studio-events-rotation 单口）
+- `monitor-lifecycle.ts` — 知识沉淀闸门+每日 TTL 清理（#653 起 studio-events.jsonl 清理已删——事件保留执法归 studio-events-rotation 单口；#658 起 traces 轮转备份经 harness `pruneTraceLogs` 清理，studio 不再拼 traces 目录或文件名）
 - `lock-events-bridge.ts` — lock.* 事件 → Monitor 告警桥（#169；#687 自 events 模块迁入——桥消费的是 Monitor 能力，归属本模块，斩断 events 基础设施反向依赖）
 - `instance-timeout-scan.ts` — 心跳过期 5min 扫描+pid 复核（依赖 monitor-alerts；#363 统一回收 terminated 实例；2026-09-24 起 terminate 死实例后连带释放其持有的 active WU 回池）
 - `types.ts` — MonitorAlert/MonitorAlertSource 类型；#708 增 `merge_effect_permanent_failure`，#709 增 `external_reply_permanent_failure`（均 critical 走既有告警管线，Triage 映射 null）

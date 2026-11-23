@@ -2,8 +2,10 @@
 // studio knowledge / channel / skill / env / mcp / harness
 // ── API helper: all data commands call the HTTP API ──
 
-import { execSync } from 'child_process';
+import { spawn } from 'child_process';
 import * as fs from 'fs';
+import * as path from 'path';
+import { createRequire } from 'module';
 import { getCompanyId } from './shared.js';
 
 const API_ORIGIN = `http://localhost:${process.env.PORT || 3001}`;
@@ -165,6 +167,16 @@ export async function studioMcp(args: string[]) {
 
 export async function studioHarnessCli(args: string[]) {
   try {
-    execSync(`npx harness ${args.join(' ')}`, { stdio: 'inherit' });
+    const req = createRequire(import.meta.url);
+    const entry = req.resolve('@dommaker/harness');
+    const harnessBin = path.join(path.dirname(entry), '..', 'bin', 'harness.js');
+    await new Promise<void>((resolve, reject) => {
+      const child = spawn(process.execPath, [harnessBin, ...args], { stdio: 'inherit' });
+      child.once('error', reject);
+      child.once('close', code => {
+        if (code === 0) resolve();
+        else reject(new Error(`harness exited with code ${code}`));
+      });
+    });
   } catch { /* harness CLI handles errors */ }
 }

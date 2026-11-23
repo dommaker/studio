@@ -15,7 +15,7 @@ import path from 'node:path';
 import os from 'node:os';
 import yaml from 'js-yaml';
 import { execFileSync } from 'node:child_process';
-import type { KnowledgeEntry } from '@dommaker/harness';
+import { packProposal, type KnowledgeEntry } from '@dommaker/harness';
 import { FileStore } from '@dommaker/studio-shared';
 import { approveProposal, rejectProposal, getProposalStatus } from '../../review-proposal/service.js';
 import { clearReviewProposalAdapters } from '../../review-proposal/registry.js';
@@ -33,6 +33,12 @@ const { mockCreateCardMessage, mockCreateAgentMessage } = vi.hoisted(() => ({
   mockCreateCardMessage: vi.fn(),
   mockCreateAgentMessage: vi.fn(),
 }));
+
+const packProposalMock = vi.mocked(packProposal);
+vi.mock('@dommaker/harness', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@dommaker/harness')>();
+  return { ...actual, packProposal: vi.fn(actual.packProposal) };
+});
 
 vi.mock('../../channels/channel-message.service.js', () => ({
   getChannelMessageService: () => ({ createAgentMessage: mockCreateAgentMessage }),
@@ -298,7 +304,7 @@ describe('approve（action=upgrade，子项 8）', () => {
     }), 'utf-8');
   }
 
-  it('approve → spawn pack-proposal 落材料 + 回帖 #系统（路径 + 摘要 + 人工开 issue 提示）', async () => {
+  it('approve → packProposal 落材料 + 回帖 #系统（路径 + 摘要 + 人工开 issue 提示）', async () => {
     seedAppConstraint();
     mockCreateAgentMessage.mockResolvedValue({ id: 'msg-note-1' });
     const adapter = registerConstraintReviewAdapter({ fileStore, dataDir: tmpDir });
@@ -307,6 +313,7 @@ describe('approve（action=upgrade，子项 8）', () => {
 
     const result = await approveProposal('constraint', p.id);
     expect(result.kind).toBe('executed');
+    expect(packProposalMock).toHaveBeenCalledWith(repoRoot, 'app_no_internal_url');
     const materialPath = (result as { data?: { materialPath?: string } }).data?.materialPath;
     expect(materialPath).toBeTruthy();
     expect(fs.existsSync(materialPath as string)).toBe(true);
@@ -323,7 +330,7 @@ describe('approve（action=upgrade，子项 8）', () => {
   }, 30_000);
 
   it('pack-proposal 失败（约束不存在）→ failed 墓碑，无回帖', async () => {
-    // 不 seed constraints.yml → CLI 找不到约束，退出码非零
+    // 不 seed constraints.yml → packProposal 返回 undefined，adapter 落 failed 墓碑
     const adapter = registerConstraintReviewAdapter({ fileStore, dataDir: tmpDir });
     const p = makeProposal({ action: 'upgrade', sourceEntry: undefined });
     await adapter.store.appendProposal(p);

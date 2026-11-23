@@ -14,6 +14,7 @@ import * as fs from 'fs/promises';
 import * as fsSync from 'fs';
 import * as crypto from 'crypto';
 import * as os from 'os';
+import { propagateConfig } from '@dommaker/harness';
 import { getErrorMessage } from '@dommaker/studio-shared';
 import { logger, execSh, assertTrustedAgentGitConfig, trustedAgentGitArgs, trustedAgentGitEnv } from '@dommaker/studio-shared/node';
 import { studioPath } from '@dommaker/studio-shared/studio-dir';
@@ -235,19 +236,7 @@ export async function propagateHarnessConfig(worktree: string, taskId: string, e
 
     const harnessDir = path.join(worktree, '.harness');
     if (!fsSync.existsSync(harnessDir)) {
-      // 模板缺失 = 静默跳过（templates/node-api/.harness fallback 死分支已删——
-      // 模板从未含 .harness，cp 吞错永远空转，#425 b2）
-      const templateDir = path.resolve(process.cwd(), '.harness');
-      if (fsSync.existsSync(templateDir)) {
-        fsSync.mkdirSync(harnessDir, { recursive: true });
-        // custom-constraints.yml 已随 harness 1.10.0（ADR-0029 文本注入层关停）整文件退役（studio#606）
-        for (const f of ['config.yml', 'checkpoints.yml']) {
-          const src = path.join(templateDir, f);
-          if (fsSync.existsSync(src)) {
-            fsSync.copyFileSync(src, path.join(harnessDir, f));
-          }
-        }
-      }
+      propagateConfig(process.cwd(), worktree);
     }
 
     // 写入 .claude/settings.json 使 root daemon 无需 --dangerously-skip-permissions；

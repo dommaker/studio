@@ -40,7 +40,7 @@ E1 约束进化（vision §6 / docs/plans/2026-07-flywheel-repair.md §4）：�
   （trailer `Governance-Approved: <提案号>`，同退休 applier 口径，commit 失败降级
   warn 不阻断）。action='upgrade'（应用层→通用层）：发起端点在
   harness/constraints.routes.ts `POST /constraints/propose-upgrade`；approve →
-  spawn harness `constraints pack-proposal`（材料回帖 #系统，不自动开 issue）。
+  调 harness `packProposal` 库函数，使用返回的材料路径与正文回帖 #系统（不自动开 issue）。
   防重复提案消耗标记 = 提案记录本身（同 entryId 任何状态含 rejected 即跳过），
   不回写知识条目。存储走正本默认物化 `<dataDir>/constraint-proposals.jsonl`
 - `format-constraint-stats.ts` — 约束统计白话渲染唯一出口（ADR-0033 子项 9，审卡 UI
@@ -60,8 +60,8 @@ E1 约束进化（vision §6 / docs/plans/2026-07-flywheel-repair.md §4）：�
     `enabled:false + retired:{at,reason,stats}`）：裸 disable（enabled:false 无墓碑）
     不算已退役——harness CLI 的 already_retired 保护只认 enabled:false，直接 spawn
     会被吞掉拿不到墓碑/知识条目，故升级路径先摘除裸 disable 的 enabled 标记再 spawn。
-  · disable：enabled:false 无墓碑（harness 无 disable 子命令，无知识条目语义）。
-  两者写后 getEffectiveConstraints 验证生效集缩小，失败回滚备份；幂等短路。
+  · disable（#658）：经 harness `disableConstraint` 写 enabled:false，无墓碑/知识条目。
+  两者由 harness 验证生效集缩小并处理失败恢复；applier 保留观察期备份与幂等结果。
   retire 另验证 retired 墓碑已落盘（CLI retired/already_retired/unknown_id 退出码
   同为 0，stdout 文案是脆弱契约，不作判定依据）。
   生效后（M3.5）立即 `git -C <repoRoot> add .harness/config.yml && git commit`
@@ -95,13 +95,13 @@ E1 约束进化（vision §6 / docs/plans/2026-07-flywheel-repair.md §4）：�
 ### 注意事项
 
 - 保守策略：信号不足时零提案；`EVOLUTION_ENABLED=false` 关闭每日扫描 trigger（agents/default-triggers），不影响提案卡审批
-- **fs 直写保留理由（P2-e 登记）**：applier.ts / constraint-adapter.ts 的裸 fs 全部落在**目标仓 `.harness/`**（config.yml / constraints.yml / reports，非数据区）与 `~/.studio/prompt-overrides/*.md`（markdown 形态 FileStore 不管，路径经 studio-shared `resolvePromptOverridesDir()` 统一入口）；备份/回滚/写后验证纪律要求文件级操作，不收 FileStore。
+- **fs 直写保留理由（P2-e 登记；#658 收窄）**：applier.ts / constraint-adapter.ts 的裸 fs 落在 retire/备份所需的 config.yml、应用自有 constraints.yml、`.agents/roles/` 与 `~/.studio/prompt-overrides/*.md`；disable 与 upgrade 材料生成已改走 harness 库，reports 路径不再由 Studio 读写。markdown/备份/回滚形态不收 FileStore。
 - **harness 0.17.1 适配（2026-08-09，ADR-0001）**：E1 完整保留仅拆弹——存量 source='harness-autoEvolve' 提案仅为兼容保留。harness 侧 /evolve /degrade /schedule 端点已删除（见本文 `apps/api/src/modules/harness` 锚点）
 - **#602 Phase 1 全链路打通（2026-09-21）**：四断点全修——(a) 链路改吃 usage report 退役候选（harness 仓 5d0d84a 加公共导出，**ship 前须发布 harness patch 并 bump 本仓 lockfile**）；(b) override 文件接生产读者（knowledge-service injectContext「## 系统约束」段经 renderWithOverride，D3）；EP-0002 自锁修（TTL→stale，D2）；tool:call 埋点写真值（D4，见 agents/loop 锚点）。验收：scratch 环境五步全链路绿（信号→提案→人审→override 落盘→injectContext 消费；当时人审走频道，#623 起走正本卡片）
 - **#623 归位正本卡片（2026-09-22）**：频道文本审核通道（人类回复 approve/reject + EP 编号的文本解析）整体退役，提案改发 review-proposal 正本卡（cardType `evolution_proposal`）到 #系统，审批走通用端点 `/api/v1/review-proposals/evolution/:id/{approve,reject,status}`；存量 `evolution/` 数据零迁移（EP 编号体系保留）
 - **harness 1.10.0 适配（2026-09-20，ADR-0029 / studio#606）**：applier 的内置定义查表从 IRON_LAWS/GUIDELINES/PROMPTS 三桶改为 CONSTRAINTS 单桶（行为不变）；targetType 'iron-law'/'guideline' 是 studio 提案自有词表，不随 harness 三层命名退役；约束类提案落点（custom-constraints.yml）已随 #606 从本仓退役（#602 D1 新落点 config.yml，见核心导出 applier 条）。
 - **约束类提案落点加闸（2026-09-21 上午加闸，同日 #602 D1 裁定新落点后收窄）**：落笔前抛错闸仍对存量历史词表（message/new-entry/exception）生效（无消费端）；M3.2 后词表收敛为 retire/disable，retire 走 harness CLI（M3.3）+ 生效自动 commit 留痕（M3.5，trailer `Governance-Approved: EP-XXXX`）。
-- **disable 直写豁免待切换（#646；harness#190/#198 已落地）**：当前依赖 4.0.2 已导出 `disableConstraint(projectRoot, id)`，但 `applyConstraintDisable` 直写 config.yml `enabled:false`（及 applyRetire 内 disable→retire 升级的摘除标记）仍未切换，由 studio#658 承接；不得再把「harness 无 disable 公共面」当作现状。spawn harness CLI 一律钉 `KNOWLEDGE_BASE_DIR=UNIFIED_KNOWLEDGE_DIR`（ADR-0034，retire 路径原有纪律，#646 rollback 同此）。
+- **disable 公共面已切换（#658）**：`applyConstraintDisable` 调 `disableConstraint(projectRoot, id)`，harness 负责 config.yml 写入、生效集验证与失败恢复；Studio 仍保留观察期备份和 git 留痕。disable→retire 升级路径的 enabled 标记摘除仍属 retire 前置状态处理。spawn harness CLI 一律钉 `KNOWLEDGE_BASE_DIR=UNIFIED_KNOWLEDGE_DIR`（ADR-0034，retire 路径原有纪律，#646 rollback 同此）。
 - `loadWindowSignals` 对统一事件文件（studioEventsFile）整个窗口扫描只读一次，toolCalls/outcomes 在内存内分两次 filter（#329，2026-08-25）；加信号类型时复用同一 `eventRows`，不要再开新 readJsonl
 - traces 信号读取（#646，2026-09-28；harness 3.0.0/ADR-0041 起改 `readProjectTracesReport(repoRoot).traces`，兼容包装 readProjectTraces 出清）：constraint traces 走 harness 公共 API（缺失/坏行容错在 harness 侧），`EvolutionPaths.traceFile` 字段随之退役——traces 落点路径不再由 studio 拼，测试注入 tmp dir 用 `repoRoot` 即可（写 `<tmp>/.harness/logs/traces.log`）；`loadWindowSignals` 签名同步去掉不再使用的 fileStore 参数
 - 信号面无外部输入口：`loadWindowSignals` 只读三个固定文件源（traces.log + studio-events.jsonl 的 tool:call / knowledge:outcome:*），外部语义信号（如 distill 判出的「疑似过时约束」）要进飞轮须新建摄入机制，不是接线（#622 查实，2026-09-22）

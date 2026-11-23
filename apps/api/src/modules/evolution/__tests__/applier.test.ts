@@ -15,10 +15,17 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import yaml from 'js-yaml';
+import { disableConstraint } from '@dommaker/harness';
 import type { EvolutionProposalData } from '@dommaker/studio-shared';
 import { initStore, resetStoreForTesting } from '../../../core/store.js';
 import { applyProposal, replacePersonaBlock } from '../applier';
 import { resolveEvolutionPaths, type EvolutionPaths } from '../signals';
+
+const disableConstraintMock = vi.mocked(disableConstraint);
+vi.mock('@dommaker/harness', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@dommaker/harness')>();
+  return { ...actual, disableConstraint: vi.fn(actual.disableConstraint) };
+});
 
 // 票 02 断点 2：退休生效后必须触发向量同步——mock 掉 knowledge-singletons
 // （其模块级有 pkill/单例装配副作用，不进单测进程）
@@ -195,7 +202,8 @@ describe('applier: 约束类提案（#602 D1：retire 落点 = .harness/config.y
     const cfg = yaml.load(fs.readFileSync(configFile(), 'utf-8')) as any;
     expect(cfg.constraints.governance_presence.enabled).toBe(false);
     expect(cfg.constraints.governance_presence.retired).toBeUndefined();
-    // disable 无知识条目语义（harness 无 disable 子命令，墓碑/沉淀是 retire 专有）
+    expect(disableConstraintMock).toHaveBeenCalledWith(tmpDir, 'governance_presence');
+    // disable 无知识条目语义（墓碑/沉淀是 retire 专有）
     expect(fs.existsSync(knowledgeFile('governance_presence'))).toBe(false);
     const { getEffectiveConstraints } = await import('@dommaker/harness');
     expect(getEffectiveConstraints(tmpDir).some(c => c.id === 'governance_presence')).toBe(false);

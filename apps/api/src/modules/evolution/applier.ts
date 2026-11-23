@@ -16,8 +16,8 @@
  *         写后双验证（生效集缩小 + retired 墓碑落盘，不依赖 CLI stdout 文案），失败回滚
  *         备份；幂等短路只认 retired 墓碑——裸 disable（enabled:false 无墓碑）走升级
  *         路径摘除 enabled 标记后交 CLI 补退役（详见 applyConstraintRetire 注释）。
- *       · disable：enabled:false 无墓碑（harness 无 disable 子命令/函数，且 disable
- *         无知识条目语义——墓碑与沉淀是 retire 专有），同一验证+回滚纪律。
+ *       · disable：经 harness `disableConstraint` 写 enabled:false，无墓碑与知识条目；
+ *         harness 负责写后验证，applier 保留观察期备份与回滚纪律。
  *       生效后（M3.5）立即 `git -C <repoRoot> add .harness/config.yml && git commit`
  *       自动留痕：正文带提案号，trailer `Governance-Approved: EP-XXXX`；commit 失败
  *       降级为 warn 日志 + ApplyResult.trail.committed=false，不阻断生效结果。
@@ -41,7 +41,7 @@ import { execFile } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import yaml from 'js-yaml';
-import { CONSTRAINTS, getEffectiveConstraints } from '@dommaker/harness';
+import { CONSTRAINTS, disableConstraint, getEffectiveConstraints } from '@dommaker/harness';
 import {
   type FileStore,
   resolvePromptOverridesDir,
@@ -141,7 +141,6 @@ let _harnessBin: string | null = null;
 /**
  * harness CLI bin 路径：从本仓依赖解析（main = dist/index.js → ../bin/harness.js），
  * 不走 `npx harness`——repoRoot 是目标项目目录，未必装有 harness，npx 有联网拉取风险。
- * 先例（output-capture 的 npx 用法）是取数场景，生效写路径要求确定性解析。
  */
 function resolveHarnessBin(): string {
   if (_harnessBin) return _harnessBin;
@@ -150,7 +149,7 @@ function resolveHarnessBin(): string {
   _harnessBin = path.join(path.dirname(entry), '..', 'bin', 'harness.js');
   return _harnessBin;
 }
-/** 导出供 constraint 升级提案（子项 8）spawn pack-proposal 复用同一解析纪律 */
+/** 导出供 constraints rollback 复用同一解析纪律 */
 export { resolveHarnessBin };
 
 /** 读 config.yml 的 constraints 段（不存在 → 空）。 */
@@ -240,12 +239,8 @@ async function applyConstraintRetire(
 }
 
 /**
- * M3.2：disable 提案落点 —— config.yml `constraints.<id>.enabled=false`，无 retired
- * 墓碑。harness 无 disable 子命令/函数（墓碑与知识沉淀是 retire 专有语义），此处直写
- * config.yml 不涉绕开飞轮入水口。同一验证+回滚纪律；幂等 already disabled。
- * 豁免（#646 裁定 config.yml 归 harness）：本写点属 harness 公共面能力缺失，
- * 待 dommaker/harness#190（disable 公共面）落地后切换；同文件 disable→retire 升级路径的
- * 摘除 enabled 标记（applyRetire 内）同属此豁免。
+ * M3.2：disable 提案经 harness 公共接口落 enabled:false，无 retired 墓碑与知识沉淀。
+ * harness 负责写后生效集验证及失败恢复；applier 保留观察期回滚所需备份与 git 留痕。
  */
 async function applyConstraintDisable(
   proposal: EvolutionProposalData,
@@ -256,32 +251,18 @@ async function applyConstraintDisable(
     throw new Error(`cannot disable unknown constraint '${id}': 非内置约束（E1 disable 只处理 harness 内置 check 约束）`);
   }
   const targetPath = path.join(paths.repoRoot, '.harness', 'config.yml');
-  const constraints = readConfigConstraints(targetPath);
-  const prev = constraints[id] ?? {};
-  if (prev.enabled === false) {
-    return { targetPath, backupPath: null, detail: `constraint '${id}' already disabled (config.yml enabled:false)`, wrote: false };
-  }
-
-  const raw = fs.existsSync(targetPath)
-    ? (yaml.load(fs.readFileSync(targetPath, 'utf-8')) as Record<string, unknown> | null) ?? {}
-    : {};
-  constraints[id] = { ...prev, enabled: false };
-  const next = { ...raw, constraints };
-
   const backupPath = await backupFile(targetPath);
-  fs.mkdirSync(path.dirname(targetPath), { recursive: true });
-  fs.writeFileSync(targetPath, yaml.dump(next, { lineWidth: 120 }), 'utf-8');
+  const applied = disableConstraint(paths.repoRoot, id);
 
-  try {
-    if (getEffectiveConstraints(paths.repoRoot).some(c => c.id === id)) {
-      throw new Error('constraint still present in effective set after disable');
-    }
-  } catch (err) {
-    if (backupPath) fs.copyFileSync(backupPath, targetPath);
-    else fs.rmSync(targetPath, { force: true });
-    throw new Error(`constraint disable failed verification, restored backup: ${String(err)}`);
+  if (applied.status === 'already_disabled' || applied.status === 'already_retired') {
+    if (backupPath) await fs.promises.rm(backupPath, { force: true });
+    const detail = applied.status === 'already_retired' ? 'already retired' : 'already disabled';
+    return { targetPath, backupPath: null, detail: `constraint '${id}' ${detail}`, wrote: false };
   }
-  return { targetPath, backupPath, detail: `disabled builtin constraint '${id}' via config.yml (enabled:false，无 retired 墓碑)`, wrote: true };
+  if (applied.status !== 'disabled') {
+    throw new Error(`harness disableConstraint ${id} failed (${applied.status})`);
+  }
+  return { targetPath, backupPath, detail: `disabled builtin constraint '${id}' via harness disableConstraint`, wrote: true };
 }
 
 /**

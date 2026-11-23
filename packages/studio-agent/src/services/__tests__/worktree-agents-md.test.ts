@@ -12,6 +12,11 @@ import * as os from 'os';
 
 // ESM 模块命名空间不可 spyOn → 用 vi.mock('os') + hoisted holder 控制 homedir
 const { homedirHolder } = vi.hoisted(() => ({ homedirHolder: { home: '' } }));
+const mockPropagateConfig = vi.hoisted(() => vi.fn());
+vi.mock('@dommaker/harness', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@dommaker/harness')>();
+  return { ...actual, propagateConfig: mockPropagateConfig };
+});
 vi.mock('os', async (importOriginal) => {
   const actual = await importOriginal<typeof import('os')>();
   return { ...actual, homedir: () => homedirHolder.home };
@@ -44,6 +49,14 @@ afterEach(() => {
 });
 
 describe('propagateHarnessConfig → 停写 AGENTS.md / CLAUDE.md / skill 拷贝（决策 6）', () => {
+  test('harness 配置经 propagateConfig 传播，不在 studio 列文件清单', async () => {
+    fs.rmSync(path.join(worktree, '.harness'), { recursive: true, force: true });
+
+    await propagateHarnessConfig(worktree, 'task-1', 'exec-1');
+
+    expect(mockPropagateConfig).toHaveBeenCalledWith(process.cwd(), worktree);
+  });
+
   test('不写 AGENTS.md、不合成 CLAUDE.md、不复制 skill 文件', async () => {
     await propagateHarnessConfig(worktree, 'task-1', 'exec-1');
 

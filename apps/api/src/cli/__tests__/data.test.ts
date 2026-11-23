@@ -13,6 +13,10 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } 
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { EventEmitter } from 'node:events';
+
+const { mockSpawn, mockExecSync } = vi.hoisted(() => ({ mockSpawn: vi.fn(), mockExecSync: vi.fn() }));
+vi.mock('child_process', () => ({ spawn: mockSpawn, execSync: mockExecSync }));
 
 let tmpHome: string;
 let prevHome: string | undefined;
@@ -113,6 +117,24 @@ describe('studioEnv / studioMcp', () => {
   it('studioMcp 默认 tools 在 API 不可达时 → ECONNREFUSED 提示', async () => {
     await data.studioMcp([]);
     expect(errs.join('\n')).toContain('API server not running. Run: studio up');
+  });
+});
+
+describe('studioHarnessCli (#658)', () => {
+  it('用本地 harness bin 异步透传参数，不经 npx 或 execSync', async () => {
+    const child = new EventEmitter();
+    mockSpawn.mockReturnValue(child);
+
+    const pending = data.studioHarnessCli(['constraints', '--json']);
+
+    expect(mockSpawn).toHaveBeenCalledWith(
+      process.execPath,
+      [expect.stringMatching(/bin\/harness\.js$/), 'constraints', '--json'],
+      { stdio: 'inherit' },
+    );
+    expect(mockExecSync).not.toHaveBeenCalled();
+    child.emit('close', 0);
+    await pending;
   });
 });
 

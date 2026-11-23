@@ -15,6 +15,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 
+import { pruneTraceLogs } from '@dommaker/harness';
 import { studioPath } from '@dommaker/studio-shared/studio-dir';
 import type { FileStore } from '@dommaker/studio-shared';
 import { logger } from '@dommaker/studio-shared/node';
@@ -199,24 +200,10 @@ export async function dataLifecycle(fileStore: FileStore, state: LifecycleState)
       logger.warn('[MonitorService] TTL: sessions cleanup skipped (precipitation failed)');
     }
 
-    // 10. traces.log: 清理 >30d 的备份文件
+    // 10. traces.log: 清理由 harness 拥有目录布局与轮转命名，studio 只给保留窗口
     try {
-      const tracesDir = path.join(process.cwd(), '.harness', 'logs');
-      if (fs.existsSync(tracesDir)) {
-        const traceCutoff = Date.now() - 30 * 24 * 3600_000;
-        const files = fs.readdirSync(tracesDir).filter(f => f.startsWith('traces-') && f.endsWith('.log'));
-        let deleted = 0;
-        for (const f of files) {
-          try {
-            const fp = path.join(tracesDir, f);
-            if (fs.statSync(fp).mtimeMs < traceCutoff) {
-              fs.unlinkSync(fp);
-              deleted++;
-            }
-          } catch { /* skip */ }
-        }
-        logger.info('[MonitorService] TTL: traces backup cleaned', { deleted, total: files.length });
-      }
+      const deleted = pruneTraceLogs(process.cwd(), { maxAgeDays: 30 });
+      logger.info('[MonitorService] TTL: traces backup cleaned', { deleted });
     } catch (e) {
       logger.warn('[MonitorService] TTL: traces cleanup failed', { error: String(e) });
     }
