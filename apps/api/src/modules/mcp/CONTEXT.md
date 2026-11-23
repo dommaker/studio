@@ -36,7 +36,7 @@
 > 2026-08-19：checkGuardrail / getSandboxLevel 随 harness 1.2.0 删除 InputGuardrail/OutputGuardrail/Sandbox（ADR-0003）移除（21 → 19）。
 > #566 P2（2026-09-16）：补只读查询 5 个（getWorkUnit/listWorkUnits/getChannelMessages/getRequirement/listRequirements），全部 exposure='external'（19 → 24）。
 > #172（2026-08-15）：`loadSkill` 入参加可选 `workUnitId`（透传 skill-loader，skill_used 事件补 WU 归属，#60 决策 Q2）。
-> 度量地基票 A（2026-09-15）：`loadSkill` cache 命中路径（常态路径）也发射 `knowledge:skill_used`（channel=loadSkill，level=info）——此前仅文件回退路径发射，事件结构性为 0；文件路径维持 skill-loader.ts 发射，每调用恰好一次。
+> #751（2026-11-23）：`loadSkill` 统一经 `skillLoaderService.loadSkill()` 加载，不再读取包级 `getFullPrompt()` 旧 Map，成功结果统一 `source: 'file'`。顶层 `knowledge:skill_used` 仅由 `skill-loader.ts` 发射（channel=loadSkill，level=info，带 skillId 与可选 workUnitId），MCP 层不重复发射；required 各自发事件且不遗传 workUnitId。transcript scanner 对直读路径的后验补记由聚合侧按 `(skillName, workUnitId)` 去重，不属于 MCP 顶层双发。实测与收敛边界见 `.studio/research/2026-11-23-skillloader-cache-on-demand.md`。
 
 ### 核心导出
 
@@ -48,7 +48,7 @@
 
 ### 依赖关系
 
-- 依赖：`@dommaker/studio-shared`（logger, FileStore）、`@dommaker/studio-skill`（skillLoader）、`@dommaker/studio-shared` studio-events（D18 统一事件写入，emitEvent / tool:call traces）
+- 依赖：`@dommaker/studio-shared`（logger, FileStore）+ studio-events（D18 统一事件写入，emitEvent / tool:call traces）
 - 依赖：各业务模块（workunit, pmo, knowledge, skills）
 - 被依赖：`routes.ts` / `server.ts`（HTTP 与 JSON-RPC 入口）
 

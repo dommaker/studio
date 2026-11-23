@@ -8,7 +8,7 @@ skills 模块负责技能（Skill）的完整生命周期管理，包括基于�
 
 ### 词汇表
 
-- **Skill 使用（used）**：agent 在 WU 执行期间获取 SKILL.md 全文，渠道无关（loadSkill / Read / cat 均算）。`knowledge:skill_used` 事件（#60 决策，2026-08-09；#172 落地）发射点三处：`skill-loader.ts`（loadSkill 文件路径）、`mcp/skill-tools.ts`（loadSkill cache 路径，度量地基票 A 补）、`skill-usage-scan.ts`（WU done transcript 后验扫描，主口径——agent 直读文件绕开 loadSkill 时仍能在 rawOutput 路径痕迹中测到）。payload 携带 `workUnitId`（已知时）+ `channel`；envelope level=info（度量地基票 C 提为 signal：热 30 天 → 月度 gz 归档，不再随噪声 7 天滚）。
+- **Skill 使用（used）**：agent 在 WU 执行期间获取 SKILL.md 全文，渠道无关（loadSkill / Read / cat 均算）。`knowledge:skill_used` 事件（#60 决策，2026-08-09；#172 落地）发射点两处：`skill-loader.ts`（#751 起 MCP loadSkill 统一经此加载并发射顶层事件，不再读取包级旧 Map；required 各自发射且不遗传 workUnitId）、`skill-usage-scan.ts`（WU done transcript 后验扫描，主口径——agent 直读文件绕开 loadSkill 时仍能在 rawOutput 路径痕迹中测到）。payload 携带 `skillName` / `skillId`（service 路径）+ `workUnitId`（已知时）+ `channel`；envelope level=info（度量地基票 C 提为 signal：热 30 天 → 月度 gz 归档，不再随噪声 7 天滚）。MCP 与 transcript 的跨渠道重复记录由聚合侧按 `(skillName, workUnitId)` 后验去重，不属于 MCP 顶层双发。
 - **Skill 曝光（exposed）**：曝光事件发射已废除（旧口径把「skill 索引条目进入 prompt」记为 skill_used，实测为常量集合零信息量，#60 决策，#172 落地）。度量地基票 D 起曝光以 `exposures` 统计字段恢复（matchedSkills 命中计数），仅降级提案人审参考，不参与判定；successRate 归因同步从曝光改为使用（有 skill_used 的 WU 才背成败）。
 
 ### 核心导出

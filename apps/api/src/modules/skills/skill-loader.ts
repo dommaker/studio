@@ -42,6 +42,8 @@ export interface LoadSkillOptions {
   agentType?: string;
   /** #172: WU 归属（skill_used 事件 payload；调用方已知时传入） */
   workUnitId?: string;
+  /** 使用渠道（如 MCP loadSkill；skill_used 事件 payload 透传） */
+  channel?: string;
 }
 
 // ── Session state store ──
@@ -113,6 +115,7 @@ export class SkillLoaderService {
       skillName,
       skillId,
       ...(options.workUnitId ? { workUnitId: options.workUnitId } : {}),
+      ...(options.channel ? { channel: options.channel } : {}),
     }, { source: 'skill-loader', level: 'info' }).catch(() => {});
 
     logger.info('[SkillLoader] Loaded skill', {

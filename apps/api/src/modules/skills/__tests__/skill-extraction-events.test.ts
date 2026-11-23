@@ -143,7 +143,7 @@ describe('Skill event emission', () => {
     expect(payload.skillName).toBe('test-skill');
   });
 
-  test('#172（#60 决策）+ 度量地基票 C：loadSkill 的 skill_used 携带 workUnitId（传入时）+ envelope level=info（signal 提级）', async () => {
+  test('#751：loadSkill 的 skill_used 透传完整身份、channel 与 WU 归属，envelope level=info', async () => {
     const { SkillLoaderService } = await import('../../skills/skill-loader.js');
     const loader = new SkillLoaderService();
 
@@ -151,13 +151,18 @@ describe('Skill event emission', () => {
       sessionId: 'sess-wu',
       skillName: 'test-skill',
       workUnitId: 'wu-42',
+      channel: 'loadSkill',
     });
     expect(result).not.toBeNull();
 
     const row = await waitForEvent('knowledge:skill_used');
     expect(row.level).toBe('info'); // 票 C：skill_used 显式提级 signal（归档保留，不 7 天滚）
     const payload = JSON.parse(row!.payload);
-    expect(payload.skillName).toBe('test-skill');
-    expect(payload.workUnitId).toBe('wu-42');
+    expect(payload).toEqual({
+      skillName: 'test-skill',
+      skillId: 'file:test-skill',
+      workUnitId: 'wu-42',
+      channel: 'loadSkill',
+    });
   });
 });
