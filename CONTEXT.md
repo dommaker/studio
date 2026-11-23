@@ -83,7 +83,7 @@ _Avoid_: 自创类型、label 当词表载体、隐式判定变体
 _Avoid_: 全量扫描工程当候选、把候选集当权限边界
 
 **默认工程**:
-「哪个 repo」的唯一频道级配置点（#251 Q2'，2026-08-19；#272 落地；#481 收敛）：**默认工程** = 本地 repo 路径，落 `channel.defaultPath`，顶栏下拉数据源 = `/projects/discover` 本地工程发现（非 Admin 可用），归属链 rung 在文件引用之后、none 之前（`source=channel-default-path`）。**「默认执行机器」（`channel.defaultWorkspaceId`）已随 #481（2026-09-11）退役**：设置面删除、归属链机器指针两级拆除、WU 不再落 `workspaceId`（仅存于 channel PATCH 绑定校验与 file-ref-vocabulary legacy 候选集）。历史上「哪个 repo」与「在哪跑」曾分家为两个概念，远程节点方向判死后「在哪跑」不再成立。
+「哪个 repo」的唯一频道级配置点（#251 Q2'，2026-08-19；#272 落地；#481 收敛）：**默认工程** = 本地 repo 路径，落 `channel.defaultPath`，顶栏下拉数据源 = `/projects/discover` 本地工程发现（非 Admin 可用），归属链 rung 在文件引用之后、none 之前（`source=channel-default-path`）。**「默认执行机器」语义已随 #481（2026-09-11）退役**：设置面与归属链机器指针已删除，`channel.defaultWorkspaceId` 与 WU `workspaceId` 均不参与执行 cwd；但两字段仍留在存储/公开契约及部分 legacy 读取和派生单抄传链中，不能描述为已经完全停写。分阶段退场方案见 #743 与 `.studio/research/2026-11-23-workspace-legacy-field-retirement.md`。历史上「哪个 repo」与「在哪跑」曾分家为两个概念，远程节点方向判死后「在哪跑」不再成立。
 _Avoid_: 用 defaultWorkspaceId 表达工程归属、重新引入「执行机器」类配置面
 
 **频道工作区**:
