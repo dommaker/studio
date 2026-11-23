@@ -15,10 +15,44 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const API_PORT = 13001;
+const API_PORT = Number(process.env.TEST_PORT || process.env.PORT || 13001);
 const STARTUP_TIMEOUT = 60000;
+// 自起实例的归属标记：区分「本测试自己起的 server」与「外部实例（如 pnpm dev）占着同一端口」。
+// 只认本文件写下的标记，避免静默复用外部实例（数据根/配置不同 → 假绿或假红）。
+const OWNER_MARKER = path.join(os.tmpdir(), `studio-e2e-server-${API_PORT}.json`);
 
 let serverProcess: ChildProcess | null = null;
+let ownsServer = false;
+
+type ServerOwner = { pid: number; port: number; dataRoot: string };
+
+function readServerOwner(): ServerOwner | null {
+  try {
+    const owner = JSON.parse(fs.readFileSync(OWNER_MARKER, 'utf8')) as ServerOwner;
+    if (typeof owner.pid !== 'number' || owner.port !== API_PORT) return null;
+    if (!owner.dataRoot || !path.basename(owner.dataRoot).startsWith('studio-e2e-data-')) return null;
+    process.kill(owner.pid, 0); // 进程不在 → 视为陈旧标记
+    return owner;
+  } catch {
+    return null;
+  }
+}
+
+function writeServerOwner(pid: number, dataRoot: string): void {
+  try {
+    fs.writeFileSync(OWNER_MARKER, JSON.stringify({ pid, port: API_PORT, dataRoot }), 'utf8');
+  } catch {
+    // 标记写不了不阻断测试，只影响复用判定
+  }
+}
+
+function removeServerOwner(): void {
+  try {
+    fs.rmSync(OWNER_MARKER, { force: true });
+  } catch {
+    // 退出期不抛
+  }
+}
 
 async function waitForPort(port: number, timeout: number): Promise<void> {
   const start = Date.now();
@@ -66,15 +100,26 @@ async function portInUse(port: number): Promise<boolean> {
 export async function setup() {
   // Singleton: only first caller starts
   if (isSetupCalled) return;
-  isSetupCalled = true;
 
   if (process.env.SKIP_E2E_SERVER === 'true') return;
 
-  // Already running (another project's globalSetup may have started it)
+  // 端口已占用：只有「本测试 globalSetup 自己起的」才复用。
+  // 外部实例（如 pnpm dev 的 13001）数据根与 auth 配置都不同，复用会让结果依赖外部状态。
   if (await portInUse(API_PORT)) {
-    console.log(`[globalSetup] API server already running on port ${API_PORT}`);
-    return;
+    const owner = readServerOwner();
+    if (owner) {
+      isSetupCalled = true;
+      console.log(`[globalSetup] reusing test API server on port ${API_PORT} (pid ${owner.pid}, data ${owner.dataRoot})`);
+      return;
+    }
+    throw new Error(
+      `Port ${API_PORT} is occupied by an external instance (not started by this test globalSetup). ` +
+        `Refusing to reuse it — results would depend on that instance's data/config. ` +
+        `Stop the process using port ${API_PORT}, or run tests on another port: TEST_PORT=13002 pnpm test`,
+    );
   }
+
+  isSetupCalled = true;
 
   console.log(`\n[globalSetup] Starting API server on port ${API_PORT}...`);
 
@@ -83,6 +128,7 @@ export async function setup() {
   // 2026-08-26 /tmp 残留事故补漏：teardown 只杀 server 不删隔离根，e2e 每跑一次漏一个目录。
   // exit 钩子兜底（vitest 主进程退出时必跑；kill -9 场景由 setup-isolated-data 的 sweep 收敛）。
   process.on('exit', () => {
+    if (ownsServer) removeServerOwner();
     try {
       fs.rmSync(isolatedRoot, { recursive: true, force: true });
     } catch {
@@ -117,6 +163,11 @@ export async function setup() {
     process.stderr.write(`[api:err] ${data}`);
   });
 
+  if (serverProcess.pid) {
+    ownsServer = true;
+    writeServerOwner(serverProcess.pid, isolatedRoot);
+  }
+
   serverProcess.on('exit', (code) => {
     if (code !== null && code !== 0) {
       console.error(`[globalSetup] API server exited with code ${code}`);
@@ -131,6 +182,10 @@ export async function setup() {
     if (serverProcess) {
       killProcessGroup(serverProcess.pid, 'SIGKILL');
       serverProcess = null;
+    }
+    if (ownsServer) {
+      ownsServer = false;
+      removeServerOwner();
     }
     // Don't throw — let tests run (they'll skip/fail if no server)
   }
@@ -174,5 +229,9 @@ export async function teardown() {
     serverProcess.stdout?.destroy();
     serverProcess.stderr?.destroy();
     serverProcess = null;
+  }
+  if (ownsServer) {
+    ownsServer = false;
+    removeServerOwner();
   }
 }
