@@ -14,7 +14,7 @@ agent CLI 本身就能干活，Studio 做的是任务级编排：
 
 - **持久角色** —— agent 是有名字、有职责、有频道成员身份的持久配置（AgentProfile），不是一次性会话
 - **无人值守交付链** —— 认领 → worktree 隔离执行 → 验证 → 评审 → 合并 → 进度回写，全链路不需要人盯
-- **跨会话知识复利** —— 执行沉淀的知识/约束注入后续任务（≤ 2K tokens/任务），越用越聪明
+- **跨会话知识复利** —— 执行沉淀的知识/约束注入后续任务（分段软定额 + 池内余量共享），越用越聪明
 - **可观测与治理** —— 多任务、多工程、多 agent 的状态、开销与人工干预率集中可见
 
 Studio 不复刻 CLI 能力（@文件、diff 预览等不做），只产出任务描述 + 上下文注入，交给 agent CLI（claude / kimi / codex / opencode）在目标工程的隔离 worktree 内执行。
@@ -28,7 +28,7 @@ Studio 不复刻 CLI 能力（@文件、diff 预览等不做），只产出任�
                 AgentLoop 认领（observe→claim→step，每个活跃角色一个 loop）
                       │ 代码类 WU（task/bug/feature/refactor）强制专属 worktree
                       ▼
-                agent CLI 在 worktree 执行（分支 task/<wuId>；注入 skill/知识 ≤2K tokens）
+                agent CLI 在 worktree 执行（分支 task/<wuId>；注入 skill/知识按分段软定额控制）
                       │ 完成
                       ▼
                 自动验证（工程验证命令；失败输出尾部回灌 agent 修复，连续失败 3 次转 blocked）
@@ -106,7 +106,7 @@ packages/
 
 ## 知识飞轮
 
-闭环：`执行 → 提取 → 存储 → 注入 → 反馈 → 进化`。任务 COMPLETE 时自动做一次 LLM 提取（根因/模式/用户偏好），写入单一运行时知识库 `~/.studio/knowledge`，审核通过后才参与后续任务的注入（≤ 2K tokens/任务）。健康度看 `/api/v1/monitoring/flywheel` 与 `/overhead`。
+闭环：`执行 → 提取 → 存储 → 注入 → 反馈 → 进化`。任务 COMPLETE 时自动做一次 LLM 提取（根因/模式/用户偏好），写入单一运行时知识库 `~/.studio/knowledge`，审核通过后才参与后续任务的注入（分段软定额 + 池内余量共享）。健康度看 `/api/v1/monitoring/flywheel` 与 `/overhead`。
 
 ## 配置
 

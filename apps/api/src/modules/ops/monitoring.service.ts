@@ -18,10 +18,11 @@ import { getStore } from '../../core/store.js';
 
 export type { AgentCurrentWorkUnit, AgentPmoSummary };
 
-/** M2 成本红线（vision §3 注入 ≤2K 红线的执法口径换算值）：必须与 knowledge-service
- *  INJECT_TOKEN_BUDGET 同数（度量口径与执法口径不分叉）；harness 1.16.0 新尺子下按
- *  「旧窗口反推」= estimateTokens(旧尺子在旧 2000 下放行的注入正文最长前缀) = 927，
- *  推导即测试正本见 agents/__tests__/prompt-composer.test.ts「九段定额换尺子反推（推导即测试 = 定数正本）」块 */
+/** M2 注入预算参考值：必须与 knowledge-service INJECT_TOKEN_BUDGET 同数。
+ *  仅用于看板展示平均注入量的相对占比，不是总量硬上限，也不触发告警。
+ *  harness 1.16.0 新尺子下按「旧窗口反推」= estimateTokens(旧尺子在旧 2000 下
+ *  放行的注入正文最长前缀) = 927；推导即测试正本见
+ *  agents/__tests__/prompt-composer.test.ts「九段定额换尺子反推（推导即测试 = 定数正本）」块 */
 export const INJECTED_TOKEN_BUDGET = 927;
 /** M2 成本红线（vision §3）：单任务总 token ≤ 直连 CLI 的 1.2x → 封装增量部分 ≤ 0.2 */
 export const OVERHEAD_RATIO_BUDGET = 0.2;
@@ -56,9 +57,9 @@ export interface OverheadStats {
   workUnits: number;
   /** 平均每任务注入估算 tokens（estimateTokens 口径，agent-loop 写入） */
   avgInjectedTokens: number;
-  /** 注入红线 = 927（新尺子旧窗口反推值，见 INJECTED_TOKEN_BUDGET 注） */
+  /** 注入预算参考值 = 927（新尺子旧窗口反推值，见 INJECTED_TOKEN_BUDGET 注） */
   injectedBudget: number;
-  /** avgInjectedTokens / injectedBudget × 100（>100 即越红线） */
+  /** avgInjectedTokens / injectedBudget × 100（>100 表示高于参考值，不触发告警） */
   injectedBudgetUsedPct: number;
   /** 有 CLI usage 回报的执行平均总 tokens（input+output）；全部未回报 → null（不编造） */
   avgExecutionTokens: number | null;
@@ -72,7 +73,7 @@ export interface OverheadStats {
   avgOverheadRatio: number | null;
   /** 开销比红线 = 0.2 */
   overheadBudget: number;
-  /** 窗口内 LLM 提取 tokens 合计（knowledge:extraction 事件；单独核算，不计入注入红线） */
+  /** 窗口内 LLM 提取 tokens 合计（knowledge:extraction 事件；单独核算，不计入注入预算） */
   extractionTokens: number;
   source: 'events' | 'insufficient-data';
   timestamp: string;

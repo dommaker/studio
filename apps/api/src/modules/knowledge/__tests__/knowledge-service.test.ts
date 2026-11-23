@@ -471,7 +471,7 @@ describe('KnowledgeService Phase 1A: Consume', () => {
       expect(result.injectedIds).toEqual(['c1']);
     });
 
-    // ── ③ 注入红线执行（wireups ③，预算 = INJECT_TOKEN_BUDGET 927·新尺子旧窗口反推）：裁剪 + knowledge:inject-trimmed 事件 ──
+    // ── ③ 注入预算执行（wireups ③，预算 = INJECT_TOKEN_BUDGET 927·新尺子旧窗口反推）：裁剪 + knowledge:inject-trimmed 事件 ──
 
     it('③: 候选总量超注入预算时裁剪到预算内，并写 knowledge:inject-trimmed 事件', async () => {
       const { ks, query } = createKS();

@@ -50,7 +50,7 @@ export const MEMORY_EXTRACTION_SYSTEM_PROMPT = `你是角色记忆提取专家�
 
 只提取有复用价值、值得沉淀的；没有则返回空数组；最多 5 条。`;
 
-/** 单次提取 transcript 输入上限（字符）——独立度量不计入注入红线，但仍控制单次调用规模（与 R3 同口径） */
+/** 单次提取 transcript 输入上限（字符）——独立度量不计入注入预算，但仍控制单次调用规模（与 R3 同口径） */
 const TRANSCRIPT_MAX_CHARS = 12_000;
 
 /** 提取最多产出条目数（与 R3 会话提取同口径） */

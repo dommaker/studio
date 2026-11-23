@@ -251,13 +251,13 @@ describe('MonitoringPage', () => {
     expect(screen.getByTestId('flywheel-stat').textContent).toBe('67%');
   });
 
-  it('注入预算占用图表化：主数字 + 预算用量条（caption 含平均注入/红线）', async () => {
+  it('注入预算占用图表化：主数字 + 预算用量条（caption 含平均注入/参考值）', async () => {
     render(<MonitoringPage />);
     await openMetrics();
     await screen.findByText('注入预算占用');
     expect(screen.getByTestId('overhead-stat').textContent).toBe('40%');
     expect(screen.getByTestId('usage-bar-fill').style.width).toBe('40%');
-    expect(screen.getByText(/平均注入 800 \/ 红线 2000 tokens/)).toBeDefined();
+    expect(screen.getByText(/平均注入 800 \/ 参考 2000 tokens/)).toBeDefined();
     expect(screen.getByText(/开销比 = 注入估算 \/ 执行 tokens：2.5%/)).toBeDefined();
   });
 

@@ -122,7 +122,7 @@ function conversationLearningMetadata(ctx?: ConversationExtractionCtx): Learning
  * - proposal 须经审核（promote → verified）才参与注入（见 injectContext 的
  *   isInjectableMaturity 闸门）；模板式 extractFromExecution 保留为兜底。
  * - 提取开销（tokens/duration）以 knowledge:extraction 事件单独度量，
- *   不计入注入红线。
+ *   不计入注入预算。
  * - #716：模型/存储失败向上抛出，由持久 Effect 记录并调度重试；显式总开关关闭时跳过。
  * - P8（2026-09-16 perf 实测）：总开关 `STUDIO_KNOWLEDGE_EXTRACTION=false`
  *   整体跳过——无凭证/fake-provider 环境里 studio 角色 provider 仍指向真实

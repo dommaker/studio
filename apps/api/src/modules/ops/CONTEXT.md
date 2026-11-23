@@ -51,7 +51,7 @@
 ### 注意事项
 
 - 所有路由走 `core/http.ts` defineRoute（契约驱动迁移 2026-10 批次 5/7）：响应统一 `{ data }` 壳，错误统一 `{ error: { code, message } }`；契约正本 = `packages/studio-contract/src/monitoring.ts`
-- 成本红线常量 (`INJECTED_TOKEN_BUDGET`、`OVERHEAD_RATIO_BUDGET`) 与 vision §3 对齐，修改需同步文档。
+- `INJECTED_TOKEN_BUDGET` 是看板使用的注入预算参考值（不是总量硬上限，也不触发告警），`OVERHEAD_RATIO_BUDGET` 是总开销红线；两者与 vision §3 对齐，修改需同步文档。
 - 监控数据窗口默认 30 天，由 `KnowledgeMetricsSource` 的 `windowDays` 参数控制。
 - **鉴权（2026-07-24 收紧）**：`/api/v1/monitoring` 挂载级 `requireAuth()+requireAdmin()`（route-registry）。GET 端点此前无挂载中间件、仅靠 Lurk Wall 大门兜底。
 - **fs 直写保留理由（P2-e 登记）**：`gcStaleWorktrees` 的 worktrees 目录扫描/删除是目录级 GC 操作（FileStore 不管的形态）；目录口径 P2-e 起为 `WORKTREES_DIR > studioPath('worktrees')`（契约 §8 双口径收编，fallback 与 bootstrap 注入值同源）。原 `system-health.ts` runGC（worktrees/sessions 目录清理）因无生产接线已于 2026-10 死代码批次整体删除（ADR 2026-09-15 决策 3 的 needs-triage 接线票以删除收口）。

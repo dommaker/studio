@@ -59,7 +59,7 @@ const TYPE_WEIGHT: Record<string, number> = {
  * （studio-agent worktree-resolver propagateHarnessConfig 写入；agent CLI 以
  * worktree 为 cwd 启动，自动加载该配置），工具名 `mcp__local-rag__query_documents`。
  * 体量实测 = 182 tokens（执法口径 estimateTokens(本段 + '\n\n')；内容 4 行），
- * 占注入红线 INJECT_TOKEN_BUDGET=927 约两成（19.6%）——有注入时必附加，但不是小额开销。
+ * 占注入预算 INJECT_TOKEN_BUDGET=927 约两成（19.6%）——有注入时必附加，但不是小额开销。
  */
 export const KNOWLEDGE_QUERY_GUIDANCE = [
   '## 何时查知识库',
@@ -75,7 +75,7 @@ export interface RagProbeState {
 
 export async function injectContextImpl(deps: KnowledgeServiceDeps, agentType: string, opts?: InjectOpts): Promise<InjectContextResult> {
   const injectedIds: string[] = [];
-  // §10 依赖项：maxTokens 做实（此前 _opts 未生效，注入红线只有度量无运行时截断）。
+  // §10 依赖项：maxTokens 做实（此前 _opts 未生效，注入预算只有度量无运行时截断）。
   // 缺省回退 INJECT_TOKEN_BUDGET——#91 起 prompt 组装按分段软定额传入有效预算（knowledge 定额 + 池余量）。
   const maxTokens = opts?.maxTokens ?? INJECT_TOKEN_BUDGET;
 
@@ -103,7 +103,7 @@ export async function injectContextImpl(deps: KnowledgeServiceDeps, agentType: s
   const signals = deps.query.getIndexes({ ...recall, consumptionModes: ['signal'], limit: 5 });
   const filteredSignals = (signals || []).filter((s: any) => !isRoleMemory(s) && s.status !== 'stale' && isInjectableMaturity(s.maturity));
 
-  // ③（wireups）：注入红线（INJECT_TOKEN_BUDGET）执行 — 候选按注入优先级（成熟度 → 引用计数）排序，
+  // ③（wireups）：注入预算（INJECT_TOKEN_BUDGET）执行 — 候选按注入优先级（成熟度 → 引用计数）排序，
   // 逐个累加 estimateTokens（harness 尺子口径），超预算截断并记 knowledge:inject-trimmed 事件。
   interface Candidate { line: string; id: string }
   const toCandidates = (entries: any[], lineOf: (e: any) => string): Candidate[] =>
@@ -114,7 +114,7 @@ export async function injectContextImpl(deps: KnowledgeServiceDeps, agentType: s
 
   // #602 D3：E1 prompt-template 提案生效落点 —— 「## 系统约束」段经 renderWithOverride
   // 渲染（无覆盖文件时 fallback 即原模板，行为零变化）。token 计量按渲染后文本，
-  // 避免 override 前缀使注入红线截断口径漂移。
+  // 避免 override 前缀使注入预算截断口径漂移。
   const sectionOverhead = (s: { header: string; templateId?: string }): string =>
     s.templateId
       ? renderWithOverride(s.templateId, `${s.header}\n{content}`, { content: '' })
@@ -432,11 +432,12 @@ function isRoleMemory(entry: any): boolean {
   return Array.isArray(entry?.tags) && entry.tags.includes('role-memory');
 }
 
-/** ③（wireups）：注入 token 预算（vision D6「注入 ≤2K tokens」红线执行点）。
+/** ③（wireups）：knowledge 段独立入口的缺省注入预算，不是全部注入段的总量硬上限。
+ *  prompt-composer 调用时按分段软定额 + 池内余量传入 maxTokens；monitoring 用同数作看板参考值。
  *  harness 1.16.0 换 estimateTokens 新尺子后按「旧窗口反推」换算：用真实渲染器对本仓知识条目
  *  内容类（英文为主夹少量中文，旧尺子整串 /1.5 高估）产出的注入全文，取旧尺子在旧 2000 下
- *  放行的最长前缀，再读新尺子 = 927；与 monitoring INJECTED_TOKEN_BUDGET 同数，
- *  推导即测试正本见 agents/__tests__/prompt-composer.test.ts「九段定额换尺子反推（推导即测试 = 定数正本）」块。 */
+ *  放行的最长前缀，再读新尺子 = 927；推导即测试正本见
+ *  agents/__tests__/prompt-composer.test.ts「九段定额换尺子反推（推导即测试 = 定数正本）」块。 */
 export const INJECT_TOKEN_BUDGET = 927;
 
 /**

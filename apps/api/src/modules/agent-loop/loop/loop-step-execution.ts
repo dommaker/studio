@@ -306,8 +306,8 @@ export async function executeAgentStep(
     metadataUpdates.errorDetail = undefined;
     metadataUpdates.errorAt = undefined;
 
-    // M2 成本红线度量 + B6 真实记账: 每次 CLI 执行完成记一条 workunit:tokens 事件
-    // （注入估算 estimateTokens 口径 vs 注入红线 INJECT_TOKEN_BUDGET；执行 tokens 取 CLI 真实 usage，未回报记 null 不编造）。
+    // M2 成本与注入预算度量 + B6 真实记账: 每次 CLI 执行完成记一条 workunit:tokens 事件
+    // （注入估算 estimateTokens 口径 vs 参考值 INJECT_TOKEN_BUDGET；执行 tokens 取 CLI 真实 usage，未回报记 null 不编造）。
     const realUsage = await recordTokenEvent(result);
 
     // wireup④ token 预算数据源: 本次真实消耗（billed 口径，含 cache）累加进

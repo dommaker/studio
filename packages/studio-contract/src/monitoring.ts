@@ -132,9 +132,9 @@ export const overheadStatsSchema = z.object({
   workUnits: z.number(),
   /** 平均每任务注入估算 tokens（estimateTokens 口径） */
   avgInjectedTokens: z.number(),
-  /** 注入红线 = 927（INJECTED_TOKEN_BUDGET） */
+  /** 注入预算参考值 = 927（INJECTED_TOKEN_BUDGET；不是总量硬上限） */
   injectedBudget: z.number(),
-  /** avgInjectedTokens / injectedBudget × 100（>100 即越红线） */
+  /** avgInjectedTokens / injectedBudget × 100（>100 表示高于参考值，不触发告警） */
   injectedBudgetUsedPct: z.number(),
   /** 有 CLI usage 回报的执行平均总 tokens；全部未回报 → null（不编造） */
   avgExecutionTokens: z.number().nullable(),
@@ -144,7 +144,7 @@ export const overheadStatsSchema = z.object({
   avgOverheadRatio: z.number().nullable(),
   /** 开销比红线 = 0.2 */
   overheadBudget: z.number(),
-  /** 窗口内 LLM 提取 tokens 合计（单独核算，不计入注入红线） */
+  /** 窗口内 LLM 提取 tokens 合计（单独核算，不计入注入预算） */
   extractionTokens: z.number(),
   source: metricsSourceSchema,
   timestamp: z.string(),
