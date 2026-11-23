@@ -430,7 +430,6 @@ describe('createFromMessage', () => {
       const p = events[0] as Record<string, any>;
       expect(p.channelId).toBe('ch-msg');
       expect(p.messageId).toBe(msg.id);
-      expect(p.workUnitId).toBe(wu.id);
       expect(p.message.workUnitId).toBe(wu.id);
 
       expect(sseEnvelopes).toHaveLength(1);

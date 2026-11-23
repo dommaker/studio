@@ -143,7 +143,7 @@ describe('useChannelMessages 降级/水合', () => {
       event_id: 'ev-1',
       event_type: 'channel.message_updated',
       timestamp: iso(1),
-      data: { channelId: 'ch-1', messageId: 'm1', content: '更新后', meta: { status: 'done' }, message: full },
+      data: { channelId: 'ch-1', messageId: 'm1', message: full },
     }));
     const m1 = result.current.messages[0];
     expect(m1.content).toBe('更新后');

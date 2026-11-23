@@ -154,7 +154,6 @@ describe('AC-E1+E2: Convert to Task', () => {
         const p = events[0] as Record<string, any>;
         expect(p.channelId).toBe(channelId);
         expect(p.messageId).toBe(msgId);
-        expect(p.workUnitId).toBe(workUnit.id);
         expect(p.message.workUnitId).toBe(workUnit.id);
 
         expect(sseEnvelopes).toHaveLength(1);

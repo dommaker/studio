@@ -144,7 +144,7 @@ describe('useChannelMessages', () => {
       const result = await renderLoaded([m1]);
 
       const full = { ...m1, content: '新内容', meta: { k1: 'a', k2: 'b' } };
-      act(() => handler(sseUpdate({ channelId: 'ch-1', messageId: 'm1', content: '新内容', meta: { k2: 'b' }, message: full })));
+      act(() => handler(sseUpdate({ channelId: 'ch-1', messageId: 'm1', message: full })));
 
       expect(result.current.messages).toHaveLength(1);
       expect(result.current.messages[0]).toEqual(full);
@@ -156,9 +156,9 @@ describe('useChannelMessages', () => {
       const m1 = msg('m1', { meta: { k1: 'a' }, createdAt: iso(0) });
       const result = await renderLoaded([m1]);
 
-      // 模拟 updateMessage 仅传 meta：顶层 meta 是增量输入原值，message.meta 才是合并真值
+      // message.meta 是后端合并后的唯一真值
       const full = { ...m1, meta: { k1: 'a', k2: 'b' } };
-      act(() => handler(sseUpdate({ channelId: 'ch-1', messageId: 'm1', meta: { k2: 'b' }, message: full })));
+      act(() => handler(sseUpdate({ channelId: 'ch-1', messageId: 'm1', message: full })));
 
       expect(result.current.messages[0].meta).toEqual({ k1: 'a', k2: 'b' });
     });

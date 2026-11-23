@@ -130,7 +130,7 @@ describe('ChannelMessageService', () => {
     expect(updated.meta).toMatchObject({ status: 'error' });
   });
 
-  // ── #311：channel.message_updated 负载带全量 message 本体（ADR 2026-08-24 D1/D2）──
+  // ── #742：channel.message_updated 双发只带全量 message 本体 ──
 
   it('updateMessageMeta: payload carries full shaped message body', async () => {
     const msg = await service.createAgentMessage(
@@ -146,19 +146,18 @@ describe('ChannelMessageService', () => {
 
     expect(events.length).toBe(1);
     const p = events[0];
+    expect(Object.keys(p).sort()).toEqual(['channelId', 'message', 'messageId']);
     expect(p.channelId).toBe(channelId);
     expect(p.messageId).toBe(msg.id);
-    // 新增 message 字段 = 落库后完整 shaped message（meta 为合并后全量、content 原样）
-    expect(p.message).toBeDefined();
+    // message = 落库后完整 shaped message（meta 为合并后全量、content 原样）
     expect(p.message.id).toBe(msg.id);
+    expect(p.messageId).toBe(p.message.id);
     expect(p.message.channelId).toBe(channelId);
     expect(p.message.content).toBe('Card body');
     expect(p.message.meta).toMatchObject({ cardType: 'auditor_suggestion', status: 'confirmed' });
-    // D2：既有顶层字段语义不变（meta 仍是合并后全量）
-    expect(p.meta).toMatchObject({ cardType: 'auditor_suggestion', status: 'confirmed' });
   });
 
-  it('updateMessage: payload carries full shaped body for content-only / meta-only / both', async () => {
+  it('updateMessage: payload carries only full shaped body for content-only / meta-only / both', async () => {
     const base = await service.createAgentMessage(
       channelId, 'Analyst', 'Thinking...', { meta: { status: 'thinking', goalId: 'g1' } }
     );
@@ -167,33 +166,28 @@ describe('ChannelMessageService', () => {
     const handler = (payload: any) => events.push(payload);
     eventBus.subscribe('channel.message_updated', handler);
 
-    await service.updateMessage(base.id, { content: 'Half done' });
+    await service.updateMessage(base.id, { content: '  Half done  ' });
     await service.updateMessage(base.id, { meta: { status: 'error' } });
-    await service.updateMessage(base.id, { content: 'Final', meta: { status: 'done' } });
+    await service.updateMessage(base.id, { content: '  Final  ', meta: { status: 'done' } });
     eventBus.unsubscribe('channel.message_updated', handler);
 
     expect(events.length).toBe(3);
+    for (const p of events) {
+      expect(Object.keys(p).sort()).toEqual(['channelId', 'message', 'messageId']);
+      expect(p.messageId).toBe(p.message.id);
+    }
 
-    // content-only：message 为 patch 后全量；顶层 content/meta 仍是增量（D2 不动）
     expect(events[0].message.content).toBe('Half done');
     expect(events[0].message.meta).toMatchObject({ status: 'thinking', goalId: 'g1' });
-    expect(events[0].content).toBe('Half done');
-    expect(events[0].meta).toBeUndefined();
 
-    // meta-only：message.meta 为合并后全量（后端真值）；顶层 meta 仍是增量
     expect(events[1].message.content).toBe('Half done');
     expect(events[1].message.meta).toMatchObject({ goalId: 'g1', status: 'error' });
-    expect(events[1].content).toBeUndefined();
-    expect(events[1].meta).toEqual({ status: 'error' });
 
-    // both
     expect(events[2].message.content).toBe('Final');
     expect(events[2].message.meta).toMatchObject({ goalId: 'g1', status: 'done' });
-    expect(events[2].content).toBe('Final');
-    expect(events[2].meta).toEqual({ status: 'done' });
   });
 
-  it('SSE channel.message_updated payload carries the same message body', async () => {
+  it('updateMessageMeta SSE payload carries only the full message body', async () => {
     const spy = vi.spyOn(eventBus, 'publish').mockImplementation(() => {});
     try {
       const msg = await service.createHumanMessage(channelId, 'SSE body');
@@ -203,12 +197,36 @@ describe('ChannelMessageService', () => {
 
       const call = spy.mock.calls.find(([channel]) => channel === 'events');
       expect(call).toBeDefined();
-      const envelope = call![1] as { event_type: string; data: { message: Record<string, unknown> } };
+      const envelope = call![1] as { event_type: string; data: { channelId: string; messageId: string; message: Record<string, unknown> } };
       expect(envelope.event_type).toBe('channel.message_updated');
-      expect(envelope.data.message).toBeDefined();
+      expect(Object.keys(envelope.data).sort()).toEqual(['channelId', 'message', 'messageId']);
       expect(envelope.data.message.id).toBe(msg.id);
+      expect(envelope.data.messageId).toBe(envelope.data.message.id);
       expect(envelope.data.message.content).toBe('SSE body');
       expect(envelope.data.message.meta).toMatchObject({ status: 'done' });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('updateMessage SSE payload carries only the trimmed content and merged meta in the full body', async () => {
+    const spy = vi.spyOn(eventBus, 'publish').mockImplementation(() => {});
+    try {
+      const msg = await service.createAgentMessage(
+        channelId, 'Analyst', 'SSE body', { meta: { goalId: 'g1', status: 'thinking' } },
+      );
+      spy.mockClear();
+
+      await service.updateMessage(msg.id, { content: '  Updated  ', meta: { status: 'done' } });
+
+      const call = spy.mock.calls.find(([channel]) => channel === 'events');
+      expect(call).toBeDefined();
+      const envelope = call![1] as { event_type: string; data: { channelId: string; messageId: string; message: Record<string, unknown> } };
+      expect(envelope.event_type).toBe('channel.message_updated');
+      expect(Object.keys(envelope.data).sort()).toEqual(['channelId', 'message', 'messageId']);
+      expect(envelope.data.messageId).toBe(envelope.data.message.id);
+      expect(envelope.data.message.content).toBe('Updated');
+      expect(envelope.data.message.meta).toMatchObject({ goalId: 'g1', status: 'done' });
     } finally {
       spy.mockRestore();
     }
@@ -290,12 +308,10 @@ describe('ChannelMessageService', () => {
     expect(updated.workUnitId).toBe('WU-333');
     expect(events.length).toBe(1);
     const p = events[0];
+    expect(Object.keys(p).sort()).toEqual(['channelId', 'message', 'messageId']);
     expect(p.channelId).toBe(channelId);
     expect(p.messageId).toBe(msg.id);
-    expect(p.workUnitId).toBe('WU-333');
-    // #311 口径：additive 挂全量 shaped message 本体
-    expect(p.message).toBeDefined();
-    expect(p.message.id).toBe(msg.id);
+    expect(p.messageId).toBe(p.message.id);
     expect(p.message.workUnitId).toBe('WU-333');
     expect(p.message.content).toBe('Link me');
     // 落库行同样挂上
@@ -303,7 +319,7 @@ describe('ChannelMessageService', () => {
     expect(stored!.message.workUnitId).toBe('WU-333');
   });
 
-  it('linkWorkUnit SSE payload carries the same message body', async () => {
+  it('linkWorkUnit SSE payload carries only the full message body', async () => {
     const spy = vi.spyOn(eventBus, 'publish').mockImplementation(() => {});
     try {
       const msg = await service.createHumanMessage(channelId, 'SSE link');
@@ -313,10 +329,10 @@ describe('ChannelMessageService', () => {
 
       const call = spy.mock.calls.find(([channel]) => channel === 'events');
       expect(call).toBeDefined();
-      const envelope = call![1] as { event_type: string; data: { message: Record<string, unknown> } };
+      const envelope = call![1] as { event_type: string; data: { channelId: string; messageId: string; message: Record<string, unknown> } };
       expect(envelope.event_type).toBe('channel.message_updated');
-      expect(envelope.data.message).toBeDefined();
-      expect(envelope.data.message.id).toBe(msg.id);
+      expect(Object.keys(envelope.data).sort()).toEqual(['channelId', 'message', 'messageId']);
+      expect(envelope.data.messageId).toBe(envelope.data.message.id);
       expect(envelope.data.message.workUnitId).toBe('WU-333');
     } finally {
       spy.mockRestore();
