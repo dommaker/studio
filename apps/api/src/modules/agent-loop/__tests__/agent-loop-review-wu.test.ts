@@ -76,7 +76,7 @@ describe('P1: review WU 守卫豁免', () => {
     channelId = `ch-review-${Date.now()}`;
     await fileStore.createChannel({
       id: channelId, name: '#review-test', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     });

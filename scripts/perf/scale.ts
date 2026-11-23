@@ -236,7 +236,7 @@ async function runScale(opts: ScaleOptions): Promise<ScaleReport> {
       createdAt: new Date(now).toISOString(), updatedAt: new Date(now).toISOString(),
     });
     await store.createChannel({
-      id: channelId, name: '#perf', type: 'rnd', defaultWorkspaceId: null, defaultPath: null,
+      id: channelId, name: '#perf', type: 'rnd',  defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: JSON.stringify([...Array.from({ length: opts.scale.roles }, (_, i) => `role-${i}`), 'role-loop']),
       createdAt: new Date(now).toISOString(), updatedAt: new Date(now).toISOString(),

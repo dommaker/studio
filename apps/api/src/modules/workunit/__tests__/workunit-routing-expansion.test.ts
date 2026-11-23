@@ -24,7 +24,7 @@ describe('#466: WorkUnit create() routing.implement expansion', () => {
     const now = new Date().toISOString();
     await fileStore.createChannel({
       id, name: `#${id}`, type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: stringifyChannels(opts.members ?? []),
       ...(opts.routing !== undefined ? { routing: opts.routing } : {}),

@@ -26,10 +26,10 @@ const channelId = `test-fileref-${Date.now()}`;
 
 const now = () => new Date().toISOString();
 
-async function createChannel(defaultWorkspaceId: string | null = null) {
+async function createChannel(defaultPath: string | null = null) {
   await fileStore.createChannel({
     id: channelId, name: '#test-fileref', type: 'rnd',
-    defaultWorkspaceId, defaultPath: null,
+    defaultPath,
     discordChannelId: null, discordWebhookUrl: null,
     members: '[]', createdAt: now(), updatedAt: now(),
   });
@@ -64,12 +64,11 @@ afterAll(() => {
 
 describe('computeCandidateRepos（候选集计算）', () => {
   it('候选集 = 默认工程 ∪ REQ 挂接 PMO（gitRepo + deliveries 多腿，去重）∪ 杂务 PMO', async () => {
-    await createChannel('ws-1');
+    await createChannel('/repo/default');
     await createRequirement('REQ-0001', 'p1');
     await createRequirement('REQ-0002', null); // 无挂接 → 不贡献
     const deps: FileRefVocabularyDeps = {
       fileStore,
-      resolveWorkspaceRoot: async id => (id === 'ws-1' ? '/repo/default' : null),
       getProject: async id =>
         id === 'p1'
           ? { gitRepo: '/repo/a', deliveries: [{ gitRepo: '/repo/a' }, { gitRepo: '/repo/b' }] }
@@ -82,7 +81,7 @@ describe('computeCandidateRepos（候选集计算）', () => {
   });
 
   it('频道内最近 WU 涉及的工程排前（按 updatedAt 新→旧），其余保持基础序', async () => {
-    await createChannel('ws-1');
+    await createChannel('/repo/default');
     await createRequirement('REQ-0001', 'p1');
     // 旧 WU 用 /repo/a，新 WU 用 /repo/chore → /repo/chore 最前
     await createWuWithRoot('/repo/a');
@@ -90,7 +89,6 @@ describe('computeCandidateRepos（候选集计算）', () => {
     await createWuWithRoot('/repo/chore');
     const deps: FileRefVocabularyDeps = {
       fileStore,
-      resolveWorkspaceRoot: async () => '/repo/default',
       getProject: async () => ({ gitRepo: '/repo/a', deliveries: [{ gitRepo: '/repo/b' }] }),
       findChoreProject: async () => ({ gitRepo: '/repo/chore' }),
     };
@@ -100,12 +98,11 @@ describe('computeCandidateRepos（候选集计算）', () => {
   });
 
   it('尾斜杠写法差归一去重；单一来源读取失败不拖垮整体', async () => {
-    await createChannel('ws-1');
+    await createChannel('/repo/default');
     await createRequirement('REQ-0001', 'p1');
     await createRequirement('REQ-0002', 'p2');
     const deps: FileRefVocabularyDeps = {
       fileStore,
-      resolveWorkspaceRoot: async () => '/repo/default/',
       getProject: async id => {
         if (id === 'p1') throw new Error('corrupt project json');
         return { gitRepo: '/repo/default' }; // 与默认工程同仓（尾斜杠差）→ 去重
@@ -118,18 +115,34 @@ describe('computeCandidateRepos（候选集计算）', () => {
   });
 
   it('#272（决策 #251 Q2\'）：频道 defaultPath（默认工程=本地 repo）进入候选集', async () => {
-    await createChannel('ws-1');
+    await createChannel('/repo/default');
     await fileStore.updateChannel(channelId, { defaultPath: '/repo/local-default' });
     const deps: FileRefVocabularyDeps = {
       fileStore,
-      resolveWorkspaceRoot: async () => '/repo/ws-root',
       getProject: async () => null,
       findChoreProject: async () => null,
     };
 
     const repos = await computeCandidateRepos(channelId, deps);
-    // 默认工程（defaultPath）在前，执行机器根（defaultWorkspaceId）仍保留为候选
-    expect(repos).toEqual(['/repo/local-default', '/repo/ws-root']);
+    expect(repos).toEqual(['/repo/local-default']);
+  });
+
+  it('#759：含 defaultWorkspaceId 的历史频道 JSON 可加载，旧键不进入候选集', async () => {
+    fs.mkdirSync(path.join(tmpDir, 'channels', channelId), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, 'channels', channelId, 'config.json'), JSON.stringify({
+      id: channelId, name: '#test-fileref', type: 'rnd',
+      defaultWorkspaceId: 'ws-legacy', defaultPath: '/repo/local-default',
+      discordChannelId: null, discordWebhookUrl: null,
+      members: '[]', createdAt: now(), updatedAt: now(),
+    }));
+    const deps: FileRefVocabularyDeps = {
+      fileStore,
+      getProject: async () => null,
+      findChoreProject: async () => null,
+    };
+
+    expect(await fileStore.getChannel(channelId)).toMatchObject({ defaultPath: '/repo/local-default' });
+    expect(await computeCandidateRepos(channelId, deps)).toEqual(['/repo/local-default']);
   });
 
   it('#272：defaultPath 与 REQ 挂接 PMO 同仓时归一去重；空串 defaultPath 忽略', async () => {
@@ -147,13 +160,12 @@ describe('computeCandidateRepos（候选集计算）', () => {
   });
 
   it('B7：候选集结果短 TTL 缓存——TTL 内二次调用零下游重读，过期后重算', async () => {
-    await createChannel('ws-1');
+    await createChannel('/repo/default');
     await createWuWithRoot('/repo/default');
     let nowMs = 1_000_000;
     const deps: FileRefVocabularyDeps = {
       fileStore,
       now: () => nowMs,
-      resolveWorkspaceRoot: async () => '/repo/default',
       getProject: async () => null,
       findChoreProject: async () => null,
     };
@@ -176,11 +188,10 @@ describe('computeCandidateRepos（候选集计算）', () => {
 
 describe('getChannelFileVocabulary（git ls-files 词表 + 内存缓存）', () => {
   it('返回各候选仓词表；TTL 内二次调用走缓存（listFiles 仅一次）', async () => {
-    await createChannel('ws-1');
+    await createChannel('/repo/default');
     let calls = 0;
     const deps: FileRefVocabularyDeps = {
       fileStore,
-      resolveWorkspaceRoot: async () => '/repo/default',
       getProject: async () => null,
       findChoreProject: async () => null,
       listFiles: async () => { calls += 1; return ['src/a.ts', 'src/b.ts']; },
@@ -198,11 +209,10 @@ describe('getChannelFileVocabulary（git ls-files 词表 + 内存缓存）', () 
   });
 
   it('单仓 ls-files 失败 → 该仓词表为空，不影响其他仓', async () => {
-    await createChannel('ws-1');
+    await createChannel('/repo/bad');
     await createRequirement('REQ-0001', 'p1');
     const deps: FileRefVocabularyDeps = {
       fileStore,
-      resolveWorkspaceRoot: async () => '/repo/bad',
       getProject: async () => ({ gitRepo: '/repo/good' }),
       findChoreProject: async () => null,
       listFiles: async repo => {
@@ -280,10 +290,9 @@ describe('listChannelReqPmoProjects（频道 REQ 挂接 PMO 工程共用查询�
 
 describe('validateFileRefs（存在性校验）', () => {
   async function setupDeps(): Promise<FileRefVocabularyDeps> {
-    await createChannel('ws-1');
+    await createChannel('/repo/default');
     return {
       fileStore,
-      resolveWorkspaceRoot: async () => '/repo/default',
       getProject: async () => null,
       findChoreProject: async () => null,
       listFiles: async () => ['src/a.ts', 'README.md'],

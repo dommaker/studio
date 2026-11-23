@@ -26,7 +26,7 @@ function makeChannel(id: string): ChannelData {
   const now = NOW.toISOString();
   return {
     id, name: `channel-${id}`, type: 'rnd',
-    defaultWorkspaceId: null, defaultPath: null,
+     defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null, members: '[]',
     createdAt: now, updatedAt: now,
   };

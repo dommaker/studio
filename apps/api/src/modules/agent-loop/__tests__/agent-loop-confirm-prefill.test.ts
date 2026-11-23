@@ -65,7 +65,7 @@ describe('#463 decision/spec COMPLETE：确认表单结构化预填落档', () =
     channelId = `ch-confirm-${Date.now()}`;
     await fileStore.createChannel({
       id: channelId, name: '#confirm-test', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     });

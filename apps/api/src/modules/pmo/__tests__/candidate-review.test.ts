@@ -77,7 +77,7 @@ beforeEach(async () => {
   recordLearningOutcome = vi.fn().mockResolvedValue(undefined);
   for (const profile of profiles) await store.createProfile(profile);
   await store.createChannel({
-    id: 'ch-1', name: '#test', type: 'rnd', defaultWorkspaceId: null, defaultPath: null,
+    id: 'ch-1', name: '#test', type: 'rnd',  defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null,
     members: stringifyChannels(profiles.map(profile => profile.id)),
     createdAt: '2026-11-01T00:00:00Z', updatedAt: '2026-11-01T00:00:00Z',

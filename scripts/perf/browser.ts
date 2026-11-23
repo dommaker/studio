@@ -106,7 +106,7 @@ function seedBrowserData(home: string, matrix: BrowserMatrix): void {
     const dir = path.join(channelDir, id);
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({
-      id, name: `#${id}`, type: 'rnd', defaultWorkspaceId: null, defaultPath: null,
+      id, name: `#${id}`, type: 'rnd',  defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]', createdAt: new Date(now).toISOString(), updatedAt: new Date(now).toISOString(),
     }));
     if (id === 'perf-long') {

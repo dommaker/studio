@@ -56,7 +56,7 @@ beforeEach(async () => {
   wuService = new WorkUnitService(fileStore);
   channelId = `ch-lease-${Date.now()}`;
   await fileStore.createChannel({
-    id: channelId, name: '#lease-test', type: 'rnd', defaultWorkspaceId: null, defaultPath: null,
+    id: channelId, name: '#lease-test', type: 'rnd',  defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null, members: '[]',
     createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
   });

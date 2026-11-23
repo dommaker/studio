@@ -37,7 +37,7 @@ async function seedChannel(): Promise<string> {
   const now = new Date().toISOString();
   await fileStore.createChannel({
     id, name: `#${id}`, type: 'rnd',
-    defaultWorkspaceId: null, defaultPath: null,
+     defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null,
     members: '[]', createdAt: now, updatedAt: now,
   });

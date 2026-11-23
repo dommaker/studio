@@ -119,7 +119,7 @@ beforeEach(async () => {
   channelId = `ch-waiting-b3a-${Date.now()}`;
   await fileStore.createChannel({
     id: channelId, name: '#waiting-b3a', type: 'rnd',
-    defaultWorkspaceId: null, defaultPath: null,
+     defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null, members: '[]',
     createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
   });

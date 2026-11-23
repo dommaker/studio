@@ -53,7 +53,7 @@ describe('#632: @studio → 未匹配 mention（未指派 + 频道说明）', ()
     const now = new Date().toISOString();
     await fileStore.createChannel({
       id: channelId, name: `#studio-routing`, type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: '[]',
       createdAt: now, updatedAt: now,

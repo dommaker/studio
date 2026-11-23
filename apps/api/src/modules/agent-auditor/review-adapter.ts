@@ -113,7 +113,6 @@ async function executeAuditorApproval(
       type: 'task',
       status: 'unassigned',
       assigneeId: undefined,
-      workspaceId: channel.defaultWorkspaceId ?? null,
       metadata: {
         creationMode: 'card-decision',
         ...(cardMessageId ? { originalMessageId: cardMessageId } : {}),

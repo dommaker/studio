@@ -6,8 +6,6 @@
  *   挂起（blocked + waitingForInput + waitingReason='ownership'）+ Studio 系统消息提问
  * - Requirement.projectId → PMO gitRepo → metadata.workspaceRoot 落档（source=requirement）
  * - 频道 defaultPath → metadata.workspaceRoot 落档（source=channel-default-path）
- * - #481：频道 defaultWorkspaceId（默认执行机器）不再产出归属——只配机器指针的频道
- *   等同无归属（挂起问人）；WU 不再落 workspaceId 机器指针
  * - 有归属时保持旧行为：status=unassigned，无挂起 metadata
  *
  * 约定：PMO 项目经 projectService 写入（落 #219 setup 钉的隔离根 projects/，非真实
@@ -30,11 +28,11 @@ let reqService: RequirementService;
 let channelSeq = 0;
 const createdProjectIds: string[] = [];
 
-async function createChannel(defaultWorkspaceId: string | null): Promise<string> {
+async function createChannel(): Promise<string> {
   const id = `ch-b3a-${Date.now()}-${channelSeq++}`;
   await fileStore.createChannel({
     id, name: `#b3a-${id.slice(-6)}`, type: 'rnd',
-    defaultWorkspaceId, defaultPath: null,
+    defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null, members: '[]',
     createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
   });
@@ -76,7 +74,7 @@ afterEach(async () => {
 
 describe('B3a: 无归属 → NEED_INPUT 挂起问人', () => {
   it('WU 照常创建但立即挂起（blocked + waitingForInput），metadata 落来源与问题', async () => {
-    const channelId = await createChannel(null);
+    const channelId = await createChannel();
 
     const msg = await routeMessage(channelId, '@Agent 改一下登录页', undefined, { fs: fileStore });
 
@@ -94,7 +92,7 @@ describe('B3a: 无归属 → NEED_INPUT 挂起问人', () => {
   });
 
   it('向频道发 Studio 系统消息提问（挂在派发消息线程）', async () => {
-    const channelId = await createChannel(null);
+    const channelId = await createChannel();
 
     const msg = await routeMessage(channelId, '@Agent 改一下登录页', undefined, { fs: fileStore });
 
@@ -108,7 +106,7 @@ describe('B3a: 无归属 → NEED_INPUT 挂起问人', () => {
   });
 
   it('REQ 绑定失败（reqId=null）同样挂起，不阻断建 WU', async () => {
-    const channelId = await createChannel(null);
+    const channelId = await createChannel();
     // 制造 REQ 存储故障：requirements 路径被同名文件占用
     fs.writeFileSync(path.join(tmpDir, 'requirements'), 'block-dir', 'utf-8');
 
@@ -124,7 +122,7 @@ describe('B3a: 无归属 → NEED_INPUT 挂起问人', () => {
 
 describe('B3a: 归属解析优先级接线', () => {
   it('Requirement.projectId → PMO gitRepo：metadata.workspaceRoot 落档，status=unassigned', async () => {
-    const channelId = await createChannel('ws-channel-default');
+    const channelId = await createChannel();
     const project = await createRealProject('/data/b3a-repo');
     const req = await reqService.create({ title: '归属需求', channelId, projectId: project.id });
 
@@ -142,8 +140,8 @@ describe('B3a: 归属解析优先级接线', () => {
     expect(meta.waitingForInput).toBeUndefined();
   });
 
-  it('PMO 项目无 gitRepo + 频道只配机器指针 → 无归属挂起（#481：defaultWorkspaceId 退役）', async () => {
-    const channelId = await createChannel('ws-channel-default');
+  it('PMO 项目无 gitRepo + 频道无默认工程 → 无归属挂起', async () => {
+    const channelId = await createChannel();
     const project = await createRealProject(null);
     const req = await reqService.create({ title: '无 gitRepo 需求', channelId, projectId: project.id });
 
@@ -158,7 +156,7 @@ describe('B3a: 归属解析优先级接线', () => {
   });
 
   it('频道 defaultPath（默认工程）→ metadata.workspaceRoot 落档，不挂起', async () => {
-    const channelId = await createChannel(null);
+    const channelId = await createChannel();
     await fileStore.updateChannel(channelId, { defaultPath: '/data/channel-repo' });
 
     const msg = await routeMessage(channelId, '@Agent 干活', undefined, { fs: fileStore });
@@ -173,7 +171,7 @@ describe('B3a: 归属解析优先级接线', () => {
   });
 
   it('#700：显式 new-task 与 mention 共用 #PMO 别名归属解析', async () => {
-    const channelId = await createChannel(null);
+    const channelId = await createChannel();
     const project = await createRealProject('/data/new-task-repo');
 
     const msg = await routeMessage(channelId, `#${project.pmoNumber} 拆一个独立任务`, undefined, {
@@ -189,19 +187,5 @@ describe('B3a: 归属解析优先级接线', () => {
     expect(meta.workspaceRoot).toBe('/data/new-task-repo');
     expect(meta.pmoId).toBe(project.id);
     expect(meta.waitingReason).toBeUndefined();
-  });
-
-  it('频道只配 defaultWorkspaceId（默认执行机器）→ #481 后等同无归属，挂起问人', async () => {
-    const channelId = await createChannel('ws-channel-default');
-
-    const msg = await routeMessage(channelId, '@Agent 干活', undefined, { fs: fileStore });
-
-    const wu = await findWu(msg.workUnitId!);
-    expect(wu!.status).toBe('blocked');
-    expect(wu!.workspaceId ?? null).toBeNull();
-    const meta = metaOf(wu!);
-    expect(meta.ownershipSource).toBe('none');
-    expect(meta.waitingForInput).toBe(true);
-    expect(meta.waitingReason).toBe('ownership');
   });
 });

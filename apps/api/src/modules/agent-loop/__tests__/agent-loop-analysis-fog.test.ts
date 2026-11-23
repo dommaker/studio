@@ -65,7 +65,7 @@ describe('analysis COMPLETE：FOG:/DESTINATION: 行落 metadata', () => {
     channelId = `ch-fog-${Date.now()}`;
     await fileStore.createChannel({
       id: channelId, name: '#fog-test', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     });

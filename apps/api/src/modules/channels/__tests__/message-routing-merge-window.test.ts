@@ -68,7 +68,7 @@ describe('#632: 合并窗口解耦 + 歧义守卫 + 显式意图', () => {
     // #632：无需任何频道配置——合并窗口对所有无 @ 无 replyTo 消息生效
     await fileStore.createChannel({
       id: channelId, name: `#test-merge`, type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: '[]',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),

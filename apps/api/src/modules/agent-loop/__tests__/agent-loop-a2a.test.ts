@@ -97,7 +97,7 @@ describe('A2A P1: DELEGATE / complete 守卫 / 新鲜度检查 / 花名册', () 
     }
     await fileStore.createChannel({
       id: channelId, name: '#a2a-test', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: stringifyChannels([profileA.id, profileB.id, profileC.id]),
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),

@@ -98,7 +98,7 @@ describe('WorkUnit closedAt（#327 归档计龄锚点）', () => {
     const channelId = 'ch-reopen-thaw';
     await fileStore.createChannel({
       id: channelId, name: '#reopen-thaw', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     });

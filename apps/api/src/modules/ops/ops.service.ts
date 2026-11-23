@@ -466,7 +466,7 @@ export class OpsService {
         const now = new Date().toISOString();
         await this.fileStore.createChannel({
           id: randomUUID(), name: d.name, type: d.type,
-          defaultWorkspaceId: null, defaultPath: null,
+           defaultPath: null,
           discordChannelId: null, discordWebhookUrl: null,
           members: '[]', createdAt: now, updatedAt: now,
         });

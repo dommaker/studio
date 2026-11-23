@@ -49,7 +49,7 @@ describe('Message Routing (AC-B1-B4)', () => {
     // Create channel config in FileStore for message routing
     await fileStore.createChannel({
       id: channelId, name: `#test-routing-${Date.now()}`, type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: '[]',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
@@ -71,7 +71,7 @@ describe('Message Routing (AC-B1-B4)', () => {
     // Re-create channel config + re-inject into singleton
     await fileStore.createChannel({
       id: channelId, name: `#test-routing`, type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: '[]',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),

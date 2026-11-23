@@ -73,7 +73,7 @@ beforeEach(async () => {
   wuService = new WorkUnitService(fileStore);
   await fileStore.createChannel({
     id: 'ch-test', name: '#test', type: 'rnd',
-    defaultWorkspaceId: null, defaultPath: null,
+     defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null, members: '[]',
     createdAt: '2026-07-01T00:00:00Z', updatedAt: '2026-07-01T00:00:00Z',
   });

@@ -129,7 +129,7 @@ beforeEach(async () => {
   const now = new Date().toISOString();
   await fileStore.createChannel({
     id: 'ch-system', name: '#系统', type: 'system',
-    defaultWorkspaceId: null, defaultPath: null, discordChannelId: null, discordWebhookUrl: null,
+     defaultPath: null, discordChannelId: null, discordWebhookUrl: null,
     members: '[]', createdAt: now, updatedAt: now,
   });
   service = new DistillService({ store, fileStore, dataDir, eventsFile });

@@ -46,7 +46,7 @@ describe('deriveChannelCurrentPmo（派生逻辑）', () => {
     fileStore = new FileStore(tmpDir);
     await fileStore.createChannel({
       id: channelId, name: '#研发', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: '[]', createdAt: now(), updatedAt: now(),
     });

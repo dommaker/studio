@@ -28,7 +28,7 @@ describe('#466: ChannelData.routing field', () => {
     const id = `ch-routing-${Date.now()}`;
     await fileStore.createChannel({
       id, name: `#test-routing-${Date.now()}`, type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: '[]', routing: { plan: 'p-1', implement: 'p-2', review: null },
       createdAt: now, updatedAt: now,
@@ -42,7 +42,7 @@ describe('#466: ChannelData.routing field', () => {
     const id = `ch-norouting-${Date.now()}`;
     await fileStore.createChannel({
       id, name: `#test-norouting-${Date.now()}`, type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: '[]',
       createdAt: now, updatedAt: now,
@@ -56,7 +56,7 @@ describe('#466: ChannelData.routing field', () => {
     const id = `ch-updrouting-${Date.now()}`;
     await fileStore.createChannel({
       id, name: `#test-updrouting-${Date.now()}`, type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: '[]', routing: { plan: 'p-1' },
       createdAt: now, updatedAt: now,

@@ -66,7 +66,7 @@ describe('#175: 认领/步失败频道发声（#55 决议）', () => {
     channelId = `ch-175-${Date.now()}`;
     await fileStore.createChannel({
       id: channelId, name: '#175-test', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     });

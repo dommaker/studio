@@ -65,7 +65,7 @@ describe('deriveChannelSuggestions（推导骨架）', () => {
     wuService = new WorkUnitService(fileStore);
     await fileStore.createChannel({
       id: CHANNEL_ID, name: '#研发', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: '[]', createdAt: nowIso(), updatedAt: nowIso(),
     });

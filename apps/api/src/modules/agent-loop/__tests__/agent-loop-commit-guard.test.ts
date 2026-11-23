@@ -77,7 +77,7 @@ describe('§10.5: 提交守卫', () => {
     channelId = `ch-guard-${Date.now()}`;
     await fileStore.createChannel({
       id: channelId, name: '#guard-test', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     });

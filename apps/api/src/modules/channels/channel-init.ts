@@ -20,7 +20,6 @@ export async function ensureDefaultChannels(): Promise<void> {
         id: randomUUID(),
         name: ch.name,
         type: ch.type,
-        defaultWorkspaceId: null,
         defaultPath: null,
         discordChannelId: null,
         discordWebhookUrl: null,

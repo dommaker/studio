@@ -92,7 +92,7 @@ describe('AgentLoop 里程碑消息委托 wu-messenger（2026-07 §6-3）', () =
     channelId = `ch-ms-${Date.now()}`;
     await fileStore.createChannel({
       id: channelId, name: '#ms-test', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     });

@@ -363,7 +363,7 @@ describe('checkStaleClaimGuard（#221）', () => {
     const now = new Date().toISOString();
     await realStore.createChannel({
       id: 'ch-stale', name: '#stale', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
       createdAt: now, updatedAt: now,
     });

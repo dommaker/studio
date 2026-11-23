@@ -45,7 +45,7 @@ describe('message-routing traceId (P0 修复 6)', () => {
     channelId = `ch-trace-${Date.now()}`;
     await fileStore.createChannel({
       id: channelId, name: '#trace-test', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: '[]',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),

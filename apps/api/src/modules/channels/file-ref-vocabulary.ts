@@ -2,7 +2,7 @@
  * #281（决策 #249 §1 / #257 D7）：@文件引用词表服务。
  *
  * 候选集 = 「频道相关工程」（UX 划界，非安全边界；安全边界在 agent CLI 权限层）：
- *   频道默认工程（#272：defaultPath=本地 repo 优先；legacy defaultWorkspaceId → workspaceRoot 保留）
+ *   频道默认工程（#272：defaultPath=本地 repo）
  *   ∪ 本频道 REQ 挂接 PMO 的全部工程（Requirement.channelId → projectId → PMO
  *     的 gitRepo + deliveries[].gitRepo，多腿全收）
  *   ∪ 杂务 PMO 工程（isChore + channelId）
@@ -25,7 +25,6 @@
 import { execFile } from 'node:child_process';
 import { FileStore, stripTrailingSlashes } from '@dommaker/studio-shared';
 // P2-c 拆环：projectService 转闭包内动态 import（channels→pmo 静态边清零）
-import { resolveWorkspaceRoot as defaultResolveWorkspaceRoot } from '../workspaces/index.js';
 import { listChannelReqPmoProjects, type ChannelReqPmoLink, type ProjectLike } from '../requirements/index.js';
 import { getStore } from '../../core/store.js';
 import { logger } from '@dommaker/studio-shared/node';
@@ -53,8 +52,6 @@ export interface FileRefVocabularyDeps {
   getProject?: (projectId: string) => Promise<ProjectLike | null>;
   /** 默认 projectService.findChoreProject（只查不建，热路径零副作用） */
   findChoreProject?: (channelId: string) => Promise<ProjectLike | null>;
-  /** 默认 workspaces/workspace-store 的 resolveWorkspaceRoot */
-  resolveWorkspaceRoot?: (workspaceId: string) => Promise<string | null>;
   /** 词表来源（默认 git ls-files）；测试注入 */
   listFiles?: (repo: string) => Promise<string[]>;
   /** 词表缓存 TTL（默认 60_000ms） */
@@ -160,19 +157,14 @@ async function computeCandidateReposFresh(
   const fileStore = deps.fileStore ?? getStore();
   const getProject = deps.getProject ?? (async (id: string) => (await import('../pmo/index.js')).projectService.get(id));
   const findChoreProject = deps.findChoreProject ?? (async (id: string) => (await import('../pmo/index.js')).projectService.findChoreProject(id));
-  const resolveRoot = deps.resolveWorkspaceRoot ?? defaultResolveWorkspaceRoot;
 
-  // 基础序：默认工程（#272：defaultPath=本地 repo 优先，defaultWorkspaceId 执行机器根保留）→ REQ 挂接 PMO（含多腿）→ 杂务 PMO
+  // 基础序：默认工程（defaultPath）→ REQ 挂接 PMO（含多腿）→ 杂务 PMO
   const base: string[] = [];
   try {
     const channel = await fileStore.getChannel(channelId);
     if (channel?.defaultPath) base.push(channel.defaultPath);
-    if (channel?.defaultWorkspaceId) {
-      const root = await resolveRoot(channel.defaultWorkspaceId);
-      if (root) base.push(root);
-    }
   } catch (err) {
-    logger.warn('[FileRefVocabulary] Channel default workspace resolution failed, skipped', {
+    logger.warn('[FileRefVocabulary] Channel default path resolution failed, skipped', {
       channelId, error: String(err),
     });
   }

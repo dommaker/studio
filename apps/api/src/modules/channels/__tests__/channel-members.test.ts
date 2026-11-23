@@ -26,7 +26,7 @@ async function createTestChannel(name: string, data?: { members?: string; agentI
   }
   await fileStore.createChannel({
     id, name, type: 'rnd',
-    defaultWorkspaceId: null, defaultPath: null,
+     defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null,
     members: data?.members ?? '[]',
     createdAt: now, updatedAt: now,

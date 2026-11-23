@@ -73,7 +73,7 @@ describe('Assignee-aware claiming（observe 过滤）', () => {
     for (const [id, members] of [[MY_CHANNEL, [SELF_ROLE_ID]], [OTHER_CHANNEL, [OTHER_ROLE_ID]]] as const) {
       await fileStore.createChannel({
         id, name: `#${id}`, type: 'rnd',
-        defaultWorkspaceId: null, defaultPath: null,
+         defaultPath: null,
         discordChannelId: null, discordWebhookUrl: null,
         members: JSON.stringify(members), createdAt: ts, updatedAt: ts,
       });

@@ -54,7 +54,6 @@ export interface ChannelData {
   id: string;
   name: string;
   type: string;            // rnd | decision | system
-  defaultWorkspaceId: string | null;
   defaultPath: string | null;
   discordChannelId: string | null;
   discordWebhookUrl: string | null;

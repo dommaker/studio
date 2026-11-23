@@ -262,7 +262,7 @@ describe('create', () => {
     const now = new Date().toISOString();
     await fileStore.createChannel({
       id: 'ch-pending', name: '#pending', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
       createdAt: now, updatedAt: now,
     });
@@ -281,7 +281,7 @@ describe('create', () => {
     const now = new Date().toISOString();
     await fileStore.createChannel({
       id: 'ch-unassigned', name: '#unassigned', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
       createdAt: now, updatedAt: now,
     });
@@ -297,7 +297,7 @@ describe('create', () => {
     const now = new Date().toISOString();
     await fileStore.createChannel({
       id: 'ch-no-pipeline', name: '#no-pipeline', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
       createdAt: now, updatedAt: now,
     });

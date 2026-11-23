@@ -132,7 +132,7 @@ describe('B3b-i: 每 WU worktree 隔离 + 自动验证', () => {
     channelId = `ch-b3b-${Date.now()}`;
     await fileStore.createChannel({
       id: channelId, name: '#b3b-test', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     });

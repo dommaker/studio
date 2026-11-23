@@ -59,7 +59,7 @@ async function createSystemChannel(): Promise<void> {
   channelId = `ch-sys-${Date.now()}`;
   await fileStore.createChannel({
     id: channelId, name: '#系统', type: 'system',
-    defaultWorkspaceId: null, defaultPath: null,
+    defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null,
     members: '[]',
     createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
@@ -147,6 +147,7 @@ describe('approve — onApprove 建未指派 task 工单（自旧 card-decision 
     expect(wu!.type).toBe('task');
     expect(wu!.status).toBe('unassigned');
     expect(wu!.assigneeId ?? null).toBeNull();
+    expect(wu!.workspaceId ?? null).toBeNull();
     const metadata = typeof wu!.metadata === 'string' ? JSON.parse(wu!.metadata) : wu!.metadata;
     expect(metadata.creationMode).toBe('card-decision');
     expect(metadata.originalMessageId).toBe(cardMessageId);

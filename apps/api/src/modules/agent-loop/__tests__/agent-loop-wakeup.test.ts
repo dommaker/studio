@@ -82,7 +82,7 @@ describe('#330: observe 扫描裁剪 + 事件驱动唤醒', () => {
     channelId = `ch-wakeup-${Date.now()}`;
     await fileStore.createChannel({
       id: channelId, name: '#wakeup-test', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     });
@@ -137,7 +137,7 @@ describe('#330: observe 扫描裁剪 + 事件驱动唤醒', () => {
     const now = new Date().toISOString();
     await fileStore.createChannel({
       id: 'ch-other', name: '#other', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
       createdAt: now, updatedAt: now,
     });

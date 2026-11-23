@@ -37,7 +37,7 @@ beforeEach(async () => {
   fileStore = new FileStore(tmpDir);
   await fileStore.createChannel({
     id: CH, name: '#archived-readonly', type: 'rnd',
-    defaultWorkspaceId: null, defaultPath: null,
+     defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null, members: '[]',
     createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
   });

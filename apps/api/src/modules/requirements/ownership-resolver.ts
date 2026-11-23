@@ -9,10 +9,7 @@
  * > 频道 defaultPath（#272 决策 #251 Q2'：默认工程=本地 repo）
  * > 无归属（none → 调用方转 NEED_INPUT 问人）。
  *
- * #481（2026-09-11）：原链首尾的「显式 workspaceId」与「频道 defaultWorkspaceId
- * （默认执行机器）」两级已退役——机器指针不再产出（workspace 记录的 root 是启动时
- * 一次性抄件，已退出执行面；channel.defaultWorkspaceId 仅供 file-ref-vocabulary
- * 候选集与绑定存在性校验使用）。
+ * #759：频道 defaultWorkspaceId 已删除，不再参与文件候选或绑定校验。
  *
  * 各步独立容错：需求/项目/频道读取失败仅记日志并落到下一优先级，
  * 归属解析绝不阻断 WorkUnit 创建。

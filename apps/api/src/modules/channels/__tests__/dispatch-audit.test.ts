@@ -25,7 +25,7 @@ async function createChannelWith(): Promise<string> {
   const id = `ch-dispatch-${Date.now()}-${++channelSeq}`;
   await fileStore.createChannel({
     id, name: `#${id}`, type: 'rnd',
-    defaultWorkspaceId: null, defaultPath: null,
+     defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null,
     members: '[]',
     createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),

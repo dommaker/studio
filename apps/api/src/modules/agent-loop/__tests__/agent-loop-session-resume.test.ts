@@ -89,7 +89,7 @@ describe('#94: 会话号 per-WU 化与续用降级', () => {
     channelId = `ch-resume-${Date.now()}`;
     await fileStore.createChannel({
       id: channelId, name: '#resume-test', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     });

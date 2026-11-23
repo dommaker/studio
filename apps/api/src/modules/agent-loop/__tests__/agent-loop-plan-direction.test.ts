@@ -170,7 +170,7 @@ describe('#567 loop：方向锁定挂起与接力卡', () => {
     channelId = `ch-direction-${Date.now()}`;
     await fileStore.createChannel({
       id: channelId, name: '#direction-test', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     });

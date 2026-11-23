@@ -31,7 +31,7 @@ async function seedProfile(id: string, name: string, status = 'active', channels
 async function seedChannel(id: string, opts: { members?: string[]; routing?: Record<string, string | null> } = {}) {
   await fileStore.createChannel({
     id, name: `#${id}`, type: 'rnd',
-    defaultWorkspaceId: null, defaultPath: null,
+     defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null,
     members: stringifyChannels(opts.members ?? []),
     ...(opts.routing !== undefined ? { routing: opts.routing } : {}),

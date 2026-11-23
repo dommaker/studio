@@ -84,7 +84,7 @@ describe('#96: CLI 上下文溢出纯反应式策略', () => {
     channelId = `ch-overflow-${Date.now()}`;
     await fileStore.createChannel({
       id: channelId, name: '#overflow-test', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     });

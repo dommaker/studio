@@ -43,7 +43,7 @@ beforeEach(async () => {
   });
   await fileStore.createChannel({
     id: channelId, name: '#req-binding', type: 'rnd',
-    defaultWorkspaceId: null, defaultPath: null,
+     defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null, members: '[]',
     createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
   });

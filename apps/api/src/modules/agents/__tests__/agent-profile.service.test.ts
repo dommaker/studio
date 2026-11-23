@@ -296,7 +296,7 @@ describe('AC-A2: listAgents online status + channelId filter', () => {
     const now = new Date().toISOString();
     await fileStore.createChannel({
       id: ch1Id, name: `#test-ac-a2-${Date.now()}`, type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: JSON.stringify([agent1.id]),
       createdAt: now, updatedAt: now,
@@ -315,7 +315,7 @@ describe('AC-A2: listAgents online status + channelId filter', () => {
     const now = new Date().toISOString();
     await fileStore.createChannel({
       id: ch2Id, name: `#test-ac-a2-empty-${Date.now()}`, type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: '[]',
       createdAt: now, updatedAt: now,

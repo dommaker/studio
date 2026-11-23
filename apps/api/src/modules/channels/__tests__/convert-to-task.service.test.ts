@@ -54,7 +54,7 @@ describe('AC-E1+E2: Convert to Task', () => {
     testChannelIds.push(chId);
     await fileStore.createChannel({
       id: chId, name: `#e1-test`, type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: tmpDir,
+       defaultPath: tmpDir,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     });

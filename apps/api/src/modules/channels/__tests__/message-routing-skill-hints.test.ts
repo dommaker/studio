@@ -28,7 +28,7 @@ describe('§10.3 → 决策 11: routeMessage 与 +skill 解耦', () => {
     channelId = `test-hints-${Date.now()}`;
     await fileStore.createChannel({
       id: channelId, name: '#test-hints', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     });
@@ -45,7 +45,7 @@ describe('§10.3 → 决策 11: routeMessage 与 +skill 解耦', () => {
     fileStore = new FileStore(tmpDir);
     await fileStore.createChannel({
       id: channelId, name: '#test-hints', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     });

@@ -57,7 +57,7 @@ beforeAll(async () => {
   for (const [id, name] of [[CH_DEL, '#待删'], [CH_FALLBACK, '#研发']] as const) {
     await fileStore.createChannel({
       id, name, type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: '[]', createdAt: now, updatedAt: now,
     });

@@ -54,7 +54,7 @@ beforeAll(async () => {
   const now = new Date().toISOString();
   await fileStore.createChannel({
     id: CH, name: '#附件', type: 'rnd',
-    defaultWorkspaceId: null, defaultPath: null,
+     defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null,
     members: '[]', createdAt: now, updatedAt: now,
   });

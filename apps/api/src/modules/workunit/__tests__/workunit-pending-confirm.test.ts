@@ -124,7 +124,7 @@ describe('T4: feature 路由展开与确认补展开（#466：配置源 defaultP
     channelId = 'ch-pending-pipeline';
     await fileStore.createChannel({
       id: channelId, name: '#pending-pipeline', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: JSON.stringify(['p-exec-pending']), routing: { implement: 'p-exec-pending' },
       createdAt: now, updatedAt: now,

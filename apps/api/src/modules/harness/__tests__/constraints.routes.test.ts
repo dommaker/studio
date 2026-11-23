@@ -102,7 +102,7 @@ beforeAll(async () => {
   const now = new Date().toISOString();
   await fileStore.createChannel({
     id: 'ch-sys', name: '#系统', type: 'system',
-    defaultWorkspaceId: null, defaultPath: null,
+     defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null,
     members: '[]', createdAt: now, updatedAt: now,
   });

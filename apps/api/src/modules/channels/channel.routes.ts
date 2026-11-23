@@ -37,7 +37,7 @@ import {
   ERROR_CODES,
 } from '@dommaker/studio-contract';
 
-import { getChannelService, ChannelError, validateDefaultWorkspaceId } from './channel.service.js';
+import { getChannelService, ChannelError } from './channel.service.js';
 import { saveChannelImage, resolveChannelImage, ATTACHMENT_BODY_LIMIT } from './attachments.js';
 import { routeMessage } from './message-routing.js';
 import { resolveMergeTarget } from './merge-target.js';
@@ -284,14 +284,6 @@ writeRoutes.patch('/:id', defineRoute(
     }
     const data: Record<string, unknown> = {};
     if (body.name !== undefined) data.name = body.name;
-    if (body.defaultWorkspaceId !== undefined) {
-      // F6: '' → 清除默认工程；非空时校验 workspace 已注册
-      const validated = await validateDefaultWorkspaceId(body.defaultWorkspaceId);
-      if (!validated.ok) {
-        throw new HttpError(400, ERROR_CODES.BAD_REQUEST, validated.error!);
-      }
-      data.defaultWorkspaceId = validated.value;
-    }
     if (body.defaultPath !== undefined) {
       assertDefaultPathAllowed(body.defaultPath);
       data.defaultPath = body.defaultPath;

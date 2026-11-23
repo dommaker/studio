@@ -59,7 +59,7 @@ describe('wu-dispatch：@mention 派单', () => {
     channelId = `test-dispatch-${Date.now()}`;
     await fileStore.createChannel({
       id: channelId, name: `#test-dispatch`, type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: '[]',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
@@ -156,7 +156,7 @@ describe('wu-dispatch：intent=new-task 显式建单', () => {
     channelId = `test-newtask-${Date.now()}`;
     await fileStore.createChannel({
       id: channelId, name: `#test-newtask`, type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: '[]',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),

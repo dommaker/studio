@@ -27,7 +27,7 @@ function makeChannel(id: string, overrides?: Partial<ChannelData>): ChannelData 
   const now = new Date().toISOString();
   return {
     id, name: `#${id}`, type: 'rnd',
-    defaultWorkspaceId: null, defaultPath: null,
+     defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null,
     members: '[]',
     createdAt: now, updatedAt: now,

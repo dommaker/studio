@@ -325,7 +325,7 @@ describe('#91: composeStepPrompt 分段软定额 + 池内余量共享 + trim 埋
     const memberIds = Array.from({ length: 20 }, (_, i) => `p-${i}`);
     await fileStore.createChannel({
       id: 'ch-1', name: '#test', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: JSON.stringify(memberIds),
       createdAt: now, updatedAt: now,
@@ -617,7 +617,7 @@ describe('#91: composeStepPrompt 分段软定额 + 池内余量共享 + trim 埋
     const now = new Date().toISOString();
     await fileStore.createChannel({
       id: 'ch-derive', name: '#derive', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: JSON.stringify(ROSTER_DESCS.map((_, i) => `dm-${i}`)),
       createdAt: now, updatedAt: now,
@@ -1332,7 +1332,7 @@ describe('#119: 契约段生成器（按 WU type）+ 段序稳定性重排', () 
     const now = new Date().toISOString();
     await fileStore.createChannel({
       id: 'ch-1', name: '#test', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: JSON.stringify(['p-1']),
       createdAt: now, updatedAt: now,

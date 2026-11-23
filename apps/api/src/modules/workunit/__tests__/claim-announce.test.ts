@@ -78,7 +78,7 @@ const nowIso = () => new Date().toISOString();
 async function createChannel(fileStore: FileStore, id: string) {
   await fileStore.createChannel({
     id, name: '#445-test', type: 'rnd',
-    defaultWorkspaceId: null, defaultPath: null,
+     defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null, members: '[]',
     createdAt: nowIso(), updatedAt: nowIso(),
   });

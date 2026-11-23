@@ -78,7 +78,7 @@ describe('#464 无频道 in_review 收件箱', () => {
     const now = new Date().toISOString();
     await fileStore.createChannel({
       id: 'ch-ir', name: '#ir', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
       createdAt: now, updatedAt: now,
     });

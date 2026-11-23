@@ -280,7 +280,7 @@ describe('§10 P0 + 决策 7/11/13: agentStep skill/persona 注入', () => {
     const now = new Date().toISOString();
     await fileStore.createChannel({
       id: 'ch-1', name: '#test-order', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: JSON.stringify(['p-other']),
       createdAt: now, updatedAt: now,

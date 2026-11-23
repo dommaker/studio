@@ -30,7 +30,6 @@ const now = () => new Date().toISOString();
 function makeDeps(): FileRefVocabularyDeps {
   return {
     fileStore,
-    resolveWorkspaceRoot: async id => (id === 'ws-1' ? '/repo/default' : null),
     getProject: async () => null,
     findChoreProject: async () => null,
     listFiles: async () => ['src/a.ts', 'src/b.ts', 'README.md'],
@@ -58,7 +57,7 @@ beforeEach(async () => {
   fileStore = new FileStore(tmpDir);
   await fileStore.createChannel({
     id: channelId, name: '#test-fileref-routing', type: 'rnd',
-    defaultWorkspaceId: 'ws-1', defaultPath: null,
+    defaultPath: '/repo/default',
     discordChannelId: null, discordWebhookUrl: null,
     members: '[]', createdAt: now(), updatedAt: now(),
   });

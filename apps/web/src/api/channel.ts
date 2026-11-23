@@ -52,7 +52,7 @@ export const channelApi = {
   create: (data: { name: string; type: string; agents?: Array<{ name: string }>; defaultPath?: string | null }) =>
     api.post<{ data: Channel }>('/channels', data),
 
-  update: (channelId: string, data: { defaultWorkspaceId?: string; defaultPath?: string; name?: string; routing?: ChannelRouting }) =>
+  update: (channelId: string, data: { defaultPath?: string; name?: string; routing?: ChannelRouting }) =>
     api.patch<{ data: Channel }>(`/channels/${channelId}`, data),
 
   listMessages: (channelId: string, params?: { before?: string; limit?: number }) =>

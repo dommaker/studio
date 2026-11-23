@@ -65,7 +65,7 @@ describe('F5: NEED_INPUT 挂起与恢复', () => {
     channelId = `ch-f5-${Date.now()}`;
     await fileStore.createChannel({
       id: channelId, name: '#f5-test', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     });

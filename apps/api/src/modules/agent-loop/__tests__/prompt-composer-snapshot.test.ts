@@ -108,7 +108,7 @@ describe('#671: composeStepPrompt 全段产出快照（拆分前后逐字节等�
     const now = '2026-10-08T00:00:00.000Z';
     await fileStore.createChannel({
       id: 'ch-1', name: '#test', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: JSON.stringify(['p-1', 'p-2']),
       createdAt: now, updatedAt: now,

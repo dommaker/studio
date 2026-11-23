@@ -20,7 +20,7 @@ vi.mock('../../../middleware/api-cache.js', async (importActual) => {
 });
 
 import { clearCache } from '../../../middleware/api-cache.js';
-import { ChannelService, ChannelError, validateDefaultWorkspaceId } from '../channel.service.js';
+import { ChannelService, ChannelError } from '../channel.service.js';
 
 const clearCacheMock = vi.mocked(clearCache);
 
@@ -38,7 +38,7 @@ async function seedChannel(suffix: string, extra?: Partial<{ name: string; membe
   const now = new Date().toISOString();
   await fileStore.createChannel({
     id, name: extra?.name ?? `#svc-${suffix}`, type: 'rnd',
-    defaultWorkspaceId: null, defaultPath: null,
+     defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null,
     members: extra?.members ?? '[]', createdAt: now, updatedAt: now,
   });
@@ -134,7 +134,7 @@ describe('写路径内部失效缓存', () => {
     const now = new Date().toISOString();
     for (const [cid, name] of [[id, '#svc-del'], [fallbackId, '#svc-del-fallback']] as const) {
       await store.createChannel({
-        id: cid, name, type: 'rnd', defaultWorkspaceId: null, defaultPath: null,
+        id: cid, name, type: 'rnd',  defaultPath: null,
         discordChannelId: null, discordWebhookUrl: null, members: '[]', createdAt: now, updatedAt: now,
       });
     }
@@ -153,7 +153,7 @@ describe('写路径内部失效缓存', () => {
     const id = `ch-svc-del-alone-${Date.now()}`;
     const now = new Date().toISOString();
     await store.createChannel({
-      id, name: '#svc-del-alone', type: 'rnd', defaultWorkspaceId: null, defaultPath: null,
+      id, name: '#svc-del-alone', type: 'rnd',  defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]', createdAt: now, updatedAt: now,
     });
     const result = await isolated.deleteWithFallback(id);
@@ -179,19 +179,5 @@ describe('写路径内部失效缓存', () => {
     expect(err).toBeInstanceOf(ChannelError);
     expect((err as ChannelError).status).toBe(404);
     expect((err as ChannelError).message).toBe('Channel ch-gone not found');
-  });
-});
-
-describe('validateDefaultWorkspaceId（自 routes 搬入）', () => {
-  it("'' / null / 非字符串 → null（清除默认工程）", async () => {
-    expect((await validateDefaultWorkspaceId('')).value).toBeNull();
-    expect((await validateDefaultWorkspaceId(null)).value).toBeNull();
-    expect((await validateDefaultWorkspaceId(123)).value).toBeNull();
-  });
-
-  it('未注册 workspace → ok:false 含 id', async () => {
-    const result = await validateDefaultWorkspaceId('ws-never-registered-532');
-    expect(result.ok).toBe(false);
-    expect(result.error).toContain('ws-never-registered-532');
   });
 });

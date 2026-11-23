@@ -34,7 +34,7 @@ beforeEach(async () => {
   channelId = `ch-timeout-${Date.now()}`;
   await fileStore.createChannel({
     id: channelId, name: '#timeout-test', type: 'rnd',
-    defaultWorkspaceId: null, defaultPath: null,
+     defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null, members: '[]',
     createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
   });

@@ -72,7 +72,7 @@ describe('P0/W-3: CLI 执行失败显式分支', () => {
     process.env.STUDIO_EVENTS_FILE = eventsFile;
     await fileStore.createChannel({
       id: channelId, name: '#w3-test', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     });

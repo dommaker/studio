@@ -40,6 +40,10 @@ async function main(): Promise<void> {
   const { routes, skipped } = discoverRoutes(table);
   const doc = buildOpenApiDocument(routes, skipped);
 
+  if (JSON.stringify(doc).includes('defaultWorkspaceId')) {
+    fail('channels legacy 字段', 'defaultWorkspaceId 仍暴露在 OpenAPI');
+  }
+
   // ── 结构 ──
   if (doc.openapi !== '3.0.3') fail('结构', `openapi 版本字段异常: ${doc.openapi}`);
   if (!doc.info || !doc.paths || !doc.components) fail('结构', 'info/paths/components 缺失');

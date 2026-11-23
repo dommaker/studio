@@ -112,7 +112,7 @@ beforeEach(async () => {
   channelId = `ch-stop-lease-${Date.now()}`;
   await fileStore.createChannel({
     id: channelId, name: '#stop-lease-test', type: 'rnd',
-    defaultWorkspaceId: null, defaultPath: null,
+     defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null, members: JSON.stringify([mockRole.id]),
     createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
   });

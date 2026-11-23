@@ -68,7 +68,7 @@ describe('DelegationGate (A2A §4.1/§4.2)', () => {
     }
     await fileStore.createChannel({
       id: channelId, name: '#gate-test', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: stringifyChannels([profileA.id, profileB.id, profileC.id]),
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),

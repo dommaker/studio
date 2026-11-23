@@ -83,7 +83,7 @@ describe('§9.5: observe() 过滤以 channel.members 为准', () => {
   async function createChannelConfig(id: string, members: string[]) {
     await fileStore.createChannel({
       id, name: `#${id}`, type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: JSON.stringify(members),
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),

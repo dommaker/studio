@@ -107,7 +107,7 @@ describe('#467 loop：裁决轮挂起与接力卡', () => {
     channelId = `ch-ruling-${Date.now()}`;
     await fileStore.createChannel({
       id: channelId, name: '#ruling-test', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     });

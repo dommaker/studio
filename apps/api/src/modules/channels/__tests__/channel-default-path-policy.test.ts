@@ -21,7 +21,7 @@ beforeAll(async () => {
   fs.mkdirSync(path.join(allowedRoot, 'repo'));
   const now = new Date().toISOString();
   await new FileStore(dataDir).createChannel({
-    id: 'ch-policy', name: '#policy', type: 'rnd', defaultWorkspaceId: null, defaultPath: null,
+    id: 'ch-policy', name: '#policy', type: 'rnd',  defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null, members: '[]', createdAt: now, updatedAt: now,
   });
   const { channelWriteRoutes } = await import('../channel.routes.js');
@@ -57,6 +57,16 @@ describe('channel.defaultPath 执行根策略', () => {
       body: JSON.stringify({ defaultPath: '/etc' }),
     });
     expect(updated.status).toBe(400);
+  });
+
+  it('忽略历史 defaultWorkspaceId 写入口，响应不再暴露该字段', async () => {
+    const response = await fetch(`${baseUrl}/ch-policy`, {
+      method: 'PATCH', headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ defaultWorkspaceId: 'ws-legacy' }),
+    });
+    expect(response.status).toBe(200);
+    const body = await response.json() as { data: Record<string, unknown> };
+    expect(body.data).not.toHaveProperty('defaultWorkspaceId');
   });
 
   it('接受允许根内的目录，并保留 null 清除语义', async () => {

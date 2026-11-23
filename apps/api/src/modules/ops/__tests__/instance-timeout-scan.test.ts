@@ -157,7 +157,7 @@ describe('2026-09 性能治理：terminate 死实例连带释放其持有的 act
     channelId = `ch-dead-inst-${Date.now()}`;
     await fileStore.createChannel({
       id: channelId, name: '#dead-inst-test', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     });

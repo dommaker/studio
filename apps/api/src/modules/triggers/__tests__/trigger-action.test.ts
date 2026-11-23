@@ -84,7 +84,7 @@ describe('TriggerAction — CREATE WorkUnit', () => {
     const now = new Date().toISOString();
     await fileStore.createChannel({
       id: channelId, name: '#trigger-test-channel', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: '[]', createdAt: now, updatedAt: now,
     });

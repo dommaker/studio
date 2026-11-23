@@ -5,7 +5,6 @@ import { randomUUID } from 'crypto';
 import { FileStore, type ChannelData } from '@dommaker/studio-shared';
 import { clearCache } from '../../middleware/api-cache.js';
 import { WorkUnitService } from '../workunit/index.js';
-import { getWorkspaceRecord } from '../workspaces/index.js';
 import { getStore } from '../../core/store.js';
 import { createLazyService } from '../../utils/services.js';
 import { logger } from '@dommaker/studio-shared/node';
@@ -79,7 +78,6 @@ export class ChannelService {
       id: randomUUID(),
       name: channelName,
       type: input.type,
-      defaultWorkspaceId: null,
       defaultPath: input.defaultPath,
       discordChannelId: null,
       discordWebhookUrl: null,
@@ -169,7 +167,7 @@ export class ChannelService {
     if (!rndChannel) {
       const rndId = randomUUID();
       const now = new Date().toISOString();
-      rndChannel = { id: rndId, name: '#研发', type: 'rnd', defaultWorkspaceId: null, defaultPath: null, discordChannelId: null, discordWebhookUrl: null, members: '[]', createdAt: now, updatedAt: now };
+      rndChannel = { id: rndId, name: '#研发', type: 'rnd', defaultPath: null, discordChannelId: null, discordWebhookUrl: null, members: '[]', createdAt: now, updatedAt: now };
       await this.fileStore.createChannel(rndChannel);
     }
 
@@ -243,20 +241,6 @@ export class ChannelService {
     await this.fileStore.createProfile(profile);
     return profile;
   }
-}
-
-/**
- * F6: 归一化 + 校验 defaultWorkspaceId（channel PATCH 用）。
- * '' / null / 非字符串 → null（清除默认工程）；非空字符串须对应已注册 workspace。
- */
-export async function validateDefaultWorkspaceId(
-  value: unknown,
-): Promise<{ ok: boolean; value: string | null; error?: string }> {
-  const wsId = typeof value === 'string' && value.trim() ? value.trim() : null;
-  if (wsId && !(await getWorkspaceRecord(wsId))) {
-    return { ok: false, value: null, error: `Workspace not found: ${wsId}` };
-  }
-  return { ok: true, value: wsId };
 }
 
 // apps/api 侧遵守 core/store「禁 import 期捕获」纪律，createLazyService 首次

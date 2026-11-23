@@ -68,7 +68,7 @@ describe('plan WU：COMPLETE 解析 + 步数额度（#471）', () => {
     channelId = `ch-plan-${Date.now()}`;
     await fileStore.createChannel({
       id: channelId, name: '#plan-test', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     });
