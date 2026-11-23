@@ -12,12 +12,12 @@ status: published
 
 本 skill 提供知识条目**语义层**质量检查。格式层由 `harness knowledge audit` CLI 覆盖（零 token），本 skill 覆盖 CLI 无法做的语义判断。
 
-遵循 [quality-loop-pattern](../../knowledge/quality-loop-pattern.md) 的 6 步流程。
+遵循 quality-loop-pattern 的 6 步流程（原文归档于 `~/.studio/knowledge/archive/guideline-quality-loop-pattern.md`）。
 
 ## 职责
 
 - 从 `~/.studio/knowledge/` 读取知识条目
-- 按 [knowledge-quality-pattern](../../knowledge/knowledge-quality-pattern.md) 定义的维度逐项检查
+- 按 `~/.studio/knowledge/knowledge-quality-pattern.md` 定义的维度逐项检查
 - 对每个条目给出 pass/warn/fail/na 判定
 - 分类 P0（关键问题）和 P1（改进建议）
 - 提出修复方向

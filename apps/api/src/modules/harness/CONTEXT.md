@@ -70,5 +70,9 @@ Harness 监控与治理 API（FL-029 / T-015）：轨迹采集分析、约束生
   真根因（本仓缺 .harness/evidence 证据生产方）另票处理。
 - listRetiredConstraints 已随 harness 1.15.0（#188/#192）成公共面（签名 target: RunTarget，
   无 cwd 默认值）；constraints.routes.ts 的 retired 墓碑直读豁免切换属后续单票，本仓当前零调用点。
+- **另知（未修，harness#215 调研）**：当前依赖已导出 `collectConstraints`，但
+  `constraints.routes.ts /check-constraints` 与 `mcp/safety.tools.ts checkConstraint` 仍用
+  `checkConstraints` + 捕获 `ConstraintViolationError` 返回 `violationPartialView` 部分视图；
+  切到收集模式可一次返回完整 errors/warnings，并退役这层兼容标注。
 - **契约驱动迁移（2026-10 批次 6/7）**：harness 八子路由 + cso + iron-laws 全端点走 defineRoute——必填 guard 收进 zod（traces 三件套/knowledge budget+三件套/sessions id+event/agents id/diagnostics message/estimate-tokens 二选一 refine/propose-upgrade constraintId 字符集/check-constraints operation；iron-laws lawId/context，MISSING_LAW_ID/MISSING_CONTEXT 手写码退役）；列表壳内层 data 键改名词键进 `{ data }` 壳（traces/constraints/retired/knowledge entries/lint issues/agents，避免 data.data 双包，无消费方）；propose-upgrade success 标志与 iron-laws `{ success, data, count, source }` 壳退役；rollback rolledBack、check-constraints 与 iron-laws 标注键（strippedEvidenceFlags/degradedChecks/violationPartialView）收进 data 内；#641 证据标志剥离依赖 schema 声明保留 has* 键（check-constraints hasRequirement 声明、iron-laws context 用 record）；503 统一 code SERVICE_UNAVAILABLE（GET /health 的 status:'unknown' 兄弟键退役）；500 message 由固定串变为实际错误消息。cso /validate 恒 200 降级语义不变（原注释的前端 api.validateCSO() 死面清除）。
 - **活消费方台账（P4.4 补记，2026-10-17）**：`POST /harness/check-constraints`（constraints.routes.ts）有活消费方 = CLI `studio test` 冒烟（apps/api/src/cli/dev.ts:118 live 冒烟，删面禁区）；harness knowledge 面（GET/POST /harness/knowledge*）CLI 消费方 = `studio test` 冒烟（cli/dev.ts:131）。`/api/v1/iron-laws` 四端点无消费方已删（见路由表 iron-laws 条）；MCP checkConstraint（mcp/safety.tools.ts:17）直连 @dommaker/harness 库不经 HTTP，不受影响。

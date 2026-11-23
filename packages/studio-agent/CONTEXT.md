@@ -97,7 +97,7 @@ hook 统一指向 `@dommaker/harness` 包内出厂 shim `dist/pretool-use-hook.j
 
 | 依赖 | 说明 |
 |------|------|
-| `@dommaker/harness` | buildConstraintPrompt() + checkBeforeExecution() + CommandGate（#147 前置拦截 hook 脚本引用其 dist）。**另有一条子进程 CLI 调用面**：`services/output-capture.ts` 里 `npx harness constraints --json`（取 constraintHash/constraintSize 进 agent_session 指标），走的是 `constraints` **父级** `--json`——harness 1.11.0 把子命令 `constraints report --json` 换名成 `--json-output` 时父级未动。harness 改 CLI flag 时这是本包唯一 grep 落点。 |
+| `@dommaker/harness` | provider PreToolUse hook 经包内 `dist/pretool-use-hook.js` 复用 CommandGate（#147/#154）。**另有一条待切换的子进程 CLI 调用面**：`services/output-capture.ts` 里 `npx harness constraints --json` 取 constraintHash/constraintSize 进 agent_session 指标；当前依赖 4.0.2 已导出 `getConstraintsMeta()`，studio#658 承接切换。旧 `constraints` 父级 `--json` 与 `constraints report --json-output` 是不同入口，本包只用前者。 |
 | `@dommaker/studio-shared` | logger |
 
 ### 事件
