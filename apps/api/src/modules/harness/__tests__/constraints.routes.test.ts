@@ -1,7 +1,7 @@
 /**
  * constraints.routes 路由测试（T3 拆分新增，pre-commit TDD 门禁）。
  *
- * mock @dommaker/harness（getEffectiveConstraints + checkConstraints），
+ * mock @dommaker/harness（getEffectiveConstraints + listRetiredConstraints + checkConstraints），
  * 挂载 constraintsRoutes 覆盖：GET /constraints、GET /constraints/stats、
  * GET /constraints/retired、GET /constraints/:id、POST rollback（#646 起 spawn 真实
  * harness `constraints reactivate` CLI——种子 = constraints.yml 应用层约束 + config.yml
@@ -18,10 +18,11 @@ import path from 'node:path';
 import os from 'node:os';
 import yaml from 'js-yaml';
 
-const { mockCreateCardMessage, checkConstraintsCalls, mockRunCmd } = vi.hoisted(() => ({
+const { mockCreateCardMessage, checkConstraintsCalls, mockRunCmd, mockListRetiredConstraints } = vi.hoisted(() => ({
   mockCreateCardMessage: vi.fn(),
   checkConstraintsCalls: [] as Array<Record<string, unknown>>,
   mockRunCmd: vi.fn(),
+  mockListRetiredConstraints: vi.fn(),
 }));
 
 // propose-upgrade 端点建卡走 review-proposal 正本发卡（ADR-0033 子项 8）；
@@ -39,6 +40,7 @@ vi.mock('../../evolution/applier.js', async (importOriginal) => {
 
 vi.mock('@dommaker/harness', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@dommaker/harness')>();
+  mockListRetiredConstraints.mockImplementation(actual.listRetiredConstraints);
   const store = [
     { id: 'c-safe', severity: 'error', rule: 'R1', message: 'm1', trigger: 'code_implementation', enforcement: 'test' },
     { id: 'c-quality', severity: 'warning', rule: 'R2', message: 'm2', trigger: 'code_implementation', enforcement: 'custom' },
@@ -46,6 +48,7 @@ vi.mock('@dommaker/harness', async (importOriginal) => {
   return {
     ...actual,
     getEffectiveConstraints: () => store,
+    listRetiredConstraints: mockListRetiredConstraints,
     checkConstraints: async (opts: { operation: string }) => {
       checkConstraintsCalls.push(opts as Record<string, unknown>);
       // 注入两个出口形态：block 模式违规抛（真实类）/ 真实调不通抛普通 Error
@@ -177,6 +180,21 @@ describe('constraints.routes', () => {
     expect(res.json.data.retired[0].source).toBe('config');
     expect(res.json.data.retired[0].retired.reason).toBe('zero trigger');
     fs.rmSync(path.join(process.cwd(), '.harness'), { recursive: true, force: true });
+  });
+
+  it('GET /constraints/retired delegates to listRetiredConstraints', async () => {
+    mockListRetiredConstraints.mockReturnValueOnce([
+      { id: 'c-from-harness', enabled: false, retired: { reason: 'from harness' } },
+    ]);
+    const res = await api('GET', '/constraints/retired');
+    expect(res.status).toBe(200);
+    expect(mockListRetiredConstraints).toHaveBeenCalledWith(process.cwd());
+    expect(res.json).toEqual({
+      data: {
+        retired: [{ id: 'c-from-harness', enabled: false, source: 'config', retired: { reason: 'from harness' } }],
+        total: 1,
+      },
+    });
   });
 
   it('GET /constraints/:id 200 / 404', async () => {

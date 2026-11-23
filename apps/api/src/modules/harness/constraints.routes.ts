@@ -4,7 +4,7 @@
  * 从 routes.ts 提取（T3 大文件拆分），harness 0.17.0 适配（ADR-0001 决策 8）：
  * - GET  /constraints                 列出生效约束集（getEffectiveConstraints）
  * - GET  /constraints/stats           生效集统计（注册于 /constraints/:id 之前）
- * - GET  /constraints/retired         已退役约束元数据：config.yml（唯一落点；读取豁免见下）
+ * - GET  /constraints/retired         已退役约束元数据（listRetiredConstraints 公共读口，#657）
  * - GET  /constraints/:id             约束详情（生效集内查找）
  * - POST /constraints/:id/rollback    撤销 retire：spawn harness `constraints reactivate` CLI（#646）
  * - POST /constraints/propose-upgrade 升级提案发起（ADR-0033 子项 8）：校验应用层约束 →
@@ -21,8 +21,7 @@
  * 已随 #617 拆除——retired/rollback 恒为 config.yml 单落点。
  * #646（.harness/ 所有权裁定）：config.yml 归 harness，rollback 写操作改走 harness
  * `constraints reactivate` CLI（spawn，同 constraint-adapter 解析纪律）；
- * retired 墓碑读取暂无 harness 公共面，直读记豁免，待 dommaker/harness#188
- * （listRetiredConstraints）发布升级后切换并清除本豁免。
+ * #657 起 retired 清单读取走 listRetiredConstraints 公共面。
  *
  * 契约驱动迁移（2026-10 批次 6/7）：走 core/http.ts defineRoute——
  * propose-upgrade constraintId 合法字符集与 check-constraints operation 必填收进 zod
@@ -38,7 +37,7 @@ import { Router } from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import yaml from 'js-yaml';
-import { buildConstraintsUsageReport, ConstraintViolationError, type ConstraintCheckResult, type ConstraintResult } from '@dommaker/harness';
+import { buildConstraintsUsageReport, ConstraintViolationError, listRetiredConstraints, type ConstraintCheckResult, type ConstraintResult } from '@dommaker/harness';
 
 import { defineRoute, HttpError } from '../../core/http.js';
 import {
@@ -86,9 +85,7 @@ function projectRoot(): string {
 }
 
 /**
- * 读 config.yml 的 constraints 段（含 retired 墓碑与裸 disable 条目；墓碑过滤在调用方）。
- * 豁免（#646）：config.yml 所有权归 harness，retired 清单读取暂无 harness 公共面，
- * 待 dommaker/harness#188（listRetiredConstraints 库导出）发布并升级依赖后切换、清除本豁免。
+ * rollback 前置判定与写后复查读取 config.yml constraints 段。
  * 写操作不走此口——rollback 一律 spawn harness `constraints reactivate` CLI。
  */
 function readConfigConstraints(root: string): Record<string, Record<string, unknown>> {
@@ -142,15 +139,7 @@ constraintsRoutes.get('/constraints/stats', defineRoute({ response: constraintSt
  * 已退役约束元数据：config.yml constraints.<id>.retired（唯一落点）。
  */
 constraintsRoutes.get('/constraints/retired', defineRoute({ response: retiredConstraintListResponseSchema }, async () => {
-  const retired: Array<{ id: string; enabled: boolean; source: 'config'; retired: unknown }> = [];
-
-  const configured = readConfigConstraints(projectRoot());
-  for (const [id, v] of Object.entries(configured)) {
-    if (v && typeof v === 'object' && v.retired) {
-      retired.push({ id, enabled: v.enabled === true, source: 'config', retired: v.retired });
-    }
-  }
-
+  const retired = listRetiredConstraints(projectRoot()).map(entry => ({ ...entry, source: 'config' as const }));
   return { retired, total: retired.length };
 }));
 
