@@ -31,7 +31,7 @@
  * - constraints/stats `{ data: { total, byKind, bySeverity } }` → 内层 data 剥掉直进壳（形状不变）
  * - propose-upgrade `{ success, data }` success 标志退役 → `{ data: { proposalId, posted } }`
  * - rollback `{ data, rolledBack }` 兄弟键收进 data → `{ data: { restored, rolledBack } }`
- * - check-constraints 兄弟标注键（strippedEvidenceFlags/violationPartialView）收进 data 内
+ * - check-constraints 的 strippedEvidenceFlags 标注收进 data 内（#748 删除 violationPartialView）
  * - 错误统一 `{ error: { code, message } }`：503 Harness not available（code SERVICE_UNAVAILABLE）/
  *   404 / 400 必填（收 zod，文案变 zod 格式）；500 message 由固定串变为实际错误消息；
  *   GET /health 503 的 `status: 'unknown'` 兄弟键退役
@@ -242,17 +242,10 @@ export const checkConstraintsBodySchema = z.object({
 });
 export type CheckConstraintsBody = z.infer<typeof checkConstraintsBodySchema>;
 
-/** 违规部分视图标注（harness 1.15.0 block 模式适配，sanitize-context.ts VIOLATION_PARTIAL_VIEW） */
-export const violationPartialViewSchema = z.object({
-  truncated: z.boolean(),
-  reason: z.string(),
-});
-
-/** POST /check-constraints 响应 data（兄弟标注键收进 data 内） */
+/** POST /check-constraints 响应 data（证据标注收进 data 内） */
 export const checkConstraintsResultSchema = constraintCheckResultSchema.extend({
   /** #641：请求体自报被剥离的证据标志名（无剥离 → 不带该键） */
   strippedEvidenceFlags: z.array(z.string()).optional(),
-  violationPartialView: violationPartialViewSchema.optional(),
 });
 export type CheckConstraintsResult = z.infer<typeof checkConstraintsResultSchema>;
 

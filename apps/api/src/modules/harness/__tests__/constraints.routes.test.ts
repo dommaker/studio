@@ -1,7 +1,7 @@
 /**
  * constraints.routes 路由测试（T3 拆分新增，pre-commit TDD 门禁）。
  *
- * mock @dommaker/harness（getEffectiveConstraints + listRetiredConstraints + checkConstraints），
+ * mock @dommaker/harness（getEffectiveConstraints + listRetiredConstraints + collectConstraints），
  * 挂载 constraintsRoutes 覆盖：GET /constraints、GET /constraints/stats、
  * GET /constraints/retired、GET /constraints/:id、POST rollback（#646 起 spawn 真实
  * harness `constraints reactivate` CLI——种子 = constraints.yml 应用层约束 + config.yml
@@ -18,9 +18,9 @@ import path from 'node:path';
 import os from 'node:os';
 import yaml from 'js-yaml';
 
-const { mockCreateCardMessage, checkConstraintsCalls, mockRunCmd, mockListRetiredConstraints } = vi.hoisted(() => ({
+const { mockCreateCardMessage, collectConstraintsCalls, mockRunCmd, mockListRetiredConstraints } = vi.hoisted(() => ({
   mockCreateCardMessage: vi.fn(),
-  checkConstraintsCalls: [] as Array<Record<string, unknown>>,
+  collectConstraintsCalls: [] as Array<Record<string, unknown>>,
   mockRunCmd: vi.fn(),
   mockListRetiredConstraints: vi.fn(),
 }));
@@ -49,18 +49,29 @@ vi.mock('@dommaker/harness', async (importOriginal) => {
     ...actual,
     getEffectiveConstraints: () => store,
     listRetiredConstraints: mockListRetiredConstraints,
-    checkConstraints: async (opts: { operation: string }) => {
-      checkConstraintsCalls.push(opts as Record<string, unknown>);
-      // 注入两个出口形态：block 模式违规抛（真实类）/ 真实调不通抛普通 Error
+    collectConstraints: async (opts: { operation: string }) => {
+      collectConstraintsCalls.push(opts as Record<string, unknown>);
       if (opts.operation === 'simulate-violation') {
-        throw new actual.ConstraintViolationError({
-          id: 'no_completion_without_verification',
-          severity: 'error',
-          satisfied: false,
-          message: '禁止无验证声明完成，必须有晚于最新变更的验证证据',
-          evidence: ['未运行验证：.harness/evidence 无测试输出记录'],
-          checkedAt: new Date(),
-        });
+        return {
+          passed: false,
+          operation: opts.operation,
+          errors: [
+            {
+              id: 'no_completion_without_verification',
+              severity: 'error',
+              satisfied: false,
+              message: '禁止无验证声明完成，必须有晚于最新变更的验证证据',
+              evidence: ['未运行验证：.harness/evidence 无测试输出记录'],
+              checkedAt: new Date(),
+            },
+            { id: 'second_error', severity: 'error', satisfied: false, message: '第二个错误', checkedAt: new Date() },
+          ],
+          warnings: [
+            { id: 'first_warning', severity: 'warning', satisfied: false, message: '第一个警告', checkedAt: new Date() },
+            { id: 'second_warning', severity: 'warning', satisfied: false, message: '第二个警告', checkedAt: new Date() },
+          ],
+          warningCount: 2,
+        };
       }
       if (opts.operation === 'simulate-error') throw new Error('harness down');
       return { passed: true, operation: opts.operation, errors: [], warnings: [], warningCount: 0 };
@@ -297,24 +308,29 @@ describe('constraints.routes', () => {
   it('POST /check-constraints 剥离请求体自报的 hasRequirement（#641），响应标注降级', async () => {
     const res = await api('POST', '/check-constraints', { operation: 'create-requirement', hasRequirement: true });
     expect(res.status).toBe(200);
-    const received = checkConstraintsCalls.at(-1) ?? {};
+    const received = collectConstraintsCalls.at(-1) ?? {};
     expect(received.hasRequirement).toBeUndefined();
     expect(received.operation).toBe('create-requirement');
     // 标注键收进 data 内（批次 6/7）
     expect(res.json.data.strippedEvidenceFlags).toEqual(['hasRequirement']);
   });
 
-  // block 模式即抛即停（harness 1.15.0 证据源重构后违规常态化触发）：
-  // ConstraintViolationError 必须转成部分视图数据，500 只留给真实调不通 harness
-  it('POST /check-constraints：违规抛 ConstraintViolationError → 200 部分视图数据', async () => {
+  it('POST /check-constraints：收集模式返回全部 errors/warnings，不带部分视图标注', async () => {
     const res = await api('POST', '/check-constraints', { operation: 'simulate-violation' });
     expect(res.status).toBe(200);
     expect(res.json.data.passed).toBe(false);
-    expect(res.json.data.errors).toHaveLength(1);
-    expect(res.json.data.errors[0].id).toBe('no_completion_without_verification');
+    expect(res.json.data.errors.map((item: { id: string }) => item.id)).toEqual([
+      'no_completion_without_verification',
+      'second_error',
+    ]);
+    expect(res.json.data.warnings.map((item: { id: string }) => item.id)).toEqual([
+      'first_warning',
+      'second_warning',
+    ]);
+    expect(res.json.data.warningCount).toBe(2);
     expect(res.json.data.errors[0].message).toContain('禁止无验证声明完成');
     expect(res.json.data.errors[0].evidence).toEqual(['未运行验证：.harness/evidence 无测试输出记录']);
-    expect(res.json.data.violationPartialView).toMatchObject({ truncated: true });
+    expect(res.json.data).not.toHaveProperty('violationPartialView');
   });
 
   it('POST /check-constraints：违规路径保留 #641 strippedEvidenceFlags 标注', async () => {

@@ -145,15 +145,15 @@ describe('响应壳', () => {
     expect(rollbackConstraintResponseSchema.parse({ data: { restored: null, rolledBack: true } }).data.restored).toBeNull();
   });
 
-  it('check-constraints：兄弟标注键收进 data 内', () => {
+  it('check-constraints：证据标注收进 data，部分视图标注退出响应契约', () => {
     const result = {
       passed: false,
       errors: [{ id: 'c1', satisfied: false, message: 'm' }],
       warnings: [],
       warningCount: 0,
       strippedEvidenceFlags: ['hasRequirement'],
-      violationPartialView: { truncated: true, reason: 'r' },
     };
+    expect(checkConstraintsResultSchema.shape).not.toHaveProperty('violationPartialView');
     expect(checkConstraintsResultSchema.parse(result)).toEqual(result);
     expect(checkConstraintsResponseSchema.parse({ data: result }).data.strippedEvidenceFlags).toEqual(['hasRequirement']);
   });

@@ -3,14 +3,13 @@
  *
  * T3 拆分：自 tools.ts 原样提取（checkConstraint）。
  * #150 A5：SafetyService/constraintService facade 退役，handler 内直连 @dommaker/harness
- * （checkConstraints）。
+ * （collectConstraints）。
  * 2026-08：checkGuardrail / getSandboxLevel 随 harness 1.2.0 删除
  * InputGuardrail/OutputGuardrail/Sandbox（ADR-0003）而移除。
  */
 
 import type { RegisteredTool } from './tool-registry.js';
-import { ConstraintViolationError } from '@dommaker/harness';
-import { sanitizeConstraintContext, downgradeAnnotation, VIOLATION_PARTIAL_VIEW } from '../harness/index.js';
+import { sanitizeConstraintContext, downgradeAnnotation } from '../harness/index.js';
 
 // ─── 安全约束 ───
 
@@ -33,8 +32,8 @@ const checkConstraint: RegisteredTool = {
     // #641：剥离调用方自报的证据标志（has*），依赖项由 harness 降级 skip
     const sanitized = sanitizeConstraintContext({ ...input.context, operation: input.operation });
     try {
-      const { checkConstraints } = await import('@dommaker/harness');
-      const result = await checkConstraints(sanitized.context);
+      const { collectConstraints } = await import('@dommaker/harness');
+      const result = await collectConstraints(sanitized.context);
       const violations = [...result.errors, ...result.warnings].filter(r => !r.satisfied);
       return {
         operation: input.operation,
@@ -46,20 +45,7 @@ const checkConstraint: RegisteredTool = {
           : `${violations.length} violation(s) found`,
         checkedAt: new Date().toISOString(),
       };
-    } catch (error) {
-      // block 模式首个 error 级违规即抛：违规是判定数据不是服务故障，
-      // 转部分视图返回；harnessUnavailable 只留给真实调不通 harness 的情形
-      if (error instanceof ConstraintViolationError) {
-        return {
-          operation: input.operation,
-          allowed: false,
-          violations: [error.result],
-          ...downgradeAnnotation(sanitized.strippedFlags),
-          violationPartialView: VIOLATION_PARTIAL_VIEW,
-          message: '1 violation(s) found',
-          checkedAt: new Date().toISOString(),
-        };
-      }
+    } catch {
       return {
         operation: input.operation,
         allowed: false,
