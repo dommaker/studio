@@ -225,7 +225,6 @@ describe('#723 多仓全链路验收', () => {
     mkdirSync(path.join(tmpRoot, 'bin'), { recursive: true });
     initGitRepo(repoA, 'e2e-repo-a');
     initGitRepo(repoB, 'e2e-repo-b');
-    writeExecutable(path.join(tmpRoot, 'bin', 'systemd-run'), '#!/bin/sh\nexit 0\n');
     writeExecutable(path.join(tmpRoot, 'bin', 'vitest'), '#!/bin/sh\nmkdir -p node_modules\ntouch node_modules/.e2e-verify-started\nsleep 8\nexec node --test\n');
     writeExecutable(path.join(tmpRoot, 'bin', 'pnpm'), '#!/bin/sh\nif [ "$1" != exec ] || [ "$2" != vitest ]; then exit 64; fi\nshift 2\nexec vitest "$@"\n');
     const fakeBin = path.join(tmpRoot, 'bin', 'e2e-fake');

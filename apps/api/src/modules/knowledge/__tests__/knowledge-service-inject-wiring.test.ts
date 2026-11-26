@@ -11,7 +11,7 @@
  * 本测试：
  * - 以模块级单例（与 index.ts 生产装配完全同款构造）驱动 injectContext；
  * - knowledge-singletons mock 成 tmp 目录上的真实 harness 组件
- *   （避免 pkill / 真实 ~/.studio 副作用，构造参数与生产一致）；
+ *   （避免真实 ~/.studio 数据区副作用，构造参数与生产一致）；
  * - 断言：query 是 UnifiedQuery 实例；active 条目被注入；draft（proposal）
  *   条目被 R3 提案闸门排除（getIndexes 的 draft 过滤 + isInjectableMaturity）。
  */
@@ -46,11 +46,9 @@ vi.mock('../knowledge-singletons.js', async () => {
     sharedIngest,
     sharedQuery,
     sharedInjector,
-    scheduleVectorDbSync: vi.fn(),
     ingestWithQualityGate: vi.fn(),
     appendKnowledgeEvent: vi.fn(),
     verifyConsumptionChain: vi.fn().mockResolvedValue(true),
-    isVectorDbSyncing: () => false,
   };
 });
 

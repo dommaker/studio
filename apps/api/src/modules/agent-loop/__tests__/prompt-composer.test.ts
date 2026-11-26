@@ -553,7 +553,7 @@ describe('#91: composeStepPrompt 分段软定额 + 池内余量共享 + trim 埋
   const KNOWLEDGE_CONTEXTS = [
     'provider default is claude; the roster section falls back to all active profiles when channel.members is empty（历史频道未回填成员时的过渡口径）.',
     'studio-events.jsonl path is resolved per call by resolveStudioEventsFile(); STUDIO_EVENTS_FILE env overrides it for test isolation — never freeze the path at module load.',
-    'Worktree agent CLI starts with the worktree as cwd and loads .claude/settings.json, where the local-rag MCP server is registered by propagateHarnessConfig.',
+    'Runtime knowledge lives under studioPath(\'knowledge\'); agents search its Markdown files with Grep and read hits directly without a background index.',
     'PMO id doubles as the branch name; requirements aggregate by REQ-<n>; status derives from the WorkUnit ledger rather than manual flags.',
   ].map((content, i) => ({
     id: `ctx-${i}`,

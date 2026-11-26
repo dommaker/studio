@@ -66,25 +66,32 @@ describe('propagateHarnessConfig → 停写 AGENTS.md / CLAUDE.md / skill 拷贝
     expect(fs.existsSync(path.join(worktree, '.studio'))).toBe(false);
   });
 
-  test('仍写 .claude/settings.json（bypassPermissions + studio MCP + deny 规则 #147）', async () => {
-    await propagateHarnessConfig(worktree, 'task-1', 'exec-1');
+  test('仍写 .claude/settings.json（bypassPermissions + studio MCP + deny 规则 #147），不注册 local-rag', async () => {
+    process.env.LOCAL_RAG_DB_PATH = '/sentinel/lancedb';
+    process.env.LOCAL_RAG_MODEL = '/sentinel/model';
+    try {
+      await propagateHarnessConfig(worktree, 'task-1', 'exec-1');
 
-    const settings = JSON.parse(
-      fs.readFileSync(path.join(worktree, '.claude', 'settings.json'), 'utf-8'),
-    );
-    expect(settings.permissions.defaultMode).toBe('bypassPermissions');
-    expect(settings.mcpServers.studio.type).toBe('sse');
-    expect(settings.mcpServers.studio.url).toBeTruthy();
-    expect(settings.mcpServers['local-rag']).toBeTruthy();
-    expect(settings.permissions.deny).toEqual(expect.arrayContaining([
-      'Bash(rm -rf *)',
-      'Bash(git push --force*)',
-      'Bash(git reset --hard*)',
-      'Write(~/.studio/**)',
-      'Edit(~/.studio/**)',
-    ]));
-    // claude --print 下 PreToolUse hook 不触发（#138 §3.1）：不给 claude 写 hook
-    expect(settings.hooks).toBeUndefined();
+      const serialized = fs.readFileSync(path.join(worktree, '.claude', 'settings.json'), 'utf-8');
+      const settings = JSON.parse(serialized);
+      expect(settings.permissions.defaultMode).toBe('bypassPermissions');
+      expect(settings.mcpServers.studio.type).toBe('sse');
+      expect(settings.mcpServers.studio.url).toBeTruthy();
+      expect(settings.mcpServers['local-rag']).toBeUndefined();
+      expect(serialized).not.toContain('/sentinel/');
+      expect(settings.permissions.deny).toEqual(expect.arrayContaining([
+        'Bash(rm -rf *)',
+        'Bash(git push --force*)',
+        'Bash(git reset --hard*)',
+        'Write(~/.studio/**)',
+        'Edit(~/.studio/**)',
+      ]));
+      // claude --print 下 PreToolUse hook 不触发（#138 §3.1）：不给 claude 写 hook
+      expect(settings.hooks).toBeUndefined();
+    } finally {
+      delete process.env.LOCAL_RAG_DB_PATH;
+      delete process.env.LOCAL_RAG_MODEL;
+    }
   });
 
   test('repoDir 的 CLAUDE.md 仍复制到 worktree', async () => {
@@ -116,7 +123,13 @@ describe('propagateHarnessConfig → 停写 AGENTS.md / CLAUDE.md / skill 拷贝
 
   test('settings.json 已存在时幂等合并：保留既有字段 + 确保 deny 就位（#147）', async () => {
     fs.mkdirSync(path.join(worktree, '.claude'), { recursive: true });
-    fs.writeFileSync(path.join(worktree, '.claude', 'settings.json'), '{"custom":true}\n', 'utf-8');
+    fs.writeFileSync(path.join(worktree, '.claude', 'settings.json'), JSON.stringify({
+      custom: true,
+      mcpServers: {
+        'local-rag': { command: 'mcp-local-rag' },
+        custom: { command: 'custom-server' },
+      },
+    }), 'utf-8');
 
     await propagateHarnessConfig(worktree, 'task-1', 'exec-1');
 
@@ -130,6 +143,7 @@ describe('propagateHarnessConfig → 停写 AGENTS.md / CLAUDE.md / skill 拷贝
       'Bash(git push --force*)',
       'Bash(git reset --hard*)',
     ]));
-    expect(settings.mcpServers).toBeTruthy();
+    expect(settings.mcpServers['local-rag']).toBeUndefined();
+    expect(settings.mcpServers.custom).toEqual({ command: 'custom-server' });
   });
 });

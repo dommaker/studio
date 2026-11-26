@@ -292,18 +292,66 @@ describe('Linux Agent runner boundary', () => {
   it.skipIf(!hasLinuxSandbox).each(['after-identity', 'broker-listen', 'broker-chmod', 'after-broker'])('rolls back identity, broker, directories and permissions after %s failure', async failureStage => {
     clearAgentServiceIdentitiesForTesting();
     const beforeDirectories = brokerDirectories();
+    const knowledgeDir = path.join(root, 'rollback-knowledge');
+    const knowledgeFile = path.join(knowledgeDir, 'note.md');
+    fs.mkdirSync(knowledgeDir, { mode: 0o700 });
+    fs.writeFileSync(knowledgeFile, 'rollback-knowledge\n', { mode: 0o600 });
+    const knowledgeDirectories = () => fs.readdirSync(os.tmpdir())
+      .filter(entry => entry.startsWith('studio-agent-knowledge-')).sort();
+    const beforeKnowledgeDirectories = knowledgeDirectories();
     const originalMode = fs.statSync(worktree).mode & 0o7777;
     const originalGid = fs.statSync(worktree).gid;
     await expect(prepareAgentSandbox({
-      command: 'true', worktree, provider: 'claude', executionId: `exec-${failureStage}-sec05`,
+      command: 'true', worktree, knowledgeDir, provider: 'claude', executionId: `exec-${failureStage}-sec05`,
       env: { PATH: process.env.PATH }, egress: [],
       faultInjector: stage => { if (stage === failureStage) throw new Error(`injected-${failureStage}`); },
     })).rejects.toThrow(`injected-${failureStage}`);
     expect(activeAgentServiceIdentityCountForTesting()).toBe(0);
     expect(brokerDirectories()).toEqual(beforeDirectories);
+    expect(knowledgeDirectories()).toEqual(beforeKnowledgeDirectories);
+    expect(fs.statSync(knowledgeDir).mode & 0o777).toBe(0o700);
+    expect(fs.statSync(knowledgeFile).mode & 0o777).toBe(0o600);
     expect(fs.statSync(worktree).mode & 0o7777).toBe(originalMode);
     expect(fs.statSync(worktree).gid).toBe(originalGid);
   });
+
+  it.skipIf(!hasLinuxSandbox)('mounts a normalized per-run knowledge snapshot read-only and disposes it without changing host permissions', async () => {
+    const knowledgeDir = path.join(root, 'knowledge');
+    const nestedDir = path.join(knowledgeDir, 'patterns');
+    const knowledgeFile = path.join(nestedDir, 'sandbox.md');
+    fs.mkdirSync(nestedDir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(knowledgeFile, 'runtime-knowledge-sec05\n', { mode: 0o600 });
+    fs.chmodSync(knowledgeDir, 0o700);
+    fs.chmodSync(nestedDir, 0o700);
+    fs.chmodSync(knowledgeFile, 0o600);
+    const snapshotDirectories = () => fs.readdirSync(os.tmpdir())
+      .filter(entry => entry.startsWith('studio-agent-knowledge-')).sort();
+    const beforeSnapshots = snapshotDirectories();
+
+    handle = await prepareAgentSandbox({
+      command: [
+        `test "$(cat ${JSON.stringify(knowledgeFile)})" = runtime-knowledge-sec05`,
+        `test "$(stat -c '%a' ${JSON.stringify(knowledgeDir)})" = 755`,
+        `test "$(stat -c '%a' ${JSON.stringify(nestedDir)})" = 755`,
+        `test "$(stat -c '%a' ${JSON.stringify(knowledgeFile)})" = 644`,
+        `! printf 'agent-write\\n' >> ${JSON.stringify(knowledgeFile)}`,
+        `! touch ${JSON.stringify(path.join(nestedDir, 'agent-write'))}`,
+      ].join(' && '),
+      worktree, knowledgeDir, provider: 'claude', executionId: 'exec-knowledge-sec05',
+      env: { PATH: process.env.PATH }, egress: [],
+    });
+    await expect(execSh(handle.command, {
+      cwd: worktree, env: handle.env, inheritProcessEnv: false, timeoutMs: 10_000,
+    })).resolves.toBeDefined();
+    expect(snapshotDirectories()).toHaveLength(beforeSnapshots.length + 1);
+
+    expect(fs.readFileSync(knowledgeFile, 'utf8')).toBe('runtime-knowledge-sec05\n');
+    expect(fs.statSync(knowledgeDir).mode & 0o777).toBe(0o700);
+    expect(fs.statSync(nestedDir).mode & 0o777).toBe(0o700);
+    expect(fs.statSync(knowledgeFile).mode & 0o777).toBe(0o600);
+    await handle.dispose();
+    expect(snapshotDirectories()).toEqual(beforeSnapshots);
+  }, 20_000);
 
   it('fails closed on unsupported platforms', async () => {
     await expect(prepareAgentSandbox({

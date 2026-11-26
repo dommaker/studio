@@ -4,7 +4,7 @@
  * 自足测试（不依赖真实 LLM / 真实 HOME）：
  * - modelGateway mock：复用 KnowledgeCurator 底层 LLM 路径（promptJson + provider/tier）
  * - knowledge-curator.service mock：仅提供 EXTRACT_FROM_TEXT_SYSTEM_PROMPT（验证 prompt 复用）
- * - knowledge-singletons mock：避免模块加载副作用（pkill / vector-db sync timer）
+ * - knowledge-singletons mock：隔离共享存储装配
  *
  * 覆盖：
  *  (a) LLM 输出解析 → ingest 入库 maturity=draft（proposal）
@@ -14,10 +14,9 @@
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
-const { mockAppendJsonl, mockRun, mockScheduleVectorDbSync, mockListChannels, mockCreateCardMessage } = vi.hoisted(() => ({
+const { mockAppendJsonl, mockRun, mockListChannels, mockCreateCardMessage } = vi.hoisted(() => ({
   mockAppendJsonl: vi.fn().mockResolvedValue(undefined),
   mockRun: vi.fn(),
-  mockScheduleVectorDbSync: vi.fn(),
   mockListChannels: vi.fn().mockResolvedValue([]),
   mockCreateCardMessage: vi.fn().mockResolvedValue({}),
 }));
@@ -62,7 +61,6 @@ vi.mock('../knowledge-singletons.js', () => ({
   sharedLifecycle: {},
   sharedIngest: {},
   sharedQuery: {},
-  scheduleVectorDbSync: mockScheduleVectorDbSync,
   ingestWithQualityGate: vi.fn(),
   UNIFIED_KNOWLEDGE_DIR: '/tmp/unused',
 }));
@@ -182,7 +180,6 @@ describe('R3: extractFromConversation', () => {
       origin: 'agent',
       source: 'conversation:wu-r3',
     });
-    expect(mockScheduleVectorDbSync).toHaveBeenCalled();
   });
 
   it('persists complete learning provenance, scope, revision and outcome', async () => {

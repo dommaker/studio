@@ -15,7 +15,6 @@ import {
   sharedInjector,
   verifyConsumptionChain,
   CONSUMPTION_PROBE_ENTRY_ID,
-  isVectorDbSyncing,
   ingestWithQualityGate,
 } from '../knowledge-singletons.js';
 import { resolveStudioLogFile } from '@dommaker/studio-shared';
@@ -35,10 +34,6 @@ describe('knowledge-singletons (R4)', () => {
     }
     // lifecycle/ingest/query 都挂在同一个 sharedStore 上（harness 对象持有 store 引用）
     expect((sharedLifecycle as any).store ?? (sharedIngest as any).store).toBeDefined();
-  });
-
-  it('isVectorDbSyncing starts as false', () => {
-    expect(isVectorDbSyncing()).toBe(false);
   });
 
   it('verifyConsumptionChain 真走 recordReference 链：true 且 knowledge:consumption 事件落盘（#611 去假绿）', async () => {

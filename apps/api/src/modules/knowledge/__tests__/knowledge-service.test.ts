@@ -310,7 +310,7 @@ describe('KnowledgeService Phase 1A: Consume', () => {
     });
   });
 
-  describe('search mode parameter', () => {
+  describe('search keyword mode', () => {
     it('defaults to keyword mode', async () => {
       const entries = [
         { id: '1', title: 'deploy', content: 'deploy info', tags: ['pattern'], maturity: 'active', lastReferenced: new Date().toISOString() },
@@ -320,43 +320,14 @@ describe('KnowledgeService Phase 1A: Consume', () => {
       expect(results.length).toBeGreaterThan(0);
     });
 
-    it('semantic mode returns results when vector DB available', async () => {
-      const { ks } = createKS();
-      const results = await ks.search('deploy', { mode: 'semantic' });
-      expect(Array.isArray(results)).toBe(true);
-    }, 30_000);
-
-    it('hybrid mode returns keyword results when semantic unavailable', async () => {
+    it('accepts the explicit keyword mode used by Web search', async () => {
       const entries = [
         { id: '1', title: 'deploy', content: 'deploy info', tags: ['pattern'], maturity: 'active', lastReferenced: new Date().toISOString() },
       ];
       const { ks } = createKS({ entries });
-      const results = await ks.search('deploy', { mode: 'hybrid' });
-      expect(results.length).toBeGreaterThan(0);
-    }, 30_000);
-  });
-
-  describe('semanticSearch', () => {
-    it('returns results from vector DB when available', async () => {
-      const { ks } = createKS();
-      const results = await ks.semanticSearch('deploy timeout');
-      expect(Array.isArray(results)).toBe(true);
-      if (results.length > 0) {
-        expect(results[0]).toHaveProperty('filePath');
-        expect(results[0]).toHaveProperty('score');
-        expect(results[0]).toHaveProperty('text');
-      }
-    }, 30_000);
-
-    it('returns results with entryId mapped from filePath', async () => {
-      const { ks } = createKS();
-      const results = await ks.semanticSearch('test query');
-      expect(Array.isArray(results)).toBe(true);
-      if (results.length > 0) {
-        expect(results[0]).toHaveProperty('entryId');
-        expect(typeof results[0].entryId).toBe('string');
-      }
-    }, 30_000);
+      const results = await ks.search('deploy', { mode: 'keyword' });
+      expect(results.map(r => r.entry.id)).toEqual(['1']);
+    });
   });
 
   describe('injectContext', () => {
@@ -487,9 +458,10 @@ describe('KnowledgeService Phase 1A: Consume', () => {
 
       const result = await ks.injectContext('executor');
 
-      // 注入估算 ≤ INJECT_TOKEN_BUDGET(927)（estimateTokens 口径）；r3 被裁剪
+      // 注入估算 ≤ INJECT_TOKEN_BUDGET(927)（estimateTokens 口径）；完整 Grep/Read 指引预留预算后 r2/r3 被裁剪
       expect(estimateTokens(result.prompt)).toBeLessThanOrEqual(INJECT_TOKEN_BUDGET);
-      expect(result.injectedIds).toEqual(['r1', 'r2']);
+      expect(result.injectedIds).toEqual(['r1']);
+      expect(result.prompt).not.toContain('规则二');
       expect(result.prompt).not.toContain('规则三');
       // 裁剪事件（沿用 studio-events.jsonl 事件写入路径）
       expect(mockAppendJsonl).toHaveBeenCalledWith(
@@ -499,7 +471,7 @@ describe('KnowledgeService Phase 1A: Consume', () => {
       const call = mockAppendJsonl.mock.calls.find(c => c[1]?.type === 'knowledge:inject-trimmed');
       const payload = JSON.parse(call![1].payload);
       expect(payload).toMatchObject({ agentType: 'executor', budgetTokens: INJECT_TOKEN_BUDGET });
-      expect(payload.trimmedIds).toEqual(['r3']);
+      expect(payload.trimmedIds).toEqual(['r2', 'r3']);
     });
 
     it('③: 裁剪优先级 — 高成熟度条目优先保留，低成熟度先被裁掉', async () => {
@@ -1110,10 +1082,10 @@ describe('KnowledgeService Phase 0: contract', () => {
     it('recordAnalystAccuracy exists', () => expect(typeof ks.recordAnalystAccuracy).toBe('function'));
   });
 
-  describe('Consume (5 methods)', () => {
+  describe('Consume (4 methods)', () => {
     it('injectContext exists', () => expect(typeof ks.injectContext).toBe('function'));
     it('search exists', () => expect(typeof ks.search).toBe('function'));
-    it('semanticSearch exists', () => expect(typeof ks.semanticSearch).toBe('function'));
+    it('semanticSearch is removed', () => expect((ks as any).semanticSearch).toBeUndefined());
     it('list exists', () => expect(typeof ks.list).toBe('function'));
     it('get exists', () => expect(typeof ks.get).toBe('function'));
   });
@@ -1144,10 +1116,10 @@ describe('KnowledgeService Phase 0: contract', () => {
   });
 
   describe('method count', () => {
-    it('has exactly 33 public methods', () => {
+    it('has exactly 28 methods after semantic/hybrid removal', () => {
       const methods = Object.getOwnPropertyNames(KnowledgeService.prototype)
         .filter(m => m !== 'constructor');
-      expect(methods).toHaveLength(33);
+      expect(methods).toHaveLength(28);
     });
   });
 });

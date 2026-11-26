@@ -1,5 +1,5 @@
 /**
- * ResolutionService — writeProvenToDisk + scheduleVectorDbSync 测试
+ * ResolutionService — 持久化、验证与成熟度浏览测试
  */
 import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest';
 import * as fs from 'fs';
@@ -37,12 +37,7 @@ vi.mock('os', async (importOriginal) => {
   };
 });
 
-vi.mock('../knowledge-singletons.js', () => ({
-  scheduleVectorDbSync: vi.fn(),
-}));
-
 import { resolutionService } from '../resolution.service.js';
-import { scheduleVectorDbSync } from '../knowledge-singletons.js';
 
 // os.homedir() 已被 mock 指向 tmpDir，STUDIO_HOME 也在 hoisted 块钉到 tmpDir/.studio
 // —— resolution.service 的 KNOWLEDGE_DIR 与本测试的写入/清理路径都落在
@@ -109,22 +104,6 @@ describe('ResolutionService', () => {
 
     it('should handle empty proven set gracefully', async () => {
       await expect(resolutionService.writeProvenToDisk()).resolves.not.toThrow();
-    });
-  });
-
-  describe('verifyResolution triggers scheduleVectorDbSync', () => {
-    it('should call scheduleVectorDbSync when resolution becomes proven', async () => {
-      const id = `test-verify-${Date.now()}`;
-      await writeTestResolution({ id, status: 'verified', verifyCount: 2 });
-      await resolutionService.verifyResolution(id);
-      expect(scheduleVectorDbSync).toHaveBeenCalled();
-    });
-
-    it('should NOT call scheduleVectorDbSync when resolution stays verified', async () => {
-      const id = `test-no-sync-${Date.now()}`;
-      await writeTestResolution({ id, status: 'draft', verifyCount: 0 });
-      await resolutionService.verifyResolution(id);
-      expect(scheduleVectorDbSync).not.toHaveBeenCalled();
     });
   });
 

@@ -27,14 +27,10 @@ vi.mock('@dommaker/harness', async (importOriginal) => {
   return { ...actual, disableConstraint: vi.fn(actual.disableConstraint) };
 });
 
-// 票 02 断点 2：退休生效后必须触发向量同步——mock 掉 knowledge-singletons
-// （其模块级有 pkill/单例装配副作用，不进单测进程）
-const syncMock = vi.hoisted(() => ({ scheduleVectorDbSync: vi.fn() }));
 // retire 知识条目落点镜像（harness #177 起 KNOWLEDGE_BASE_DIR 真实生效）：
 // 每个用例前后清空，防夹具目录跨用例/跨轮次累积
 const FIXTURE_KB_DIR = vi.hoisted(() => '/tmp/studio-knowledge-test');
 vi.mock('../../knowledge/knowledge-singletons.js', () => ({ sharedIngest: vi.fn(), sharedLifecycle: vi.fn(), sharedStore: vi.fn(),
-  scheduleVectorDbSync: syncMock.scheduleVectorDbSync,
   UNIFIED_KNOWLEDGE_DIR: FIXTURE_KB_DIR,
 }));
 
@@ -86,7 +82,6 @@ function makeProposal(patch: Partial<EvolutionProposalData>): EvolutionProposalD
 }
 
 beforeEach(() => {
-  syncMock.scheduleVectorDbSync.mockClear();
   execFileMock.mockClear();
   fs.rmSync(FIXTURE_KB_DIR, { recursive: true, force: true });
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'evolution-applier-test-'));
@@ -134,8 +129,6 @@ describe('applier: 约束类提案（#602 D1：retire 落点 = .harness/config.y
     // M3.5：tmpdir 非 git 仓 → 留痕降级（warn + trail.committed=false），不阻断生效
     expect(result.trail?.committed).toBe(false);
     expect(result.trail?.error).toBeTruthy();
-    // 票 02 断点 2：退休生效后触发向量同步，不等顺风车
-    expect(syncMock.scheduleVectorDbSync).toHaveBeenCalledTimes(1);
     // 票 02 断点 1：spawn harness retire 显式传 KNOWLEDGE_BASE_DIR（唯一正本 ~/.studio/knowledge）
     const retireCall = execFileMock.mock.calls.find(c => Array.isArray(c[1]) && (c[1] as string[]).includes('retire'));
     expect(retireCall?.[2]).toMatchObject({ env: expect.objectContaining({ KNOWLEDGE_BASE_DIR: FIXTURE_KB_DIR }) });
@@ -152,8 +145,6 @@ describe('applier: 约束类提案（#602 D1：retire 落点 = .harness/config.y
     expect(second.detail).toContain('already retired');
     expect(fs.readFileSync(configFile(), 'utf-8')).toBe(before);
     expect(second.trail).toBeUndefined(); // 未写文件 → 无留痕 commit
-    // 幂等短路（未写盘）不再触发向量同步；整个用例只有第一次 retire 触发过一次
-    expect(syncMock.scheduleVectorDbSync).toHaveBeenCalledTimes(1);
   });
 
   it('disable→retire 升级：仅 disabled 无墓碑不算已退役——走 CLI 补墓碑 + 知识条目', async () => {
@@ -208,8 +199,6 @@ describe('applier: 约束类提案（#602 D1：retire 落点 = .harness/config.y
     const { getEffectiveConstraints } = await import('@dommaker/harness');
     expect(getEffectiveConstraints(tmpDir).some(c => c.id === 'governance_presence')).toBe(false);
     expect(result.detail).toContain('disabled');
-    // disable 无知识沉淀语义 → 不触发向量同步（同步触发是 retire 专有跟进动作）
-    expect(syncMock.scheduleVectorDbSync).not.toHaveBeenCalled();
   });
 
   it('disable 幂等：已停用再 apply → detail 报 already disabled，文件不变', async () => {

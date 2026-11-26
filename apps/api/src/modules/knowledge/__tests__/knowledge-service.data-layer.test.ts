@@ -32,14 +32,12 @@ vi.mock('@dommaker/studio-shared', async (importOriginal) => {
 });
 
 const mockIngestEntry = vi.fn().mockReturnValue({ id: 'test-id', maturity: 'draft' });
-const mockScheduleSync = vi.fn();
 
 vi.mock('../knowledge-singletons.js', () => ({
   sharedStore: { list: vi.fn(), update: vi.fn(), get: vi.fn() },
   sharedIngest: { ingestEntry: mockIngestEntry },
   sharedLifecycle: { recordReference: vi.fn() },
   sharedQuery: { search: vi.fn() },
-  scheduleVectorDbSync: mockScheduleSync,
   ingestWithQualityGate: vi.fn(),
   UNIFIED_KNOWLEDGE_DIR: '/tmp/unused',
 }));

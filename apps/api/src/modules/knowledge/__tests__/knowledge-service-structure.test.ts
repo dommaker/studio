@@ -30,11 +30,8 @@ describe('knowledge-service 拆分：能力实现模块（#669）', () => {
     const mod = await import('../knowledge-consume.js');
     for (const fn of [
       'injectContextImpl',
-      'semanticSearchImpl',
       'searchImpl',
       'searchKeywordImpl',
-      'searchSemanticImpl',
-      'searchHybridImpl',
     ]) {
       expect(typeof (mod as any)[fn], fn).toBe('function');
     }
@@ -86,11 +83,11 @@ describe('knowledge-service 拆分：门面公共面不破坏（#669）', () => 
     expect(typeof mod.validateKnowledgeForm).toBe('function');
   });
 
-  it('prototype 方法面不变（恰好 33 个，含 TS private 运行时方法）', async () => {
+  it('prototype 收缩为 28 个（含 TS private 运行时方法）', async () => {
     const { KnowledgeService } = await import('../knowledge-service.js');
     const methods = Object.getOwnPropertyNames(KnowledgeService.prototype)
       .filter(m => m !== 'constructor');
-    expect(methods).toHaveLength(33);
+    expect(methods).toHaveLength(28);
   });
 });
 
@@ -100,8 +97,8 @@ describe('knowledge-service 拆分：门面瘦身 + 死副本清除（#669）', 
     expect(source.split('\n').length).toBeLessThan(500);
   });
 
-  it('历史拆分遗留的死副本已删除（零 importer 的漂移拷贝）', () => {
-    for (const dead of ['knowledge-search-helpers.ts', 'knowledge-data-layer.ts', 'knowledge-forms.ts']) {
+  it('历史拆分遗留死副本与语义检索支撑均已删除', () => {
+    for (const dead of ['knowledge-search-helpers.ts', 'knowledge-data-layer.ts', 'knowledge-forms.ts', 'knowledge-semantic-search.ts']) {
       expect(fs.existsSync(path.join(MODULE_DIR, dead)), dead).toBe(false);
     }
   });
