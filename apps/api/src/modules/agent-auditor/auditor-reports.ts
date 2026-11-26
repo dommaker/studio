@@ -90,7 +90,7 @@ export async function analyzeSessionTrends(since: Date): Promise<string[]> {
   // Knowledge capture degradation
   if (deepAnalysisCount >= 3 && missingCaptureCount >= deepAnalysisCount * 0.5) {
     insights.push(`- ⚠️  知识捕获率 < 50% (${missingCaptureCount}/${deepAnalysisCount} 会话深度分析无产出)`);
-    insights.push('  - 📋 建议：运行 `npx harness sync-docs`，检查 `ingest:true` 标记是否遗漏');
+    insights.push('  - 📋 建议：运行 `pnpm exec harness sync-docs`，检查 `ingest:true` 标记是否遗漏');
   }
 
   // Session length anomaly

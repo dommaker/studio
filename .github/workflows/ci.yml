@@ -52,7 +52,7 @@ jobs:
       # 步骤内顺序：sync-docs 必须在 check 之前——≥0.16.8 的 sync-docs 会主动剔除 CAPABILITIES.md 幽灵条目（含 basename 碰撞），
       # 先 sync 自愈再 check，最后 --check 验证收敛；check 若跑在 sync 前，幽灵会先撞 check，自愈永远轮不到（2026-08-08）。
       - name: Governance
-        run: npx harness sync-docs --agents && npx harness check && npx harness sync-docs --check --agents
+        run: pnpm exec harness sync-docs --agents && pnpm exec harness check && pnpm exec harness sync-docs --check --agents
       # required_dirs 漂移门（#694）：清单由 scripts/gen-required-dirs.mjs 自动发现生成，
       # 新增模块/包未重跑生成器即红。
       - name: Gate on stale required_dirs
@@ -63,6 +63,6 @@ jobs:
       - name: Gate on stale CAPABILITIES.md
         run: |
           if ! git diff --exit-code CAPABILITIES.md; then
-            echo "::error::CAPABILITIES.md 已过期：上方 diff 的新增/删除行即未同步的登记变更。请本地跑 npx harness sync-docs 并提交结果。"
+            echo "::error::CAPABILITIES.md 已过期：上方 diff 的新增/删除行即未同步的登记变更。请本地跑 pnpm exec harness sync-docs 并提交结果。"
             exit 1
           fi

@@ -3,44 +3,47 @@
  *
  * 覆盖四类 targetType 的生效写入 + 备份：
  *   - iron-law/guideline → #602 D1 落点 .harness/config.yml（M3.2 词表收敛为
- *     retire/disable；M3.3 retire 复用 harness `constraints retire` CLI——
- *     config.yml + constraint-retired-<id> 知识条目都由 harness 写；M3.5 生效后
- *     自动 git commit 留痕，commit 失败降级 warn 不阻断；存量历史词表仍拒绝）
+ *     retire/disable；#766 起 retire/disable 直调 harness 包根 retireConstraint/
+ *     disableConstraint 库函数（createBackup:true 拿观察期备份元数据），知识沉淀经
+ *     openKnowledgeStore 注入 FileKnowledgeStore(UNIFIED_KNOWLEDGE_DIR)，不再 spawn
+ *     CLI、不直读直写 config.yml；M3.5 生效后自动 git commit 留痕，commit 失败降级
+ *     warn 不阻断；存量历史词表仍拒绝）
+ *   - 观察期 rollback：iron-law/guideline 走 harness restoreConfig（restored /
+ *     already_before 幂等 / refused_drift 拒动盘 / verify_failed 抛错）
  *   - prompt-template → ~/.studio/prompt-overrides/<templateId>.md
  *   - role-preset → .agents/roles/<name>.yaml（persona 块标量替换 + 写后校验）
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import yaml from 'js-yaml';
-import { disableConstraint } from '@dommaker/harness';
-import type { EvolutionProposalData } from '@dommaker/studio-shared';
+import { disableConstraint, retireConstraint, restoreConfig } from '@dommaker/harness';
+import type { EvolutionProposalData, EvolutionObservation } from '@dommaker/studio-shared';
 import { initStore, resetStoreForTesting } from '../../../core/store.js';
-import { applyProposal, replacePersonaBlock } from '../applier';
+import { applyProposal, rollbackProposal, replacePersonaBlock } from '../applier';
 import { resolveEvolutionPaths, type EvolutionPaths } from '../signals';
 
 const disableConstraintMock = vi.mocked(disableConstraint);
+const retireConstraintMock = vi.mocked(retireConstraint);
+const restoreConfigMock = vi.mocked(restoreConfig);
 vi.mock('@dommaker/harness', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@dommaker/harness')>();
-  return { ...actual, disableConstraint: vi.fn(actual.disableConstraint) };
+  return {
+    ...actual,
+    disableConstraint: vi.fn(actual.disableConstraint),
+    retireConstraint: vi.fn(actual.retireConstraint),
+    restoreConfig: vi.fn(actual.restoreConfig),
+  };
 });
 
-// retire 知识条目落点镜像（harness #177 起 KNOWLEDGE_BASE_DIR 真实生效）：
+// retire 知识条目落点镜像（openKnowledgeStore 注入 FileKnowledgeStore 的 baseDir）：
 // 每个用例前后清空，防夹具目录跨用例/跨轮次累积
 const FIXTURE_KB_DIR = vi.hoisted(() => '/tmp/studio-knowledge-test');
 vi.mock('../../knowledge/knowledge-singletons.js', () => ({ sharedIngest: vi.fn(), sharedLifecycle: vi.fn(), sharedStore: vi.fn(),
   UNIFIED_KNOWLEDGE_DIR: FIXTURE_KB_DIR,
 }));
-
-// 票 02 断点 1：spawn harness retire 必须显式传 KNOWLEDGE_BASE_DIR——包一层 execFile
-// 观测 runCmd 的 env（保留原实现，git/harness 子进程照常真跑）
-vi.mock('node:child_process', async (importOriginal) => {
-  const orig = await importOriginal<typeof import('node:child_process')>();
-  return { ...orig, execFile: vi.fn(orig.execFile) };
-});
-const execFileMock = vi.mocked(execFile);
 
 let tmpDir: string;
 let rolesDir: string;
@@ -81,8 +84,26 @@ function makeProposal(patch: Partial<EvolutionProposalData>): EvolutionProposalD
   };
 }
 
+/** 用 ApplyResult 拼观察期记录（EvolutionService 落盘的同形数据） */
+function observeProposal(proposal: EvolutionProposalData, applied: {
+  targetPath: string; backupPath: string | null; targetRevision: string;
+  beforeContentHash: string | null; afterContentHash: string;
+}): EvolutionProposalData {
+  const observation: EvolutionObservation = {
+    targetPath: applied.targetPath,
+    backupPath: applied.backupPath,
+    targetRevision: applied.targetRevision,
+    beforeContentHash: applied.beforeContentHash,
+    afterContentHash: applied.afterContentHash,
+    startedAt: new Date().toISOString(),
+    endsAt: new Date(Date.now() + 24 * 3600_000).toISOString(),
+    windowHours: 24,
+    beforeMetrics: { sampleCount: 0, failureCount: 0, failureRate: 0 },
+  };
+  return { ...proposal, observation };
+}
+
 beforeEach(() => {
-  execFileMock.mockClear();
   fs.rmSync(FIXTURE_KB_DIR, { recursive: true, force: true });
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'evolution-applier-test-'));
   rolesDir = path.join(tmpDir, '.agents', 'roles');
@@ -103,13 +124,12 @@ afterEach(() => {
 
 describe('applier: 约束类提案（#602 D1：retire 落点 = .harness/config.yml）', () => {
   const configFile = () => path.join(tmpDir, '.harness', 'config.yml');
-  // harness 1.12.0（#177）起 retire 知识写口走 openKnowledgeStore 统一解析点，
-  // spawn 传入的 KNOWLEDGE_BASE_DIR 真实生效：条目落唯一正本镜像（本测试 mock 的
-  // /tmp/studio-knowledge-test），不再落 tmpDir/.harness/knowledge（pre-#177 硬编码 repoRoot 的旧形状）。
+  // #766：知识沉淀经 openKnowledgeStore 注入 FileKnowledgeStore(UNIFIED_KNOWLEDGE_DIR)，
+  // 本测试把 UNIFIED_KNOWLEDGE_DIR mock 成 /tmp/studio-knowledge-test 镜像
   const knowledgeFile = (id: string) => path.join(FIXTURE_KB_DIR, `decision-constraint-retired-${id}.md`);
   const git = (args: string[]) => execFileSync('git', ['-C', tmpDir, ...args], { encoding: 'utf-8' });
 
-  it('retire 复用 harness CLI：config.yml enabled:false + retired 墓碑 + 知识条目，生效集同步缩小', async () => {
+  it('retire 直调 harness retireConstraint：config.yml enabled:false + retired 墓碑 + 知识条目，生效集同步缩小', async () => {
     const result = await applyProposal(makeProposal({
       targetType: 'guideline', targetId: 'governance_presence', action: 'amend',
       constraintChange: 'retire', proposedText: '退役（零触发）：traces 全周期无该约束记录',
@@ -120,18 +140,34 @@ describe('applier: 约束类提案（#602 D1：retire 落点 = .harness/config.y
     expect(cfg.constraints.governance_presence.enabled).toBe(false);
     expect(cfg.constraints.governance_presence.retired.at).toBeTruthy();
     expect(cfg.constraints.governance_presence.retired.reason).toContain('零触发');
-    // M3.3：知识沉淀由 harness retireConstraint 写（飞轮唯一自动入水口），applier 不自写
+    // 知识沉淀经注入的 FileKnowledgeStore 落唯一正本镜像（飞轮唯一自动入水口）
     expect(fs.existsSync(knowledgeFile('governance_presence'))).toBe(true);
     // 生效集验证：retire 后 getEffectiveConstraints 不再含该约束
     const { getEffectiveConstraints } = await import('@dommaker/harness');
     expect(getEffectiveConstraints(tmpDir).some(c => c.id === 'governance_presence')).toBe(false);
     expect(result.targetPath).toBe(configFile());
+    // 观察元数据：写前无 config.yml → beforeHash=null、backupPath=null；写后 hash 为 64 hex
+    expect(result.beforeContentHash).toBeNull();
+    expect(result.backupPath).toBeNull();
+    expect(result.afterContentHash).toMatch(/^[a-f0-9]{64}$/);
     // M3.5：tmpdir 非 git 仓 → 留痕降级（warn + trail.committed=false），不阻断生效
     expect(result.trail?.committed).toBe(false);
     expect(result.trail?.error).toBeTruthy();
-    // 票 02 断点 1：spawn harness retire 显式传 KNOWLEDGE_BASE_DIR（唯一正本 ~/.studio/knowledge）
-    const retireCall = execFileMock.mock.calls.find(c => Array.isArray(c[1]) && (c[1] as string[]).includes('retire'));
-    expect(retireCall?.[2]).toMatchObject({ env: expect.objectContaining({ KNOWLEDGE_BASE_DIR: FIXTURE_KB_DIR }) });
+  });
+
+  it('retire createBackup：写前已有 config.yml → backupPath 非空、before/after hash 不同', async () => {
+    fs.mkdirSync(path.join(tmpDir, '.harness'), { recursive: true });
+    fs.writeFileSync(configFile(), 'preset: standard\n', 'utf-8');
+    const result = await applyProposal(makeProposal({
+      targetType: 'guideline', targetId: 'governance_presence', action: 'amend',
+      constraintChange: 'retire', proposedText: '退役（零触发）',
+    }), paths);
+
+    expect(result.backupPath).toBeTruthy();
+    expect(fs.readFileSync(result.backupPath as string, 'utf-8')).toBe('preset: standard\n');
+    expect(result.beforeContentHash).toMatch(/^[a-f0-9]{64}$/);
+    expect(result.afterContentHash).toMatch(/^[a-f0-9]{64}$/);
+    expect(result.beforeContentHash).not.toBe(result.afterContentHash);
   });
 
   it('retire 幂等：已退役约束再 apply → detail 报 already retired，文件不变、不再 commit', async () => {
@@ -145,9 +181,12 @@ describe('applier: 约束类提案（#602 D1：retire 落点 = .harness/config.y
     expect(second.detail).toContain('already retired');
     expect(fs.readFileSync(configFile(), 'utf-8')).toBe(before);
     expect(second.trail).toBeUndefined(); // 未写文件 → 无留痕 commit
+    // 幂等路径：before=after=当前 hash，backupPath=null
+    expect(second.beforeContentHash).toBe(second.afterContentHash);
+    expect(second.backupPath).toBeNull();
   });
 
-  it('disable→retire 升级：仅 disabled 无墓碑不算已退役——走 CLI 补墓碑 + 知识条目', async () => {
+  it('disable→retire 升级：裸 disabled 条目由 harness retireConstraint 接管补墓碑 + 知识条目', async () => {
     // 先 disable（裸 enabled:false，无 retired 墓碑、无知识条目）
     await applyProposal(makeProposal({
       targetType: 'guideline', targetId: 'governance_presence', action: 'amend',
@@ -156,9 +195,8 @@ describe('applier: 约束类提案（#602 D1：retire 落点 = .harness/config.y
     const afterDisable = fs.readFileSync(configFile(), 'utf-8');
     expect(fs.existsSync(knowledgeFile('governance_presence'))).toBe(false);
 
-    // approve retire 提案：必须真正走 harness CLI 完成退役（墓碑 + 知识沉淀），
-    // 不得被「enabled:false 即已退役」的幂等短路堵死（harness CLI 的 already_retired
-    // 保护只看 enabled:false，applier 须先摘除裸 disable 条目再 spawn）
+    // approve retire 提案：harness 5.1.0 起裸 disable 条目由 retireConstraint 直接接管
+    // （补墓碑 + 知识沉淀，ADR-0032 决策 6.6），不会被「enabled:false 即已退役」短路
     const result = await applyProposal(makeProposal({
       targetType: 'guideline', targetId: 'governance_presence', action: 'amend',
       constraintChange: 'retire', proposedText: '升级退役：观察期满，确认无价值',
@@ -184,6 +222,17 @@ describe('applier: 约束类提案（#602 D1：retire 落点 = .harness/config.y
     expect(fs.existsSync(configFile())).toBe(false);
   });
 
+  it('retire 写后验证失败（verify_failed）→ 抛错，不冒报生效', async () => {
+    retireConstraintMock.mockReturnValueOnce({
+      id: 'governance_presence', status: 'verify_failed', isError: false,
+      stats: { total: 0, fail: 0, failRate: 0 },
+    });
+    await expect(applyProposal(makeProposal({
+      targetType: 'guideline', targetId: 'governance_presence', action: 'amend',
+      constraintChange: 'retire', proposedText: '退役（零触发）',
+    }), paths)).rejects.toThrow(/verify_failed/);
+  });
+
   it('disable：config.yml enabled:false 无 retired 墓碑，生效集同步缩小', async () => {
     const result = await applyProposal(makeProposal({
       targetType: 'guideline', targetId: 'governance_presence', action: 'amend',
@@ -193,7 +242,8 @@ describe('applier: 约束类提案（#602 D1：retire 落点 = .harness/config.y
     const cfg = yaml.load(fs.readFileSync(configFile(), 'utf-8')) as any;
     expect(cfg.constraints.governance_presence.enabled).toBe(false);
     expect(cfg.constraints.governance_presence.retired).toBeUndefined();
-    expect(disableConstraintMock).toHaveBeenCalledWith(tmpDir, 'governance_presence');
+    // #766：直调库函数并请求观察期备份
+    expect(disableConstraintMock).toHaveBeenCalledWith(tmpDir, 'governance_presence', { createBackup: true });
     // disable 无知识条目语义（墓碑/沉淀是 retire 专有）
     expect(fs.existsSync(knowledgeFile('governance_presence'))).toBe(false);
     const { getEffectiveConstraints } = await import('@dommaker/harness');
@@ -211,6 +261,7 @@ describe('applier: 约束类提案（#602 D1：retire 落点 = .harness/config.y
     const second = await applyProposal(proposal, paths);
     expect(second.detail).toContain('already disabled');
     expect(fs.readFileSync(configFile(), 'utf-8')).toBe(before);
+    expect(second.trail).toBeUndefined();
   });
 
   it('disable 未知约束 id → 抛错且不写文件', async () => {
@@ -240,7 +291,7 @@ describe('applier: 约束类提案（#602 D1：retire 落点 = .harness/config.y
     const log = git(['log', '-1', '--format=%B']);
     expect(log).toContain('EP-0042');
     expect(log).toContain('Governance-Approved: EP-0042');
-    // 只提交 .harness/config.yml 单文件；无关脏文件保持未提交
+    // 只提交 .harness/config.yml 单文件（harness 返回 targetPath 经 path.relative 得出）；无关脏文件保持未提交
     const files = git(['show', '--format=', '--name-only', 'HEAD']).trim().split('\n').filter(Boolean);
     expect(files).toEqual(['.harness/config.yml']);
     expect(git(['status', '--porcelain'])).toContain(' M other.txt');
@@ -278,6 +329,67 @@ describe('applier: 约束类提案（#602 D1：retire 落点 = .harness/config.y
       proposedText: 'x',
     }), paths);
     expect(result.targetPath).toContain('tpl-a');
+  });
+});
+
+describe('applier: 约束类提案观察期 rollback（#766 走 harness restoreConfig）', () => {
+  const configFile = () => path.join(tmpDir, '.harness', 'config.yml');
+  const retireProposal = () => makeProposal({
+    targetType: 'guideline', targetId: 'governance_presence', action: 'amend',
+    constraintChange: 'retire', proposedText: '退役（零触发）',
+  });
+
+  it('restored：写前有 config.yml → 备份复制回写前内容', async () => {
+    fs.mkdirSync(path.join(tmpDir, '.harness'), { recursive: true });
+    fs.writeFileSync(configFile(), 'preset: standard\n', 'utf-8');
+    const proposal = retireProposal();
+    const applied = await applyProposal(proposal, paths);
+    expect(applied.backupPath).toBeTruthy();
+
+    await rollbackProposal(observeProposal(proposal, applied), paths);
+    expect(fs.readFileSync(configFile(), 'utf-8')).toBe('preset: standard\n');
+    expect(restoreConfigMock).toHaveBeenCalledWith(tmpDir, {
+      beforeHash: applied.beforeContentHash,
+      afterHash: applied.afterContentHash,
+      backupPath: applied.backupPath,
+    });
+  });
+
+  it('restored：写前无 config.yml（backupPath=null）→ 恢复 = 删除目标', async () => {
+    const proposal = retireProposal();
+    const applied = await applyProposal(proposal, paths);
+    expect(applied.backupPath).toBeNull();
+    expect(fs.existsSync(configFile())).toBe(true);
+
+    await rollbackProposal(observeProposal(proposal, applied), paths);
+    expect(fs.existsSync(configFile())).toBe(false);
+  });
+
+  it('already_before：重复 rollback 幂等成功', async () => {
+    const proposal = retireProposal();
+    const applied = await applyProposal(proposal, paths);
+    const withObs = observeProposal(proposal, applied);
+    await rollbackProposal(withObs, paths);
+    await expect(rollbackProposal(withObs, paths)).resolves.toBeUndefined();
+  });
+
+  it('refused_drift：生效后目标被第三方改动 → 拒绝覆盖，抛 target changed', async () => {
+    const proposal = retireProposal();
+    const applied = await applyProposal(proposal, paths);
+    fs.appendFileSync(configFile(), '# 人工后续改动\n', 'utf-8');
+
+    await expect(rollbackProposal(observeProposal(proposal, applied), paths)).rejects.toThrow(/target changed/);
+    expect(fs.readFileSync(configFile(), 'utf-8')).toContain('人工后续改动');
+  });
+
+  it('verify_failed：恢复后校验不过 → 抛 rollback verification', async () => {
+    const proposal = retireProposal();
+    const applied = await applyProposal(proposal, paths);
+    restoreConfigMock.mockReturnValueOnce({
+      targetPath: configFile(), status: 'verify_failed', hash: null,
+    });
+    await expect(rollbackProposal(observeProposal(proposal, applied), paths))
+      .rejects.toThrow(/rollback verification/);
   });
 });
 

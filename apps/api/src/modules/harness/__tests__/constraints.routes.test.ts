@@ -1,11 +1,12 @@
 /**
  * constraints.routes 路由测试（T3 拆分新增，pre-commit TDD 门禁）。
  *
- * mock @dommaker/harness（getEffectiveConstraints + listRetiredConstraints + collectConstraints），
- * 挂载 constraintsRoutes 覆盖：GET /constraints、GET /constraints/stats、
- * GET /constraints/retired、GET /constraints/:id、POST rollback（#646 起 spawn 真实
- * harness `constraints reactivate` CLI——种子 = constraints.yml 应用层约束 + config.yml
- * retired 墓碑；applier.runCmd 包 vi.fn 以便单测注入 CLI 失败）、POST /check-constraints。
+ * mock @dommaker/harness（getEffectiveConstraints + listRetiredConstraints +
+ * reactivateConstraint 包 vi.fn + collectConstraints），挂载 constraintsRoutes 覆盖：
+ * GET /constraints、GET /constraints/stats、GET /constraints/retired、GET /constraints/:id、
+ * POST rollback（#766 起直调 harness reactivateConstraint 库函数 + FileKnowledgeStore
+ * 注入——真实临时目录验证 config.yml 墓碑摘除与知识落点；异常经 harness 公共缝 mock
+ * 注入）、POST /check-constraints。
  * beforeAll chdir 到临时目录隔离 .harness/；HOME 同样指向临时目录隔离 knowledge 落盘链路。
  * 注：degrade/schedule 端点及 ConstraintRegistry mock 已随 harness 0.17.0 移除（ADR-0001 决策 8）。
  */
@@ -18,10 +19,10 @@ import path from 'node:path';
 import os from 'node:os';
 import yaml from 'js-yaml';
 
-const { mockCreateCardMessage, collectConstraintsCalls, mockRunCmd, mockListRetiredConstraints } = vi.hoisted(() => ({
+const { mockCreateCardMessage, collectConstraintsCalls, mockReactivateConstraint, mockListRetiredConstraints } = vi.hoisted(() => ({
   mockCreateCardMessage: vi.fn(),
   collectConstraintsCalls: [] as Array<Record<string, unknown>>,
-  mockRunCmd: vi.fn(),
+  mockReactivateConstraint: vi.fn(),
   mockListRetiredConstraints: vi.fn(),
 }));
 
@@ -31,16 +32,10 @@ vi.mock('../../channels/channel-message.service.js', () => ({
   getChannelMessageService: () => ({ createAgentMessage: vi.fn() }),
 }));
 
-// #646：rollback spawn 真实 CLI；runCmd 包一层 vi.fn 供「CLI 不可用 → 500」用例注入失败
-vi.mock('../../evolution/applier.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../evolution/applier.js')>();
-  mockRunCmd.mockImplementation(actual.runCmd);
-  return { ...actual, runCmd: mockRunCmd };
-});
-
 vi.mock('@dommaker/harness', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@dommaker/harness')>();
   mockListRetiredConstraints.mockImplementation(actual.listRetiredConstraints);
+  mockReactivateConstraint.mockImplementation(actual.reactivateConstraint);
   const store = [
     { id: 'c-safe', severity: 'error', rule: 'R1', message: 'm1', trigger: 'code_implementation', enforcement: 'test' },
     { id: 'c-quality', severity: 'warning', rule: 'R2', message: 'm2', trigger: 'code_implementation', enforcement: 'custom' },
@@ -49,6 +44,7 @@ vi.mock('@dommaker/harness', async (importOriginal) => {
     ...actual,
     getEffectiveConstraints: () => store,
     listRetiredConstraints: mockListRetiredConstraints,
+    reactivateConstraint: mockReactivateConstraint,
     collectConstraints: async (opts: { operation: string }) => {
       collectConstraintsCalls.push(opts as Record<string, unknown>);
       if (opts.operation === 'simulate-violation') {
@@ -231,13 +227,13 @@ describe('constraints.routes', () => {
     ].join('\n'));
     const res = await api('POST', '/constraints/c-disabled/rollback', {});
     expect(res.status).toBe(404);
-    // 裸 disable 条目不被 rollback 动（写操作只走 harness CLI）
+    // 裸 disable 条目不被 rollback 动（写操作只走 harness reactivateConstraint）
     const written = fs.readFileSync(path.join(process.cwd(), '.harness', 'config.yml'), 'utf-8');
     expect(written).toContain('c-disabled');
     fs.rmSync(path.join(process.cwd(), '.harness'), { recursive: true, force: true });
   });
 
-  it('POST /constraints/:id/rollback reactivates via harness CLI（真实 spawn，#646）', async () => {
+  it('POST /constraints/:id/rollback reactivates via harness reactivateConstraint（#766 库函数直调）', async () => {
     // 种子：constraints.yml 应用层约束（discipline 通道免 checker）+ config.yml retired 墓碑
     fs.mkdirSync(path.join(process.cwd(), '.harness'), { recursive: true });
     fs.writeFileSync(path.join(process.cwd(), '.harness', 'constraints.yml'), yaml.dump({
@@ -257,14 +253,15 @@ describe('constraints.routes', () => {
     expect(ok.json.data.rolledBack).toBe(true);
     // app_rb_target 不在 mock 生效集中 → restored 为 null
     expect(ok.json.data.restored).toBeNull();
-    // 复活沉淀钉统一知识库正本（ADR-0034，与 retire 路径同纪律；code-review 回归钉）
+    // 复活沉淀经注入的 FileKnowledgeStore 落统一知识库正本（ADR-0034，与 retire 路径同纪律）
     const { UNIFIED_KNOWLEDGE_DIR } = await import('../../knowledge/knowledge-singletons.js');
-    expect(mockRunCmd).toHaveBeenCalledWith(
-      process.execPath,
-      expect.arrayContaining(['reactivate', 'app_rb_target', '--yes']),
-      expect.objectContaining({ KNOWLEDGE_BASE_DIR: UNIFIED_KNOWLEDGE_DIR }),
+    expect(mockReactivateConstraint).toHaveBeenCalledWith(
+      process.cwd(),
+      'app_rb_target',
+      expect.objectContaining({ openKnowledgeStore: expect.any(Function) }),
     );
-    // CLI 已删 config.yml 墓碑段；constraints.yml 应用层条目不动
+    expect(fs.existsSync(path.join(UNIFIED_KNOWLEDGE_DIR, 'decision-constraint-reactivated-app_rb_target.md'))).toBe(true);
+    // config.yml 墓碑段已摘除；constraints.yml 应用层条目不动
     const written = fs.readFileSync(path.join(process.cwd(), '.harness', 'config.yml'), 'utf-8');
     expect(written).not.toContain('app_rb_target');
     expect(written).toContain('scenes');
@@ -272,7 +269,7 @@ describe('constraints.routes', () => {
     fs.rmSync(path.join(process.cwd(), '.harness'), { recursive: true, force: true });
   });
 
-  it('POST /constraints/:id/rollback 500 when harness CLI fails', async () => {
+  it('POST /constraints/:id/rollback 500 when reactivateConstraint throws', async () => {
     fs.mkdirSync(path.join(process.cwd(), '.harness'), { recursive: true });
     fs.writeFileSync(path.join(process.cwd(), '.harness', 'constraints.yml'), yaml.dump({
       constraints: [{ id: 'app_rb_fail', rule: '回滚失败测试约束', severity: 'warning', channel: 'discipline' }],
@@ -284,12 +281,29 @@ describe('constraints.routes', () => {
       '    retired: { at: "2026-08-01T00:00:00.000Z", reason: "r", stats: { total: 0, fail: 0, failRate: 0 } }',
       '',
     ].join('\n'));
-    mockRunCmd.mockResolvedValueOnce({ code: 1, stdout: '', stderr: 'boom' });
+    mockReactivateConstraint.mockImplementationOnce(() => { throw new Error('boom'); });
     const res = await api('POST', '/constraints/app_rb_fail/rollback', {});
     expect(res.status).toBe(500);
-    // CLI 失败不留半状态：墓碑仍在
+    // 失败不留半状态：墓碑仍在
     const written = fs.readFileSync(path.join(process.cwd(), '.harness', 'config.yml'), 'utf-8');
     expect(written).toContain('app_rb_fail');
+    fs.rmSync(path.join(process.cwd(), '.harness'), { recursive: true, force: true });
+  });
+
+  it('POST /constraints/:id/rollback 500 when reactivate 报成功但墓碑未摘除（写后公共读口复查）', async () => {
+    seedConfig([
+      'constraints:',
+      '  app_rb_ghost:',
+      '    enabled: false',
+      '    retired: { at: "2026-08-01T00:00:00.000Z", reason: "r", stats: { total: 0, fail: 0, failRate: 0 } }',
+      '',
+    ].join('\n'));
+    // mock 返回成功但不真写盘 → 写后复查必须兜住，不冒报成功
+    mockReactivateConstraint.mockReturnValueOnce({ id: 'app_rb_ghost', status: 'reactivated' });
+    const res = await api('POST', '/constraints/app_rb_ghost/rollback', {});
+    expect(res.status).toBe(500);
+    const written = fs.readFileSync(path.join(process.cwd(), '.harness', 'config.yml'), 'utf-8');
+    expect(written).toContain('app_rb_ghost');
     fs.rmSync(path.join(process.cwd(), '.harness'), { recursive: true, force: true });
   });
 

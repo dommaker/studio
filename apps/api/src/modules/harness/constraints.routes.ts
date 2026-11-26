@@ -6,7 +6,7 @@
  * - GET  /constraints/stats           生效集统计（注册于 /constraints/:id 之前）
  * - GET  /constraints/retired         已退役约束元数据（listRetiredConstraints 公共读口，#657）
  * - GET  /constraints/:id             约束详情（生效集内查找）
- * - POST /constraints/:id/rollback    撤销 retire：spawn harness `constraints reactivate` CLI（#646）
+ * - POST /constraints/:id/rollback    撤销 retire：harness reactivateConstraint 库函数直调（#766）
  * - POST /constraints/propose-upgrade 升级提案发起（ADR-0033 子项 8）：校验应用层约束 →
  *   建 constraint kind 提案卡（action='upgrade'）；approve 后 pack-proposal 打包脱敏材料
  * - POST /check-constraints           M2 质量门：collectConstraints 返回完整 errors/warnings，
@@ -19,9 +19,9 @@
  * custom-constraints.yml 装载机制已随 harness 1.10.0 退役（studio#606），本仓的
  * custom 落点通道（retired 清单 source:custom / rollback 删 retired 段 / customConstraintsPath）
  * 已随 #617 拆除——retired/rollback 恒为 config.yml 单落点。
- * #646（.harness/ 所有权裁定）：config.yml 归 harness，rollback 写操作改走 harness
- * `constraints reactivate` CLI（spawn，同 constraint-adapter 解析纪律）；
- * #657 起 retired 清单读取走 listRetiredConstraints 公共面。
+ * #646（.harness/ 所有权裁定）起 rollback 写操作归 harness；#766 起由 spawn CLI 改为
+ * 直调 reactivateConstraint 库函数（openKnowledgeStore 注入 FileKnowledgeStore），
+ * 前置/写后复查读取走 listRetiredConstraints 公共读口（#657），不再直读 config.yml。
  *
  * 契约驱动迁移（2026-10 批次 6/7）：走 core/http.ts defineRoute——
  * propose-upgrade constraintId 合法字符集与 check-constraints operation 必填收进 zod
@@ -37,7 +37,14 @@ import { Router } from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import yaml from 'js-yaml';
-import { buildConstraintsUsageReport, listRetiredConstraints, type ConstraintCheckResult, type ConstraintResult } from '@dommaker/harness';
+import {
+  FileKnowledgeStore,
+  buildConstraintsUsageReport,
+  listRetiredConstraints,
+  reactivateConstraint,
+  type ConstraintCheckResult,
+  type ConstraintResult,
+} from '@dommaker/harness';
 
 import { defineRoute, HttpError } from '../../core/http.js';
 import {
@@ -58,7 +65,6 @@ import {
   getConstraintReviewAdapter,
   submitConstraintUpgradeProposal,
 } from '../evolution/index.js';
-import { resolveHarnessBin, runCmd } from '../evolution/index.js';
 import { UNIFIED_KNOWLEDGE_DIR } from '../knowledge/index.js';
 import { formatConstraintStats } from '../evolution/index.js';
 import { logger } from '@dommaker/studio-shared/node';
@@ -82,17 +88,6 @@ function constraintCheckWire(result: ConstraintCheckResult) {
 /** 项目根（harness 配置 .harness/ 所在目录）：与 harness CLI 一致，缺省 process.cwd() */
 function projectRoot(): string {
   return process.cwd();
-}
-
-/**
- * rollback 前置判定与写后复查读取 config.yml constraints 段。
- * 写操作不走此口——rollback 一律 spawn harness `constraints reactivate` CLI。
- */
-function readConfigConstraints(root: string): Record<string, Record<string, unknown>> {
-  const file = path.join(root, '.harness', 'config.yml');
-  if (!fs.existsSync(file)) return {};
-  const raw = (yaml.load(fs.readFileSync(file, 'utf-8')) as Record<string, unknown>) ?? {};
-  return (raw.constraints ?? {}) as Record<string, Record<string, unknown>>;
 }
 
 // ─── Constraint Lifecycle (T-002) ───
@@ -222,37 +217,39 @@ constraintsRoutes.post('/constraints/propose-upgrade', defineRoute(
 
 /**
  * POST /api/v1/harness/constraints/:id/rollback
- * 撤销 retire（#646）：spawn harness `constraints reactivate <id> --yes -p <projectRoot>`
- * （config.yml 写操作归 harness，与 constraint-adapter 同一 spawn 纪律，不走 npx）。
- * reactivate 只认 retired 墓碑（enabled:false + retired），裸 disable / 无条目 → not_retired
- * → 404；接受其 knowledge 沉淀副作用（constraint-reactivated-<id>，与 retire 对称的治理留痕——
- * 故与 applier retire 路径同纪律显式钉 KNOWLEDGE_BASE_DIR=UNIFIED_KNOWLEDGE_DIR，
- * 否则沉淀落 harness 缺省 ~/.harness/knowledge，与退役沉淀不同根，ADR-0034）。
- * 判定不依赖 CLI stdout 文案（skip 与成功退出码同为 0）：前置墓碑检查定 404，
- * 写后复查墓碑已摘除定成功，CLI 非零退出 → 500。
+ * 撤销 retire（#646 → #766）：直调 harness `reactivateConstraint` 库函数
+ * （config.yml 写操作归 harness，不再 spawn CLI）。
+ * reactivate 只认 retired 墓碑（enabled:false + retired），裸 disable / 无条目 → 前置
+ * listRetiredConstraints 检查定 404；unknown_id / not_retired 同样 404；库函数抛异常 → 500。
+ * 接受其 knowledge 沉淀副作用（constraint-reactivated-<id>，与 retire 对称的治理留痕）——
+ * 经 openKnowledgeStore 注入 FileKnowledgeStore(UNIFIED_KNOWLEDGE_DIR)，与 applier retire
+ * 路径同纪律钉唯一正本，否则沉淀落 harness 缺省 ~/.harness/knowledge（ADR-0034）。
+ * 写后经 listRetiredConstraints 公共读口复查墓碑已摘除，未摘除（如内部 skip）→ 500 不冒报。
  */
 constraintsRoutes.post('/constraints/:id/rollback', defineRoute(
   { params: constraintIdParamsSchema, response: rollbackConstraintResponseSchema },
   async (_req, _res, { params }) => {
     const root = projectRoot();
-    const before = readConfigConstraints(root);
-    const entry = before[params.id];
-    if (!(entry && typeof entry === 'object' && entry.retired && entry.enabled === false)) {
+    if (!listRetiredConstraints(root).some(entry => entry.id === params.id)) {
       throw new HttpError(404, 'NOT_FOUND', `No retired entry for constraint: ${params.id}`);
     }
 
-    const spawned = await runCmd(process.execPath, [
-      resolveHarnessBin(), 'constraints', 'reactivate', params.id, '--yes', '-p', root,
-    ], { KNOWLEDGE_BASE_DIR: UNIFIED_KNOWLEDGE_DIR });
-    if (spawned.code !== 0) {
-      logger.error('harness constraints reactivate failed', { id: params.id, code: spawned.code, stderr: spawned.stderr.slice(0, 400) });
-      throw new HttpError(500, 'INTERNAL', 'Failed to rollback constraint (harness CLI error)');
+    let reactivated;
+    try {
+      reactivated = reactivateConstraint(root, params.id, {
+        openKnowledgeStore: () => new FileKnowledgeStore({ baseDir: UNIFIED_KNOWLEDGE_DIR }),
+      });
+    } catch (err) {
+      logger.error('harness reactivateConstraint failed', { id: params.id, error: String(err) });
+      throw new HttpError(500, 'INTERNAL', 'Failed to rollback constraint (harness error)');
+    }
+    if (reactivated.status === 'unknown_id' || reactivated.status === 'not_retired') {
+      throw new HttpError(404, 'NOT_FOUND', `No retired entry for constraint: ${params.id}`);
     }
 
-    // 写后复查：墓碑仍在 = CLI skip（如 unknown_id），不冒报成功
-    const after = readConfigConstraints(root);
-    if (params.id in after) {
-      logger.error('harness constraints reactivate skipped (tombstone still present)', { id: params.id, stdout: spawned.stdout.slice(0, 400) });
+    // 写后复查：墓碑仍在 = reactivate 未真正生效（如内部 skip），不冒报成功
+    if (listRetiredConstraints(root).some(entry => entry.id === params.id)) {
+      logger.error('harness reactivateConstraint skipped (tombstone still present)', { id: params.id });
       throw new HttpError(500, 'INTERNAL', `Failed to rollback constraint: ${params.id}（reactivate 未生效）`);
     }
 

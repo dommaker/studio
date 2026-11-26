@@ -53,7 +53,7 @@
     "typecheck": "node bin/tsc-gate.js --check",
     "gen:agents-md": "node scripts/gen-agents-md.mjs",
     "gen:required-dirs": "node scripts/gen-required-dirs.mjs",
-    "agents-md:sync": "npx harness sync-docs --agents && node scripts/gen-agents-md.mjs",
+    "agents-md:sync": "pnpm exec harness sync-docs --agents && node scripts/gen-agents-md.mjs",
     "prepare": "node scripts/harness-sync.js"
   },
   "devDependencies": {
