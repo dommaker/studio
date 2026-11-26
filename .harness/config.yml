@@ -1,6 +1,6 @@
 preset: standard
 harness:
-  version: 5.0.0
+  version: 5.1.0
 governance:
   context_files:
     enabled: true
