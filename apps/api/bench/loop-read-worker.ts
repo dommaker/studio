@@ -32,7 +32,7 @@ import { MonitorService } from '../src/modules/ops/monitor.service.js';
 import { OpsService } from '../src/modules/ops/ops.service.js';
 import { AuditorService } from '../src/modules/agent-auditor/auditor.service.js';
 import { loadWindowSignals, resolveEvolutionPaths } from '../src/modules/evolution/signals.js';
-import { triageService } from '../src/modules/triage/triage.service.js';
+import { getTriageService } from '../src/modules/triage/triage.service.js';
 import { dailyReflection, type ReportState } from '../src/modules/ops/monitor-reports.js';
 import { dataLifecycle, type LifecycleState } from '../src/modules/ops/monitor-lifecycle.js';
 import { checkKnowledgeHealth } from '../src/modules/ops/monitor-system-probes.js';
@@ -80,7 +80,7 @@ setSegmentMetricsSink(e => {
 
 // ── Triage 安全闸（见文件头注释）──
 const triageCalls: unknown[] = [];
-(triageService as any).handleAlert = async (input: unknown) => {
+(getTriageService() as any).handleAlert = async (input: unknown) => {
   triageCalls.push(input);
   return { incidentId: 'bench-stub', actions: [], findings: [] };
 };
