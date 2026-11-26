@@ -18,7 +18,6 @@ import type {
   PatternEntry,
   SearchOpts,
   SearchResult,
-  SemanticSearchResult,
   TrendEntry,
 } from './knowledge-types.js';
 import type { AccuracyReport, AuditReport, FlywheelMetrics, HealthReport } from './knowledge-metrics.js';
@@ -34,7 +33,6 @@ export interface KnowledgeProducePort {
 
 export interface KnowledgeConsumePort {
   injectContext(agentType: string, opts?: InjectOpts): Promise<InjectContextResult>;
-  semanticSearch(query: string, opts?: { limit?: number }): Promise<SemanticSearchResult[]>;
   search(query: string, opts?: SearchOpts): Promise<SearchResult[]>;
   list(filter?: UnifiedQueryFilter): Promise<KnowledgeEntry[]>;
   get(id: string): Promise<KnowledgeEntry | null>;

@@ -12,7 +12,7 @@
 | `listScanProviders()` / `resolveProviderDefinition()` / `buildArgsFromTemplate()` / `buildHealthProbeCommand()` | `src/providers.ts` | 扫描清单、定义解析（含 GENERIC 兜底）、CLI argv 构建、健康探针命令 |
 | `loadProviderRegistry()` / `resetProviderRegistryCache()` | `src/providers.ts` | 内置 + 用户覆盖（`~/.studio/providers.json`）深合并，带缓存；**新增 CLI 扩展点 = 写 providers.json，不改代码** |
 | `buildProviderSpawnEnv()` | `src/providers.ts` | SEC-05 per-provider spawn env allowlist：通用运行变量 + 当前 CLI 所需凭证/base URL/model；未知 CLI 默认无凭证，控制面 env 不可注入 |
-| `prepareAgentSandbox()` / `resolveAgentEgress()` | `src/utils/agent-sandbox.ts`（仅 `/node`） | SEC-05 实际 runner 边界：`bwrap` mount/PID/network 隔离 + `setpriv` 低权限身份、provider 安装/必要凭证只读挂载、Unix-socket host+port egress broker、per-run HOME/proxy/service token；不支持平台 fail-closed |
+| `prepareAgentSandbox()` / `resolveAgentEgress()` | `src/utils/agent-sandbox.ts`（仅 `/node`） | SEC-05 实际 runner 边界：`bwrap` mount/PID/network 隔离 + `setpriv` 低权限身份、provider 安装/必要凭证只读挂载、Unix-socket host+port egress broker、per-run HOME/proxy/service token；可选 `knowledgeDir` 每次生成目录 0755/文件 0644 的 per-run 快照并 ro-bind 到同一 canonical 路径，dispose/失败清理且不改宿主权限；不支持平台 fail-closed |
 | `issueAgentServiceIdentity()` / `verifyAgentServiceIdentity()` | `src/utils/agent-identity.ts`（仅 `/node`） | SEC-05 `sta_` per-execution 短期内存身份签发/校验/吊销；非 JWT、非 Operator Session，API 仅运行事件回调接受 |
 | `MAP_OPENING_FOG_MAX` | `src/constants/map-opening.ts` | P2-c 自 pmo/map-opening 下沉：FOG 待决条数上限，workunit/pmo/agents 三域共用（防互耦边） |
 | `SPEC_TASKS_MAX` / `SpecTaskSpec` / `parseSpecTasks()` / `serializeSpecTasks()` | `src/spec-tasks-codec.ts` | P2-c 自 pmo/spec-materialization 下沉：TASK 物化行 wire codec（确认载荷生产方与物化/完结判定/解析消费方的跨域契约正本，禁止手写复刻） |

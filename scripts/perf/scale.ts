@@ -189,7 +189,8 @@ async function concurrentHttp(baseUrl: string, route: string, concurrency: numbe
 function initEnvironment(home: string): void {
   const noop = path.join(home, 'noop-bin');
   fs.mkdirSync(noop, { recursive: true });
-  for (const command of ['pkill', 'systemd-run']) fs.writeFileSync(path.join(noop, command), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  // Triage 仍可能清理宿主进程；知识写入已不再启动外部索引命令，无需 systemd-run 假桩。
+  fs.writeFileSync(path.join(noop, 'pkill'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   fs.writeFileSync(path.join(noop, 'claude'), '#!/bin/sh\necho perf-noop\n', { mode: 0o755 });
   process.env.STUDIO_HOME = home;
   process.env.STUDIO_DATA_DIR = path.join(home, 'data');

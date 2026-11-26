@@ -2,11 +2,10 @@
  * knowledge-consume — Consume 能力实现（read knowledge：inject context / search）
  *
  * 自 knowledge-service.ts 整块抽出（#669 刀3，纯代码移动不改行为）：
- * KnowledgeService.injectContext / semanticSearch / search 族（searchKeyword /
- * searchSemantic / searchHybrid）的实现体 + 注入/检索私有 helpers 与常量
+ * KnowledgeService.injectContext / keyword search 的实现体 + 注入/检索私有 helpers 与常量
  * （STOP_WORDS / TYPE_WEIGHT / extractKeywords / stripFormat / 注入闸门 /
  * INJECT_TOKEN_BUDGET / KNOWLEDGE_QUERY_GUIDANCE / injectPriority）。
- * 模块级函数（不占 KnowledgeService prototype 方法数，knowledge-service.test.ts 锁定 33），
+ * 模块级函数（不占 KnowledgeService prototype 方法数，knowledge-service.test.ts 锁定 28），
  * 门面方法为薄封装；INJECT_TOKEN_BUDGET / KNOWLEDGE_QUERY_GUIDANCE 经门面 re-export
  * 保持既有导出面不变。
  */
@@ -20,18 +19,11 @@ import type {
   InjectContextResult,
   InjectOpts,
   SearchOpts,
-  SemanticSearchResult,
   SearchResult,
 } from './knowledge-types.js';
-import {
-  RAG_PROBE_TTL_MS,
-  probeMcpLocalRag,
-  execMcpLocalRagQuery,
-  resolveKnowledgeEntryId,
-  keywordHitsToSemantic,
-} from './knowledge-semantic-search.js';
 import { logger } from '@dommaker/studio-shared/node';
-import { collectSupersededIds, matchesKnowledgeScope, type KnowledgeScopeContext } from './learning-metadata.js';
+import { UNIFIED_KNOWLEDGE_DIR } from './knowledge-singletons.js';
+import { collectSupersededIds, matchesKnowledgeScope } from './learning-metadata.js';
 
 // ── Stop words for keyword extraction ──
 
@@ -55,23 +47,18 @@ const TYPE_WEIGHT: Record<string, number> = {
 /**
  * E2 检索主动性（断点 G）：知识上下文注入时附带的「何时查知识库」指引。
  * signal 档只注入索引，agent 需要知道何时、如何主动检索全文。
- * 入口 = worktree `.claude/settings.json` 里注册的 local-rag MCP server
- * （studio-agent worktree-resolver propagateHarnessConfig 写入；agent CLI 以
- * worktree 为 cwd 启动，自动加载该配置），工具名 `mcp__local-rag__query_documents`。
- * 体量实测 = 182 tokens（执法口径 estimateTokens(本段 + '\n\n')；内容 4 行），
- * 占注入预算 INJECT_TOKEN_BUDGET=927 约两成（19.6%）——有注入时必附加，但不是小额开销。
+ * 运行时知识事实源是 UNIFIED_KNOWLEDGE_DIR 下的 Markdown；Grep/Read 直读文件，
+ * 新写入条目无需等待任何后台索引。token 预算按真实渲染结果反推，见 prompt-composer 测试。
  */
 export const KNOWLEDGE_QUERY_GUIDANCE = [
   '## 何时查知识库',
+  `- 知识目录：\`${UNIFIED_KNOWLEDGE_DIR}\``,
   '- 遇到不熟悉的报错、同一问题反复失败、涉及用户偏好、或大改/重构之前：先查知识库再动手。',
-  '- 查询入口：MCP 工具 `mcp__local-rag__query_documents`（local-rag server），query 传关键词或问题描述。',
-  '- 有现成经验就复用，不要重复踩坑；查不到再自行解决。',
+  '- 用 Grep 搜索该目录（glob 设为 `*.md`）：精确技术符号原样搜索，中文关键词可直接搜索；多关键词可拆成多次搜索并交叉核对。',
+  '- 用 Read 读取 Grep 命中的 Markdown 全文；有现成经验就复用，不要重复踩坑。',
+  '- 无结果时缩短关键词或换词重试，再自行解决。',
+  '- 新写入的 Markdown 无需后台索引，立即可查。',
 ].join('\n');
-
-/** E2（断点 G）：mcp-local-rag 可用性探测缓存的实例侧持有形态（KnowledgeService 实例字段传入） */
-export interface RagProbeState {
-  cache: { available: boolean; checkedAt: number } | null;
-}
 
 export async function injectContextImpl(deps: KnowledgeServiceDeps, agentType: string, opts?: InjectOpts): Promise<InjectContextResult> {
   const injectedIds: string[] = [];
@@ -168,7 +155,7 @@ export async function injectContextImpl(deps: KnowledgeServiceDeps, agentType: s
   // 4. reference — hint only
   const refCount = await deps.query.count({ ...recall, consumptionModes: ['reference'] });
   if (refCount > 0) {
-    const hint = `[知识库: ${refCount} 条参考，遇到问题时用 search()]`;
+    const hint = `[知识库: ${refCount} 条参考，遇到问题时用 Grep/Read 查本地知识目录]`;
     const hintTokens = estimateTokens(hint + '\n\n');
     originalTokens += hintTokens;
     if (usedTokens + hintTokens + guidanceTokens <= maxTokens) {
@@ -220,68 +207,7 @@ export async function injectContextImpl(deps: KnowledgeServiceDeps, agentType: s
   return { prompt: sections.join('\n\n'), injectedIds, usage: { originalTokens, keptTokens: usedTokens } };
 }
 
-/**
- * Semantic search via mcp-local-rag CLI.
- * Calls `mcp-local-rag query <text>` and parses JSON output.
- * Maps filePath back to knowledge entry ID via YAML frontmatter.
- *
- * E2（断点 G）：先探测 RAG 可用性（每实例缓存 state.cache，TTL 5min），不可用或查询失败时
- * 降级为 store 关键词检索（searchKeywordImpl），不再静默返回 []。
- */
-export async function semanticSearchImpl(deps: KnowledgeServiceDeps, state: RagProbeState, query: string, opts?: { limit?: number }): Promise<SemanticSearchResult[]> {
-  const limit = opts?.limit || 5;
-
-  // 可用性探测：TTL 内命中缓存直接复用，避免每次查询都多 spawn 一个探测进程
-  if (!state.cache || Date.now() - state.cache.checkedAt >= RAG_PROBE_TTL_MS) {
-    const available = await probeMcpLocalRag();
-    state.cache = { available, checkedAt: Date.now() };
-    if (!available) {
-      logger.debug('[KnowledgeService] mcp-local-rag probe failed — semantic search degraded to keyword fallback');
-    }
-  }
-  if (!state.cache.available) {
-    logger.debug('[KnowledgeService] mcp-local-rag unavailable — keyword fallback', { query });
-    return keywordHitsToSemantic(searchKeywordImpl(deps, query, { limit }));
-  }
-
-  try {
-    const raw = await execMcpLocalRagQuery(query);
-    const results: SemanticSearchResult[] = JSON.parse(raw);
-
-    // Map filePath → entry ID
-    const mapped: SemanticSearchResult[] = [];
-    for (const r of results.slice(0, limit)) {
-      const entryId = await resolveKnowledgeEntryId(r.filePath);
-      mapped.push({ ...r, entryId });
-    }
-
-    // Record references for matched entries
-    for (const r of mapped) {
-      if (r.entryId) {
-        try { deps.lifecycle.recordReference(r.entryId, 'semantic-search'); } catch { /* non-blocking */ }
-      }
-    }
-
-    return mapped;
-  } catch (e) {
-    // 探测通过但查询失败（模型缺失/超时等）：TTL 内标记不可用，避免后续查询
-    // 每次都白等 30s 超时；同时降级关键词检索而不是静默返回 []。
-    state.cache = { available: false, checkedAt: Date.now() };
-    logger.warn('[KnowledgeService] semanticSearch failed — keyword fallback', { error: String(e) });
-    return keywordHitsToSemantic(searchKeywordImpl(deps, query, { limit }));
-  }
-}
-
-export async function searchImpl(deps: KnowledgeServiceDeps, state: RagProbeState, query: string, opts?: SearchOpts): Promise<SearchResult[]> {
-  const mode = opts?.mode || 'keyword';
-  const limit = opts?.limit || 5;
-
-  if (mode === 'semantic') {
-    return searchSemanticImpl(deps, state, query, limit, opts?.scope);
-  }
-  if (mode === 'hybrid') {
-    return searchHybridImpl(deps, state, query, limit, opts?.scope);
-  }
+export async function searchImpl(deps: KnowledgeServiceDeps, query: string, opts?: SearchOpts): Promise<SearchResult[]> {
   return searchKeywordImpl(deps, query, opts);
 }
 
@@ -353,59 +279,6 @@ export function searchKeywordImpl(deps: KnowledgeServiceDeps, query: string, opt
   } catch {
     return [];
   }
-}
-
-/**
- * Semantic-only search via mcp-local-rag.
- */
-function isVisibleSearchEntry(entry: any, superseded: Set<string>, scope?: KnowledgeScopeContext): boolean {
-  return !entry.tags?.includes('low_quality')
-    && !superseded.has(entry.id)
-    && (!scope || matchesKnowledgeScope(entry, scope));
-}
-
-export async function searchSemanticImpl(deps: KnowledgeServiceDeps, state: RagProbeState, query: string, limit: number, scope?: KnowledgeScopeContext): Promise<SearchResult[]> {
-  const semanticResults = await semanticSearchImpl(deps, state, query, { limit });
-  const superseded = collectSupersededIds(deps.store.list({}));
-  const results: SearchResult[] = [];
-  for (const sr of semanticResults) {
-    if (!sr.entryId) continue;
-    const entry = deps.store.get(sr.entryId);
-    if (!entry || !isVisibleSearchEntry(entry, superseded, scope)) continue;
-    results.push({
-      entry,
-      score: sr.score,
-      highlights: [sr.text.slice(0, 200)],
-    });
-  }
-  return results;
-}
-
-/**
- * Hybrid search: keyword + semantic, merged and deduplicated.
- * Keyword results take priority; semantic supplements.
- */
-export async function searchHybridImpl(deps: KnowledgeServiceDeps, state: RagProbeState, query: string, limit: number, scope?: KnowledgeScopeContext): Promise<SearchResult[]> {
-  const keywordResults = searchKeywordImpl(deps, query, { limit, scope });
-  const seenIds = new Set(keywordResults.map(r => r.entry.id));
-
-  const semanticResults = await semanticSearchImpl(deps, state, query, { limit });
-  const superseded = collectSupersededIds(deps.store.list({}));
-  for (const sr of semanticResults) {
-    if (!sr.entryId || seenIds.has(sr.entryId)) continue;
-    seenIds.add(sr.entryId);
-    const entry = deps.store.get(sr.entryId);
-    if (!entry || !isVisibleSearchEntry(entry, superseded, scope)) continue;
-    keywordResults.push({
-      entry,
-      score: sr.score,
-      highlights: [sr.text.slice(0, 200)],
-    });
-  }
-
-  return keywordResults
-    .sort((a, b) => b.score - a.score)
-    .slice(0, limit);
 }
 
 // ── 注入/检索私有 helpers（absorbed from KnowledgeBus / prompt-builder）──

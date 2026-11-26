@@ -17,6 +17,7 @@ import * as path from 'path';
 import * as fsSync from 'fs';
 import { getErrorMessage } from '@dommaker/studio-shared';
 import { logger, execSh, classifyCliFailure, prepareAgentSandbox, type AgentSandboxHandle } from '@dommaker/studio-shared/node';
+import { studioPath } from '@dommaker/studio-shared/studio-dir';
 
 import { resolveWorkspace, propagateHarnessConfig } from './worktree-resolver.js';
 import {
@@ -137,6 +138,7 @@ export async function executeLightweightSession(state: RunnerExecutionState, tas
           : {}),
         provider,
         executionId: task.executionId,
+        knowledgeDir: studioPath('knowledge'),
         env: buildSessionEnv({ task, role: agentRole as 'analyst' | 'executor', withWorkUnitEnv: true, worktree }),
         ttlMs: (task.timeoutMs ?? 30 * 60_000) + 5 * 60_000,
       });

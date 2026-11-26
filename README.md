@@ -106,7 +106,7 @@ packages/
 
 ## 知识飞轮
 
-闭环：`执行 → 提取 → 存储 → 注入 → 反馈 → 进化`。任务 COMPLETE 时自动做一次 LLM 提取（根因/模式/用户偏好），写入单一运行时知识库 `~/.studio/knowledge`，审核通过后才参与后续任务的注入（分段软定额 + 池内余量共享）。健康度看 `/api/v1/monitoring/flywheel` 与 `/overhead`。
+闭环：`执行 → 提取 → 存储 → 注入 → 反馈 → 进化`。任务 COMPLETE 时自动做一次 LLM 提取（根因/模式/用户偏好），写入单一运行时知识库 `~/.studio/knowledge`，审核通过后才参与后续任务的注入（分段软定额 + 池内余量共享）。Agent 默认用 Grep/Read 按需检索该目录的 Markdown，Web/API 使用本地关键词搜索；新条目写入即可检索，不依赖外部向量服务、模型或后台索引。健康度看 `/api/v1/monitoring/flywheel` 与 `/overhead`。
 
 ## 配置
 

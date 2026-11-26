@@ -23,6 +23,8 @@ export interface AgentSandboxOptions {
   executionId: string;
   env: NodeJS.ProcessEnv;
   egress?: AgentEgressRule[];
+  /** 运行时知识目录；每次执行以规范化 per-run 快照只读挂载到同一 canonical 路径。 */
+  knowledgeDir?: string;
   ttlMs?: number;
   platform?: NodeJS.Platform;
   /** Deterministic failure seam for rollback tests; production callers omit it. */
@@ -584,6 +586,47 @@ async function availablePort(): Promise<number> {
   return port;
 }
 
+interface KnowledgeSnapshot {
+  canonicalPath: string;
+  directory: string;
+  dispose: () => void;
+}
+
+function prepareKnowledgeSnapshot(knowledgeDir?: string): KnowledgeSnapshot | undefined {
+  if (!knowledgeDir || !fs.existsSync(knowledgeDir)) return undefined;
+  const canonicalPath = fs.realpathSync(knowledgeDir);
+  if (!fs.statSync(canonicalPath).isDirectory()) throw new Error(`unsafe Agent knowledge dir: ${canonicalPath}`);
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-agent-knowledge-'));
+  const copy = (source: string, destination: string): void => {
+    for (const entry of fs.readdirSync(source)) {
+      const sourceEntry = path.join(source, entry);
+      const destinationEntry = path.join(destination, entry);
+      const stat = fs.lstatSync(sourceEntry);
+      if (stat.isSymbolicLink()) continue;
+      if (stat.isDirectory()) {
+        fs.mkdirSync(destinationEntry, { mode: 0o755 });
+        fs.chmodSync(destinationEntry, 0o755);
+        copy(sourceEntry, destinationEntry);
+      } else if (stat.isFile()) {
+        fs.copyFileSync(sourceEntry, destinationEntry);
+        fs.chmodSync(destinationEntry, 0o644);
+      }
+    }
+  };
+  try {
+    fs.chmodSync(directory, 0o755);
+    copy(canonicalPath, directory);
+    return {
+      canonicalPath,
+      directory,
+      dispose: () => fs.rmSync(directory, { recursive: true, force: true }),
+    };
+  } catch (error) {
+    try { fs.rmSync(directory, { recursive: true, force: true }); } catch { /* preserve the snapshot failure */ }
+    throw error;
+  }
+}
+
 export async function prepareAgentSandbox(opts: AgentSandboxOptions): Promise<AgentSandboxHandle> {
   const worktree = assertSupported(opts);
   const gitLayout = resolveGitLayout(worktree, opts.gitCommonDir);
@@ -592,7 +635,9 @@ export async function prepareAgentSandbox(opts: AgentSandboxOptions): Promise<Ag
   const restorePermissions = await prepareSandboxPermissions(worktree, gitLayout);
   let identity: ReturnType<typeof issueAgentServiceIdentity> | undefined;
   let broker: Broker | undefined;
+  let knowledgeSnapshot: KnowledgeSnapshot | undefined;
   try {
+    knowledgeSnapshot = prepareKnowledgeSnapshot(opts.knowledgeDir);
     identity = issueAgentServiceIdentity({ executionId: opts.executionId, ttlMs: opts.ttlMs ?? 35 * 60_000 });
     opts.faultInjector?.('after-identity');
     const callback = process.env.STUDIO_AGENT_CALLBACK_URL ?? 'http://localhost:13101/api/v1/executions/events';
@@ -658,9 +703,11 @@ export async function prepareAgentSandbox(opts: AgentSandboxOptions): Promise<Ag
       }
     }
     if (gitLayout) args.push('--ro-bind', path.join(worktree, '.git'), path.join(worktree, '.git'));
+    if (knowledgeSnapshot) args.push('--ro-bind', knowledgeSnapshot.directory, knowledgeSnapshot.canonicalPath);
     args.push('--chdir', worktree);
     addParentAccess(args, worktree);
     if (gitLayout?.linked) addParentAccess(args, gitLayout.commonDir);
+    if (knowledgeSnapshot) addParentAccess(args, knowledgeSnapshot.canonicalPath);
     addExecutableMounts(args, opts.provider, opts.env.PATH, worktree);
     addHarnessMounts(args, worktree);
     addCredentialMounts(args, opts.provider, os.homedir(), sandboxHome);
@@ -684,6 +731,7 @@ export async function prepareAgentSandbox(opts: AgentSandboxOptions): Promise<Ag
         revokeAgentServiceIdentity(identity!.token);
         let failure: unknown;
         try { await broker!.close(); } catch (error) { failure = error; }
+        try { knowledgeSnapshot?.dispose(); } catch (error) { failure ??= error; }
         try { await restorePermissions(); } catch (error) { failure ??= error; }
         if (failure) throw failure;
       },
@@ -693,6 +741,7 @@ export async function prepareAgentSandbox(opts: AgentSandboxOptions): Promise<Ag
     if (broker) {
       try { await broker.close(); } catch { /* preserve initialization failure */ }
     }
+    try { knowledgeSnapshot?.dispose(); } catch { /* preserve initialization failure */ }
     try { await restorePermissions(); } catch { /* preserve initialization failure */ }
     throw error;
   }

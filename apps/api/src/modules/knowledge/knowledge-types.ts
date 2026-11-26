@@ -138,17 +138,8 @@ export interface SearchOpts {
   limit?: number;
   tags?: string[];
   type?: string;
-  mode?: 'keyword' | 'semantic' | 'hybrid';
+  mode?: 'keyword';
   scope?: KnowledgeScopeContext;
-}
-
-export interface SemanticSearchResult {
-  entryId: string;
-  filePath: string;
-  chunkIndex: number;
-  text: string;
-  score: number;
-  fileTitle: string;
 }
 
 export interface SearchResult {

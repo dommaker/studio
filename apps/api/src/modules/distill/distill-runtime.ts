@@ -2,12 +2,12 @@
  * distill-runtime (#143) — 蒸馏模块运行时装配（唯一 import knowledge-singletons 的文件）
  *
  * 与 DistillService 分离的原因：service 保持依赖注入纯净（测试用临时目录实例），
- * 本文件负责把共享单例（sharedStore / scheduleVectorDbSync）+ 真实数据区路径接上。
+ * 本文件负责把共享单例 sharedStore + 真实数据区路径接上。
  * 形态同 getSystemExecutor / initWuCompletionExtraction：懒单例 + init 订阅。
  */
 
 import { studioPath } from '@dommaker/studio-shared/studio-dir';
-import { sharedStore, scheduleVectorDbSync } from '../knowledge/index.js';
+import { sharedStore } from '../knowledge/index.js';
 import { resolveStudioEventsFile } from '@dommaker/studio-shared';
 import { DistillService } from './distill-service.js';
 import { createSkillLanding, createMemoryLanding } from './distill-landings.js';
@@ -27,7 +27,6 @@ export function getDistillService(): DistillService {
       fileStore,
       dataDir,
       eventsFile: resolveStudioEventsFile(),
-      onProductsSaved: () => scheduleVectorDbSync(),
       // #145 产物落地通道（skill 提案 / 角色记忆草稿）；constraint 通道已随 #625 拆除
       landings: {
         skill: createSkillLanding({ fileStore, companiesDir: studioPath('data', 'companies') }),

@@ -53,7 +53,7 @@ Loop-trigger 与 User-trigger 的路由机制不同：
 | # | Query | Expected | Result |
 |---|--------|----------|--------|
 | 1 | "清理一下知识库里过时的内容" | no trigger | ✅ 未触发（这是 knowledge-quality-skill / harness CLI）|
-| 2 | "搜索知识库里关于 pipeline 的条目" | no trigger | ✅ 未触发（这是 local-rag query_documents）|
+| 2 | "搜索知识库里关于 pipeline 的条目" | no trigger | ✅ 未触发（这是本地知识目录的 Grep/Read 检索）|
 | 3 | "运行知识质量审计" | no trigger | ✅ 未触发（这是 knowledge-quality-skill）|
 | 4 | "帮我写一个 spec" | no trigger | ✅ 未触发（这是 doc-manager-skill）|
 | 5 | "审查这个文档的质量" | no trigger | ✅ 未触发（这是 requirement-clarify 位2 质量门）|

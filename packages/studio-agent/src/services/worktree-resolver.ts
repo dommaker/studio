@@ -269,16 +269,10 @@ export async function propagateHarnessConfig(worktree: string, taskId: string, e
           type: 'sse',
           url: studioMcpUrl,
         },
-        'local-rag': process.env.LOCAL_RAG_BRIDGE_URL
-          ? { type: 'sse', url: process.env.LOCAL_RAG_BRIDGE_URL }
-          : {
-              command: 'mcp-local-rag',
-              args: [
-                '--db-path', process.env.LOCAL_RAG_DB_PATH || '/root/.cache/mcp-local-rag/lancedb',
-                '--model-name', process.env.LOCAL_RAG_MODEL || '/root/.cache/huggingface/hub/models--onnx-community--bge-small-zh-v1.5-ONNX/snapshots/main',
-              ],
-            },
       };
+    } else if (typeof settings.mcpServers === 'object' && settings.mcpServers !== null) {
+      // #761：复用旧 worktree 时清理历史自动注册，保留用户其他 MCP 配置。
+      delete (settings.mcpServers as Record<string, unknown>)['local-rag'];
     }
     fsSync.mkdirSync(claudeDir, { recursive: true });
     fsSync.writeFileSync(settingsPath, JSON.stringify(settings, null, 2), 'utf-8');

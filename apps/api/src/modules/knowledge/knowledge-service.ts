@@ -5,9 +5,9 @@
  * knowledge-ports.ts 的窄口依赖。adapter 注册由 bootstrap 显式完成，导入本模块无注册副作用。
  *
  * 6 capabilities（#669 沿能力边界拆分，纯结构移动不改行为；本文件为门面：
- * prototype 方法面 33 不变，方法为薄封装委托实现模块）：
+ * #761 删除 semantic/hybrid 后 prototype 方法面 28，方法为薄封装委托实现模块）：
  *   Produce  — write knowledge (extract, record)        → knowledge-produce.ts
- *   Consume  — read knowledge (search, inject context)  → knowledge-consume.ts
+ *   Consume  — read knowledge (keyword search, inject context) → knowledge-consume.ts
  *   Track    — record consumption + outcomes            → knowledge-track.ts
  *   Lifecycle — promote, decay, merge, graduate         → knowledge-lifecycle.ts
  *   Resolve  — known problem→fix management             → 本文件（动态 import resolution.service，体量为薄封装）
@@ -19,7 +19,6 @@
  *   trend-data.ts                   — trends 数据层（writeTrendData）
  *   knowledge-form-gate.ts          — 知识形态门禁（validateKnowledgeForm）
  *   conversation-extractor.ts       — R3 会话提取管道（提案卡 #355 起归 review-adapter.ts → review-proposal 正本）
- *   knowledge-semantic-search.ts    — mcp-local-rag 语义检索支撑
  *
  * @see docs/specs/arch/knowledge-service.md
  */
@@ -35,11 +34,6 @@ export type { FlywheelMetrics, HealthReport, AuditReport, AuditFinding, Accuracy
 export { writeTrendData } from './trend-data.js';
 export { validateKnowledgeForm } from './knowledge-form-gate.js';
 export type { FormValidationResult } from './knowledge-form-gate.js';
-// 语义检索/RAG 支撑已抽到 knowledge-semantic-search.ts（工单 29）
-import {
-  execMcpLocalRagQuery,
-  resolveKnowledgeEntryId,
-} from './knowledge-semantic-search.js';
 // 注入常量正本在 knowledge-consume.ts（#669 刀3），re-export 保持导出面不变
 export { INJECT_TOKEN_BUDGET, KNOWLEDGE_QUERY_GUIDANCE } from './knowledge-consume.js';
 // #669 拆分：六能力实现体（模块级函数，不占 prototype 方法数）
@@ -53,13 +47,9 @@ import {
 } from './knowledge-produce.js';
 import {
   injectContextImpl,
-  semanticSearchImpl,
   searchImpl,
   searchKeywordImpl,
-  searchSemanticImpl,
-  searchHybridImpl,
 } from './knowledge-consume.js';
-import type { RagProbeState } from './knowledge-consume.js';
 import { recordConsumptionImpl, recordOutcomeImpl, recordSkillExecutionImpl } from './knowledge-track.js';
 import { promoteImpl, demoteImpl, decayImpl, mergeImpl, graduateConstraintImpl } from './knowledge-lifecycle.js';
 import {
@@ -85,7 +75,6 @@ import type {
   InjectContextResult,
   InjectOpts,
   SearchOpts,
-  SemanticSearchResult,
   SearchResult,
   KnowledgeServiceDeps,
 } from './knowledge-types.js';
@@ -100,7 +89,6 @@ export type {
   InjectContextResult,
   InjectOpts,
   SearchOpts,
-  SemanticSearchResult,
   SearchResult,
   KnowledgeServiceDeps,
 } from './knowledge-types.js';
@@ -111,8 +99,6 @@ export class KnowledgeService implements KnowledgeServiceFacade {
   private readonly deps: KnowledgeServiceDeps;
   /** R4 接线回归测试（knowledge-service-inject-wiring）经实例 introspect query 是否为 UnifiedQuery */
   private readonly query: UnifiedQuery;
-  /** E2（断点 G）：mcp-local-rag 可用性探测缓存（实例字段，不占 prototype 方法数） */
-  private readonly ragProbe: RagProbeState = { cache: null };
 
   constructor(deps: KnowledgeServiceDeps) {
     this.deps = deps;
@@ -158,58 +144,13 @@ export class KnowledgeService implements KnowledgeServiceFacade {
     return injectContextImpl(this.deps, agentType, opts);
   }
 
-  /**
-   * Semantic search via mcp-local-rag CLI.
-   * E2（断点 G）：可用性探测（每实例缓存 ragProbe，TTL 5min）+ 失败降级关键词检索。
-   * 实现体在 knowledge-consume.ts semanticSearchImpl（含完整契约注释）；
-   * 探测/映射逻辑为模块级函数 —— KnowledgeService 公共方法数被
-   * knowledge-service.test.ts 锁定（33），不在 prototype 上新增方法。
-   */
-  async semanticSearch(query: string, opts?: { limit?: number }): Promise<SemanticSearchResult[]> {
-    return semanticSearchImpl(this.deps, this.ragProbe, query, opts);
-  }
-
-  /**
-   * Execute mcp-local-rag query CLI and return stdout JSON.
-   * 实现已抽到 knowledge-semantic-search 模块级函数（工单 29），薄封装保持 prototype 方法面不变。
-   */
-  private execMcpQuery(query: string): Promise<string> {
-    return execMcpLocalRagQuery(query);
-  }
-
-  /**
-   * Resolve knowledge entry ID from a filePath.
-   * Reads YAML frontmatter `id:` field; falls back to filename parsing.
-   * 实现已抽到 knowledge-semantic-search 模块级函数（工单 29），薄封装保持 prototype 方法面不变。
-   */
-  private async resolveEntryId(filePath: string): Promise<string> {
-    return resolveKnowledgeEntryId(filePath);
-  }
-
   async search(query: string, opts?: SearchOpts): Promise<SearchResult[]> {
-    return searchImpl(this.deps, this.ragProbe, query, opts);
+    return searchImpl(this.deps, query, opts);
   }
 
-  /**
-   * Keyword search (original behavior). 实现体 knowledge-consume.ts searchKeywordImpl。
-   */
+  /** Keyword search. 实现体 knowledge-consume.ts searchKeywordImpl。 */
   private searchKeyword(query: string, opts?: SearchOpts): SearchResult[] {
     return searchKeywordImpl(this.deps, query, opts);
-  }
-
-  /**
-   * Semantic-only search via mcp-local-rag. 实现体 knowledge-consume.ts searchSemanticImpl。
-   */
-  private async searchSemantic(query: string, limit: number): Promise<SearchResult[]> {
-    return searchSemanticImpl(this.deps, this.ragProbe, query, limit);
-  }
-
-  /**
-   * Hybrid search: keyword + semantic, merged and deduplicated.
-   * 实现体 knowledge-consume.ts searchHybridImpl。
-   */
-  private async searchHybrid(query: string, limit: number): Promise<SearchResult[]> {
-    return searchHybridImpl(this.deps, this.ragProbe, query, limit);
   }
 
   async list(filter?: UnifiedQueryFilter): Promise<KnowledgeEntry[]> {

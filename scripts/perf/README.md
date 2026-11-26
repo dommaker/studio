@@ -19,7 +19,7 @@ pnpm perf:bundle                             # 前端 bundle 预算门（前置�
 pnpm perf:lcp                                # 旧单首载 LCP 工具（前置：pnpm build:web + chromium）
 ```
 
-`perf:scale` 的 AgentLoop 使用真实观察、claim、`agentStep`、`recordResult` 和业务存储，只把外部 Executor 换成确定性假实现，不启动真实 LLM。临时 `pkill`/`systemd-run`/`claude` 工具只用于隔离环境，防止测量触及宿主任务或向量库。
+`perf:scale` 的 AgentLoop 使用真实观察、claim、`agentStep`、`recordResult` 和业务存储，只把外部 Executor 换成确定性假实现，不启动真实 LLM。临时 `pkill`/`claude` 工具只用于隔离环境，防止测量触及宿主任务或启动真实 CLI；知识写入不启动外部索引进程。
 
 ## 门禁口径（PERF-07）
 

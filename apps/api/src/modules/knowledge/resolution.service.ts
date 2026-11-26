@@ -12,7 +12,6 @@
  */
 
 import { generateId, isActionableMaturity, matchResolutionPatterns } from '@dommaker/studio-shared';
-import { scheduleVectorDbSync } from './knowledge-singletons.js';
 import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
@@ -217,10 +216,6 @@ export class ResolutionService {
       await getStore().writeDoc(KNOWLEDGE_DIR, `resolution-${id}`, meta, doc.body);
 
       logger.info('[ResolutionService] Verified resolution', { id, verifyCount: newCount, status: newMaturity });
-
-      if (newMaturity === 'proven') {
-        scheduleVectorDbSync();
-      }
     } catch (err) {
       logger.warn('[ResolutionService] verify failed', { error: String(err) });
     }

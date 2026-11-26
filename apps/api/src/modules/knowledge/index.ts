@@ -21,7 +21,7 @@ export type {
   KnowledgeResolvePort,
   KnowledgeTrackPort,
 } from './knowledge-ports.js';
-export { scheduleVectorDbSync, sharedLifecycle, sharedStore, UNIFIED_KNOWLEDGE_DIR, verifyConsumptionChain } from './knowledge-singletons.js';
+export { sharedLifecycle, sharedStore, UNIFIED_KNOWLEDGE_DIR, verifyConsumptionChain } from './knowledge-singletons.js';
 export { knowledgeSync } from './scheduling/knowledge-sync.service.js';
 export { preferenceObserver } from './producers/preference-observer.js';
 export { resolutionService } from './resolution.service.js';

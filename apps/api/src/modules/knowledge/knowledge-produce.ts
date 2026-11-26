@@ -4,7 +4,7 @@
  * 自 knowledge-service.ts 整块抽出（#669 刀2，纯代码移动不改行为）：
  * KnowledgeService.extractFromExecution / extractFromConversation / recordPattern /
  * recordIncident / recordTrend / recordAnalystAccuracy 的实现体。
- * 模块级函数（不占 KnowledgeService prototype 方法数，knowledge-service.test.ts 锁定 33），
+ * 模块级函数（不占 KnowledgeService prototype 方法数，knowledge-service.test.ts 锁定 28），
  * 门面方法为薄封装。
  */
 
@@ -23,7 +23,7 @@ import type {
 } from './knowledge-types.js';
 import type { LearningMetadata } from './learning-metadata.js';
 import { withLearningMetadata } from './learning-metadata.js';
-import { scheduleVectorDbSync, ingestWithQualityGate } from './knowledge-singletons.js';
+import { ingestWithQualityGate } from './knowledge-singletons.js';
 import { writeTrendData } from './trend-data.js';
 import { buildConversationTranscript, ingestConversationEntry } from './producers/conversation-extractor.js';
 import { submitKnowledgeProposal } from './review-adapter.js';
@@ -172,7 +172,6 @@ export async function extractFromConversationImpl(
     }
     const entryIds = ingested.map(e => e.id);
     if (ingested.length > 0) {
-      scheduleVectorDbSync();
       // 审核闭环：入库即建提案发审核卡到 #系统（#355 起走 review-proposal 正本，
       // 人在频道 approve/reject → 通用端点 → adapter onApprove/onReject → promote/demote）。
       // best-effort：频道缺失/发卡失败落 card-failed 墓碑静默跳过，绝不阻断提取链路。
@@ -262,7 +261,6 @@ export async function recordIncidentImpl(deps: KnowledgeServiceDeps, entry: Inci
         origin: 'system',
       },
     );
-    scheduleVectorDbSync();
   } catch {
     // best-effort
   }
