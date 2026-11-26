@@ -121,6 +121,32 @@ describe('AnalysisHandoff（PMO 分析接力）', () => {
     expect(msgs[0].content).toContain('自动派工');
   });
 
+  it('#767：文档语义审查的 DOC_ISSUE 统一生成 pending 申请，不直接派工', async () => {
+    const wu = await createAnalysisWu({
+      triggerId: 'doc-semantic-review',
+      docIssues: [{
+        repository: '/repo/studio', directory: 'docs', problem: '文档命令与代码不一致', mode: 'update',
+        documents: [{ path: 'docs/deploy.md', currentClaim: '旧命令', codeActual: '新命令', evidence: ['bin/studio.mjs'] }],
+        exclusions: ['不修改部署配置'],
+      }],
+    });
+    emitStatus(wu, 'in_review');
+
+    const ok = await waitFor(async () => {
+      const requested = (await fileStore.getIndex())
+        .find(s => metaOf(s.metadata).docUpdateRequest?.sourceWorkUnitId === wu.id);
+      return !!requested && (await channelMessages())
+        .some(m => m.workUnitId === requested.id && m.content.includes('文档更新申请'));
+    });
+    expect(ok).toBe(true);
+    const child = (await fileStore.getIndex()).find(s => metaOf(s.metadata).docUpdateRequest?.sourceWorkUnitId === wu.id)!;
+    expect(child.status).toBe('pending');
+    expect(metaOf(child.metadata).docUpdateRequest?.documents[0].path).toBe('docs/deploy.md');
+    await expect(wuService.claim(child.id, 'instance-1')).rejects.toThrow();
+    const messages = await channelMessages();
+    expect(messages.some(m => m.workUnitId === child.id && m.content.includes('文档更新申请'))).toBe(true);
+  });
+
   it('analysis → in_review（无 TASK）：接力卡同样发卡，文案提示确认后可手动转任务', async () => {
     const wu = await createAnalysisWu({});
     emitStatus(wu, 'in_review');

@@ -154,4 +154,57 @@ describe('AgentLoop agentStep via Executor interface', () => {
     // 结果形状与旧路径一致（ExecutionResult.outputText → ACTION 解析）
     expect(step.action).toBe('complete');
   });
+
+  it('#767 文档单把批准文件和复核报告目录传入沙箱写白名单', async () => {
+    const spy = vi.spyOn(LocalExecutor.prototype, 'execute');
+    mockExecuteLightweight.mockResolvedValue(makeResult());
+    const instance = {
+      id: 'instance-exec', roleId: mockRole.id, sessionId: 'sess-existing',
+      status: 'active', currentWorkUnitId: 'wu-doc-1',
+      startedAt: new Date().toISOString(), terminatedAt: null,
+      lastHeartbeat: null, metadata: null, pid: process.pid,
+    };
+    await fileStore.createState(instance.id, instance);
+    const agentLoop = new AgentLoop(mockRole, fileStore, { instance });
+    const created = await wuService.create({
+      scope: '复核文档', type: 'analysis', status: 'unassigned', assigneeId: 'instance-exec', channelId: 'ch-1',
+      metadata: {
+        sessionId: 'sess-existing',
+        docUpdateRequest: {
+          key: 'k', fingerprint: 'f', repository: testDir, directory: 'docs', problem: '弱信号', mode: 'review',
+          documents: [{ path: 'docs/a.md', currentClaim: '可能旧', codeActual: '待核对', evidence: ['mtime'] }],
+          exclusions: [],
+        },
+      },
+    });
+    const wu = await wuService.claim(created.id, 'instance-exec');
+
+    await agentLoop.agentStep({ workUnit: wu });
+
+    const task = spy.mock.calls[0][0] as unknown as AgentTask;
+    expect(task.parameters?.writeScope).toEqual({ files: [], directories: ['.studio/research'] });
+  });
+
+  it('#767 语义巡检本体也只读，仅允许研究报告，不能未批准改文档', async () => {
+    const spy = vi.spyOn(LocalExecutor.prototype, 'execute');
+    mockExecuteLightweight.mockResolvedValue(makeResult());
+    const instance = {
+      id: 'instance-exec', roleId: mockRole.id, sessionId: 'sess-existing',
+      status: 'active', currentWorkUnitId: 'wu-semantic-1',
+      startedAt: new Date().toISOString(), terminatedAt: null,
+      lastHeartbeat: null, metadata: null, pid: process.pid,
+    };
+    await fileStore.createState(instance.id, instance);
+    const agentLoop = new AgentLoop(mockRole, fileStore, { instance });
+    const created = await wuService.create({
+      scope: '文档语义巡检', type: 'analysis', status: 'unassigned', assigneeId: 'instance-exec', channelId: 'ch-1',
+      metadata: { sessionId: 'sess-existing', triggerId: 'doc-semantic-review' },
+    });
+    const wu = await wuService.claim(created.id, 'instance-exec');
+
+    await agentLoop.agentStep({ workUnit: wu });
+
+    const task = spy.mock.calls[0][0] as unknown as AgentTask;
+    expect(task.parameters?.writeScope).toEqual({ files: [], directories: ['.studio/research'] });
+  });
 });

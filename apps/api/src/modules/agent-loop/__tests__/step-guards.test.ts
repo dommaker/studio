@@ -277,6 +277,14 @@ describe('step-guards: #585 需求来源/AC 前置守卫', () => {
     expect(out.result).toBeNull();
   });
 
+  it('#767 文档申请豁免：pending 人审本身就是需求与范围批准，不重复拦 REQ', async () => {
+    const out = await runStepGuards({
+      wu: makeWu({ type: 'task' }),
+      metadata: { creationMode: 'doc-update-request', ac: ['只修改批准文档'] },
+    }, guardOn());
+    expect(out.result).toBeNull();
+  });
+
   it('人工放行标记豁免：requirementOverride=true 不拦', async () => {
     const out = await runStepGuards({
       wu: makeWu({ type: 'task' }),

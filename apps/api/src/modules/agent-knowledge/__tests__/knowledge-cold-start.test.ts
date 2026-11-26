@@ -58,7 +58,7 @@ vi.mock('@dommaker/harness', () => ({
   }),
 }));
 
-vi.mock('../../knowledge/knowledge-singletons.js', () => ({ sharedIngest: vi.fn(), sharedLifecycle: vi.fn(), sharedStore: {} }));
+vi.mock('../../knowledge/knowledge-singletons.js', () => ({ sharedIngest: vi.fn(), sharedLifecycle: vi.fn(), sharedStore: {}, UNIFIED_KNOWLEDGE_DIR: '/tmp/knowledge' }));
 
 vi.mock('../../notifications/index.js', () => ({
   discordNotifier: { sendText: mockDiscordSendText },

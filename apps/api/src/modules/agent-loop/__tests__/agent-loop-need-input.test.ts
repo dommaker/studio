@@ -149,6 +149,47 @@ describe('F5: NEED_INPUT 挂起与恢复', () => {
     expect(meta.options).toEqual([{ label: 'A', value: 'a' }, { label: 'B' }]);
   });
 
+  it('#767 文档单越界修改 → 原单 NEED_INPUT，扩范围另建 pending 子单且不改原授权', async () => {
+    const wu = await wuService.create({
+      scope: '只修改 docs/a.md', channelId, type: 'task', status: 'active', assigneeId: 'instance-1',
+      metadata: {
+        workspaceRoot: testDir,
+        docUpdateRequest: {
+          key: 'key', fingerprint: 'fp', repository: testDir, directory: 'docs',
+          problem: 'a 文档漂移', mode: 'update',
+          documents: [{ path: 'docs/a.md', currentClaim: '旧', codeActual: '新', evidence: ['src/a.ts'] }],
+          exclusions: ['不修改其他文档'],
+        },
+      },
+      authorization: {
+        requestedBy: { id: 'system', type: 'System' }, source: { kind: 'system' },
+        repositories: [{ repo: testDir, leg: null }],
+      },
+    });
+
+    await agentLoop.recordResult({ workUnit: wu }, {
+      action: 'progress', summary: '修改了额外文档',
+      stepRecord: { modifiedFiles: ['docs/a.md', 'docs/b.md'] },
+    });
+
+    const parked = (await wuService.getById(wu.id))!;
+    expect(parked.status).toBe('blocked');
+    const originalMeta = JSON.parse(parked.metadata!) as WorkUnitMetadata;
+    expect(originalMeta.waitingReason).toBe('doc-scope-approval');
+    expect(originalMeta.docUpdateRequest?.documents.map(doc => doc.path)).toEqual(['docs/a.md']);
+
+    const children = (await fileStore.getIndex()).filter(s => s.parentId === wu.id);
+    expect(children).toHaveLength(1);
+    expect(children[0].status).toBe('pending');
+    expect(children[0].type).toBe('analysis');
+    const childMeta = JSON.parse(children[0].metadata!) as WorkUnitMetadata;
+    expect(childMeta.docUpdateRequest?.mode).toBe('review');
+    expect(childMeta.docUpdateRequest?.documents[0].currentClaim).toContain('尚未核对');
+    expect(childMeta.docUpdateRequest?.documents.map(doc => doc.path)).toEqual(['docs/b.md']);
+    expect(childMeta.docUpdateRequest?.exclusions).toContain('不修改其他文档');
+    await expect(wuService.claim(children[0].id, 'other-instance')).rejects.toThrow();
+  });
+
   it('(b) 人类回复 → 恢复 active，回复文本注入下一轮 agent prompt', async () => {
     const { wu } = await setupDispatchedWorkUnit();
     const loop = agentLoop;

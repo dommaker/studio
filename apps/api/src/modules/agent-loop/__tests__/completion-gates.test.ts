@@ -543,6 +543,25 @@ describe('completion-gates: 收口闸 2（非代码类契约产物）', () => {
     expect(inspection.analysisReportExists).toHaveBeenCalledWith('/repo', true);
   });
 
+  it('#767 文档复核只认本步新报告，旧报告和缺报告不能放行', async () => {
+    const metadata = {
+      workspaceRoot: '/repo',
+      docUpdateRequest: { mode: 'review' },
+    } as WorkUnitMetadata;
+    const deps = makeDeps({ analysisReportExists: vi.fn().mockResolvedValue(true) });
+
+    const missing = await runCompletionGuards(ctxOf(makeWu({ type: 'analysis' }), metadata), deps);
+    expect(missing.action).toBe('progress');
+    expect(missing.guardUpdates.contractArtifactHint).toContain('本次复核报告');
+
+    const present = await runCompletionGuards({
+      ...ctxOf(makeWu({ type: 'analysis' }), metadata),
+      stepModifiedFiles: ['.studio/research/doc-review.md'],
+    }, deps);
+    expect(present.action).toBe('complete');
+    expect(deps.analysisReportExists).not.toHaveBeenCalled();
+  });
+
   it('analysis 跳过条件：prototype 原型单豁免；无 workspaceRoot 无法校验 → 跳过', async () => {
     const spy = vi.fn().mockReturnValue(false);
     const proto = makeDeps({ analysisReportExists: spy });

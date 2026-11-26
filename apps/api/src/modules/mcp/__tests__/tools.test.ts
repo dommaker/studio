@@ -56,10 +56,11 @@ const EXPECTED_ORDER: Array<[string, 'low' | 'medium']> = [
   ['publishPackage', 'low'],
   // Skill 按需加载 (1)
   ['loadSkill', 'low'],
-  // WorkUnit (3)
+  // WorkUnit (4)
   ['createWorkUnit', 'medium'],
   ['getWorkUnit', 'low'],
   ['listWorkUnits', 'low'],
+  ['requestDocUpdate', 'medium'],
   // Channel 消息 (1)
   ['getChannelMessages', 'low'],
   // Requirement 需求 (2)
@@ -68,8 +69,8 @@ const EXPECTED_ORDER: Array<[string, 'low' | 'medium']> = [
 ];
 
 describe('tools.ts 注册门面', () => {
-  it('注册 24 个 tool，顺序与拆分前一致', () => {
-    expect(toolRegistry.toolCount).toBe(24);
+  it('注册 25 个 tool，文档申请入口随 WorkUnit 工具注册', () => {
+    expect(toolRegistry.toolCount).toBe(25);
     expect(getToolSchemas().map(s => s.name)).toEqual(EXPECTED_ORDER.map(([name]) => name));
   });
 
@@ -120,7 +121,7 @@ describe('tools.ts 注册门面', () => {
     }));
   });
 
-  it('模块加载时种子默认权限（24 个 tool 名 + external 子集名单）', async () => {
+  it('模块加载时种子默认权限（25 个 tool 名 + external 子集名单）', async () => {
     await vi.waitFor(() => expect(mockSeed).toHaveBeenCalled());
     expect(mockSeed).toHaveBeenCalledWith(
       EXPECTED_ORDER.map(([name]) => name),

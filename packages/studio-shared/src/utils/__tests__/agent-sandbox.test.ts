@@ -194,6 +194,7 @@ describe('Linux Agent runner boundary', () => {
         "! printf 'gitdir: /tmp/rogue\\n' > .git",
       ].join(' && '),
       worktree, gitCommonDir: commonDir, provider: 'claude', executionId: 'exec-linked-worktree-sec05', env: { PATH: process.env.PATH }, egress: [],
+      writeScope: { files: ['tracked.txt'], directories: [] },
     });
     const other = await prepareAgentSandbox({
       command: 'true', worktree, gitCommonDir: commonDir, provider: 'claude', executionId: 'exec-linked-worktree-other', env: { PATH: process.env.PATH }, egress: [],
@@ -352,6 +353,39 @@ describe('Linux Agent runner boundary', () => {
     await handle.dispose();
     expect(snapshotDirectories()).toEqual(beforeSnapshots);
   }, 20_000);
+
+  it.skipIf(!hasLinuxSandbox)('enforces approved document write scope before tools run', async () => {
+    fs.mkdirSync(path.join(worktree, 'docs'), { recursive: true });
+    fs.writeFileSync(path.join(worktree, 'docs/a.md'), 'old-a\n');
+    fs.writeFileSync(path.join(worktree, 'docs/b.md'), 'old-b\n');
+
+    handle = await prepareAgentSandbox({
+      command: [
+        'printf approved > docs/a.md',
+        '! printf blocked > docs/b.md',
+        '! mkdir -p src && ! touch src/code.ts',
+        'mkdir -p .studio/research && printf review > .studio/research/doc.md',
+        'touch .daemon/session-state',
+      ].join(' && '),
+      worktree, provider: 'claude', executionId: 'exec-doc-scope-sec05', env: { PATH: process.env.PATH }, egress: [],
+      writeScope: { files: ['docs/a.md'], directories: ['.studio/research'] },
+    });
+    await expect(execSh(handle.command, {
+      cwd: worktree, env: handle.env, inheritProcessEnv: false, timeoutMs: 10_000,
+    })).resolves.toBeDefined();
+
+    expect(fs.readFileSync(path.join(worktree, 'docs/a.md'), 'utf8')).toBe('approved');
+    expect(fs.readFileSync(path.join(worktree, 'docs/b.md'), 'utf8')).toBe('old-b\n');
+    expect(fs.existsSync(path.join(worktree, 'src/code.ts'))).toBe(false);
+    expect(fs.readFileSync(path.join(worktree, '.studio/research/doc.md'), 'utf8')).toBe('review');
+  }, 20_000);
+
+  it('rejects write-scope paths escaping the worktree', async () => {
+    await expect(prepareAgentSandbox({
+      command: 'true', worktree, provider: 'claude', executionId: 'exec-doc-scope-escape', env: {}, egress: [],
+      writeScope: { files: ['../outside.md'], directories: [] },
+    })).rejects.toThrow(/write scope/);
+  });
 
   it('fails closed on unsupported platforms', async () => {
     await expect(prepareAgentSandbox({

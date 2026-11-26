@@ -41,6 +41,7 @@ vi.mock('../../agents/system-executor.js', () => ({
 }));
 
 vi.mock('../../knowledge/knowledge-singletons.js', () => ({ sharedIngest: vi.fn(), sharedLifecycle: vi.fn(),
+  UNIFIED_KNOWLEDGE_DIR: '/tmp/knowledge',
   sharedStore: { list: mockStoreList, get: mockStoreGet, update: mockStoreUpdate },
 }));
 

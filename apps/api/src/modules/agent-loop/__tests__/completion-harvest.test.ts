@@ -103,6 +103,19 @@ describe('harvestCompletionMetadata', () => {
     });
   });
 
+  it('#767：仅文档语义审查收割有证据的 DOC_ISSUE，不收割普通分析输出', () => {
+    const issue = {
+      repository: '/repo/studio', directory: 'docs', problem: '部署文档与实际命令不一致', mode: 'update',
+      documents: [{ path: 'docs/deploy.md', currentClaim: '使用旧命令', codeActual: '代码只支持新命令', evidence: ['bin/studio.mjs', '#767'] }],
+      exclusions: ['不修改部署配置'],
+    };
+    const output = `DOC_ISSUE: ${JSON.stringify(issue)}`;
+    expect(harvestCompletionMetadata(output, ctx({
+      wuType: 'analysis', metadata: { triggerId: 'doc-semantic-review' },
+    }))).toEqual({ docIssues: [issue] });
+    expect(harvestCompletionMetadata(output, ctx({ wuType: 'analysis', metadata: {} }))).toEqual({});
+  });
+
   it('#700：plan 的 TASK 逐条收割 AC，同时保留字符串任务清单', () => {
     expect(harvestCompletionMetadata(
       'TASK: 实现存储层 | AC: 单测覆盖 | AC: 通过 typecheck\nTASK: 接通派工 | AC: 子单可认领',
