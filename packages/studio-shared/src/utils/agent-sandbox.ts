@@ -25,6 +25,8 @@ export interface AgentSandboxOptions {
   egress?: AgentEgressRule[];
   /** 运行时知识目录；每次执行以规范化 per-run 快照只读挂载到同一 canonical 路径。 */
   knowledgeDir?: string;
+  /** #767：文档工单的写白名单（worktree 相对路径）；提供后其余工作区只读。 */
+  writeScope?: { files: string[]; directories: string[] };
   ttlMs?: number;
   platform?: NodeJS.Platform;
   /** Deterministic failure seam for rollback tests; production callers omit it. */
@@ -627,9 +629,68 @@ function prepareKnowledgeSnapshot(knowledgeDir?: string): KnowledgeSnapshot | un
   }
 }
 
+interface PreparedWriteScope {
+  files: string[];
+  directories: string[];
+}
+
+function scopeRelativePath(value: string): string {
+  const normalized = path.posix.normalize(value.replace(/\\/g, '/').replace(/^\.\//, ''));
+  if (!value.trim() || path.posix.isAbsolute(normalized) || normalized === '.' || normalized.startsWith('../')) {
+    throw new Error(`unsafe Agent write scope path: ${value}`);
+  }
+  return normalized;
+}
+
+function assertScopeTarget(worktree: string, target: string): void {
+  const relative = path.relative(worktree, target);
+  if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) {
+    throw new Error(`unsafe Agent write scope target: ${target}`);
+  }
+  let current = target;
+  while (current !== worktree) {
+    if (fs.existsSync(current) && fs.lstatSync(current).isSymbolicLink()) {
+      throw new Error(`unsafe Agent write scope symlink: ${current}`);
+    }
+    current = path.dirname(current);
+  }
+}
+
+/** 先验证全部路径再落任何挂载点；批准的新文档由宿主创建空文件，Agent 只能写这些挂载点。 */
+function prepareWriteScope(worktree: string, scope: AgentSandboxOptions['writeScope']): PreparedWriteScope | undefined {
+  if (!scope) return undefined;
+  const files = new Set([...scope.files, '.agent.log'].map(scopeRelativePath));
+  const directories = new Set([...scope.directories, '.daemon'].map(scopeRelativePath));
+  for (const providerDir of ['.claude', '.codex', '.kimi-code', '.opencode']) {
+    if (fs.existsSync(path.join(worktree, providerDir))) directories.add(providerDir);
+  }
+  const resolve = (relative: string): string => {
+    const target = path.join(worktree, relative);
+    assertScopeTarget(worktree, target);
+    return target;
+  };
+  const prepared: PreparedWriteScope = {
+    files: [...files].map(relative => {
+      const target = resolve(relative);
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      if (!fs.existsSync(target)) fs.writeFileSync(target, '', { mode: 0o644 });
+      if (!fs.statSync(target).isFile()) throw new Error(`unsafe Agent write scope file: ${target}`);
+      return target;
+    }),
+    directories: [...directories].map(relative => {
+      const target = resolve(relative);
+      fs.mkdirSync(target, { recursive: true });
+      if (!fs.statSync(target).isDirectory()) throw new Error(`unsafe Agent write scope directory: ${target}`);
+      return target;
+    }),
+  };
+  return prepared;
+}
+
 export async function prepareAgentSandbox(opts: AgentSandboxOptions): Promise<AgentSandboxHandle> {
   const worktree = assertSupported(opts);
   const gitLayout = resolveGitLayout(worktree, opts.gitCommonDir);
+  const writeScope = prepareWriteScope(worktree, opts.writeScope);
   const sandboxHome = path.join(worktree, '.daemon', 'home');
   fs.mkdirSync(sandboxHome, { recursive: true });
   const restorePermissions = await prepareSandboxPermissions(worktree, gitLayout);
@@ -691,8 +752,11 @@ export async function prepareAgentSandbox(opts: AgentSandboxOptions): Promise<Ag
       '--ro-bind-try', '/lib', '/lib', '--ro-bind-try', '/lib64', '/lib64',
       '--proc', '/proc', '--dev', '/dev', '--tmpfs', '/tmp', '--chmod', '1777', '/tmp',
       '--dir', '/run', '--bind', broker.socketPath, '/run/studio-agent-egress.sock',
-      '--bind', worktree, worktree,
+      writeScope ? '--ro-bind' : '--bind', worktree, worktree,
     ];
+    if (writeScope) {
+      for (const target of [...writeScope.directories, ...writeScope.files]) args.push('--bind', target, target);
+    }
     if (gitLayout?.linked) {
       args.push('--ro-bind', gitLayout.commonDir, gitLayout.commonDir);
       for (const target of gitCommitWriteTargets(gitLayout)) args.push('--bind', target, target);

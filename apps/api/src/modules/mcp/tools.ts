@@ -56,7 +56,7 @@ const allTools: RegisteredTool[] = [
 // FL-026: Register all tools into the registry on module load
 // G2: assign risk levels based on operation type
 for (const tool of allTools) {
-  if (/^(create|store|extract|settle|spawn|approve|send|end|assign|update)/.test(tool.name)) {
+  if (/^(create|store|extract|settle|spawn|approve|send|end|assign|update|request)/.test(tool.name)) {
     tool.riskLevel = 'medium';
   } else if (/^delete|^drop|^truncate/.test(tool.name)) {
     tool.riskLevel = 'high';

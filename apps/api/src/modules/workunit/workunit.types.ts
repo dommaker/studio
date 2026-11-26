@@ -87,8 +87,34 @@ export function hasUnsettledMergeEffect(metadata: unknown): boolean {
   return receipt?.merged === true && (verification === 'not-run' || verification === 'passed');
 }
 
+export interface DocUpdateDocument {
+  path: string;
+  currentClaim: string;
+  codeActual: string;
+  evidence: string[];
+}
+
+export interface DocUpdateIssue {
+  repository: string;
+  directory: string;
+  problem: string;
+  mode?: 'update' | 'review';
+  documents: DocUpdateDocument[];
+  exclusions: string[];
+}
+
+/** #767：频道申请与执行授权共用同一份持久化范围。 */
+export interface DocUpdateRequestMetadata extends DocUpdateIssue {
+  key: string;
+  fingerprint: string;
+  mode: 'update' | 'review';
+  sourceWorkUnitId?: string;
+}
+
 /** Metadata JSON schema — fields that don't warrant first-class columns */
 export interface WorkUnitMetadata {
+  docUpdateRequest?: DocUpdateRequestMetadata;
+  docIssues?: DocUpdateIssue[];
   files?: string[];              // 文件路径列表（文件冲突检查用）
   priority?: 'low' | 'normal' | 'high' | 'critical';
   createdBy?: string;

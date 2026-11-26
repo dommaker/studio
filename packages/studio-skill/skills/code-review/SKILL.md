@@ -206,7 +206,7 @@ REVIEW_RESULT: {"verdict":"pass"|"reject","summary":"一句话结论","issues":[
 | 5 | 安全检查 | 无凭证/注入/权限问题 | 阻断，修复 |
 | 6 | 两轴分列 | 报告契约轴/规范轴分节呈现，未合并定级 | 重排报告 |
 | 7 | warning 全记录 | 所有已知 warning 问题已标记 | 列出遗漏项 |
-| 8 | 沉淀路由 | verdict=pass 前已 invoke exploration-sediment 或显式记录 N/A（无耐久发现） | 不满足则 verdict 不得为 pass |
+| 8 | 沉淀路由 | verdict=pass 前已 invoke exploration-sediment 形成申请/批准记录，或显式记录 N/A（无耐久发现） | 不满足则 verdict 不得为 pass |
 | 8.5 | 可验证声明 | 每条 finding 附定位/命令等证伪方式；无形容词式结论；前置门禁模式产出了审查清单 | 剔除不可证伪的 finding；清单缺项补齐 |
 | 9 | 输出协议 | 报告以合法 `REVIEW_RESULT:` 单行 JSON 结尾，verdict 与 critical 计数一致 | 补上/修正协议行 |
 
@@ -222,8 +222,8 @@ REVIEW_RESULT: {"verdict":"pass"|"reject","summary":"一句话结论","issues":[
 
 自检全部通过后：
 
-1. **invoke exploration-sediment**：把本轮实现 + review 发现按分流清单写入对应目录 CONTEXT.md（无耐久发现则显式记录 N/A）。
-2. **提交 CONTEXT.md 变更**：exploration-sediment 产生的 CONTEXT.md 改动必须 commit，且须在 push 前。
+1. **invoke exploration-sediment**：把本轮实现 + review 发现整理为待更新文件、原因和证据；仅提出未批准建议，或只在已批准范围内写入（无耐久发现则显式记录 N/A）。
+2. **处理 CONTEXT.md 变更**：未批准建议不得写成文件变更；已批准写入的 CONTEXT.md 改动才 commit，且须在 push 前。
 3. **push 分支**：`git push origin <current-branch>`
 4. **push 成功** → 流程结束
 5. **push 失败**（如 `protected branch` / `GH006`）→ 醒目提示：

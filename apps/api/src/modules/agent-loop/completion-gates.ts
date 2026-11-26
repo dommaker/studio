@@ -96,6 +96,7 @@ async function missingContractArtifact(
   wu: WorkUnitData,
   metadata: WorkUnitMetadata,
   reportExists: (workspaceRoot: string, inspection: boolean) => Promise<boolean>,
+  stepModifiedFiles: string[],
 ): Promise<string | null> {
   switch (wu.type) {
     case 'review':
@@ -111,6 +112,11 @@ async function missingContractArtifact(
         ? null : '结论摘要（## 结论摘要 段）';
     case 'analysis': {
       if (metadata.prototype === true) return null; // 原型单契约是 prototype/<name> 分支代码，豁免本闸
+      if (metadata.docUpdateRequest?.mode === 'review') {
+        return stepModifiedFiles.some(file => /(?:^|\/)\.studio\/research\/.+\.md$/.test(file))
+          ? null
+          : '本次复核报告（.studio/research/，须为本步新写入文件）';
+      }
       const root = typeof metadata.workspaceRoot === 'string' && metadata.workspaceRoot.length > 0
         ? metadata.workspaceRoot : null;
       if (!root) return null; // 无落盘根无法校验 → 静默跳过
@@ -132,6 +138,8 @@ export interface CompletionGuardCtx {
   wuId: string;
   metadata: WorkUnitMetadata;
   action: StepResult['action'];
+  /** #767：本步真实 Git 修改清单；文档复核只认其中的新研究报告，不信 Agent 自报路径。 */
+  stepModifiedFiles?: string[];
   /** attestation.by 落档用（profile id） */
   roleId: string;
 }
@@ -491,13 +499,13 @@ export async function runCompletionGuards(
 
   // 收口闸 2（产出实）：非代码类 WU 契约产物锚点缺失 → 降级 progress + contractArtifactHint。
   // 锚点分派见 missingContractArtifact（review→reviewReport、plan→analysisTasks、spec→specTasks、
-  // decision→decisionSuggestion、analysis→调研报告落盘）；代码类不进本闸（由闸 1 覆盖）。
+  // decision→decisionSuggestion、analysis→调研报告落盘；#767 文档复核只认本步新报告）；代码类不进本闸（由闸 1 覆盖）。
   // contractArtifactCount ≥3 → blocked（模式同 verifyFailCount）。
   if (action === 'complete') {
     const reportExists = deps.analysisReportExists ?? hasAnalysisReport;
     let missingAnchor: string | null = null;
     try {
-      missingAnchor = await missingContractArtifact(wu, metadata, reportExists);
+      missingAnchor = await missingContractArtifact(wu, metadata, reportExists, ctx.stepModifiedFiles ?? []);
     } catch {
       missingAnchor = null; // 检查故障静默跳过，绝不因基础设施故障阻断完成
     }

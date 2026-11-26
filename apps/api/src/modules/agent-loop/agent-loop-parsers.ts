@@ -6,7 +6,7 @@ import { existsSync } from 'fs';
 import { join } from 'path';
 import { studioPath } from '@dommaker/studio-shared/studio-dir';
 import { extractToolCalls, type StepCommandRecord, type StepRecordDetails, type StreamEvent } from '@dommaker/studio-shared';
-import { ANALYSIS_TASKS_MAX, INSPECTION_OPPORTUNITIES_MAX, type WorkUnitData } from '../workunit/index.js';
+import { ANALYSIS_TASKS_MAX, INSPECTION_OPPORTUNITIES_MAX, type DocUpdateIssue, type WorkUnitData } from '../workunit/index.js';
 import { MAP_OPENING_FOG_MAX } from '../pmo/index.js';
 import type { ParsedReviewReport } from './review-contract.js';
 import type { StepResult, Observations, Target } from './agent-loop.types.js';
@@ -410,6 +410,22 @@ export function parseTaskBreakdown(text: string): string[] {
     if (tasks.length >= ANALYSIS_TASKS_MAX) break;
   }
   return tasks;
+}
+
+/** #767：DOC_ISSUE 协议行解析；无证据或非 JSON 的条目按无获处理。 */
+export function parseDocIssues(text: string): DocUpdateIssue[] {
+  const issues: DocUpdateIssue[] = [];
+  for (const line of text.split('\n')) {
+    const match = line.match(/^\s*DOC_ISSUE:\s*(\{.*\})\s*$/);
+    if (!match) continue;
+    try {
+      const issue = JSON.parse(match[1]) as DocUpdateIssue;
+      if (!Array.isArray(issue.documents) || issue.documents.length === 0) continue;
+      if (issue.documents.some(doc => !Array.isArray(doc.evidence) || doc.evidence.length === 0)) continue;
+      issues.push(issue);
+    } catch { /* 非 JSON 行按无获处理，不阻断分析收口 */ }
+  }
+  return issues;
 }
 
 /**

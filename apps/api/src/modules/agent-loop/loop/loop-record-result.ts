@@ -23,6 +23,7 @@ import { dispatchResultEvents } from './loop-record-events.js';
 import { knowledgePorts, getKnowledgeExtractionEffects } from '../../knowledge/index.js';
 import { CODE_WORKTREE_TYPES } from '../wu-verification.js';
 import { getErrorMessage } from '../../../utils/errors.js';
+import { listWorkspaceChangedFiles, requestDocScopeExpansion } from '../doc-update-scope.js';
 
 export class ResultRecorder {
   constructor(private readonly deps: ResultRecorderDeps) {}
@@ -48,6 +49,35 @@ export class ResultRecorder {
     // （首 step 的 worktreePath 尚未落库，只看持久化值会漏拦 → 假 complete；
     //   完整事故实录与 undefined-清除口径见 workunit/wu-metadata.ts mergedWuView）
     const metadata: WorkUnitMetadata = mergedWuView(wu.metadata, result.metadataUpdates);
+    const cwdDeps = { getWuById: (id: string) => deps.workUnits.getById(id) };
+    const modifiedFiles = new Set(result.stepRecord?.modifiedFiles ?? []);
+    const gitModifiedFiles = new Set<string>();
+    // #767：工具事件 + COMPLETE 真实 Git diff 先于完成守卫截停；原批准清单不改写。
+    if (!['failed', 'skipped', 'delegate'].includes(result.action)) {
+      if (result.action === 'complete' && metadata.docUpdateRequest) {
+        const cwd = await resolveExecutionCwd(wu, metadata, cwdDeps);
+        if (cwd) {
+          const stepStartedAt = wu.execution?.current?.startedAt ?? (typeof result.executionResult?.totalDurationMs === 'number'
+            ? new Date(Date.now() - result.executionResult.totalDurationMs).toISOString()
+            : undefined);
+          for (const file of await listWorkspaceChangedFiles(
+            cwd, metadata.worktreeBaseBranch, metadata.docUpdateRequest.mode === 'review', stepStartedAt,
+          )) {
+            modifiedFiles.add(file);
+            gitModifiedFiles.add(file);
+          }
+        }
+      }
+      const expansion = await requestDocScopeExpansion(wu, metadata, [...modifiedFiles], deps.fileStore);
+      if (expansion) {
+        result.action = 'need_input';
+        result.summary = `发现批准范围外修改信号：${expansion.files.join('、')}。已暂停并提交扩范围复核申请`
+          + ('workUnitId' in expansion.request ? `（WU ${expansion.request.workUnitId.slice(0, 8)}）` : '（申请未创建）')
+          + '；原工单的批准范围没有改变';
+        result.metadataUpdates = { ...result.metadataUpdates, waitingReason: 'doc-scope-approval' };
+      }
+    }
+
     // P0 修复 6: traceId（与 agentStep 同一来源，供日志行携带）
     const traceId = typeof metadata.traceId === 'string' && metadata.traceId ? metadata.traceId : undefined;
 
@@ -55,9 +85,8 @@ export class ResultRecorder {
     // ./completion-gates.js（行为一字不改，含守卫顺序/hint 写法/l1 台账/合并视图口径）——
     // recordResult 只保留编排：构建合并视图（上方）→ 跑守卫 → delegate/新鲜度/强制收口 →
     // 单次原子写 → 状态迁移与频道通知。git/子任务查询经 deps 注入（loop 绑定的两个方法下传）。
-    const cwdDeps = { getWuById: (id: string) => deps.workUnits.getById(id) };
     const guards = await runCompletionGuards(
-      { wu, wuId, metadata, action: result.action, roleId: deps.role.id },
+      { wu, wuId, metadata, action: result.action, roleId: deps.role.id, stepModifiedFiles: [...gitModifiedFiles] },
       {
         resolveExecutionCwd: (w, m) => resolveExecutionCwd(w, m, cwdDeps),
         listUnfinishedChildren: id => this.listUnfinishedChildren(id),

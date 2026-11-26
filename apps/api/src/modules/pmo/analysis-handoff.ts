@@ -23,7 +23,7 @@
  */
 
 import { type FileStore, WorkUnitMetadataRepository, type SpecTaskSpec } from '@dommaker/studio-shared';
-import { WorkUnitService, DerivationLedger, ANALYSIS_TASKS_MAX, type WorkUnitData, type WorkUnitMetadata } from '../workunit/index.js';
+import { WorkUnitService, DerivationLedger, ANALYSIS_TASKS_MAX, requestDocUpdate, type WorkUnitData, type WorkUnitMetadata } from '../workunit/index.js';
 import { parseWuMetadata } from '../workunit/index.js';
 import { ChannelMessageService } from '../channels/index.js';
 import { resolveStageRouting, resolveOrNotice } from '../channels/index.js';
@@ -135,6 +135,18 @@ export class AnalysisHandoff {
    */
   private async handleInReview(wu: WorkUnitData): Promise<void> {
     const meta = this.readMeta(wu);
+    if (meta.triggerId === 'doc-semantic-review' && Array.isArray(meta.docIssues)) {
+      for (const issue of meta.docIssues) {
+        const result = await requestDocUpdate({
+          ...issue,
+          channelId: wu.channelId ?? undefined,
+          sourceWorkUnitId: wu.id,
+        }, this.fileStore);
+        if (result.outcome === 'invalid') {
+          logger.warn('[AnalysisHandoff] DOC_ISSUE 缺少必要事实，未创建申请', { wuId: wu.id, errors: result.errors });
+        }
+      }
+    }
     if (wu.channelId) {
       await this.postConfirmGuidance(wu);
       return;

@@ -108,16 +108,41 @@ export const INSPECTION_CONTRACT = [
   '  OPPORTUNITY: {"problem":"问题","suggestion":"建议","estimate":"预估（可省）"}',
 ].join('\n');
 
+export const DOC_SEMANTIC_REVIEW_CONTRACT = [
+  '只做语义审查，不得直接修改被审查文档。没有具体原因和可核对证据时不要申请更新。',
+  '每个问题在输出尾部独占一行（证据明确的用 update；修改时间等弱信号只用 review）：',
+  '  DOC_ISSUE: {"repository":"<仓库根>","directory":"<目录>","problem":"<问题>","mode":"update|review","documents":[{"path":"<文档>","currentClaim":"<文档当前说法>","codeActual":"<代码实际情况>","evidence":["<文件/工单/提交证据>"]}],"exclusions":["<本次不包含的范围>"]}',
+  '系统会把 DOC_ISSUE 转为频道 pending 申请；人工批准前不得执行文档修改。',
+].join('\n');
+
+function buildDocUpdateContract(metadata: WorkUnitMetadata): string {
+  const request = metadata.docUpdateRequest!;
+  return [
+    `本单只能${request.mode === 'review' ? '复核' : '修改'}以下批准文档：`,
+    ...request.documents.map(doc => `- ${doc.path}`),
+    ...(request.mode === 'review'
+      ? ['只读复核，不得修改被复核文件；结论写 .studio/research/。需要更新时另提 update 申请。']
+      : []),
+    '本次不包含：',
+    ...(request.exclusions.length > 0 ? request.exclusions.map(item => `- ${item}`) : ['- 未列明的任何文件']),
+    `${request.mode === 'review' ? '除研究报告外不得修改任何文件' : '不得修改批准清单外的文件'}。发现额外文档需求时，用 requestDocUpdate 提交新增文件、原因、证据和排除范围，随后输出 ACTION: NEED_INPUT 暂停；未经新申请批准不得继续扩范围。`,
+  ].join('\n');
+}
+
 /**
  * #119: 组装 `## 产出契约` 段 —— 按 WU type 产出格式 + 最小模板（CONTRACT_TEMPLATES）。
  * 未知/无契约 type → 空段（不注入）。超预算按 estimateTokens 口径截（与其他段同口径），
  * originalTokens > tokens 由 runSection 落 prompt:section_trimmed 埋点（定额见 SECTION_QUOTAS.contract）。
  */
 export function buildContractSection(wu: WorkUnitData, metadata: WorkUnitMetadata, tokenBudget: number): BuiltSection {
-  // #163（T8-E2）：巡检单契约优先于 analysis 通用模板
-  let template = (wu.type === 'analysis' && metadata.inspection === true)
-    ? INSPECTION_CONTRACT
-    : CONTRACT_TEMPLATES[wu.type];
+  // 专项变体优先于通用 type 模板；文档执行范围以持久化申请为准。
+  let template = metadata.docUpdateRequest
+    ? buildDocUpdateContract(metadata)
+    : wu.type === 'analysis' && metadata.triggerId === 'doc-semantic-review'
+      ? DOC_SEMANTIC_REVIEW_CONTRACT
+      : wu.type === 'analysis' && metadata.inspection === true
+        ? INSPECTION_CONTRACT
+        : CONTRACT_TEMPLATES[wu.type];
   // #567：plan + directionPick:false → 方向锁定段替换为关闭提示（INSPECTION_CONTRACT 变体先例的轻量版）
   if (wu.type === 'plan' && metadata.directionPick === false && template) {
     template = template.replace(PLAN_DIRECTION_SECTION, PLAN_DIRECTION_DISABLED_HINT);

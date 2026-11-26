@@ -40,7 +40,7 @@ pnpm start  # 启动生产服务
 ## 知识入口
 
 - `.harness/knowledge/`：项目知识库，用 `harness knowledge` 查询
-- 各源码目录的 `CONTEXT.md` 是权威模块文档（现有 37 个），改动代码时同步更新
+- 各源码目录的 `CONTEXT.md` 是权威模块文档（现有 37 个），更新前先形成原因、证据和文件范围，经频道批准后写入
 
 <!-- PRESERVE:governance -->
 ## 治理契约
@@ -63,7 +63,7 @@ pnpm start  # 启动生产服务
 避免重复探索的三条规则：
 
 - **探索前**：先读目标目录的 `CONTEXT.md`（模块级耐久知识散置在各源码目录）+ `docs/plans/` 相关计划，能回答就不再重复探索。
-- **探索/实现后**：把新发现的关键事实（数据流、存储布局、调用链、坑）更新到对应源码目录 `CONTEXT.md` 的「核心导出 / 注意事项」。凡启动过调研（explore agent / 多路搜索 / 多文件排查）的任务，收尾必须按 `~/.studio/skills/exploration-sediment/SKILL.md` 的分流清单过一遍，并在交付回复中列出沉淀清单（写了哪几条、其余为何不写）。
+- **探索/实现后**：先把新发现的关键事实（数据流、存储布局、调用链、坑）整理成待更新文件、文档当前说法、代码实际情况和可核对证据，经对应频道批准后才写入 `CONTEXT.md`。凡启动过调研（explore agent / 多路搜索 / 多文件排查）的任务，收尾必须按 `~/.studio/skills/exploration-sediment/SKILL.md` 的分流清单过一遍；交付清单区分「已批准写入」和「仅提出建议」，不得把未批准建议写成已完成沉淀。（#767，2026-11-26）
 - **计划落盘**：非平凡任务的计划一律先写 `docs/plans/YYYY-MM-<slug>.md` 再实施。
 
 ## AGENTS.md 维护
@@ -115,7 +115,7 @@ pnpm start  # 启动生产服务
 ## 模块索引
 
 > 本区段由 `pnpm gen:agents-md`（scripts/gen-agents-md.mjs）生成，请勿手改；
-> 摘要取自各目录 CONTEXT.md 的「职责」节；新增/变更模块后补 CONTEXT.md 并重跑该命令。
+> 摘要取自各目录 CONTEXT.md 的「职责」节；新增/变更模块后先形成原因、证据和文件范围，经频道批准写入 CONTEXT.md，再重跑该命令。
 > AGENTS.md 全文（含 harness 生成的导读部分）用 `pnpm agents-md:sync` 重建，勿手改本文件。
 
 | 目录 | 说明 |

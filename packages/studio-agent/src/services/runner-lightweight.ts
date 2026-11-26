@@ -139,6 +139,9 @@ export async function executeLightweightSession(state: RunnerExecutionState, tas
         provider,
         executionId: task.executionId,
         knowledgeDir: studioPath('knowledge'),
+        ...(task.parameters?.writeScope
+          ? { writeScope: task.parameters.writeScope as { files: string[]; directories: string[] } }
+          : {}),
         env: buildSessionEnv({ task, role: agentRole as 'analyst' | 'executor', withWorkUnitEnv: true, worktree }),
         ttlMs: (task.timeoutMs ?? 30 * 60_000) + 5 * 60_000,
       });

@@ -112,6 +112,14 @@ export async function executeAgentStep(
       ...(metadataUpdates.worktreeBaseRepo ?? metadata.worktreeBaseRepo
         ? { worktreeBaseRepo: metadataUpdates.worktreeBaseRepo ?? metadata.worktreeBaseRepo }
         : {}),
+      ...(metadata.docUpdateRequest || metadata.triggerId === 'doc-semantic-review' ? {
+        writeScope: {
+          files: metadata.docUpdateRequest?.mode === 'update'
+            ? metadata.docUpdateRequest.documents.map(doc => doc.path)
+            : [],
+          directories: metadata.docUpdateRequest?.mode === 'update' ? [] : ['.studio/research'],
+        },
+      } : {}),
       extraEnv: {
         STUDIO_WORKUNIT_ID: wu.id,
         STUDIO_CHANNEL_ID: wu.channelId ?? '',

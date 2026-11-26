@@ -104,7 +104,7 @@ function buildSection(entries) {
 ## 模块索引
 
 > 本区段由 \`pnpm gen:agents-md\`（scripts/gen-agents-md.mjs）生成，请勿手改；
-> 摘要取自各目录 CONTEXT.md 的「职责」节；新增/变更模块后补 CONTEXT.md 并重跑该命令。
+> 摘要取自各目录 CONTEXT.md 的「职责」节；新增/变更模块后先形成原因、证据和文件范围，经频道批准写入 CONTEXT.md，再重跑该命令。
 > AGENTS.md 全文（含 harness 生成的导读部分）用 \`pnpm agents-md:sync\` 重建，勿手改本文件。
 
 | 目录 | 说明 |
