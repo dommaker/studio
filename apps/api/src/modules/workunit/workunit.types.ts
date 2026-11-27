@@ -9,7 +9,7 @@ import { parseAttestations, type WuAttestations } from '@dommaker/studio-shared'
 
 export interface WorkUnitMergeIntent {
   id: string;
-  state: 'queued' | 'running';
+  state: 'queued' | 'running' | 'failed' | 'succeeded';
   requestedAt: string;
   startedAt?: string;
   sourceBranch: string;
@@ -252,8 +252,9 @@ export interface WorkUnitMetadata {
   verifyFailCount?: number;   // 自动验证连续失败计数（≥3 → blocked）
   verifyFailHint?: string;    // 验证失败提示（失败命令+输出尾部，注入下一轮 prompt 后清除）
   // B3b-ii 评审通过后自动合并（决策 D1/D3 后半，merge-on-review-pass.ts）
-  mergeIntent?: WorkUnitMergeIntent;   // 评审接受后的持久合并意图；queued/running 时 WU 保持 in_review
-  mergeReceipt?: WorkUnitMergeReceipt; // 真实 Git 合并与目标验证回执；代码 WU 的完成/交付证据
+  mergeIntent?: WorkUnitMergeIntent;   // 评审接受后的持久合并意图；queued/running 待执行，succeeded/failed 为本轮终态
+  mergeReceipt?: WorkUnitMergeReceipt; // 当前轮真实 Git 合并与目标验证回执；代码 WU 的完成/交付证据
+  mergeReceiptHistory?: WorkUnitMergeReceipt[]; // 已失败轮次的只追加历史，新轮不得改写
   /** #710：历史 done 的补证状态；unverified 永不等于严格交付证据。 */
   legacyEvidence?: {
     status: 'legacy-unverified' | 'reconciled';

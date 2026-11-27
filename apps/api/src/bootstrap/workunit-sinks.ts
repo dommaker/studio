@@ -2,7 +2,7 @@
 import { recordAgentDecision } from '../modules/audit-logs/index.js';
 import { ChannelMessageService, getExternalReplyService, resolveOrNotice } from '../modules/channels/index.js';
 import { registerWorkUnitPorts } from '../modules/workunit/index.js';
-import { RequirementService, resolvePmoProjectIdForWU } from '../modules/requirements/index.js';
+import { RequirementService, resolvePmoBranchForWU, resolvePmoProjectIdForWU } from '../modules/requirements/index.js';
 import {
   applyPlanDirection,
   applyPlanRuling,
@@ -87,6 +87,7 @@ export function registerWorkUnitSinks(): void {
     audit: recordAgentDecision,
     projectRead: {
       resolvePmoId: resolvePmoProjectIdForWU,
+      resolvePmoBranch: resolvePmoBranchForWU,
       selectProjectSnapshots: async (projectId, fileStore, snapshots) => {
         const requirements = await new RequirementService(fileStore).list();
         return selectProjectSnapshots(projectId, requirements, snapshots);

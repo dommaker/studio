@@ -14,13 +14,14 @@ import type { WorkUnitData } from '../workunit-crud.js';
 import { mergeWorktreeBranchOnReviewPass, recoverWorktreeMerges, cleanupPrototypeWorktreeOnReviewPass } from '../merge-on-review-pass.js';
 import { EffectService } from '../effects.js';
 
-const { mockExecSh, mockExecFile, mockHostExecFile, mockPrepareVerificationSandbox, mockPostWuSystemMessage, mockResolvePmoProjectId, mockSystemExecRun, mockLoadSingleSkill, mockDispatchMonitorAlerts } = vi.hoisted(() => ({
+const { mockExecSh, mockExecFile, mockHostExecFile, mockPrepareVerificationSandbox, mockPostWuSystemMessage, mockResolvePmoProjectId, mockResolvePmoBranch, mockSystemExecRun, mockLoadSingleSkill, mockDispatchMonitorAlerts } = vi.hoisted(() => ({
   mockExecSh: vi.fn(),
   mockExecFile: vi.fn(),
   mockHostExecFile: vi.fn(),
   mockPrepareVerificationSandbox: vi.fn(),
   mockPostWuSystemMessage: vi.fn(),
   mockResolvePmoProjectId: vi.fn(),
+  mockResolvePmoBranch: vi.fn(),
   mockSystemExecRun: vi.fn(),
   mockLoadSingleSkill: vi.fn(),
   mockDispatchMonitorAlerts: vi.fn(),
@@ -42,6 +43,7 @@ vi.mock('@dommaker/studio-shared/node', async (importOriginal) => {
 // 归属项目 id（不再读 metadata.pmoProjectId 缓存）；mock 按创建期戳 pmoId 解析
 vi.mock('../../requirements/pmo-branch-resolver.js', () => ({
   resolvePmoProjectIdForWU: mockResolvePmoProjectId,
+  resolvePmoBranchForWU: mockResolvePmoBranch,
 }));
 
 // LLM 解冲突：spawn 复用 system-executor 一次性会话（mock 掉真实 LLM 调用）
@@ -71,6 +73,8 @@ const HUMAN_CONFIRMATION = {
   l3: { verdict: 'approved' as const, by: 'alice', at: '2026-11-08T00:00:00Z', kind: 'human-confirm' },
 };
 let currentCheckout = BASE;
+let sourceCheckout: string | null = null;
+let sourceCommonDir: string | null = null;
 
 let tmpDir: string;
 let fileStore: FileStore;
@@ -90,13 +94,18 @@ function worktreeMeta(extra?: Partial<WorkUnitMetadata>): WorkUnitMetadata {
 }
 
 async function createWu(metadata: WorkUnitMetadata, status = 'in_review', type = 'task'): Promise<WorkUnitData> {
-  return wuService.create({
+  const created = await wuService.create({
     scope: '实现登录接口',
     type,
     channelId: 'ch-merge',
     status,
     metadata,
   });
+  if (!metadata.pmoBranch || metadata.worktreeBranch !== BRANCH) return created;
+  const normalized = { ...metadata, worktreeBranch: `task/${created.id}` };
+  if (sourceCheckout === null) sourceCheckout = normalized.worktreeBranch!;
+  await wuService.update(created.id, { metadata: normalized });
+  return (await wuService.getById(created.id))!;
 }
 
 /** 默认 git mock：全部成功；rev-parse 返回固定 HEAD。失败场景由各用例 mockImplementation 覆盖 */
@@ -115,9 +124,19 @@ function mockGit(): void {
     cb: (error: Error | null, stdout: string, stderr: string) => void,
   ) => {
     const gitArgs = args.slice(trustedAgentGitArgs([]).length);
-    if (gitArgs.includes('--git-common-dir')) return cb(null, `${REPO}/.git\n`, '');
-    if (gitArgs.includes('--abbrev-ref')) return cb(null, `${currentCheckout}\n`, '');
-    if (gitArgs[0] === 'worktree' && gitArgs[1] === 'add') fs.mkdirSync(gitArgs[3], { recursive: true });
+    const commandCwd = gitArgs[0] === '-C' ? gitArgs[1] : opts.cwd;
+    if (gitArgs.includes('--git-common-dir')) {
+      return cb(null, `${commandCwd === WT && sourceCommonDir ? sourceCommonDir : `${REPO}/.git`}\n`, '');
+    }
+    if (gitArgs.includes('--abbrev-ref')) {
+      return cb(null, `${commandCwd === WT && sourceCheckout ? sourceCheckout : currentCheckout}\n`, '');
+    }
+    if (gitArgs[0] === 'worktree' && gitArgs[1] === 'add') {
+      fs.mkdirSync(gitArgs[3], { recursive: true });
+      for (const file of ['package.json', 'pnpm-lock.yaml']) {
+        if (fs.existsSync(path.join(REPO, file))) fs.copyFileSync(path.join(REPO, file), path.join(gitArgs[3], file));
+      }
+    }
     mockExecSh(`git ${gitArgs.join(' ')}`, { cwd: opts.cwd, timeoutMs: opts.timeout }).then(
       (result: { stdout: string; stderr: string }) => cb(null, result.stdout, result.stderr),
       (error: Error) => cb(error, '', ''),
@@ -137,6 +156,8 @@ async function studioMessages(wuId: string) {
 beforeEach(async () => {
   vi.clearAllMocks();
   currentCheckout = BASE;
+  sourceCheckout = null;
+  sourceCommonDir = null;
   mockHostExecFile.mockResolvedValue({ stdout: '', stderr: '' });
   mockPrepareVerificationSandbox.mockImplementation(async (opts: { command: string; env: NodeJS.ProcessEnv }) => ({
     command: opts.command, env: opts.env, dispose: vi.fn(),
@@ -145,6 +166,15 @@ beforeEach(async () => {
   mockResolvePmoProjectId.mockImplementation(async (wu: { metadata?: string | null }) => {
     try {
       return (JSON.parse(wu.metadata ?? '{}') as { pmoId?: string }).pmoId ?? null;
+    } catch {
+      return null;
+    }
+  });
+  mockResolvePmoBranch.mockImplementation(async (wu: { metadata?: string | null }) => {
+    try {
+      const metadata = JSON.parse(wu.metadata ?? '{}') as WorkUnitMetadata;
+      if (!metadata.pmoId || !metadata.pmoBranch) return null;
+      return { projectId: metadata.pmoId, branch: metadata.pmoBranch, repo: metadata.worktreeBaseRepo ?? null };
     } catch {
       return null;
     }
@@ -310,6 +340,7 @@ describe('B3b-ii: 评审通过后自动合并', () => {
   });
 
   it('PMO-b：落档 pmoBranch → 合到 PMO 分支的集成交合（不动 baseRepo checkout）', async () => {
+    currentCheckout = 'PMO-11';
     fs.mkdirSync(path.join(tmpDir, 'worktrees', 'pmo-proj-1'), { recursive: true });
     // 2026-08 归因统一：项目 id 不再读 pmoProjectId 缓存，由创建期戳 pmoId 经 resolver 重解析
     const wu = await createWu(worktreeMeta({ pmoBranch: 'PMO-11', pmoId: 'proj-1', attestations: HUMAN_CONFIRMATION }));
@@ -328,7 +359,7 @@ describe('B3b-ii: 评审通过后自动合并', () => {
     expect(mergeCmd).not.toContain(`git -C '${REPO}'`);
     expect(mockExecFile).toHaveBeenCalledWith(
       'git',
-      [...trustedAgentGitArgs([]), '-C', expect.stringContaining('pmo-proj-1'), 'merge', '--no-ff', '-m', `merge: ${wu.id} 实现登录接口`, '--', BRANCH],
+      [...trustedAgentGitArgs([]), '-C', expect.stringContaining('pmo-proj-1'), 'merge', '--no-ff', '-m', `merge: ${wu.id} 实现登录接口`, '--', `task/${wu.id}`],
       expect.objectContaining({ cwd: expect.stringContaining('pmo-proj-1') }), expect.any(Function),
     );
     // mergeCommit 读集成交合 HEAD
@@ -336,6 +367,90 @@ describe('B3b-ii: 评审通过后自动合并', () => {
     // 频道通知说 PMO 分支
     const msgs = await studioMessages(wu.id);
     expect(msgs.some(m => m.content.includes('已合并到 PMO-11'))).toBe(true);
+  });
+
+  it('最后一个 PMO 任务清理后删除集成交合目录并保留需求分支', async () => {
+    currentCheckout = 'PMO-11';
+    const wu = await createWu(worktreeMeta({
+      pmoBranch: 'PMO-11', pmoId: 'proj-1', attestations: HUMAN_CONFIRMATION,
+    }));
+
+    const outcome = await mergeWorktreeBranchOnReviewPass(wuService, wu, fileStore);
+
+    expect(outcome.merged).toBe(true);
+    const commands = calledCommands();
+    expect(commands.some(command => command.includes('worktree remove') && command.includes('pmo-proj-1'))).toBe(true);
+    expect(commands.some(command => command.includes('branch -d') && command.includes('PMO-11'))).toBe(false);
+    const metadata = JSON.parse((await wuService.getById(wu.id))!.metadata!) as WorkUnitMetadata;
+    expect(metadata.mergeCleanedAt).toEqual(expect.any(String));
+  });
+
+  it('集成交合删除失败后恢复只续清理，不重复 merge', async () => {
+    currentCheckout = 'PMO-11';
+    mockExecSh.mockImplementation(async (command: string) => {
+      if (command.includes('worktree remove') && command.includes('pmo-proj-1')) throw new Error('integration busy');
+      if (command.includes('--git-common-dir')) return { stdout: `${REPO}/.git\n`, stderr: '' };
+      if (command.includes('rev-parse HEAD')) return { stdout: `${HEAD}\n`, stderr: '' };
+      return { stdout: '', stderr: '' };
+    });
+    const wu = await createWu(worktreeMeta({
+      pmoBranch: 'PMO-11', pmoId: 'proj-1', attestations: HUMAN_CONFIRMATION,
+    }));
+
+    await mergeWorktreeBranchOnReviewPass(wuService, wu, fileStore);
+    const pending = await wuService.getById(wu.id);
+    expect(pending!.status).toBe('done');
+    expect((JSON.parse(pending!.metadata!) as WorkUnitMetadata).mergeCleanedAt).toBeUndefined();
+
+    mockGit();
+    const recovered = await recoverWorktreeMerges(wuService, fileStore);
+
+    expect(recovered.failed).toBe(0);
+    const metadata = JSON.parse((await wuService.getById(wu.id))!.metadata!) as WorkUnitMetadata;
+    expect(metadata.mergeCleanedAt).toEqual(expect.any(String));
+    expect(calledCommands().filter(command => command.includes('merge --no-ff'))).toHaveLength(1);
+  });
+
+  it('同腿两个任务只有最后清理者删除集成交合目录', async () => {
+    currentCheckout = 'PMO-11';
+    const first = await createWu(worktreeMeta({
+      pmoBranch: 'PMO-11', pmoId: 'proj-1', attestations: HUMAN_CONFIRMATION,
+    }));
+    const second = await createWu(worktreeMeta({
+      pmoBranch: 'PMO-11', pmoId: 'proj-1', attestations: HUMAN_CONFIRMATION,
+    }));
+
+    sourceCheckout = `task/${first.id}`;
+    await mergeWorktreeBranchOnReviewPass(wuService, first, fileStore);
+    expect(calledCommands().some(command => command.includes('worktree remove') && command.includes('pmo-proj-1'))).toBe(false);
+    expect((JSON.parse((await wuService.getById(first.id))!.metadata!) as WorkUnitMetadata).mergeCleanedAt).toEqual(expect.any(String));
+
+    sourceCheckout = `task/${second.id}`;
+    await mergeWorktreeBranchOnReviewPass(wuService, second, fileStore);
+    expect(calledCommands().some(command => command.includes('worktree remove') && command.includes('pmo-proj-1'))).toBe(true);
+    expect(calledCommands().filter(command => command.includes('merge --no-ff'))).toHaveLength(2);
+  });
+
+  it('另一个 PMO 的未完成任务不阻断清理，其 worktree 和分支不被触碰', async () => {
+    currentCheckout = 'PMO-11';
+    const otherWorktree = path.join(tmpDir, 'worktrees', 'wu-other');
+    fs.mkdirSync(otherWorktree, { recursive: true });
+    const other = await createWu(worktreeMeta({
+      pmoBranch: 'PMO-other', pmoId: 'proj-other', worktreePath: otherWorktree, worktreeBranch: 'task/other',
+    }));
+    const current = await createWu(worktreeMeta({
+      pmoBranch: 'PMO-11', pmoId: 'proj-1', attestations: HUMAN_CONFIRMATION,
+    }));
+
+    sourceCheckout = `task/${current.id}`;
+    await mergeWorktreeBranchOnReviewPass(wuService, current, fileStore);
+
+    expect((await wuService.getById(current.id))!.status).toBe('done');
+    expect((await wuService.getById(other.id))!.status).toBe('in_review');
+    expect(calledCommands().some(command => command.includes('merge --no-ff') && command.includes('task/other'))).toBe(false);
+    expect(calledCommands().some(command => command.includes('worktree remove') && command.includes(otherWorktree))).toBe(false);
+    expect(calledCommands().some(command => command.includes('branch -D') && command.includes('task/other'))).toBe(false);
+    expect(calledCommands().some(command => command.includes('worktree remove') && command.includes('pmo-proj-1'))).toBe(true);
   });
 
   it('PMO-b：集成交合准备失败 → 转人工（不静默回落错误目标）', async () => {
@@ -380,6 +495,49 @@ describe('B3b-ii: 评审通过后自动合并', () => {
     expect((await wuService.getById(wu.id))!.status).toBe('blocked');
     const msgs = await studioMessages(wu.id);
     expect(msgs.some(m => m.content.includes('归属项目解析失败') && m.content.includes('转人工'))).toBe(true);
+  });
+
+  it('PMO 当前需求分支与任务陈旧记录不一致时零 merge', async () => {
+    mockResolvePmoBranch.mockResolvedValue({ projectId: 'proj-1', branch: 'PMO-current', repo: REPO });
+    const wu = await createWu(worktreeMeta({
+      pmoId: 'proj-1', pmoBranch: 'PMO-stale', worktreeBaseBranch: 'PMO-stale',
+    }));
+
+    const outcome = await mergeWorktreeBranchOnReviewPass(wuService, wu, fileStore);
+
+    expect(outcome).toEqual({ attempted: true, merged: false, conflictFiles: [], reason: 'conflict' });
+    expect(calledCommands().some(command => command.includes('merge --no-ff'))).toBe(false);
+    expect((await wuService.getById(wu.id))!.status).toBe('blocked');
+  });
+
+  it('恢复时已有回执目标不等于当前 PMO 需求分支，零 merge 且不得完成', async () => {
+    const wu = await createWu(worktreeMeta({
+      pmoId: 'proj-1', pmoBranch: 'PMO-11', mergedAt: new Date().toISOString(), mergeCommit: HEAD,
+      mergeReceipt: {
+        id: 'merge:wrong-target', merged: true, mergedAt: new Date().toISOString(), mergeCommit: HEAD,
+        targetBranch: 'PMO-other', verification: { status: 'not-run', ran: [] },
+      },
+    }));
+
+    const outcome = await mergeWorktreeBranchOnReviewPass(wuService, wu, fileStore, { recovery: true });
+
+    expect(outcome).toEqual({ attempted: true, merged: false, conflictFiles: [], reason: 'conflict' });
+    expect(calledCommands().some(command => command.includes('merge --no-ff'))).toBe(false);
+    expect((await wuService.getById(wu.id))!.status).toBe('blocked');
+  });
+
+  it('PMO 任务 worktree 实际检出分支与记录不一致时零 merge', async () => {
+    currentCheckout = 'PMO-11';
+    sourceCheckout = 'task/another-wu';
+    const wu = await createWu(worktreeMeta({
+      pmoBranch: 'PMO-11', pmoId: 'proj-1', attestations: HUMAN_CONFIRMATION,
+    }));
+
+    const outcome = await mergeWorktreeBranchOnReviewPass(wuService, wu, fileStore);
+
+    expect(outcome).toEqual({ attempted: true, merged: false, conflictFiles: [], reason: 'conflict' });
+    expect(calledCommands().some(command => command.includes('merge --no-ff'))).toBe(false);
+    expect((await wuService.getById(wu.id))!.status).toBe('blocked');
   });
 
   it('#701 非 PMO 当前 checkout 不等于记录 baseBranch → 不合并且保留现场转人工', async () => {
@@ -997,6 +1155,77 @@ describe('B3b-ii: 评审通过后自动合并', () => {
     }));
     expect(calledCommands().some(c => c.includes('merge --no-ff'))).toBe(true);
     expect((await studioMessages(wu.id)).some(m => m.content.includes(`已合并到 ${BASE}`))).toBe(true);
+  });
+
+  it('目标验证失败修复后再次评审创建新轮合并，旧失败回执保留在历史', async () => {
+    fs.writeFileSync(path.join(REPO, 'package.json'), JSON.stringify({ scripts: { typecheck: 'tsc' } }));
+    fs.writeFileSync(path.join(REPO, 'pnpm-lock.yaml'), '');
+    mockExecSh.mockImplementation(async (cmd: string) => {
+      if (cmd === 'pnpm exec tsc --noEmit') throw Object.assign(new Error('exit 1'), { stderr: 'TS2322: type mismatch' });
+      if (cmd.includes('rev-parse HEAD')) return { stdout: `${HEAD}\n`, stderr: '' };
+      return { stdout: '', stderr: '' };
+    });
+    currentCheckout = 'pmo/feature';
+    const wu = await createWu(worktreeMeta({ pmoId: 'pmo-1', pmoBranch: 'pmo/feature' }));
+    await wuService.reviewPassed(wu.id);
+    await waitForReviewPassSettled();
+    const failed = await wuService.getById(wu.id);
+    expect(failed!.status).toBe('blocked');
+    const failedReceipt = JSON.parse(failed!.metadata!).mergeReceipt as WorkUnitMetadata['mergeReceipt'];
+
+    mockGit();
+    await wuService.transitionStatus(wu.id, 'active');
+    await wuService.transitionStatus(wu.id, 'in_review');
+    await wuService.reviewPassed(wu.id);
+    await waitForReviewPassSettled();
+
+    const completed = await wuService.getById(wu.id);
+    const metadata = JSON.parse(completed!.metadata!) as WorkUnitMetadata;
+    expect(completed!.status).toBe('done');
+    expect(metadata.mergeReceipt).toEqual(expect.objectContaining({
+      id: `merge:${wu.id}:attempt:2`, merged: true, targetBranch: 'pmo/feature',
+      verification: expect.objectContaining({ status: 'passed' }),
+    }));
+    expect(metadata.mergeReceiptHistory).toEqual([failedReceipt]);
+    expect(completed!.effects?.find(effect => effect.idempotencyKey === `merge:${wu.id}:attempt:2`))
+      .toEqual(expect.objectContaining({ status: 'succeeded', attempts: 1 }));
+    expect(calledCommands().filter(command => command.includes('merge --no-ff'))).toHaveLength(2);
+    expect(calledCommands().every(command => !command.includes(`merge --no-ff -m merge: ${wu.id}`) || command.includes('worktrees'))).toBe(true);
+  });
+
+  it('合并冲突修复后再次评审创建新轮合并，旧冲突回执保留在历史', async () => {
+    fs.writeFileSync(path.join(REPO, 'package.json'), JSON.stringify({ scripts: { typecheck: 'tsc' } }));
+    fs.writeFileSync(path.join(REPO, 'pnpm-lock.yaml'), '');
+    mockExecSh.mockImplementation(async (cmd: string) => {
+      if (cmd.includes('merge --no-ff') || cmd.includes('rebase --')) throw new Error('CONFLICT: content');
+      if (cmd.includes('diff --name-only --diff-filter=U')) return { stdout: 'src/a.ts\n', stderr: '' };
+      return { stdout: '', stderr: '' };
+    });
+    currentCheckout = 'pmo/feature';
+    const wu = await createWu(worktreeMeta({ pmoId: 'pmo-1', pmoBranch: 'pmo/feature' }));
+    await wuService.reviewPassed(wu.id);
+    await waitForReviewPassSettled();
+    const failed = await wuService.getById(wu.id);
+    expect(failed!.status).toBe('blocked');
+    const failedReceipt = JSON.parse(failed!.metadata!).mergeReceipt as WorkUnitMetadata['mergeReceipt'];
+    expect(failedReceipt?.failure?.kind).toBe('conflict');
+
+    mockGit();
+    await wuService.transitionStatus(wu.id, 'active');
+    await wuService.transitionStatus(wu.id, 'in_review');
+    await wuService.reviewPassed(wu.id);
+    await waitForReviewPassSettled();
+
+    const completed = await wuService.getById(wu.id);
+    const metadata = JSON.parse(completed!.metadata!) as WorkUnitMetadata;
+    expect(completed!.status).toBe('done');
+    expect(metadata.mergeReceipt).toEqual(expect.objectContaining({
+      id: `merge:${wu.id}:attempt:2`, merged: true, targetBranch: 'pmo/feature',
+      verification: expect.objectContaining({ status: 'passed' }),
+    }));
+    expect(metadata.mergeReceiptHistory).toEqual([failedReceipt]);
+    expect(metadata.mergeCleanedAt).toEqual(expect.any(String));
+    expect(calledCommands().filter(command => command.includes('merge --no-ff'))).toHaveLength(2);
   });
 
   it('并发 reviewPassed 单飞：同一 WU 只执行一次 Git merge', async () => {

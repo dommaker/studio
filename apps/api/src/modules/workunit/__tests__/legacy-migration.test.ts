@@ -198,7 +198,8 @@ describe('历史完成代码 WU 的真实 Git 对账', () => {
     const mergeCommit = git(repo, ['rev-parse', 'HEAD']);
     const original = await seedLegacy({
       id: 'legacy-merged', status: 'done', channelId: 'channel-1', reqId: 'REQ-0001',
-      metadata: { ...legacyGitMetadata(repo, branch), pmoId: 'PMO-1', attestations: approvedEvidence },
+      // #768：mergeCleanedAt 是交付证据（清理哨兵），历史夹具显式补齐以保留「可交付」原意图
+      metadata: { ...legacyGitMetadata(repo, branch), pmoId: 'PMO-1', mergeCleanedAt: COMPLETED, attestations: approvedEvidence },
     });
 
     await migrateLegacyWorkUnits(store, { verify: passedVerification });

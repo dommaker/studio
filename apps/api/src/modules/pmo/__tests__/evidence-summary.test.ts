@@ -30,6 +30,7 @@ const mergeReceipt = {
 };
 const fullEvidence = {
   mergeReceipt,
+  mergeCleanedAt: '2026-07-29T00:50:00Z', // #768：清理哨兵是交付证据的一部分，历史夹具显式补齐
   attestations: { l1: att('verify'), l2: att('agent-review'), l3: att('human-confirm') },
 };
 
@@ -162,6 +163,7 @@ describe('summarizeEvidence', () => {
 
     const withoutL3 = wu({ metadataObj: {
       mergeReceipt: unavailable,
+      mergeCleanedAt: '2026-07-29T00:50:00Z',
       attestations: { l1: att('verify'), l2: att('agent-review') },
     } });
     const s = summarizeEvidence([withoutL3]);
@@ -174,6 +176,7 @@ describe('summarizeEvidence', () => {
     const unavailable = { ...mergeReceipt, verification: { status: 'unavailable', ran: [] } };
     const accepted = wu({ metadataObj: {
       mergeReceipt: unavailable,
+      mergeCleanedAt: '2026-07-29T00:50:00Z',
       attestations: { l2: att('agent-review'), l3: att('human-confirm') },
     } });
     const s = summarizeEvidence([accepted]);
@@ -236,9 +239,73 @@ describe('summarizeEvidence', () => {
   });
 
   it('l2 自评计数（不阻断交付）', () => {
-    const self = wu({ metadataObj: { mergeReceipt, attestations: { l1: att('verify'), l2: att('agent-review', { selfReview: true }), l3: att('human-confirm') } } });
+    const self = wu({ metadataObj: { mergeReceipt, mergeCleanedAt: '2026-07-29T00:50:00Z', attestations: { l1: att('verify'), l2: att('agent-review', { selfReview: true }), l3: att('human-confirm') } } });
     const s = summarizeEvidence([self]);
     expect(s.selfReviewCount).toBe(1);
     expect(s.deliverable).toBe(true);
+  });
+
+  it('#768：receipt 可接受但缺 mergeCleanedAt → cleanupMissing 且阻断 deliverable；补齐后可交付', () => {
+    const { mergeCleanedAt: _dropped, ...noCleanup } = fullEvidence;
+    const item = wu({ metadataObj: noCleanup });
+    const s = summarizeEvidence([item]);
+    expect(s.mergeMissing).toEqual([]);
+    expect(s.verificationUnavailable).toEqual([]);
+    expect(s.cleanupMissing).toEqual([item.id]);
+    expect(s.deliverable).toBe(false);
+
+    const cleaned = wu({ metadataObj: fullEvidence });
+    const s2 = summarizeEvidence([cleaned]);
+    expect(s2.cleanupMissing).toEqual([]);
+    expect(s2.deliverable).toBe(true);
+  });
+
+  it('#768：receipt 可接受但目标验证待人工（unavailable 无 L3）时 cleanup 缺口并列，不互相吞掉', () => {
+    const unavailable = { ...mergeReceipt, verification: { status: 'unavailable', ran: [] } };
+    const item = wu({ metadataObj: {
+      mergeReceipt: unavailable,
+      attestations: { l1: att('verify'), l2: att('agent-review') },
+    } });
+    const s = summarizeEvidence([item]);
+    expect(s.verificationUnavailable).toEqual([item.id]);
+    expect(s.cleanupMissing).toEqual([item.id]);
+    expect(s.deliverable).toBe(false);
+  });
+
+  it('#768：receipt.targetBranch 必须等于任务记录目标（pmoBranch ?? worktreeBaseBranch，存在才校验）', () => {
+    // pmoBranch 优先于 worktreeBaseBranch
+    const wrongPmo = wu({ metadataObj: { ...fullEvidence, pmoBranch: 'PMO-2', worktreeBaseBranch: 'PMO-1' } });
+    const s1 = summarizeEvidence([wrongPmo]);
+    expect(s1.mergeMissing).toEqual([wrongPmo.id]);
+    expect(s1.deliverable).toBe(false);
+
+    // 无 pmoBranch 时按 worktreeBaseBranch 校验
+    const wrongBase = wu({ metadataObj: { ...fullEvidence, worktreeBaseBranch: 'master' } });
+    expect(summarizeEvidence([wrongBase]).mergeMissing).toEqual([wrongBase.id]);
+
+    // 记录目标与 receipt 一致 → 不误伤
+    const matched = wu({ metadataObj: { ...fullEvidence, pmoBranch: 'PMO-1', worktreeBaseBranch: 'PMO-1' } });
+    expect(summarizeEvidence([matched]).deliverable).toBe(true);
+
+    // 无任何记录目标 → 不校验（保持旧行为）
+    expect(summarizeEvidence([wu({ metadataObj: fullEvidence })]).deliverable).toBe(true);
+  });
+
+  it('#768：expectedMergeTarget 复核当前腿分支——记录陈旧（与 receipt 一致但≠当前腿）也判 mergeMissing', () => {
+    // 任务记录与 receipt 都是旧分支 PMO-old，当前腿已是 PMO-1
+    const stale = wu({ metadataObj: { ...fullEvidence, pmoBranch: 'PMO-old', mergeReceipt: { ...mergeReceipt, targetBranch: 'PMO-old' } } });
+    const s = summarizeEvidence([stale], () => 'PMO-1');
+    expect(s.mergeMissing).toEqual([stale.id]);
+    expect(s.deliverable).toBe(false);
+
+    // 当前腿与 receipt 一致 → 通过
+    const current = wu({ metadataObj: { ...fullEvidence, pmoBranch: 'PMO-1' } });
+    expect(summarizeEvidence([current], () => 'PMO-1').deliverable).toBe(true);
+
+    // resolver 返回 null/undefined（无当前腿信息）→ 回落任务记录校验
+    const noLeg = wu({ metadataObj: { ...fullEvidence, pmoBranch: 'PMO-1' } });
+    expect(summarizeEvidence([noLeg], () => null).deliverable).toBe(true);
+    const noLegMismatch = wu({ metadataObj: { ...fullEvidence, pmoBranch: 'PMO-2' } });
+    expect(summarizeEvidence([noLegMismatch], () => undefined).mergeMissing).toEqual([noLegMismatch.id]);
   });
 });

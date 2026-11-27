@@ -89,7 +89,7 @@ const deliveryRow: DeliveryStatus = {
   wu: { total: 3, finished: 2, inFlight: 1, byStatus: { unassigned: 0, active: 1, inReview: 0, blocked: 0 } },
   evidence: {
     l1Missing: [], l2Missing: ['WU-3'], l3Missing: [],
-    mergeMissing: ['WU-3'], verificationUnavailable: [], selfReviewCount: 1,
+    mergeMissing: ['WU-3'], verificationUnavailable: [], cleanupMissing: [], selfReviewCount: 1,
   },
   deliverable: false,
   missing: ['WU-3 缺 L2'],
@@ -189,6 +189,17 @@ describe('deliveryStatusSchema', () => {
     expect(deliveryStatusSchema.safeParse({
       ...deliveryRow, gaps: [{ id: 'w', title: 't', type: 'task', missing: ['l4'] }],
     }).success).toBe(false);
+  });
+
+  it('#768：evidence.cleanupMissing 必填；gaps.missing 接受 cleanup', () => {
+    const { cleanupMissing: _drop, ...evidenceWithoutCleanup } = deliveryRow.evidence;
+    expect(deliveryStatusSchema.safeParse({ ...deliveryRow, evidence: evidenceWithoutCleanup }).success).toBe(false);
+    const withCleanupGap = {
+      ...deliveryRow,
+      evidence: { ...deliveryRow.evidence, cleanupMissing: ['WU-3'] },
+      gaps: [{ id: 'WU-3', title: 't', type: 'task', missing: ['merge', 'cleanup'] }],
+    };
+    expect(deliveryStatusSchema.parse(withCleanupGap)).toEqual(withCleanupGap);
   });
 
   it('deliver / mark-delivered 成功结果形状', () => {

@@ -67,6 +67,7 @@ import {
   summarizeEvidence,
   partitionSnapshotsByLeg,
   buildReqProjectMap,
+  matchWuToLeg,
   type EvidenceWuInput,
 } from './evidence-summary.js';
 import { parseWuMetadata } from '../workunit/index.js';
@@ -364,7 +365,8 @@ async function doSyncProjectProgress(projectId: string, fileStore: FileStore | u
   }
 
   if (done === snapshots.length) {
-    const summary = summarizeEvidence(snapshots);
+    // #768：单腿项目按当前腿分支复核 receipt 目标（branch 为空 = 无当前腿信息，回落任务记录校验）
+    const summary = summarizeEvidence(snapshots, () => legs[0]?.branch);
     if (summary.deliverable) {
       // 证据齐 → completed（skipValidation 系统汇总直写，自动带 completedAt 与 progress=100）
       await projectService.updateStatus(projectId, PROJECT_STATUS.COMPLETED, true);
@@ -438,7 +440,10 @@ async function doSyncMultiLegProgress(
     if (leg.status === LEG_STATUS.DELIVERED || snaps.length === 0) return leg;
     let next = leg.status;
     if (snaps.every(isTerminalWu)) {
-      next = summarizeEvidence(snaps).deliverable ? LEG_STATUS.COMPLETED : LEG_STATUS.IN_REVIEW;
+      // #768：本腿命中 WU 按当前腿分支复核 receipt 目标；公共 WU 回落任务记录校验
+      next = summarizeEvidence(snaps, wu => matchWuToLeg(wu.metadata, leg) ? leg.branch : undefined).deliverable
+        ? LEG_STATUS.COMPLETED
+        : LEG_STATUS.IN_REVIEW;
     } else {
       // 有在途即 active——含 completed/in_review 回退（#115：派生物化/人工补单会让
       // 已完结腿出现在途 WU，腿状态随真实工作量回摆；delivered 终态已在上面提前 return）

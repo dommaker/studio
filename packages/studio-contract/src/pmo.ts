@@ -230,8 +230,8 @@ export const deliveryGapSchema = z.object({
   id: z.string(),
   title: z.string(),
   type: z.string(),
-  /** 缺口层（顺序固定 l1→l2→l3→merge；merge 含 receipt 与目标验证缺口） */
-  missing: z.array(z.enum(['l1', 'l2', 'l3', 'merge'])),
+  /** 缺口层（顺序固定 l1→l2→l3→merge→cleanup；merge 含 receipt 与目标验证缺口，cleanup=缺合并后清理哨兵） */
+  missing: z.array(z.enum(['l1', 'l2', 'l3', 'merge', 'cleanup'])),
 });
 export type DeliveryGap = z.infer<typeof deliveryGapSchema>;
 
@@ -251,10 +251,12 @@ export const deliveryEvidenceSchema = z.object({
   l1Missing: z.array(z.string()),
   l2Missing: z.array(z.string()),
   l3Missing: z.array(z.string()),
-  /** 代码 WU 缺可接受的 merge receipt（含目标验证 failed/not-run） */
+  /** 代码 WU 缺可接受的 merge receipt（含目标验证 failed/not-run、目标分支不符） */
   mergeMissing: z.array(z.string()),
   /** 代码 WU verification=unavailable 且缺 L3 人工确认 */
   verificationUnavailable: z.array(z.string()),
+  /** #768：代码 WU receipt 可接受但缺 mergeCleanedAt 清理哨兵 */
+  cleanupMissing: z.array(z.string()),
   selfReviewCount: z.number(),
 });
 

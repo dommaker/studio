@@ -82,6 +82,7 @@ const mergeReceipt = {
 };
 const fullEvidence = {
   mergeReceipt,
+  mergeCleanedAt: '2026-07-29T00:50:00Z', // #768：清理哨兵是交付证据的一部分，历史夹具显式补齐
   attestations: { l1: att('verify'), l2: att('agent-review'), l3: att('human-confirm') },
 };
 
@@ -157,6 +158,7 @@ describe('getDeliveryStatus（PMO-b 台账）', () => {
   it('无目标验证命令且缺 L3 → verificationUnavailable + merge 缺口与人工确认文案', async () => {
     const item = wu({ metadataObj: {
       mergeReceipt: { ...mergeReceipt, verification: { status: 'unavailable', ran: [] } },
+      mergeCleanedAt: '2026-07-29T00:50:00Z',
       attestations: { l1: att('verify'), l2: att('agent-review') },
     } });
     const s = await getDeliveryStatus('proj-1', undefined, makeDeps({ snapshots: [item] }));
@@ -166,6 +168,30 @@ describe('getDeliveryStatus（PMO-b 台账）', () => {
     expect(s!.gaps).toEqual([{ id: item.id, title: 's', type: 'task', missing: ['l3', 'merge'] }]);
     expect(s!.missing.join(' ')).toContain('无目标验证命令');
     expect(s!.missing.join(' ')).toContain('需人工确认');
+  });
+
+  it('#768：receipt 可接受但缺 mergeCleanedAt → cleanupMissing + cleanup 缺口与可操作文案', async () => {
+    const { mergeCleanedAt: _dropped, ...noCleanup } = fullEvidence;
+    const item = wu({ metadataObj: noCleanup });
+    const s = await getDeliveryStatus('proj-1', undefined, makeDeps({ snapshots: [item] }));
+    expect(s!.deliverable).toBe(false);
+    expect(s!.evidence.mergeMissing).toEqual([]);
+    expect(s!.evidence.cleanupMissing).toEqual([item.id]);
+    expect(s!.gaps).toEqual([{ id: item.id, title: 's', type: 'task', missing: ['cleanup'] }]);
+    expect(s!.missing.join(' ')).toContain('缺合并后清理');
+  });
+
+  it('#768：receipt 目标分支 ≠ 当前腿分支（PMO 分支记录陈旧）→ mergeMissing，不可交付', async () => {
+    // 任务记录与 receipt 一致（都是旧分支 PMO-old），但项目当前腿已是 PMO-11
+    const stale = wu({ metadataObj: {
+      ...fullEvidence,
+      pmoBranch: 'PMO-old',
+      mergeReceipt: { ...mergeReceipt, targetBranch: 'PMO-old' },
+    } });
+    const s = await getDeliveryStatus('proj-1', undefined, makeDeps({ snapshots: [stale] }));
+    expect(s!.deliverable).toBe(false);
+    expect(s!.evidence.mergeMissing).toEqual([stale.id]);
+    expect(s!.gaps).toEqual([{ id: stale.id, title: 's', type: 'task', missing: ['merge'] }]);
   });
 
   it('analysis/review 类 WU 豁免 L2（dispatcher 不派评审，验收闸是人工 L3）；缺 L3 仍不可交付', async () => {
@@ -334,7 +360,12 @@ describe('deliverProject（PMO-b 交付守卫）', () => {
   it('项目实际交付腿不在 WU Mandate 中 → 不合并项目目标', async () => {
     const deps = makeDeps({
       project: project({ deliveryPolicy: 'auto-merge', gitBranch: 'pmo/other' }),
-      snapshots: [readyWu()],
+      // #768：证据本身齐备且目标与当前腿一致，才能走到 Mandate 闸
+      snapshots: [wu({ metadataObj: {
+        ...fullEvidence,
+        pmoBranch: 'pmo/other',
+        mergeReceipt: { ...mergeReceipt, targetBranch: 'pmo/other' },
+      } })],
     });
 
     const result = await deliverProject('proj-1', 'operator-1', undefined, deps);
@@ -392,7 +423,13 @@ describe('deliverProject（PMO-b 交付守卫）', () => {
   it('顶层与嵌套腿危险分支均在 rev-parse/diff 前零子进程拒绝', async () => {
     for (const branch of ['feature";id', 'feature$(id)', 'feature`id`', 'feature;id', 'feature\nid', '--upload-pack=id']) {
       const topLevel = await deliverProject('proj-1', 'Alice', undefined, makeDeps({
-        project: project({ deliveryPolicy: 'auto-merge', gitBranch: branch }), snapshots: [readyWu()],
+        project: project({ deliveryPolicy: 'auto-merge', gitBranch: branch }),
+        // #768：证据目标与危险腿一致，确保走到分支名安全闸而非证据闸
+        snapshots: [wu({ metadataObj: {
+          ...fullEvidence,
+          pmoBranch: branch,
+          mergeReceipt: { ...mergeReceipt, targetBranch: branch },
+        } })],
       }));
       expect(topLevel, branch).toMatchObject({ delivered: false, reason: 'conflict' });
 

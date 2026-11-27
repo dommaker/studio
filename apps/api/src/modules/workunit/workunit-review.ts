@@ -125,7 +125,9 @@ export class WorkUnitReviewService implements WorkUnitReview {
     }
 
     const existing = parseWuMetadata(current.metadata);
-    const mergeInFlight = existing.mergeIntent?.state === 'queued' || existing.mergeIntent?.state === 'running';
+    const failedReceipt = existing.mergeReceipt?.failure ? existing.mergeReceipt : null;
+    const mergeInFlight = !failedReceipt
+      && (existing.mergeIntent?.state === 'queued' || existing.mergeIntent?.state === 'running');
     const awaitingUnavailableConfirmation = existing.mergeReceipt?.merged === true
       && existing.mergeReceipt.verification.status === 'unavailable'
       && attestation?.kind === 'human-confirm';
@@ -150,12 +152,21 @@ export class WorkUnitReviewService implements WorkUnitReview {
 
     const requiresMerge = ['task', 'bug', 'feature', 'refactor'].includes(current.type)
       && Boolean(metadata.worktreeBranch && metadata.worktreeBaseRepo && metadata.worktreeBaseBranch);
+    if (requiresMerge && failedReceipt) {
+      metadata.mergeReceiptHistory = [...(metadata.mergeReceiptHistory ?? []), failedReceipt];
+      delete metadata.mergeReceipt;
+      delete metadata.mergedAt;
+      delete metadata.mergeCommit;
+      delete metadata.mergeCleanedAt;
+      delete metadata.mergeConflict;
+      delete metadata.conflictFiles;
+    }
     if (requiresMerge && !metadata.mergeReceipt) {
       const now = new Date().toISOString();
       metadata.mergeIntent = {
-        id: metadata.mergeIntent?.id ?? `merge:${id}`,
+        id: failedReceipt ? `merge:${id}:attempt:${metadata.mergeReceiptHistory!.length + 1}` : metadata.mergeIntent?.id ?? `merge:${id}`,
         state: 'queued',
-        requestedAt: metadata.mergeIntent?.requestedAt ?? now,
+        requestedAt: failedReceipt ? now : metadata.mergeIntent?.requestedAt ?? now,
         sourceBranch: metadata.worktreeBranch!,
         targetBranch: metadata.pmoBranch ?? metadata.worktreeBaseBranch!,
       };
@@ -259,6 +270,9 @@ export class WorkUnitReviewService implements WorkUnitReview {
 
       let outcome = settlement.outcome;
       if (outcome === 'done' && !isAcceptedMergeReceipt(metadata)) outcome = 'in_review';
+      if (metadata.mergeIntent && (outcome === 'blocked' || outcome === 'done')) {
+        metadata.mergeIntent = { ...metadata.mergeIntent, state: outcome === 'done' ? 'succeeded' : 'failed' };
+      }
 
       if (outcome === 'done' && receipt.verification.status === 'passed') {
         const now = new Date().toISOString();
@@ -433,6 +447,7 @@ export class WorkUnitReviewService implements WorkUnitReview {
     if (current.status === 'done' || current.status === 'closed') return snapshotToData(current);
 
     const metadata: WorkUnitMetadata = parseWuMetadata(current.metadata);
+    if (metadata.mergeIntent) metadata.mergeIntent = { ...metadata.mergeIntent, state: 'failed' };
     if (opts?.mergeConflict === false) {
       delete metadata.mergeConflict;
       delete metadata.conflictFiles;

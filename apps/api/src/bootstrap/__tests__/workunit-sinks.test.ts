@@ -6,6 +6,7 @@ const {
   mockRecordAgentDecision,
   mockCreateAgentMessage,
   mockResolvePmoId,
+  mockResolvePmoBranch,
   mockRunVerification,
   mockDispatchReview,
 } = vi.hoisted(() => ({
@@ -13,6 +14,7 @@ const {
   mockRecordAgentDecision: vi.fn(),
   mockCreateAgentMessage: vi.fn(),
   mockResolvePmoId: vi.fn(),
+  mockResolvePmoBranch: vi.fn(),
   mockRunVerification: vi.fn(),
   mockDispatchReview: vi.fn(),
 }));
@@ -29,7 +31,9 @@ vi.mock('../../modules/channels/index.js', () => ({
   resolveOrNotice: vi.fn(),
 }));
 vi.mock('../../modules/requirements/index.js', () => ({
-  RequirementService: vi.fn(), resolvePmoProjectIdForWU: mockResolvePmoId,
+  RequirementService: vi.fn(),
+  resolvePmoProjectIdForWU: mockResolvePmoId,
+  resolvePmoBranchForWU: mockResolvePmoBranch,
 }));
 vi.mock('../../modules/pmo/index.js', () => ({
   applyPlanDirection: vi.fn(), applyPlanRuling: vi.fn(),
@@ -72,6 +76,11 @@ describe('bootstrap/workunit-sinks', () => {
 
     mockResolvePmoId.mockResolvedValue('pmo-1');
     await expect(ports.projectRead.resolvePmoId({ reqId: 'req-1' }, fileStore)).resolves.toBe('pmo-1');
+    mockResolvePmoBranch.mockResolvedValue({ projectId: 'pmo-1', branch: 'PMO-1', repo: '/repo/a' });
+    await expect(ports.projectRead.resolvePmoBranch({ reqId: 'req-1' }, fileStore)).resolves.toMatchObject({
+      projectId: 'pmo-1', branch: 'PMO-1', repo: '/repo/a',
+    });
+    expect(mockResolvePmoBranch).toHaveBeenCalledWith({ reqId: 'req-1' }, fileStore);
     mockRunVerification.mockResolvedValue({ ran: [], source: 'convention' });
     await ports.verification.run({ id: 'wu-1' }, {}, '/capability/cwd');
     expect(mockRunVerification).toHaveBeenCalledWith({ id: 'wu-1' }, {}, '/capability/cwd');

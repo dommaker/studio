@@ -5,7 +5,7 @@ import * as fsp from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { ensurePmoIntegrationWorktree } from '../worktree-resolver.js';
+import { ensurePmoIntegrationWorktree, removePmoIntegrationWorktree } from '../worktree-resolver.js';
 
 const tmpRoots: string[] = [];
 
@@ -52,5 +52,33 @@ describe('ensurePmoIntegrationWorktree 真实多仓/多腿', () => {
 
     const reused = await ensurePmoIntegrationWorktree({ ...base, repoDir: repoA, branch: 'PMO-11-a' });
     expect(reused.worktreePath).toBe(a.worktreePath);
+  }, 30_000);
+
+  test('幂等删除精确交合目录，保留需求分支和其他腿', async () => {
+    const repo = await makeRepo();
+    const worktreesDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'wt-pmo-cleanup-'));
+    tmpRoots.push(worktreesDir);
+    const target = await ensurePmoIntegrationWorktree({
+      repoDir: repo, worktreesDir, projectId: 'proj-clean', branch: 'PMO-clean', baseBranch: 'master',
+    });
+    const other = await ensurePmoIntegrationWorktree({
+      repoDir: repo, worktreesDir, projectId: 'proj-clean', branch: 'PMO-other', baseBranch: 'master',
+    });
+    const otherRepo = await makeRepo();
+    const sameBranchOtherRepo = await ensurePmoIntegrationWorktree({
+      repoDir: otherRepo, worktreesDir, projectId: 'proj-clean', branch: 'PMO-clean', baseBranch: 'master',
+    });
+
+    await expect(removePmoIntegrationWorktree({
+      repoDir: repo, worktreesDir, projectId: 'proj-clean', branch: 'PMO-clean',
+    })).resolves.toEqual({ removed: true });
+
+    expect(fs.existsSync(target.worktreePath)).toBe(false);
+    expect(fs.existsSync(other.worktreePath)).toBe(true);
+    expect(fs.existsSync(sameBranchOtherRepo.worktreePath)).toBe(true);
+    expect(git(['rev-parse', '--abbrev-ref', 'PMO-clean'], repo)).toBe('PMO-clean');
+    await expect(removePmoIntegrationWorktree({
+      repoDir: repo, worktreesDir, projectId: 'proj-clean', branch: 'PMO-clean',
+    })).resolves.toEqual({ removed: false });
   }, 30_000);
 });

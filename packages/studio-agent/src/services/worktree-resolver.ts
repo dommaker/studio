@@ -529,6 +529,30 @@ async function resolveGitCommonDir(repoDir: string): Promise<string> {
   return commonDir;
 }
 
+/** 删除前核验交合的真实仓库与 checkout 分支；目录已不存在时幂等返回。 */
+export async function removePmoIntegrationWorktree(opts: {
+  repoDir: string;
+  worktreesDir: string;
+  projectId: string;
+  branch: string;
+}): Promise<{ removed: boolean }> {
+  const { repoDir, worktreesDir, projectId, branch } = opts;
+  const commonDir = await resolveGitCommonDir(repoDir);
+  const repoKey = crypto.createHash('sha256').update(commonDir).digest('hex').slice(0, 12);
+  const branchKey = crypto.createHash('sha256').update(branch).digest('hex').slice(0, 12);
+  const worktreePath = path.join(worktreesDir, `pmo-${projectId}-${repoKey}-${branchKey}`);
+  if (!fsSync.existsSync(worktreePath)) return { removed: false };
+  const [existingCommonDir, existingBranch] = await Promise.all([
+    resolveGitCommonDir(worktreePath),
+    runGit(['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: worktreePath, timeoutMs: 5_000 }),
+  ]);
+  if (existingCommonDir !== commonDir || existingBranch.stdout.trim() !== branch) {
+    throw new Error(`PMO 集成交合身份不匹配：${worktreePath}（要求 ${commonDir} / ${branch}）`);
+  }
+  await runGit(['worktree', 'remove', '--force', '--', worktreePath], { cwd: repoDir, timeoutMs: 30_000 });
+  return { removed: true };
+}
+
 /**
  * PMO-b（决策 3）：集成交合按 project + repo common-dir + leg branch 键控。
  * 复用前同时核验真实仓库与 checkout 分支；身份不明或不符均 fail-closed，不自动删旧现场。

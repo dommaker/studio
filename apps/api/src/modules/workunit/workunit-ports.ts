@@ -62,8 +62,15 @@ export interface WorkUnitAuditRecord {
 }
 export type WorkUnitAuditPort = (entry: WorkUnitAuditRecord) => void;
 
+export interface WorkUnitPmoTarget {
+  projectId: string;
+  branch: string;
+  repo: string | null;
+}
+
 export interface WorkUnitProjectReadPort {
   resolvePmoId(wu: { reqId?: string | null; metadata?: string | null }, fileStore: FileStore): Promise<string | null>;
+  resolvePmoBranch(wu: { reqId?: string | null; metadata?: string | null }, fileStore: FileStore): Promise<WorkUnitPmoTarget | null>;
   selectProjectSnapshots(projectId: string, fileStore: FileStore, snapshots: WorkUnitSnapshot[]): Promise<WorkUnitSnapshot[]>;
   bindRequirementToProject(reqId: string, project: { name: string; path: string }, fileStore: FileStore): Promise<void>;
 }
