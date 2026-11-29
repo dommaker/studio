@@ -13,8 +13,10 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { FileStore, type WorkUnitSnapshot } from '@dommaker/studio-shared';
+import { createFileStoreCore } from '@dommaker/studio-shared/file-io';
 
 import { getAgentTokenUsage, invalidateTokenUsageCache, aggregateTreeTokens, sumTokensForWorkUnits } from '../token-usage.service.js';
+import { AgentStore } from '../persistence.js';
 import { TREE_TOKEN_BUDGET } from '../../workunit/delegation-gate.js';
 import { initStore } from '../../../core/store.js';
 
@@ -218,6 +220,43 @@ describe('§10.5 getAgentTokenUsage', () => {
     const usage = await getAgentTokenUsage(PROFILE_A, { eventsFile, fileStore, now });
     expect(usage.totals.totalTokens).toBe(10);
     expect(usage.workUnitCount).toBe(1);
+  });
+
+  it('自定义 FileStore 时可注入同 core 的 AgentStore，不读取全局数据根', async () => {
+    const otherDir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-usage-other-'));
+    try {
+      const core = createFileStoreCore(otherDir);
+      const otherFileStore = new FileStore(otherDir, undefined, core);
+      const agentStore = new AgentStore(core);
+      await agentStore.createProfile({
+        id: PROFILE_B,
+        name: 'AgentB',
+        description: null,
+        channels: '[]',
+        status: 'active',
+        createdAt: '2026-07-01T00:00:00Z',
+        updatedAt: '2026-07-01T00:00:00Z',
+      });
+      fs.mkdirSync(path.join(otherDir, 'workunits'), { recursive: true });
+      fs.writeFileSync(
+        path.join(otherDir, 'workunits', 'index.json'),
+        JSON.stringify([makeWu('wu-other', PROFILE_B)]),
+        'utf8',
+      );
+      const now = Date.now();
+      writeEvents([tokenEvent('wu-other', { injected: 5, execution: 5 }, new Date(now).toISOString())]);
+
+      const usage = await getAgentTokenUsage(PROFILE_B, {
+        eventsFile,
+        fileStore: otherFileStore,
+        agentStore,
+        now,
+      });
+      expect(usage.totals.totalTokens).toBe(10);
+      expect(usage.workUnitCount).toBe(1);
+    } finally {
+      fs.rmSync(otherDir, { recursive: true, force: true });
+    }
   });
 });
 

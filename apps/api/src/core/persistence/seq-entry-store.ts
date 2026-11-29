@@ -50,7 +50,7 @@ export class SeqEntryStore<T extends { id: string; seq: number }, F> {
   /** index.json 缺失/损坏/落后时按现存文件恢复，保证 seq 唯一。 */
   async allocateSeq(): Promise<number> {
     return this.core.base.withLock(this.config.lockDir, async () => {
-      const index = await this.core.io.readJson<{ nextSeq: number }>(this.config.indexPath);
+      const index = await this.core.base.readJson<{ nextSeq: number }>(this.config.indexPath);
       const fromIndex = index && Number.isInteger(index.nextSeq) && index.nextSeq > 0 ? index.nextSeq : 1;
       const existing = await this.listExistingSeqs();
       const seq = Math.max(fromIndex, existing.length > 0 ? Math.max(...existing) + 1 : 1);

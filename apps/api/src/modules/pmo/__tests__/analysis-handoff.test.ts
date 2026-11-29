@@ -20,9 +20,18 @@ import type { WorkUnitData } from '../../workunit/workunit-crud.js';
 import { AnalysisHandoff } from '../analysis-handoff.js';
 import { projectRepository } from '../project-repository.js';
 import type { DeliveryLeg } from '../model.js';
+import { registerAgentReadPorts } from '../../agents/agent-read-ports.js';
 
+const { mockDispatch, mockGetChannel, mockGetProfile } = vi.hoisted(() => ({
+  mockDispatch: vi.fn(),
+  mockGetChannel: vi.fn(),
+  mockGetProfile: vi.fn(),
+}));
+vi.mock('../../../core/store.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../core/store.js')>()),
+  getChannelConfigStore: () => ({ get: mockGetChannel }),
+}));
 // #186（#167 决议 2）：无频道确认提示改投 Web「需要处理」收件箱 —— 告警出口 mock
-const mockDispatch = vi.fn();
 vi.mock('../../ops/monitor-alerts.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../ops/monitor-alerts.js')>();
   return { ...actual, dispatchMonitorAlerts: (...args: unknown[]) => mockDispatch(...args) };
@@ -78,6 +87,9 @@ function emitStatus(wu: WorkUnitData, status: string) {
 
 beforeEach(async () => {
   mockDispatch.mockClear();
+  mockGetChannel.mockResolvedValue(null);
+  mockGetProfile.mockResolvedValue(null);
+  registerAgentReadPorts({ profile: { get: mockGetProfile, list: vi.fn() } });
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'analysis-handoff-'));
   fileStore = new FileStore(tmpDir);
   wuService = new WorkUnitService(fileStore);
@@ -298,13 +310,14 @@ describe('AnalysisHandoff（PMO 分析接力）', () => {
 describe('#466 TASK 派工 × routing.implement', () => {
   const ROUTER_ID = 'p-router-exec';
 
-  async function seedRouter(opts: { status?: string; member?: boolean } = {}) {
-    await fileStore.createProfile({
+  function seedRouter(opts: { status?: string; member?: boolean } = {}) {
+    mockGetProfile.mockResolvedValue({
       id: ROUTER_ID, name: 'router-exec', description: null,
       channels: '[]', status: opts.status ?? 'active',
       createdAt: '2026-09-09T00:00:00.000Z', updatedAt: '2026-09-09T00:00:00.000Z',
     });
-    await fileStore.updateChannel('ch-test', {
+    mockGetChannel.mockResolvedValue({
+      id: 'ch-test',
       members: JSON.stringify(opts.member === false ? [] : [ROUTER_ID]),
       routing: { implement: ROUTER_ID },
     });

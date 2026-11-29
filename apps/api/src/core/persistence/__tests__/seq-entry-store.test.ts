@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -22,9 +22,12 @@ describe('SeqEntryStore', () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it('由调用域提供路径、枚举、过滤与错误语义', async () => {
+  it('由调用域提供路径、枚举、过滤与错误语义，锁内 index 使用裸读', async () => {
     const dir = path.join(tmpDir, 'custom');
-    const store = new SeqEntryStore<TestEntry, { status?: string }>(createFileStoreCore(tmpDir), {
+    const core = createFileStoreCore(tmpDir);
+    const cachedRead = vi.spyOn(core.io, 'readJson');
+    const uncachedRead = vi.spyOn(core.base, 'readJson');
+    const store = new SeqEntryStore<TestEntry, { status?: string }>(core, {
       dir,
       lockDir: path.join(dir, 'lock'),
       indexPath: path.join(dir, 'index.json'),
@@ -35,6 +38,8 @@ describe('SeqEntryStore', () => {
     });
 
     expect(await store.allocateSeq()).toBe(1);
+    expect(uncachedRead).toHaveBeenCalledWith(path.join(dir, 'index.json'));
+    expect(cachedRead).not.toHaveBeenCalled();
     await store.create({ id: 'ITEM-0001', seq: 1, status: 'open' });
     fs.writeFileSync(path.join(dir, 'other.json'), JSON.stringify({ id: 'OTHER', seq: 2, status: 'open' }), 'utf8');
 

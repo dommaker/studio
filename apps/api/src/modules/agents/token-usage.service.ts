@@ -23,6 +23,7 @@
 import * as os from 'os';
 import * as path from 'path';
 import { FileStore, type WorkUnitSnapshot } from '@dommaker/studio-shared';
+import type { AgentStore } from './persistence.js';
 import { TREE_TOKEN_BUDGET } from '../workunit/index.js';
 import { readCollab } from '../workunit/index.js';
 import { buildAssigneeProfileResolver } from '../workunit/index.js';
@@ -60,6 +61,8 @@ export interface AgentTokenUsage {
 export interface TokenUsageOptions {
   eventsFile?: string;
   fileStore?: FileStore;
+  /** 自定义 FileStore 时注入同 core 的 AgentStore，避免跨数据根读取。 */
+  agentStore?: AgentStore;
   /** 测试注入时钟 */
   now?: number;
 }
@@ -126,7 +129,7 @@ export async function getAgentTokenUsage(profileId: string, opts?: TokenUsageOpt
     if (hit && now - hit.at < CACHE_TTL_MS) return hit.data;
   }
 
-  const result = await computeAgentTokenUsage(profileId, eventsFile, opts?.fileStore, now).catch(() => zeroUsage(profileId));
+  const result = await computeAgentTokenUsage(profileId, eventsFile, opts?.fileStore, opts?.agentStore, now).catch(() => zeroUsage(profileId));
   cache.set(cacheKey, { at: now, data: result });
   return result;
 }
@@ -135,10 +138,11 @@ async function computeAgentTokenUsage(
   profileId: string,
   eventsFile: string,
   fileStoreOpt: FileStore | undefined,
+  agentStoreOpt: AgentStore | undefined,
   now: number,
 ): Promise<AgentTokenUsage> {
   const fileStore = fileStoreOpt ?? getStore();
-  const agentStore = getAgentStore();
+  const agentStore = agentStoreOpt ?? getAgentStore();
   const usage = zeroUsage(profileId);
 
   // assigneeId 双语义解析（共享 helper，workunit/assignee-resolver.ts）：
@@ -253,7 +257,7 @@ export interface TreeTokenReport {
 export async function aggregateTreeTokens(
   rootId: string,
   fileStore: FileStore,
-  opts?: { eventsFile?: string },
+  opts?: { eventsFile?: string; agentStore?: AgentStore },
 ): Promise<TreeTokenReport> {
   const eventsFile = opts?.eventsFile ?? resolveStudioEventsFile(); // #654：调用时惰性解析
 
@@ -295,7 +299,7 @@ export async function aggregateTreeTokens(
 
   // 3. 读 profiles 拿 name（assigneeId 双语义解析走共享 helper：
   // 认领后 = instance id，经 state.roleId 反查；未认领指名 = profile id 直通）
-  const agentStore = getAgentStore();
+  const agentStore = opts?.agentStore ?? getAgentStore();
   const allStates = await agentStore.listStates().catch(() => []);
   const allProfiles = await agentStore.listProfiles().catch(() => []);
   const resolveAssigneeProfile = buildAssigneeProfileResolver({

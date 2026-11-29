@@ -10,7 +10,7 @@
  * beforeAll chdir 到临时目录隔离 .harness/；HOME 同样指向临时目录隔离 knowledge 落盘链路。
  * 注：degrade/schedule 端点及 ConstraintRegistry mock 已随 harness 0.17.0 移除（ADR-0001 决策 8）。
  */
-import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+import { describe, it, expect, beforeAll, beforeEach, afterAll, vi } from 'vitest';
 import express from 'express';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -80,6 +80,7 @@ let prevHome: string | undefined;
 let prevCwd: string;
 let server: Server;
 let base: string;
+type CoreChannelConfigReadPort = import('../../../core/channel-config-read-port.js').CoreChannelConfigReadPort;
 
 async function api(method: string, p: string, body?: unknown): Promise<{ status: number; json: any }> {
   const res = await fetch(`${base}${p}`, {
@@ -129,6 +130,15 @@ beforeAll(async () => {
   app.use('/api/v1/harness', constraintsRoutes);
   await new Promise<void>(resolve => { server = app.listen(0, '127.0.0.1', () => resolve()); });
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api/v1/harness`;
+});
+
+beforeEach(async () => {
+  // 全局 setup 会在每用例前复位端口；本文件的显式注册必须随后执行。
+  const { registerChannelConfigReadPort } = await import('../../../core/channel-config-read-port.js');
+  registerChannelConfigReadPort({
+    get: vi.fn(),
+    list: vi.fn().mockResolvedValue([{ id: 'ch-sys', name: '#系统', type: 'system' }]),
+  } as CoreChannelConfigReadPort);
 });
 
 afterAll(async () => {

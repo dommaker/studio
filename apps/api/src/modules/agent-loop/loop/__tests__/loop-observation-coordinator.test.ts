@@ -9,6 +9,7 @@ import {
   type WorkUnitSnapshot,
 } from '@dommaker/studio-shared';
 import { LoopObserver } from '../loop-observe.js';
+import { registerChannelConfigReadPort, type CoreChannelConfigReadPort } from '../../../../core/channel-config-read-port.js';
 
 const CHANNEL_ID = 'ch-shared';
 
@@ -35,7 +36,7 @@ describe('PERF-03 AgentLoop 单观察协调器', () => {
   let fileStore: FileStore;
   let snapshots: WorkUnitSnapshot[];
   let getIndex: ReturnType<typeof vi.spyOn>;
-  let listChannels: ReturnType<typeof vi.spyOn>;
+  let listChannels: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'loop-observation-coordinator-'));
@@ -43,7 +44,8 @@ describe('PERF-03 AgentLoop 单观察协调器', () => {
     snapshots = [snapshot('wu-1', 1_000)];
     getIndex = vi.spyOn(fileStore, 'getIndex').mockImplementation(async () => snapshots);
     // 频道 map miss 保持既有“放行不裁决”语义，聚焦本轮读取去重。
-    listChannels = vi.spyOn(fileStore, 'listChannels').mockImplementation(async () => []);
+    listChannels = vi.fn().mockResolvedValue([]);
+    registerChannelConfigReadPort({ get: vi.fn(), list: listChannels } as CoreChannelConfigReadPort);
   });
 
   afterEach(() => {

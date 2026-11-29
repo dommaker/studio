@@ -19,6 +19,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
 import { FileKnowledgeStore, type KnowledgeEntry } from '@dommaker/harness';
+import { registerChannelConfigReadPort, type CoreChannelConfigReadPort } from '../../../core/channel-config-read-port.js';
 
 const { mockRunJson, mockCreateCardMessage } = vi.hoisted(() => ({
   mockRunJson: vi.fn(),
@@ -126,12 +127,10 @@ beforeEach(async () => {
   eventsFile = path.join(tmpDir, 'studio-events.jsonl');
   fileStore = new FileStore(tmpDir);
   store = new FileKnowledgeStore({ baseDir: path.join(tmpDir, 'knowledge') });
-  const now = new Date().toISOString();
-  await fileStore.createChannel({
-    id: 'ch-system', name: '#系统', type: 'system',
-     defaultPath: null, discordChannelId: null, discordWebhookUrl: null,
-    members: '[]', createdAt: now, updatedAt: now,
-  });
+  registerChannelConfigReadPort({
+    get: vi.fn(),
+    list: vi.fn().mockResolvedValue([{ id: 'ch-system', name: '#系统', type: 'system' }]),
+  } as CoreChannelConfigReadPort);
   service = new DistillService({ store, fileStore, dataDir, eventsFile });
   mockCreateCardMessage.mockResolvedValue({ id: 'msg-1' });
   // Phase 5 SCC 第一刀 #3：发卡经装配注入的 ChannelCardPoster（原 channels mock 已死）
