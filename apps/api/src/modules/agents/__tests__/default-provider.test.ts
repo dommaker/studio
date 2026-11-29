@@ -11,6 +11,7 @@ import * as os from 'node:os';
 import { FileStore, type AgentProfileData } from '@dommaker/studio-shared';
 import { resolveDefaultProvider, resolveDefaultProviderAsync, backfillProfileProviders } from '../default-provider.js';
 import type { DetectedRuntime } from '../../../daemon/cli-scanner.js';
+import { initStore } from '../../../core/store.js';
 
 const claudeDetected: DetectedRuntime[] = [{ provider: 'claude', path: '/usr/local/bin/claude', version: '2.1.80' }];
 
@@ -49,7 +50,7 @@ describe('backfillProfileProviders (F1)', () => {
 
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'default-provider-'));
-    fileStore = new FileStore(tmpDir);
+    fileStore = initStore(tmpDir);
   });
 
   afterEach(() => {

@@ -59,6 +59,7 @@ vi.mock('../../workunit/wu-messenger.js', () => ({
 
 import { FileStore } from '@dommaker/studio-shared';
 import type { AgentProfileData } from '@dommaker/studio-shared';
+import { initStore } from '../../../core/store.js';
 
 // 动态 import：保证 process.env.SKILLS_DIR 赋值先于 manifest-loader 模块加载
 const { composeStepPrompt } = await import('../prompt-composer');
@@ -103,7 +104,7 @@ describe('#671: composeStepPrompt 全段产出快照（拆分前后逐字节等�
     mockReadIndex.mockResolvedValue('topics/deploy.md — 部署链踩坑记录\ntopics/review.md — 评审口径沉淀');
 
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompt-composer-snap-fs-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
 
     const now = '2026-10-08T00:00:00.000Z';
     await fileStore.createChannel({

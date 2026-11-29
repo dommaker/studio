@@ -17,6 +17,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { FileStore, eventBus } from '@dommaker/studio-shared';
+import { initStore } from '../../../core/store.js';
 import { FileKnowledgeStore, type KnowledgeEntry } from '@dommaker/harness';
 
 const {
@@ -136,7 +137,7 @@ beforeEach(async () => {
   companiesDir = path.join(tmpDir, 'companies');
   fs.mkdirSync(companiesDir, { recursive: true });
   fs.writeFileSync(path.join(companiesDir, 'c1.json'), JSON.stringify({ id: 'c1', name: 'Default' }));
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   store = new FileKnowledgeStore({ baseDir: path.join(tmpDir, 'knowledge') });
   registerSkillReviewAdapter({ fileStore, dataDir: path.join(tmpDir, 'skill-review') });
   const now = new Date().toISOString();

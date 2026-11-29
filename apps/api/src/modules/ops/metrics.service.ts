@@ -23,6 +23,7 @@ import { buildAssigneeProfileResolver } from '../workunit/index.js';
 import { aggregateOverview, aggregateCacheHitRate, aggregateContextComparison, aggregateSectionTrim, DEFAULT_WINDOW_DAYS } from './metrics-aggregate.js';
 import type { OverviewMetrics, EfficiencyMetrics, KnowledgePublishingRun } from './metrics.types.js';
 import { getStore } from '../../core/store.js';
+import { agentProfileReadPort, agentStateReadPort } from '../agents/index.js';
 import { OverviewProjection } from './overview-projection.js';
 
 
@@ -113,8 +114,8 @@ export class MetricsService {
       projection.load(now).catch(() => ({ wuEvents: [], humanMessages: [] })),
       // #456：failure24h 趋势要求 windowDays=1 时仍读取 48h。
       readStudioEventsSince({ file: opts?.eventsFile, sinceMs: now - Math.max(windowDays, 2) * 86400_000 }).catch(() => [] as Array<Record<string, unknown>>),
-      this.fileStore.listStates().catch(() => [] as Array<{ id: string; roleId: string }>),
-      this.fileStore.listProfiles().catch(() => [] as Array<{ id: string; name: string }>),
+      agentStateReadPort().then(states => states.list()).catch(() => [] as Array<{ id: string; roleId: string }>),
+      agentProfileReadPort().then(profiles => profiles.list()).catch(() => [] as Array<{ id: string; name: string }>),
       this.loadDistillRuns(opts?.distillDataDir ?? studioPath('distill')).catch(() => []),
     ]);
     const { wuEvents, humanMessages } = windowRows;
@@ -179,8 +180,8 @@ export class MetricsService {
       this.fileStore.getIndex().catch(() => [] as WorkUnitSnapshot[]),
       // #335：窗口外事件不 parse；下游 aggregate 仍按 inWindow(windowDays) 过滤，口径不变
       readStudioEventsSince({ file: opts?.eventsFile, sinceMs: now - windowDays * 86400_000 }).catch(() => [] as Array<Record<string, unknown>>),
-      this.fileStore.listStates().catch(() => [] as Array<{ id: string; roleId: string }>),
-      this.fileStore.listProfiles().catch(() => [] as Array<{ id: string; name: string }>),
+      agentStateReadPort().then(states => states.list()).catch(() => [] as Array<{ id: string; roleId: string }>),
+      agentProfileReadPort().then(profiles => profiles.list()).catch(() => [] as Array<{ id: string; name: string }>),
     ]);
 
     const resolveAssigneeProfile = buildAssigneeProfileResolver({

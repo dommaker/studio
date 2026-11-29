@@ -29,6 +29,7 @@ vi.mock('../../triggers/trigger-registry', () => ({
 
 import { LoopLifecycle } from '../loop/loop-lifecycle';
 import type { LifecycleDeps } from '../loop/loop-deps';
+import { getAgentStore, initStore } from '../../../core/store.js';
 
 const mockRole = {
   id: 'role-hb', name: 'hb-agent', description: 'heartbeat fail test agent',
@@ -44,7 +45,7 @@ let stopProcessGroup: ReturnType<typeof vi.fn>;
 beforeEach(async () => {
   vi.clearAllMocks();
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-loop-hb-'));
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   stopLease = vi.fn();
   stopProcessGroup = vi.fn().mockResolvedValue(undefined);
   const deps: LifecycleDeps = {
@@ -70,7 +71,7 @@ afterEach(() => {
 });
 
 function breakFileStore(): void {
-  fileStore.updateState = vi.fn().mockRejectedValue(new Error('EIO: FileStore broken'));
+  getAgentStore().updateState = vi.fn().mockRejectedValue(new Error('EIO: FileStore broken'));
 }
 
 describe('#179: loop 心跳写连败自我了断', () => {
@@ -93,7 +94,7 @@ describe('#179: loop 心跳写连败自我了断', () => {
     await lifecycle.updateIdleState();
     await lifecycle.updateIdleState();
 
-    vi.mocked(fileStore.updateState).mockResolvedValueOnce(undefined as never);
+    vi.mocked(getAgentStore().updateState).mockResolvedValueOnce(undefined as never);
     await lifecycle.updateIdleState();
 
     await lifecycle.updateIdleState();

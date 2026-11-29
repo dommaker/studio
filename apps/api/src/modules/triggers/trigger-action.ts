@@ -2,6 +2,7 @@
 // Supports: CREATE WorkUnit, EXECUTE handler, UPDATE entity
 import { FileStore } from '@dommaker/studio-shared';
 import type { TriggerAction, TriggerExecuteHandler } from './trigger.types.js';
+import { triggerAgentProfileReadPort } from './trigger-agent-profile-port.js';
 import { WorkUnitService } from '../workunit/index.js';
 import type { WorkUnitMetadata } from '../workunit/index.js';
 import { getStore } from '../../core/store.js';
@@ -152,7 +153,7 @@ export async function executeCreateAction(
   // 角色不存在时回退 unassigned（频道竞争认领的老行为），不阻塞创建。
   let assigneeId: string | undefined;
   if (assigneeRole) {
-    const profiles = await currentFileStore().listProfiles();
+    const profiles = await (await triggerAgentProfileReadPort()).list();
     const role = profiles.find(p => p.name === assigneeRole);
     if (role) {
       assigneeId = role.id;

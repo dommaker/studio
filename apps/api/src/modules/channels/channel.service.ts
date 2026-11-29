@@ -5,6 +5,8 @@ import { randomUUID } from 'crypto';
 import { FileStore, type ChannelData } from '@dommaker/studio-shared';
 import { clearCache } from '../../middleware/api-cache.js';
 import { WorkUnitService } from '../workunit/index.js';
+import { agentProfileReadPort } from '../agents/index.js';
+import { channelAgentProfileWritePort } from './channel-agent-profile-write-port.js';
 import { getStore } from '../../core/store.js';
 import { createLazyService } from '../../utils/services.js';
 import { logger } from '@dommaker/studio-shared/node';
@@ -201,7 +203,7 @@ export class ChannelService {
       }
     }
     if (addIds.length > 0) {
-      const known = new Set((await this.fileStore.listProfiles()).map(p => p.id));
+      const known = new Set((await (await agentProfileReadPort()).list()).map(p => p.id));
       const unknown = addIds.filter(id => !known.has(id));
       if (unknown.length > 0) {
         throw new ChannelError(`Profile not found: ${unknown.join(', ')}`, 400);
@@ -219,7 +221,7 @@ export class ChannelService {
   /** 创建频道时的初始 agent profile 创建（name 唯一冲突复用既有 profile） */
   private async createAgentProfile(name: string, description: string | null, provider?: string): Promise<{ id: string }> {
     // Check name uniqueness
-    const all = await this.fileStore.listProfiles();
+    const all = await (await agentProfileReadPort()).list();
     const existing = all.find(p => p.name === name);
     if (existing) {
       return existing;
@@ -238,7 +240,7 @@ export class ChannelService {
       createdAt: now,
       updatedAt: now,
     };
-    await this.fileStore.createProfile(profile);
+    await (await channelAgentProfileWritePort()).createProfile(profile);
     return profile;
   }
 }

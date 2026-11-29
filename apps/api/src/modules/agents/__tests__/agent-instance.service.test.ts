@@ -7,6 +7,7 @@ import { FileStore, type RuntimeStateData } from '@dommaker/studio-shared';
 
 import { AgentInstanceService, summarizeRoleStates } from '../agent-instance.service';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { initStore } from '../../../core/store.js';
 
 function createTempDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'agent-instance-test-'));
@@ -19,7 +20,7 @@ describe('AgentInstanceService', () => {
 
   beforeEach(() => {
     tmpDir = createTempDir();
-    fileStore = new FileStore(tmpDir);
+    fileStore = initStore(tmpDir);
     service = new AgentInstanceService(fileStore);
   });
 
@@ -208,7 +209,7 @@ describe('summarizeRoleStates', () => {
 
   beforeEach(() => {
     tmpDir = createTempDir();
-    fileStore = new FileStore(tmpDir);
+    fileStore = initStore(tmpDir);
   });
 
   afterEach(() => {

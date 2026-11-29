@@ -57,6 +57,8 @@ const mockRegisterWorkUnitSinks = vi.hoisted(() => vi.fn());
 vi.mock('../workunit-sinks.js', () => ({ registerWorkUnitSinks: mockRegisterWorkUnitSinks }));
 const mockRegisterProjectReadSink = vi.hoisted(() => vi.fn());
 vi.mock('../project-read-sinks.js', () => ({ registerProjectReadSink: mockRegisterProjectReadSink }));
+const mockRegisterAgentPersistencePorts = vi.hoisted(() => vi.fn());
+vi.mock('../agent-sinks.js', () => ({ registerAgentPersistencePorts: mockRegisterAgentPersistencePorts }));
 const mockRequirementList = vi.hoisted(() => vi.fn());
 vi.mock('../../core/store.js', () => ({
   getRequirementStore: () => ({ list: mockRequirementList }),
@@ -150,6 +152,7 @@ describe('bootstrap/module-sinks 装配', () => {
     expect(mockRegisterProjectReadSink).toHaveBeenCalledTimes(1);
     expect(mockRegisterWorkUnitSinks).toHaveBeenCalledTimes(1);
     expect(mockRegisterRequirementReadPort).toHaveBeenCalledTimes(1);
+    expect(mockRegisterAgentPersistencePorts).toHaveBeenCalledTimes(1);
     const requirementRead = mockRegisterRequirementReadPort.mock.calls[0][0];
     mockRequirementList.mockResolvedValue([{ id: 'REQ-0001' }]);
     await expect(requirementRead.list()).resolves.toEqual([{ id: 'REQ-0001' }]);

@@ -50,7 +50,8 @@ import {
   restoreConfig,
   retireConstraint,
 } from '@dommaker/harness';
-import { type FileStore, resolvePromptOverridesDir } from '@dommaker/studio-shared';
+import { resolvePromptOverridesDir } from '@dommaker/studio-shared';
+import { evolutionAgentProfilePort, type EvolutionAgentProfilePort } from './evolution-agent-profile-port.js';
 import { logger } from '@dommaker/studio-shared/node';
 import type { EvolutionPaths } from './signals.js';
 import type { EvolutionProposalData } from './persistence-types.js';
@@ -69,7 +70,8 @@ export interface ProfileSnapshot {
 }
 
 export interface ApplyOptions {
-  fileStore?: FileStore;
+  /** 测试可注入 caller-owned port；生产缺省取 bootstrap 装配。 */
+  agentProfiles?: EvolutionAgentProfilePort;
 }
 
 export interface ApplyResult {
@@ -288,13 +290,13 @@ export function replacePersonaBlock(content: string, newPersona: string): string
 async function applyRolePreset(
   proposal: EvolutionProposalData,
   rolesDir: string,
-  fileStore?: FileStore,
+  agentProfiles?: EvolutionAgentProfilePort,
 ): Promise<{ targetPath: string; backupPath: string | null; detail: string; profileSnapshots?: ProfileSnapshot[] }> {
   if (/[/\\]/.test(proposal.targetId) || proposal.targetId.includes('..')) {
     throw new Error(`invalid role id: ${proposal.targetId}`);
   }
   const targetProfileIds = [...new Set(proposal.targetProfileIds ?? [])];
-  if (targetProfileIds.length > 0 && !fileStore) {
+  if (targetProfileIds.length > 0 && !agentProfiles) {
     throw new Error('role preset targets existing AgentProfiles but no FileStore was provided');
   }
   const targetPath = path.join(rolesDir, `${proposal.targetId}.yaml`);
@@ -312,17 +314,17 @@ async function applyRolePreset(
     }
     // 默认只改 preset（未来 create 才读取）；既有档案必须显式点名并随同一提案审批。
     for (const id of targetProfileIds) {
-      const profile = await fileStore!.getProfile(id);
+      const profile = await agentProfiles!.getPersona(id);
       if (!profile) throw new Error(`target AgentProfile not found: ${id}`);
       profileSnapshots.push({ id, ...(profile.persona !== undefined ? { persona: profile.persona } : {}) });
-      await fileStore!.updateProfile(id, { persona: proposal.proposedText });
-      if ((await fileStore!.getProfile(id))?.persona !== proposal.proposedText) {
+      await agentProfiles!.setPersona(id, proposal.proposedText);
+      if ((await agentProfiles!.getPersona(id))?.persona !== proposal.proposedText) {
         throw new Error(`AgentProfile verification mismatch: ${id}`);
       }
     }
   } catch (err) {
     for (const snapshot of profileSnapshots) {
-      await fileStore!.updateProfile(snapshot.id, { persona: snapshot.persona });
+      await agentProfiles!.setPersona(snapshot.id, snapshot.persona);
     }
     if (backupPath) fs.copyFileSync(backupPath, targetPath);
     throw new Error(`role preset apply failed verification, restored backup: ${String(err)}`);
@@ -396,7 +398,11 @@ async function applyProposalContent(
     case 'prompt-template':
       return applyPromptTemplate(proposal);
     case 'role-preset':
-      return applyRolePreset(proposal, paths.rolesDir, options?.fileStore);
+      return applyRolePreset(
+        proposal,
+        paths.rolesDir,
+        options?.agentProfiles ?? (proposal.targetProfileIds?.length ? await evolutionAgentProfilePort() : undefined),
+      );
     default:
       throw new Error(`unknown targetType: ${proposal.targetType}`);
   }
@@ -465,10 +471,12 @@ export async function rollbackProposal(
   if (hashFile(targetPath) !== observation.beforeContentHash) {
     throw new Error(`rollback verification mismatch: ${targetPath}`);
   }
+  const agentProfiles = options?.agentProfiles
+    ?? (observation.profileSnapshots?.length ? await evolutionAgentProfilePort() : undefined);
   for (const snapshot of observation.profileSnapshots ?? []) {
-    if (!options?.fileStore) throw new Error(`rollback requires FileStore for AgentProfile ${snapshot.id}`);
-    await options.fileStore.updateProfile(snapshot.id, { persona: snapshot.persona });
-    if ((await options.fileStore.getProfile(snapshot.id))?.persona !== snapshot.persona) {
+    if (!agentProfiles) throw new Error(`rollback requires FileStore for AgentProfile ${snapshot.id}`);
+    await agentProfiles.setPersona(snapshot.id, snapshot.persona);
+    if ((await agentProfiles.getPersona(snapshot.id))?.persona !== snapshot.persona) {
       throw new Error(`AgentProfile rollback verification mismatch: ${snapshot.id}`);
     }
   }

@@ -166,8 +166,8 @@ function displayBlockReason(blockReason?: string): string {
 async function hasOnlineMemberLoop(fileStore: FileStore, memberIds: string[]): Promise<boolean> {
   if (memberIds.length === 0) return false;
   // P2-c 拆环：channels→agents 静态边转函数内动态 import
-  const { summarizeRoleStates } = await import('../agents/index.js');
-  const { onlineRoleIds } = await summarizeRoleStates(fileStore, memberIds);
+  const { agentStateReadPort, summarizeRoleStates } = await import('../agents/index.js');
+  const { onlineRoleIds } = await summarizeRoleStates(await agentStateReadPort(), memberIds);
   return onlineRoleIds.size > 0;
 }
 

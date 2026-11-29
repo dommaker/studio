@@ -90,6 +90,7 @@ vi.mock('../../knowledge/knowledge-service', () => {
 
 import { FileStore } from '@dommaker/studio-shared';
 import { estimateTokens } from '@dommaker/harness';
+import { initStore } from '../../../core/store.js';
 
 // 动态 import：保证 process.env.SKILLS_DIR 赋值先于 manifest-loader 模块加载
 const { AgentLoop } = await import('../agent-loop');
@@ -142,7 +143,7 @@ describe('§10 P0 + 决策 7/11/13: agentStep skill/persona 注入', () => {
       logFile: '/tmp/log', worktree: '/tmp/wt', outputFiles: [], sessionCount: 1,
     });
     testDir = path.join(os.tmpdir(), `agent-loop-skill-test-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
     wuService = new WorkUnitService(fileStore);
   });
 

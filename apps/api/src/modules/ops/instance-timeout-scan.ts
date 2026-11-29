@@ -14,7 +14,8 @@
  * 从 apps/api/src/index.ts 内联 handler 抽出，便于服务级测试。
  */
 import { type FileStore } from '@dommaker/studio-shared';
-import { AgentInstanceService, INSTANCE_ALIVE_TIMEOUT_MS } from '../agents/index.js';
+import { AgentInstanceService, agentStateReadPort, INSTANCE_ALIVE_TIMEOUT_MS } from '../agents/index.js';
+import { agentStateCleanupPort } from './agent-state-cleanup-port.js';
 import { dispatchMonitorAlerts, filterCooldownAlerts } from './monitor-alerts.js';
 import { pidStartMatchesInstance, MAX_TIMEOUT_RELEASES } from '../workunit/index.js';
 import { WorkUnitService, type WorkUnitMetadata } from '../workunit/index.js';
@@ -110,7 +111,7 @@ export async function scanStaleAgentInstances(
   timeoutMs: number = AGENT_TIMEOUT_MS,
 ): Promise<ScanStaleInstancesResult> {
   const threshold = Date.now() - timeoutMs;
-  const allStates = await fileStore.listStates();
+  const allStates = await (await agentStateReadPort()).list();
   const stale = allStates.filter(s =>
     s.status !== 'terminated' && s.status !== 'error' &&
     (s.lastHeartbeat ? new Date(s.lastHeartbeat).getTime() < threshold : true),
@@ -151,7 +152,7 @@ export async function scanStaleAgentInstances(
   let reclaimed = 0;
   for (const inst of allStates.filter(s => s.status === 'terminated')) {
     try {
-      await fileStore.deleteState(inst.id);
+      await (await agentStateCleanupPort()).deleteState(inst.id);
       reclaimed++;
     } catch (err) {
       logger.warn(`[AgentTimeout] Failed to reclaim terminated instance ${inst.id}: ${err}`);

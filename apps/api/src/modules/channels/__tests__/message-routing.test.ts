@@ -10,6 +10,7 @@ import { routeMessage } from '../message-routing.js';
 import { detectMention } from '../mention-match.js';
 import { getChannelMessageService } from '../channel-message.service.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { initStore } from '../../../core/store.js';
 
 let channelId: string;
 let tmpDir: string;
@@ -44,7 +45,7 @@ function createTestAgent(store: FileStore, name: string, status = 'active', over
 describe('Message Routing (AC-B1-B4)', () => {
   beforeAll(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'msg-routing-test-'));
-    fileStore = new FileStore(tmpDir);
+    fileStore = initStore(tmpDir);
     channelId = `test-routing-${Date.now()}`;
     // Create channel config in FileStore for message routing
     await fileStore.createChannel({
@@ -66,7 +67,7 @@ describe('Message Routing (AC-B1-B4)', () => {
     // Clean up FileStore — recreate dir
     fs.rmSync(tmpDir, { recursive: true, force: true });
     fs.mkdirSync(tmpDir, { recursive: true });
-    fileStore = new FileStore(tmpDir);
+    fileStore = initStore(tmpDir);
     workUnitService = new WorkUnitService(fileStore);
     // Re-create channel config + re-inject into singleton
     await fileStore.createChannel({

@@ -8,6 +8,7 @@ import * as path from 'node:path';
 import type { WorkUnitSnapshot, WorkUnitEvent } from '@dommaker/studio-shared';
 import { aggregateOverview, MetricsService, type OverviewAggregateInput } from '../metrics.service.js';
 import { buildAssigneeProfileResolver } from '../../workunit/assignee-resolver.js';
+import { registerAgentReadPorts } from '../../agents/agent-read-ports.js';
 
 const T = new Date('2026-07-27T12:00:00.000Z').getTime();
 const H = 3600_000;
@@ -420,6 +421,11 @@ describe('MetricsService', () => {
     fs.writeFileSync(eventsFile, input.events.map(r => JSON.stringify(r)).join('\n') + '\n', 'utf-8');
     fs.writeFileSync(wuEventsFile, input.wuEvents.map(r => JSON.stringify(r)).join('\n') + '\n', 'utf-8');
     vi.clearAllMocks();
+    registerAgentReadPorts({
+      profile: { get: async () => null, list: fileStoreStub.listProfiles },
+      state: { get: async () => null, list: fileStoreStub.listStates },
+      directoryMaintenance: { sweepEmptyAgentDirs: async () => ({ removed: 0 }) },
+    });
   });
 
   afterEach(() => {

@@ -7,10 +7,10 @@
 import {
   isStaleClaimSleep,
   parseChannels,
-  type AgentProfileData,
   type FileStore,
   type WorkUnitSnapshot,
 } from '@dommaker/studio-shared';
+import type { AgentProfileData } from '../../agents/index.js';
 import { buildStatusById, hasUnfinishedDeps, snapshotToData } from '../../workunit/index.js';
 import { parseExcludeAssignees } from '../agent-loop-guards.js';
 import { isRoleUnfit } from '../claim-fitness.js';

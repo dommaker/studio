@@ -17,6 +17,7 @@ import { FileStore } from '@dommaker/studio-shared';
 import { WorkUnitService } from '../workunit-review.js';
 import { WU_LEASE_TTL_MS, type WorkUnitMetadata } from '../workunit.types.js';
 import { scanTimedOutWorkUnits } from '../timeout-release.js';
+import { initStore } from '../../../core/store.js';
 
 vi.mock('../wu-messenger.js', () => ({
   postWuSystemMessage: vi.fn().mockResolvedValue(null),
@@ -30,7 +31,7 @@ const spawned: ChildProcess[] = [];
 
 beforeEach(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wu-lease-test-'));
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   wuService = new WorkUnitService(fileStore);
   channelId = `ch-lease-${Date.now()}`;
   await fileStore.createChannel({

@@ -51,6 +51,7 @@ import {
   normalizeDraftInput,
   MEMORY_EXTRACTION_SYSTEM_PROMPT,
 } from '../completion-extraction.js';
+import { initStore } from '../../../core/store.js';
 
 // 仅在直接依赖测试消除 barrel 冷启动；生产加载顺序与 AC 的 3s 窗口均不变。
 beforeAll(async () => {
@@ -101,7 +102,7 @@ beforeEach(async () => {
 
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'completion-extraction-'));
   eventsFile = path.join(tmpDir, 'studio-events.jsonl');
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   wuService = new WorkUnitService(fileStore);
   eventBus.unsubscribeAll?.('workunit.status_changed');
   extractor = new WuCompletionExtractor(fileStore, wuService, eventsFile);

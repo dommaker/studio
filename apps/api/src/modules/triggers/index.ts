@@ -8,3 +8,9 @@ export { registerExecuteHandler } from './trigger-action.js';
 export { checkTriggerAssignees } from './trigger-assignee-check.js';
 export { getTriggerScheduler } from './trigger-registry.js';
 export { TriggerScheduler } from './trigger-scheduler.js';
+export {
+  registerTriggerAgentProfileReadPort,
+  resetTriggerAgentProfileReadPort,
+  triggerAgentProfileReadPort,
+} from './trigger-agent-profile-port.js';
+export type { TriggerAgentProfile, TriggerAgentProfileReadPort } from './trigger-agent-profile-port.js';

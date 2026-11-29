@@ -50,6 +50,7 @@ vi.mock('../../knowledge/knowledge-service', () => {
 import { AgentLoop } from '../agent-loop';
 import { SECTION_QUOTAS } from '../prompt-composer';
 import { parseAgentOutput } from '../agent-loop-parsers';
+import { initStore } from '../../../core/store.js';
 
 function makeProfile(id: string, name: string): AgentProfileData {
   return {
@@ -89,7 +90,7 @@ describe('A2A P1: DELEGATE / complete 守卫 / 新鲜度检查 / 花名册', () 
   beforeEach(async () => {
     vi.clearAllMocks();
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-loop-a2a-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
     wuService = new WorkUnitService(fileStore);
     channelId = `ch-a2a-${Date.now()}`;
     for (const p of [profileA, profileB, profileC]) {

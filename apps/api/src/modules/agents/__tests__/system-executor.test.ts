@@ -8,6 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
+import { getAgentStore, initStore } from '../../../core/store.js';
 
 // Mock @dommaker/studio-shared/node 的 execSh + provider helpers
 const { mockExecSh, mockPrepareAgentSandbox } = vi.hoisted(() => ({
@@ -50,9 +51,9 @@ describe('SystemExecutor', () => {
 
   beforeEach(() => {
     tmpDir = createTempDir();
-    fileStore = new FileStore(tmpDir);
+    fileStore = initStore(tmpDir);
     eventsFile = path.join(tmpDir, 'studio-events.jsonl');
-    executor = new SystemExecutor(fileStore, eventsFile);
+    executor = new SystemExecutor(getAgentStore(), eventsFile);
 
     // Default provider mock：claude provider
     mockResolveProvider.mockReturnValue({
@@ -319,7 +320,7 @@ describe('SystemExecutor', () => {
       // eventsFile 指向目录 → appendJsonl EISDIR，模拟写入静默失败
       const dirAsEventsFile = path.join(tmpDir, 'events-is-a-dir');
       fs.mkdirSync(dirAsEventsFile);
-      const badExecutor = new SystemExecutor(fileStore, dirAsEventsFile);
+      const badExecutor = new SystemExecutor(getAgentStore(), dirAsEventsFile);
 
       const warnSpy = vi.spyOn(logger, 'warn').mockClear();
       try {
@@ -340,7 +341,7 @@ describe('SystemExecutor', () => {
 
       const dirAsEventsFile = path.join(tmpDir, 'events-is-a-dir-2');
       fs.mkdirSync(dirAsEventsFile);
-      const badExecutor = new SystemExecutor(fileStore, dirAsEventsFile);
+      const badExecutor = new SystemExecutor(getAgentStore(), dirAsEventsFile);
 
       const warnSpy = vi.spyOn(logger, 'warn').mockClear();
       try {

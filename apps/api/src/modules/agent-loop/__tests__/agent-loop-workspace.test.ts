@@ -80,6 +80,7 @@ vi.mock('../../knowledge/knowledge-service', () => {
 
 import { AgentLoop } from '../agent-loop';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { initStore } from '../../../core/store.js';
 
 // #219：workspace-store 在 import 期冻结 WORKSPACES_DIR = studioPath('workspaces')，
 // STUDIO_HOME 已被 setup 钉到每文件隔离根 —— 测试写记录必须落在同一根下，
@@ -110,7 +111,7 @@ describe('AgentLoop 执行 cwd 解析（#481）+ idle heartbeat', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-loop-f6-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
     workUnitService = new WorkUnitService(fileStore);
     // 真实 workspace 记录（workspace-store 读 $STUDIO_HOME/workspaces 隔离根，与模块约定一致）
     wsRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'f6-ws-root-'));

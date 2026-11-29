@@ -13,6 +13,7 @@ import type { WorkUnitMetadata } from '../workunit.types.js';
 import type { WorkUnitData } from '../workunit-crud.js';
 import { mergeWorktreeBranchOnReviewPass, recoverWorktreeMerges, cleanupPrototypeWorktreeOnReviewPass } from '../merge-on-review-pass.js';
 import { EffectService } from '../effects.js';
+import { initStore } from '../../../core/store.js';
 
 const { mockExecSh, mockExecFile, mockHostExecFile, mockPrepareVerificationSandbox, mockPostWuSystemMessage, mockResolvePmoProjectId, mockResolvePmoBranch, mockSystemExecRun, mockLoadSingleSkill, mockDispatchMonitorAlerts } = vi.hoisted(() => ({
   mockExecSh: vi.fn(),
@@ -27,7 +28,10 @@ const { mockExecSh, mockExecFile, mockHostExecFile, mockPrepareVerificationSandb
   mockDispatchMonitorAlerts: vi.fn(),
 }));
 
-vi.mock('../../ops/index.js', () => ({ dispatchMonitorAlerts: mockDispatchMonitorAlerts }));
+vi.mock('../../ops/index.js', () => ({
+  dispatchMonitorAlerts: mockDispatchMonitorAlerts,
+  registerAgentStateCleanupPort: vi.fn(),
+}));
 
 vi.mock('child_process', async (importOriginal) => {
   const orig = await importOriginal() as Record<string, unknown>;
@@ -191,7 +195,7 @@ beforeEach(async () => {
   WT = path.join(tmpDir, 'worktrees', 'wu-x');
   fs.mkdirSync(REPO, { recursive: true });
   fs.mkdirSync(WT, { recursive: true });
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   wuService = new WorkUnitService(fileStore);
   await fileStore.createChannel({
     id: 'ch-merge',

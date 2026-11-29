@@ -4,7 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { FileStore } from '@dommaker/studio-shared';
 import { workUnitSchema } from '@dommaker/studio-contract';
-import { EffectService, postWuSystemMessage, registerWorkUnitPorts, toWorkUnitWire, WorkUnitService, type WorkUnitData } from '../../workunit/index.js';
+import { EffectService, postWuSystemMessage, registerWorkUnitPorts, toWorkUnitWire, workUnitPort, WorkUnitService, type WorkUnitData } from '../../workunit/index.js';
+import { initStore } from '../../../core/store.js';
 
 const operator = { id: 'operator-1', type: 'Operator' } as const;
 
@@ -13,11 +14,13 @@ let store: FileStore;
 let workUnits: WorkUnitService;
 let alerts: Array<{ source: string; level: string; message: string }>;
 
-beforeEach(() => {
+beforeEach(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'external-reply-effect-'));
-  store = new FileStore(tmpDir);
+  store = initStore(tmpDir);
   workUnits = new WorkUnitService(store);
   alerts = [];
+  // 先完成生产 message 装配，再用测试 alert 覆盖对应类别，避免 loader 覆盖观测口。
+  await workUnitPort('message');
   registerWorkUnitPorts({ alert: { dispatch: entries => alerts.push(...entries) } });
 });
 

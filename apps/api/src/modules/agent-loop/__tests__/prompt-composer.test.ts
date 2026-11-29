@@ -68,6 +68,7 @@ import type { AgentProfileData } from '@dommaker/studio-shared';
 import { estimateTokens } from '@dommaker/harness';
 // 推导块的 2K 线常量之一（INJECT_TOKEN_BUDGET 走 vi.importActual，本文件把 knowledge-service 整体 mock 了）
 import { INJECTED_TOKEN_BUDGET } from '../../ops/monitoring.service.js';
+import { initStore } from '../../../core/store.js';
 
 // 动态 import：保证 process.env.SKILLS_DIR 赋值先于 manifest-loader 模块加载
 const { composeStepPrompt, SECTION_QUOTAS, CONTRACT_TEMPLATES } = await import('../prompt-composer');
@@ -188,7 +189,7 @@ describe('#91: composeStepPrompt 分段软定额 + 池内余量共享 + trim 埋
     clearSkills();
     mockInjectContext.mockResolvedValue({ prompt: '## 系统约束\n- test rule', injectedIds: ['rule-1'] });
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompt-composer-fs-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
   });
 
   afterEach(() => { if (testDir) fs.rmSync(testDir, { recursive: true, force: true }); });
@@ -764,7 +765,7 @@ describe('#92: skills 硬预裁剪 + MANIFEST 指针', () => {
     clearSkills();
     mockInjectContext.mockResolvedValue({ prompt: '## 系统约束\n- test rule', injectedIds: ['rule-1'] });
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompt-composer-precrop-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
   });
 
   afterEach(() => {
@@ -896,7 +897,7 @@ describe('#111 T5: PMO 地图段完整渲染（destination + 近 N 条决策 + �
     mockProjectGet.mockResolvedValue(null);
     mockInjectContext.mockResolvedValue({ prompt: '## 系统约束\n- test rule', injectedIds: ['rule-1'] });
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompt-composer-pmo-map-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
   });
 
   afterEach(() => { if (testDir) fs.rmSync(testDir, { recursive: true, force: true }); });
@@ -1064,7 +1065,7 @@ describe('#95: handoff 前序进展段', () => {
     clearSkills();
     mockInjectContext.mockResolvedValue({ prompt: '', injectedIds: [] });
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompt-composer-handoff-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
   });
 
   afterEach(() => { if (testDir) fs.rmSync(testDir, { recursive: true, force: true }); });
@@ -1149,7 +1150,7 @@ describe('#95: waitingQuestion 回放（仅新会话）', () => {
     clearSkills();
     mockInjectContext.mockResolvedValue({ prompt: '', injectedIds: [] });
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompt-composer-wq-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
   });
 
   afterEach(() => { if (testDir) fs.rmSync(testDir, { recursive: true, force: true }); });
@@ -1223,7 +1224,7 @@ describe('#100: 角色记忆索引常驻注入（memory 段 = per-role MEMORY.md
     mockInjectContext.mockResolvedValue({ prompt: '## 系统约束\n- test rule', injectedIds: ['rule-1'] });
     mockReadIndex.mockResolvedValue('');
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompt-composer-memory-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
   });
 
   afterEach(() => { if (testDir) fs.rmSync(testDir, { recursive: true, force: true }); });
@@ -1319,7 +1320,7 @@ describe('#119: 契约段生成器（按 WU type）+ 段序稳定性重排', () 
     mockReadIndex.mockResolvedValue('');
     mockProjectGet.mockResolvedValue(null);
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompt-composer-contract-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
   });
 
   afterEach(() => {
@@ -1559,7 +1560,7 @@ describe('#161 T7-E2: processCheckHint 注入→消费→清除回路', () => {
     clearSkills();
     mockInjectContext.mockResolvedValue({ prompt: '', injectedIds: [] });
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompt-composer-pch-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
   });
 
   afterEach(() => { if (testDir) fs.rmSync(testDir, { recursive: true, force: true }); });
@@ -1628,7 +1629,7 @@ describe('#285（决策 #257 D1/D2/D4/D6/D7/D9）：files 段「## 引用文件�
     mockReadIndex.mockResolvedValue('');
     mockProjectGet.mockResolvedValue(null);
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompt-composer-files-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
   });
 
   afterEach(() => { if (testDir) fs.rmSync(testDir, { recursive: true, force: true }); });
@@ -1833,7 +1834,7 @@ describe('#713: 按执行用途组装上下文', () => {
     mockReadIndex.mockResolvedValue('');
     mockProjectGet.mockResolvedValue(null);
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompt-composer-purpose-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
   });
 
   afterEach(() => { if (testDir) fs.rmSync(testDir, { recursive: true, force: true }); });
@@ -2067,7 +2068,7 @@ describe('#714: 同一真实 CLI session 的增量上下文', () => {
     mockReadIndex.mockResolvedValue('');
     mockProjectGet.mockResolvedValue(null);
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompt-composer-delta-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
   });
 
   afterEach(() => {

@@ -17,6 +17,7 @@
  * workunit feature 展开（implement 档）、review-dispatcher 建评审单（review 档）。
  */
 import { parseChannels, type ChannelData, type FileStore } from '@dommaker/studio-shared';
+import { agentProfileReadPort } from '../agents/index.js';
 
 export const ROUTING_STAGES = ['plan', 'implement', 'review'] as const;
 export type RoutingStage = (typeof ROUTING_STAGES)[number];
@@ -50,7 +51,7 @@ export async function resolveStageRouting(
   const configured = channel?.routing?.[stage];
   if (!channel || !configured) return { profileId: null };
 
-  const profile = await fileStore.getProfile(configured).catch(() => null);
+  const profile = await agentProfileReadPort().then(profiles => profiles.get(configured)).catch(() => null);
   if (!profile) return { profileId: null, fallback: 'not-found' };
   if (profile.status !== 'active') {
     return { profileId: null, fallback: 'inactive', profileName: profile.name };
@@ -200,7 +201,7 @@ export async function validateRouting(
     return { ok: false, error: 'routing must be an object: { plan?, implement?, review? }' };
   }
   const result: ChannelRouting = {};
-  const activeIds = new Set((await fs.listProfiles({ status: 'active' })).map(p => p.id));
+  const activeIds = new Set((await (await agentProfileReadPort()).list({ status: 'active' })).map(p => p.id));
   for (const [key, raw] of Object.entries(value as Record<string, unknown>)) {
     if (!(ROUTING_STAGES as readonly string[]).includes(key)) {
       return { ok: false, error: `routing 未知阶段键: ${key}（仅支持 plan/implement/review）` };

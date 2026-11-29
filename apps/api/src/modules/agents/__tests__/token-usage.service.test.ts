@@ -16,6 +16,7 @@ import { FileStore, type WorkUnitSnapshot } from '@dommaker/studio-shared';
 
 import { getAgentTokenUsage, invalidateTokenUsageCache, aggregateTreeTokens, sumTokensForWorkUnits } from '../token-usage.service.js';
 import { TREE_TOKEN_BUDGET } from '../../workunit/delegation-gate.js';
+import { initStore } from '../../../core/store.js';
 
 let tmpDir: string;
 let eventsFile: string;
@@ -90,7 +91,7 @@ function writeEvents(lines: string[]): void {
 beforeEach(() => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-usage-'));
   eventsFile = path.join(tmpDir, 'studio-events.jsonl');
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   invalidateTokenUsageCache();
 });
 

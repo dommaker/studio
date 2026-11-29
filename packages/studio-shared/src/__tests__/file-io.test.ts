@@ -6,11 +6,15 @@ import {
   createFileIo,
   createFileIoFromCore,
   createFileStoreCore,
+  invalidateFileKey,
+  invalidateRemovedPath,
   LockTimeoutError,
+  statMtimeMs,
 } from '@dommaker/studio-shared/file-io';
 import { LockTimeoutError as LegacyLockTimeoutError } from '@dommaker/studio-shared';
 import * as sharedRoot from '@dommaker/studio-shared';
 import * as sharedWeb from '@dommaker/studio-shared/web';
+import * as sharedNode from '@dommaker/studio-shared/node';
 
 const tmpDirs: string[] = [];
 
@@ -59,7 +63,31 @@ describe('@dommaker/studio-shared/file-io', () => {
     expect(readSpy).toHaveBeenCalledWith(probePath);
   });
 
-  it('新能力只经 file-io 子路径公开，不进入包根或 web', () => {
+  it('公开 stat 与精确缓存失效原语，保持同 core 的旧新 store 互见', async () => {
+    const root = mkTmpDir();
+    const core = createFileStoreCore(root);
+    const io = createFileIoFromCore(core);
+    const filePath = path.join(root, 'entry.json');
+    await io.writeJson(filePath, { version: 1 });
+    await expect(io.readJson(filePath)).resolves.toEqual({ version: 1 });
+    await expect(statMtimeMs(filePath)).resolves.toEqual(expect.any(Number));
+
+    fs.writeFileSync(filePath, JSON.stringify({ version: 2 }), 'utf8');
+    invalidateFileKey(filePath);
+    await expect(io.readJson(filePath)).resolves.toEqual({ version: 2 });
+
+    fs.rmSync(filePath);
+    await expect(statMtimeMs(filePath)).resolves.toBeNull();
+    invalidateRemovedPath(filePath);
+    await expect(io.readJson(filePath)).resolves.toBeNull();
+  });
+
+  it('通用缓存原语只经 file-io 子路径公开，不进入包根、web 或 node', () => {
+    for (const surface of [sharedRoot, sharedWeb, sharedNode]) {
+      expect('statMtimeMs' in surface).toBe(false);
+      expect('invalidateFileKey' in surface).toBe(false);
+      expect('invalidateRemovedPath' in surface).toBe(false);
+    }
     expect('createFileIo' in sharedRoot).toBe(false);
     expect('getDefaultFileIo' in sharedRoot).toBe(false);
     expect('createFileIo' in sharedWeb).toBe(false);

@@ -59,5 +59,8 @@ describe('模块 barrel 完整性', () => {
     expect(channels.getChannelMessageService()).toBeTruthy();
     const agents = await import('../modules/agents/index.js');
     expect(typeof agents.getSystemExecutor).toBe('function');
+    expect(typeof agents.agentProfileReadPort).toBe('function');
+    // canonical 类型可 type-only 导出，但物理 store 不进公共 value 面。
+    expect('AgentStore' in agents).toBe(false);
   });
 });

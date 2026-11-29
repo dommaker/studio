@@ -21,7 +21,8 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { eventBus, parseChannels, deriveDisplayState, createSettledTracker, type FileStore, type AgentProfileData, type EffectRecord, type WorkUnitSnapshot } from '@dommaker/studio-shared';
+import { eventBus, parseChannels, deriveDisplayState, createSettledTracker, type FileStore, type EffectRecord, type WorkUnitSnapshot } from '@dommaker/studio-shared';
+import { agentProfileReadPort, agentStateReadPort, type AgentProfileData } from '../agents/index.js';
 import { WorkUnitService, EffectService, snapshotToData, type EffectHandlerContext, type WorkUnitData, type WorkUnitMetadata } from '../workunit/index.js';
 import { MANUAL_GATE_TYPES } from '../workunit/index.js';
 import { postWuSystemMessage } from '../workunit/index.js';
@@ -125,7 +126,7 @@ export class ReviewDispatcher {
     const memberIds = parseChannels(channel?.members);
     if (memberIds.length === 0) return null;
 
-    const allProfiles = await this.fileStore.listProfiles({ status: 'active' });
+    const allProfiles = await (await agentProfileReadPort()).list({ status: 'active' });
     return allProfiles.filter(p => memberIds.includes(p.id) && !isSystemRole(p));
   }
 
@@ -139,8 +140,8 @@ export class ReviewDispatcher {
    */
   private async resolveProfileId(assigneeId: string | null): Promise<string | null> {
     if (!assigneeId) return null;
-    if (await this.fileStore.getProfile(assigneeId)) return assigneeId;
-    const state = await this.fileStore.getState(assigneeId).catch(() => null);
+    if (await (await agentProfileReadPort()).get(assigneeId)) return assigneeId;
+    const state = await (await agentStateReadPort()).get(assigneeId).catch(() => null);
     return state?.roleId ?? null;
   }
 

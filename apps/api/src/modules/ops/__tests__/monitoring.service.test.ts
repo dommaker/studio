@@ -5,13 +5,14 @@ import path from 'node:path';
 import os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
 import { MonitoringService } from '../monitoring.service.js';
+import { initStore } from '../../../core/store.js';
 
 function createTempDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'monitor-test-'));
 }
 
 const tmpDir = createTempDir();
-const fileStore = new FileStore(tmpDir);
+const fileStore = initStore(tmpDir);
 const service = new MonitoringService(fileStore);
 
 let testProfileId: string;

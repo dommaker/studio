@@ -34,7 +34,7 @@
 
 ### 核心导出
 
-- `index.ts` — 模块公共出口 barrel：`agentLoopRegistry`、`getReviewDispatcher`、`getDailyTokenUsage`/`resolveDailyTokenBudget`/`tokenBudgetGuardEnabled`、`EXECUTION_STREAM_SSE_TYPE`、`CODE_WORKTREE_TYPES`/`resolveVerifyCommands`/`runWuVerification`、`reconcileDispatchBreaks`；#769 增 caller-owned `AgentStateWritePort` 纯类型写口，Phase 0 由 bootstrap 适配旧 FileStore
+- `index.ts` / `agent-state-write-port.ts` — 模块公共出口 barrel + caller-owned `AgentStateWritePort` 注册/调用口；#770 起由 bootstrap 接 AgentStore。loop-lifecycle 的 State list/create/update、loop-claim/registry/review-dispatcher 与 prompt roster 的 Profile/State 读取均走 Agents 窄 read ports；FileStore 仅保留 WU/messages/Channel config 等未迁能力。canonical `AgentProfileData`/`RuntimeStateData` 仅从 Agents barrel type-only 消费，不导出 AgentStore value
 
 ### 依赖关系
 

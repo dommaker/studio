@@ -17,7 +17,7 @@ import { skillStore } from '../skills/index.js';
 import { submitSkillProposal, repostSkillProposal, getSkillReviewAdapter } from '../skills/index.js';
 import { type MemoryKind } from '../role-memory/index.js';
 import { registerMemoryReviewAdapter, submitMemoryProposal, repostMemoryProposal } from '../role-memory/index.js';
-import { ensureStudioProfile } from '../agents/index.js';
+import { distillAgentProfilePort } from './agent-profile-port.js';
 import type { DistillLanding } from './distill-service.js';
 import { logger } from '@dommaker/studio-shared/node';
 
@@ -137,7 +137,7 @@ export function createMemoryLanding(opts: { fileStore: FileStore }): DistillLand
     }
 
     const kind: MemoryKind = product.type === 'preference' ? 'preference' : 'execution-knowledge';
-    const profile = await ensureStudioProfile(opts.fileStore);
+    const profile = await (await distillAgentProfilePort()).ensureStudioProfile();
     const entries = await submitMemoryProposal(profile.id, [{
       id: ctx.productId,
       kind,

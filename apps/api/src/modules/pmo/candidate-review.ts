@@ -11,6 +11,7 @@ import type { TerminalLearningOutcomeInput } from '../knowledge/index.js';
 import { CODE_TYPES, matchWuToLeg, partitionSnapshotsByLeg, selectProjectSnapshots } from './evidence-summary.js';
 import { resolveDeliveries, type PmoCandidate, type PmoCandidateLeg, type PmoCandidateReview, type ProjectData, type UpdateProjectInput } from './model.js';
 import { projectService } from './project.service.js';
+import { agentProfileReadPort } from '../agents/index.js';
 
 const GIT_OP_TIMEOUT_MS = 15_000;
 
@@ -367,7 +368,7 @@ export class CandidateReviewService {
     const channelId = project.channelId ?? anchor.channelId;
     const channel = channelId ? await this.fileStore.getChannel(channelId) : null;
     const memberIds = parseChannels(channel?.members);
-    const profiles = memberIds.length > 0 ? await this.fileStore.listProfiles({ status: 'active' }) : [];
+    const profiles = memberIds.length > 0 ? await (await agentProfileReadPort()).list({ status: 'active' }) : [];
     const eligible = profiles.filter(profile => memberIds.includes(profile.id)
       && !isSystemRole(profile) && !candidate.implementerIds.includes(profile.id));
     if (!channelId || eligible.length === 0) {

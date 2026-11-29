@@ -56,6 +56,7 @@ import {
   buildClaimFitnessPrompt, parseFitnessVerdict, parseUnfitRoles, isRoleUnfit,
   judgeClaimFitness, FITNESS_SCOPE_MAX_CHARS,
 } from '../claim-fitness';
+import { initStore } from '../../../core/store.js';
 
 const SELF_ROLE_ID = 'role-self';
 const OTHER_ROLE_ID = 'role-other';
@@ -95,7 +96,7 @@ beforeEach(() => {
   vi.clearAllMocks(); // mockClear 只清调用记录，间谍仍委托真实写盘（STUDIO_EVENTS_FILE 已隔离）
   mockRun.mockResolvedValue({ output: 'FIT: yes: 属于本角色职能域' });
   testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-loop-claim-fitness-'));
-  fileStore = new FileStore(testDir);
+  fileStore = initStore(testDir);
   wuService = new WorkUnitService(fileStore);
   agentLoop = new AgentLoop(mockRole, fileStore, {
     instance: {

@@ -31,6 +31,7 @@ vi.mock('../../knowledge/knowledge-service', () => ({
 
 import { AgentLoop } from '../agent-loop';
 import { resolveTarget } from '../agent-loop-parsers';
+import { initStore } from '../../../core/store.js';
 
 const SELF_ROLE_ID = 'role-self';
 const OTHER_ROLE_ID = 'role-other';
@@ -65,7 +66,7 @@ describe('Assignee-aware claiming（observe 过滤）', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-loop-assignee-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
     wuService = new WorkUnitService(fileStore);
     // §9.5（#696 严格口径）：频道作用域只看 channel.members——种子两个频道配置，
     // MY_CHANNEL 成员 = 本 profile；OTHER_CHANNEL 成员 = 其他 profile

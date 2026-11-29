@@ -14,6 +14,7 @@ import {
   type AgentPmoSummary,
 } from './current-wu-context.js';
 import { getStore } from '../../core/store.js';
+import { agentProfileReadPort, agentStateReadPort } from '../agents/index.js';
 
 
 export type { AgentCurrentWorkUnit, AgentPmoSummary };
@@ -175,14 +176,14 @@ export class MonitoringService {
   }
 
   async getAgentSummary(): Promise<AgentSummary> {
-    const states = await this.fileStore.listStates();
+    const states = await (await agentStateReadPort()).list();
 
     // Sort by startedAt descending
     states.sort((a, b) => new Date(b.startedAt).getTime() - new Date(a.startedAt).getTime());
 
     // Fetch role names from FileStore
     const roleIds = [...new Set(states.map(i => i.roleId))];
-    const allProfiles = await this.fileStore.listProfiles();
+    const allProfiles = await (await agentProfileReadPort()).list();
     const profiles = allProfiles.filter(p => roleIds.includes(p.id));
     const roleNameMap = new Map(profiles.map(p => [p.id, p.name]));
 
@@ -225,7 +226,7 @@ export class MonitoringService {
     const last24h = new Date(now.getTime() - 24 * 60 * 60 * 1000);
 
     // Agent counts from FileStore
-    const allStates = await this.fileStore.listStates();
+    const allStates = await (await agentStateReadPort()).list();
     const totalAgents = allStates.length;
     const idleAgents = allStates.filter(s => s.status === 'idle').length;
     const activeAgents = allStates.filter(s => s.status === 'active').length;

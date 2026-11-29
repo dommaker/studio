@@ -207,7 +207,7 @@ export class EvolutionService {
       let rollbackError: string | undefined;
       if (decision === 'rollback') {
         try {
-          await rollbackProposal(proposal, paths, { fileStore: this.fileStore });
+          await rollbackProposal(proposal, paths);
           restoredAt = new Date().toISOString();
           for (const entryId of observation.knowledgeEntryIds ?? []) {
             const entry = this.knowledgeStore.get(entryId);
@@ -299,7 +299,7 @@ export class EvolutionService {
     });
     let applyResult: ApplyResult;
     try {
-      applyResult = await applyProposal(proposal, targetPaths, { fileStore: this.fileStore });
+      applyResult = await applyProposal(proposal, targetPaths);
     } catch (err) {
       logger.error('[Evolution] apply failed', { id, error: String(err) });
       throw new EvolutionError('APPLY_FAILED', `${id} approved but apply failed: ${getErrorMessage(err)}`);

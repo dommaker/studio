@@ -10,6 +10,7 @@ import path from 'node:path';
 import { FileStore } from '@dommaker/studio-shared';
 import { getDefaultFileIo } from '@dommaker/studio-shared/file-io';
 import {
+  getAgentStore,
   getEvolutionProposalStore,
   getRequirementStore,
   getStore,
@@ -18,6 +19,7 @@ import {
 } from '../store.js';
 import { RequirementStore } from '../../modules/requirements/persistence.js';
 import { EvolutionProposalStore } from '../../modules/evolution/persistence.js';
+import { AgentStore } from '../../modules/agents/persistence.js';
 
 const origDataDir = process.env.STUDIO_DATA_DIR;
 
@@ -91,6 +93,19 @@ describe('core/store', () => {
 
     resetStoreForTesting();
     expect(getEvolutionProposalStore()).not.toBe(second);
+  });
+
+  it('AgentStore 同属按 core 缓存的 PersistenceComposition，env/reset 换根有效', () => {
+    const first = getAgentStore();
+    expect(first).toBeInstanceOf(AgentStore);
+    expect(getAgentStore()).toBe(first);
+
+    process.env.STUDIO_DATA_DIR = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'store-other-'));
+    const second = getAgentStore();
+    expect(second).not.toBe(first);
+
+    resetStoreForTesting();
+    expect(getAgentStore()).not.toBe(second);
   });
 
   it('resetStoreForTesting 清除钉定，恢复 env 惰性兜底', () => {

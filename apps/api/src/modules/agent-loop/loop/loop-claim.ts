@@ -11,6 +11,7 @@ import {
   type WorkUnitData,
 } from '../../workunit/index.js';
 import { isSystemRole } from '../../../core/system-role.js';
+import { agentProfileReadPort } from '../../agents/index.js';
 import { writeStudioEvent } from '@dommaker/studio-shared';
 import { getErrorMessage } from '../../../utils/errors.js';
 import { judgeClaimFitness, parseUnfitRoles } from '../claim-fitness.js';
@@ -115,7 +116,7 @@ export class LoopClaim {
       const channel = await deps.fileStore.getChannel(wu.channelId);
       const memberIds = parseChannels(channel?.members);
       if (memberIds.length === 0) return;
-      const activeMembers = (await deps.fileStore.listProfiles({ status: 'active' }))
+      const activeMembers = (await (await agentProfileReadPort()).list({ status: 'active' }))
         .filter(p => memberIds.includes(p.id) && !isSystemRole(p));
       if (activeMembers.length === 0) return;
       const unfitIds = new Set(unfitRoles.map(e => e.roleId));

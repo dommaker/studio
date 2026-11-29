@@ -12,6 +12,7 @@ import { FileStore } from '@dommaker/studio-shared';
 import { routeMessage } from '../message-routing.js';
 import { getChannelMessageService } from '../channel-message.service.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { initStore } from '../../../core/store.js';
 
 const { decisionSpy } = vi.hoisted(() => ({ decisionSpy: vi.fn() }));
 vi.mock('../../audit-logs/agent-decision.js', () => ({ recordAgentDecision: decisionSpy }));
@@ -51,7 +52,7 @@ describe('dispatch 决策埋点（#591）', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    fileStore = new FileStore(tmpDir);
+    fileStore = initStore(tmpDir);
     workUnitService = new WorkUnitService(fileStore);
     getChannelMessageService().setFileStore(fileStore);
   });

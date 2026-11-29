@@ -9,6 +9,7 @@ import os from 'node:os';
 import { FileStore, eventBus } from '@dommaker/studio-shared';
 import { AgentProfileService, ensureStudioProfile, listRolePresets, STUDIO_ROLE_DESCRIPTION, STUDIO_ROLE_DEFAULT_PROVIDER, STUDIO_ROLE_LEGACY_DESCRIPTION } from '../agent-profile.service.js';
 import { isSystemRole } from '../../../core/system-role.js';
+import { initStore } from '../../../core/store.js';
 
 // F1: provider 缺省打戳的扫描结果 mock 为固定 'claude'（真机扫描结果随机器漂移，测试要确定）
 // 2026-10-03：角色创建路径换 resolveDefaultProviderAsync（async 变体），mock 出口同步换名
@@ -28,7 +29,7 @@ describe('AgentProfile CRUD', () => {
 
   beforeAll(() => {
     tmpDir = createTempDir();
-    fileStore = new FileStore(tmpDir);
+    fileStore = initStore(tmpDir);
     service = new AgentProfileService(fileStore);
   });
 
@@ -203,7 +204,7 @@ describe('AC-A2: listAgents online status + channelId filter', () => {
 
   beforeAll(() => {
     tmpDir = createTempDir();
-    fileStore = new FileStore(tmpDir);
+    fileStore = initStore(tmpDir);
     service = new AgentProfileService(fileStore);
   });
 
@@ -340,7 +341,7 @@ describe('AC Group 1: studio role', () => {
 
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-role-test-'));
-    fileStore = new FileStore(tmpDir);
+    fileStore = initStore(tmpDir);
     service = new AgentProfileService(fileStore);
   });
 
@@ -579,7 +580,7 @@ describe('决策 9: create preset 预填（.agents/roles/*.yaml）', () => {
       ].join('\n'),
       'utf-8',
     );
-    fileStore = new FileStore(tmpDir);
+    fileStore = initStore(tmpDir);
     service = new AgentProfileService(fileStore);
     savedRolesDir = process.env.STUDIO_ROLES_DIR;
     process.env.STUDIO_ROLES_DIR = rolesDir;
@@ -677,7 +678,7 @@ describe('#462: role.skills create/update 写入', () => {
       ['description: 开发者', 'skills: [tdd-implement]', ''].join('\n'),
       'utf-8',
     );
-    fileStore = new FileStore(tmpDir);
+    fileStore = initStore(tmpDir);
     service = new AgentProfileService(fileStore);
     savedRolesDir = process.env.STUDIO_ROLES_DIR;
     process.env.STUDIO_ROLES_DIR = rolesDir;
@@ -745,7 +746,7 @@ describe('#633: update persona/acceptedTypes', () => {
 
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'profile-persona-test-'));
-    fileStore = new FileStore(tmpDir);
+    fileStore = initStore(tmpDir);
     service = new AgentProfileService(fileStore);
   });
 
@@ -872,7 +873,7 @@ describe('#298: update name uniqueness (与 create 同口径)', () => {
 
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'profile-rename-test-'));
-    fileStore = new FileStore(tmpDir);
+    fileStore = initStore(tmpDir);
     service = new AgentProfileService(fileStore);
   });
 
@@ -930,7 +931,7 @@ describe('#631: AgentProfile.kind 系统角色显式化', () => {
 
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'profile-kind-test-'));
-    fileStore = new FileStore(tmpDir);
+    fileStore = initStore(tmpDir);
     service = new AgentProfileService(fileStore);
   });
 
@@ -1010,7 +1011,7 @@ describe('#634: update 发布 agent-profile.updated（changedFields）', () => {
 
   beforeEach(() => {
     tmpDir = createTempDir();
-    fileStore = new FileStore(tmpDir);
+    fileStore = initStore(tmpDir);
     service = new AgentProfileService(fileStore);
   });
 

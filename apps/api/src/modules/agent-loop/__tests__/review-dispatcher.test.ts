@@ -20,13 +20,18 @@ import { WorkUnitService } from '../../workunit/workunit-review.js';
 import { EffectService } from '../../workunit/index.js';
 import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
 import { ReviewDispatcher, REVIEW_DISPATCH_RETRY_DELAY_MS } from '../review-dispatcher.js';
+import { initStore } from '../../../core/store.js';
+import { registerAgentPersistencePorts } from '../../../bootstrap/agent-sinks.js';
 
 const { mockPostWuSystemMessage, mockDispatchMonitorAlerts } = vi.hoisted(() => ({
   mockPostWuSystemMessage: vi.fn(),
   mockDispatchMonitorAlerts: vi.fn(),
 }));
 
-vi.mock('../../ops/index.js', () => ({ dispatchMonitorAlerts: mockDispatchMonitorAlerts }));
+vi.mock('../../ops/index.js', () => ({
+  dispatchMonitorAlerts: mockDispatchMonitorAlerts,
+  registerAgentStateCleanupPort: vi.fn(),
+}));
 
 // wu-messenger 间谍包装：真实发送保留（消息断言不受影响），另断言委托参数（milestone 等）
 vi.mock('../../workunit/wu-messenger.js', async (importOriginal) => {
@@ -70,7 +75,7 @@ beforeEach(async () => {
   mockPostWuSystemMessage.mockClear(); // 清调用记录（保留间谍包装的实现）
   mockDispatchMonitorAlerts.mockClear();
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'review-dispatcher-'));
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   wuService = new WorkUnitService(fileStore);
   dispatcher = new ReviewDispatcher(fileStore, wuService);
 
@@ -276,7 +281,8 @@ describe('ReviewDispatcher (AC-4.1 ~ AC-4.5 + F4)', () => {
     await wuService.transitionStatus(parent.id, 'in_review');
     expect((await fileStore.getIndex()).filter(s => s.parentId === parent.id && s.type === 'review')).toHaveLength(0);
 
-    const restartedStore = new FileStore(tmpDir);
+    const restartedStore = initStore(tmpDir);
+    registerAgentPersistencePorts();
     const restarted = new ReviewDispatcher(restartedStore, new WorkUnitService(restartedStore));
     await restarted.recoverEffects();
 
@@ -313,7 +319,8 @@ describe('ReviewDispatcher (AC-4.1 ~ AC-4.5 + F4)', () => {
       kind: 'merge', idempotencyKey: `merge:${parent.id}`, trigger: 'automatic',
     });
 
-    const restartedStore = new FileStore(tmpDir);
+    const restartedStore = initStore(tmpDir);
+    registerAgentPersistencePorts();
     const restarted = new ReviewDispatcher(restartedStore, new WorkUnitService(restartedStore));
     await restarted.recoverEffects();
 
@@ -337,7 +344,8 @@ describe('ReviewDispatcher (AC-4.1 ~ AC-4.5 + F4)', () => {
       channelId: 'ch-test', status: 'unassigned', metadata: { effectId: effect.id },
     });
 
-    const restartedStore = new FileStore(tmpDir);
+    const restartedStore = initStore(tmpDir);
+    registerAgentPersistencePorts();
     const restarted = new ReviewDispatcher(restartedStore, new WorkUnitService(restartedStore));
     await restarted.recoverEffects();
 
@@ -946,7 +954,8 @@ describe('2026-09 性能治理：路径 A 事件链失败 30s 进程内重试', 
       data: queued as unknown as Record<string, unknown>,
     }, queued);
 
-    const restartedStore = new FileStore(tmpDir);
+    const restartedStore = initStore(tmpDir);
+    registerAgentPersistencePorts();
     const restarted = new ReviewDispatcher(restartedStore, new WorkUnitService(restartedStore));
     const getChannelSpy = vi.spyOn(restartedStore, 'getChannel');
     await restarted.recoverEffects();
@@ -1000,7 +1009,7 @@ describe('2026-09 性能治理：路径 A 事件链失败 30s 进程内重试', 
       data: queued as unknown as Record<string, unknown>,
     }, queued);
 
-    const restartedStore = new FileStore(tmpDir);
+    const restartedStore = initStore(tmpDir);
     vi.spyOn(restartedStore, 'getChannel').mockRejectedValue(new Error('still failing'));
     const restarted = new ReviewDispatcher(restartedStore, new WorkUnitService(restartedStore));
     await restarted.recoverEffects();

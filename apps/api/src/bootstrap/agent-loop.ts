@@ -4,7 +4,7 @@
 // → 事件订阅（bridges.initEventSubscriptions）→ 挂载 loop → assignee 自检。
 
 import { initEventSubscriptions } from './bridges.js';
-import { getStore } from '../core/store.js';
+import { getAgentStore, getStore } from '../core/store.js';
 import { logger } from '@dommaker/studio-shared/node';
 
 export async function startAgentLoops(): Promise<void> {
@@ -15,19 +15,20 @@ export async function startAgentLoops(): Promise<void> {
     const { ensureStudioProfile } = await import('../modules/agents/index.js');
 
     const fileStore = getStore();
+    const agentStore = getAgentStore();
     // AC-1.1: 启动时幂等创建内置 studio 角色（系统任务执行身份）
     try {
-      await ensureStudioProfile(fileStore);
+      await ensureStudioProfile(agentStore);
     } catch (e) { logger.warn('[StudioRole] ensureStudioProfile failed', { error: String(e) }); }
     // F1（2026-07-28 分析文档）: 回填存量角色空 provider（幂等;不含 studio）。
     // 内置三角色 seed（B4a 决策 D7）已随 reviewer/pm 解锚退役（F4/F5）——
     // 角色创建走用户入口（FirstRoleSetupModal / 角色向导 / preset 模板），不再系统 seed。
     try {
       const { backfillProfileProviders } = await import('../modules/agents/index.js');
-      const stamped = await backfillProfileProviders(fileStore);
+      const stamped = await backfillProfileProviders(agentStore);
       if (stamped > 0) logger.info('[DefaultProvider] Startup backfill done', { stamped });
     } catch (e) { logger.warn('[DefaultProvider] Backfill failed', { error: String(e) }); }
-    const profiles = await fileStore.listProfiles({ status: 'active' });
+    const profiles = await agentStore.listProfiles({ status: 'active' });
     const scheduler = getTriggerScheduler(); // Singleton — shared with trigger.routes.ts
     scheduler.start(); // Start tick interval for SCHEDULE triggers (workunit-timeout, poll-fallback)
 
@@ -86,7 +87,8 @@ export async function sweepEmptyAgentDirs(): Promise<void> {
   // 历史死实例目录只删 state.json 不删目录 → 空目录无界累积；闭环后此处每启动
   // 重跑无副作用（无空目录时 removed=0）。
   try {
-    const swept = await getStore().sweepEmptyAgentDirs();
+    const { agentDirectoryMaintenancePort } = await import('../modules/agents/index.js');
+    const swept = await (await agentDirectoryMaintenancePort()).sweepEmptyAgentDirs();
     if (swept.removed > 0) logger.info(`[Startup] Swept ${swept.removed} empty agent instance dir(s) (#363)`);
   } catch (e) { logger.warn('Empty agent dir sweep failed (non-blocking)', { error: String(e) }); }
 }

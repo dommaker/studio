@@ -20,6 +20,7 @@ import os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
 import { WorkUnitService } from '../workunit-review.js';
 import { PENDING_CONFIRM_TYPES, resolveInitialStatus } from '../workunit.types.js';
+import { initStore } from '../../../core/store.js';
 
 let tmpDir: string;
 let fileStore: FileStore;
@@ -27,7 +28,7 @@ let service: WorkUnitService;
 
 beforeEach(() => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wu-pending-confirm-test-'));
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   service = new WorkUnitService(fileStore);
 });
 

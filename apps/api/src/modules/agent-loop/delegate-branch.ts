@@ -11,7 +11,8 @@
  * 可测试性：fileStore/role/建单全部经 deps 注入，单测用纯 ctx 对象驱动，无需 vi.mock 模块工厂。
  */
 
-import { FileStore, type AgentProfileData } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
+import type { AgentProfileData } from '../agents/index.js';
 import {
   checkDelegation, effectiveParentCollab, parseWuMetadata, resolveMaxDepth,
   type CollabMeta,

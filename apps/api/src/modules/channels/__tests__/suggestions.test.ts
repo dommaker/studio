@@ -25,6 +25,7 @@ import {
   type ChannelSuggestion,
 } from '../suggestions.js';
 import { detectMention } from '../mention-match.js';
+import { initStore } from '../../../core/store.js';
 
 // #444 契约测试会真跑 dispatchReviewNow（自评兜底路径发频道系统消息）——
 // 按范式仅对发声出口（wu-messenger）做 importOriginal 间谍包装
@@ -61,7 +62,7 @@ describe('deriveChannelSuggestions（推导骨架）', () => {
 
   beforeEach(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'suggestions-unit-'));
-    fileStore = new FileStore(tmpDir);
+    fileStore = initStore(tmpDir);
     wuService = new WorkUnitService(fileStore);
     await fileStore.createChannel({
       id: CHANNEL_ID, name: '#研发', type: 'rnd',
@@ -733,7 +734,7 @@ describe('channel routes（#443）：GET /:id/suggestions', () => {
   let baseUrl: string;
 
   beforeAll(async () => {
-    fileStore = new FileStore(tmpDir);
+    fileStore = initStore(tmpDir);
     wuService = new WorkUnitService(fileStore);
 
     const { channelReadRoutes, channelWriteRoutes, channelAttachmentRoutes } = await import('../channel.routes.js');

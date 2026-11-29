@@ -38,6 +38,7 @@ import {
   MAX_TREE_SIZE,
   TREE_TOKEN_BUDGET,
 } from '../delegation-gate.js';
+import { initStore } from '../../../core/store.js';
 
 function makeProfile(id: string, name: string, status = 'active'): AgentProfileData {
   return {
@@ -60,7 +61,7 @@ describe('DelegationGate (A2A §4.1/§4.2)', () => {
     // 缺省空账本：非预算用例走真实求和路径（不污染共享事件目录）
     mockSyncTokenLedger.mockResolvedValue(emptyTokenLedger());
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'delegation-gate-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
     wuService = new WorkUnitService(fileStore);
     channelId = `ch-gate-${Date.now()}`;
     for (const p of [profileA, profileB, profileC]) {

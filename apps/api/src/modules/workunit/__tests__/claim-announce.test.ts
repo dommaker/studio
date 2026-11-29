@@ -23,6 +23,7 @@ import express from 'express';
 import type { Server } from 'node:http';
 import { FileStore, type ChannelMessageData } from '@dommaker/studio-shared';
 import { WorkUnitService } from '../workunit-review.js';
+import { initStore } from '../../../core/store.js';
 
 const { mockExecuteLightweight } = vi.hoisted(() => ({
   mockExecuteLightweight: vi.fn(),
@@ -100,7 +101,7 @@ describe('claimWorkUnitAndAnnounce（认领即发声原语）', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'claim-announce-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
     wuService = new WorkUnitService(fileStore);
     channelId = `ch-445-${Date.now()}`;
     await createChannel(fileStore, channelId);
@@ -202,7 +203,7 @@ describe('认领即发声两入口同路径契约（AC1）', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'claim-contract-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
     wuService = new WorkUnitService(fileStore);
     channelId = `ch-445c-${Date.now()}`;
     await createChannel(fileStore, channelId);
@@ -257,7 +258,7 @@ describe('REST claim 端点（认领即发声接入）', () => {
   let channelId: string;
 
   beforeAll(async () => {
-    fileStore = new FileStore(envRoot);
+    fileStore = initStore(envRoot);
     wuService = new WorkUnitService(fileStore);
     const { workunitOpenRoutes, workunitWriteRoutes } = await import('../workunit.routes.js');
     const { requireAuth, requireNotGuest } = await import('../../../middleware/auth.js');

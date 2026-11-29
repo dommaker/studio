@@ -4,12 +4,12 @@
  * 跨模块只允许 import 本文件（模块根）；深路径 import 由 eslint local/no-deep-module-import 拦截。
  * 公共面 = 提升时实际被模块外消费的符号；新增跨模块消费时在此补导出。
  */
-import type { RuntimeStateData } from '@dommaker/studio-shared';
-
-export interface AgentStateWritePort {
-  createState(agentId: string, data: RuntimeStateData): Promise<void>;
-  updateState(agentId: string, patch: Partial<RuntimeStateData>): Promise<void>;
-}
+export {
+  agentStateWritePort,
+  registerAgentStateWritePort,
+  resetAgentStateWritePort,
+} from './agent-state-write-port.js';
+export type { AgentStateWritePort } from './agent-state-write-port.js';
 
 export { agentLoopRegistry } from './agent-loop-registry.js';
 export { getDailyTokenUsage, resolveDailyTokenBudget, tokenBudgetGuardEnabled } from './daily-token-budget.js';

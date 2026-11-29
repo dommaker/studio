@@ -15,6 +15,7 @@ import { FileStore, type AgentProfileData } from '@dommaker/studio-shared';
 import { routeMessage } from '../message-routing.js';
 import { getChannelMessageService } from '../channel-message.service.js';
 import { STUDIO_ROLE_DESCRIPTION } from '../../agents/agent-profile.service.js';
+import { initStore } from '../../../core/store.js';
 
 let channelId: string;
 let tmpDir: string;
@@ -48,7 +49,7 @@ describe('#632: @studio → 未匹配 mention（未指派 + 频道说明）', ()
   beforeEach(async () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
     fs.mkdirSync(tmpDir, { recursive: true });
-    fileStore = new FileStore(tmpDir);
+    fileStore = initStore(tmpDir);
     channelId = `ch-studio-${Date.now()}`;
     const now = new Date().toISOString();
     await fileStore.createChannel({

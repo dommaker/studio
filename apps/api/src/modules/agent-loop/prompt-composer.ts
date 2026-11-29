@@ -19,7 +19,8 @@
  */
 
 import { createHash } from 'node:crypto';
-import { FileStore, type AgentProfileData, type PresentedContextCursor } from '@dommaker/studio-shared';
+import { FileStore, type PresentedContextCursor } from '@dommaker/studio-shared';
+import type { AgentProfileData } from '../agents/index.js';
 import { estimateTokens } from '@dommaker/harness';
 import { knowledgePorts } from '../knowledge/index.js';
 import { loadRecoveryPacket, postWuSystemMessage } from '../workunit/index.js';

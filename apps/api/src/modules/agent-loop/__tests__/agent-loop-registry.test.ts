@@ -89,6 +89,7 @@ vi.mock('../../knowledge/knowledge-service', () => ({
 }));
 
 import { AgentLoopRegistry } from '../agent-loop-registry';
+import { initStore } from '../../../core/store.js';
 
 function makeProfile(id: string, overrides: Partial<AgentProfileData> = {}): AgentProfileData {
   return {
@@ -114,7 +115,7 @@ describe('AgentLoopRegistry', () => {
     mockExecSync.mockReturnValue('Claude Code CLI version 1.0.0');
     mockExec.mockImplementation(execSuccess);
     testDir = path.join(os.tmpdir(), `agent-loop-registry-test-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
     registry = new AgentLoopRegistry(fileStore);
   });
 

@@ -67,8 +67,9 @@ export class RoleMemoryUsageScanner {
   /** assigneeId → profile id；实例 id 则读 state.roleId（与完成提取同口径）。 */
   private async resolveRoleId(assigneeId: string | null): Promise<string | null> {
     if (!assigneeId) return null;
-    if (await this.fileStore.getProfile(assigneeId)) return assigneeId;
-    const state = await this.fileStore.getState(assigneeId).catch(() => null);
+    const { agentProfileReadPort, agentStateReadPort } = await import('../agents/index.js');
+    if (await (await agentProfileReadPort()).get(assigneeId)) return assigneeId;
+    const state = await (await agentStateReadPort()).get(assigneeId).catch(() => null);
     return state?.roleId ?? null;
   }
 

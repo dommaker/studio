@@ -13,12 +13,12 @@
 import * as crypto from 'crypto';
 import * as os from 'os';
 import * as path from 'path';
-import { FileStore } from '@dommaker/studio-shared';
+import type { AgentStore } from './persistence.js';
 import { logger, execSh, resolveProviderDefinition, buildArgsFromTemplate, buildProviderSpawnEnv, prepareAgentSandbox } from '@dommaker/studio-shared/node';
 import { isSystemRole } from '../../core/system-role.js';
 import { resolveStudioEventsFile } from '@dommaker/studio-shared';
 import { getErrorMessage } from '../../utils/errors.js';
-import { getStore } from '../../core/store.js';
+import { getAgentStore, getStore } from '../../core/store.js';
 
 export interface SystemExecutorOptions {
   /** 系统提示词（注入 CLI prompt 的 system 部分，通过 stdin prefix） */
@@ -84,7 +84,7 @@ const DEFAULT_EVENT_SOURCE = 'system-executor';
 
 export class SystemExecutor {
   constructor(
-    private fileStore: FileStore,
+    private agentStore: AgentStore,
     // #654：构造时惰性解析（认 STUDIO_EVENTS_FILE），不做模块加载期钉死常量
     private eventsFile: string = resolveStudioEventsFile(),
   ) {}
@@ -101,7 +101,7 @@ export class SystemExecutor {
     const startMs = Date.now();
 
     // 1. 读 studio 角色 provider
-    const profiles = await this.fileStore.listProfiles();
+    const profiles = await this.agentStore.listProfiles();
     const studioProfile = profiles.find(p => isSystemRole(p));
     if (!studioProfile || !studioProfile.provider) {
       throw new StudioRoleNotConfiguredError();
@@ -269,10 +269,10 @@ function hashPrompt(prompt: string): string {
   return crypto.createHash('sha256').update(prompt).digest('hex').slice(0, 8);
 }
 
-// 单例（懒初始化，首次调用时读 FileStore）
+// 单例（懒初始化，首次调用时读 AgentStore）
 let _systemExecutor: SystemExecutor | null = null;
 export function getSystemExecutor(): SystemExecutor {
-  if (!_systemExecutor) _systemExecutor = new SystemExecutor(getStore());
+  if (!_systemExecutor) _systemExecutor = new SystemExecutor(getAgentStore());
   return _systemExecutor;
 }
 

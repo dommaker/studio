@@ -209,8 +209,9 @@ export class WuCompletionExtractor {
   /** assigneeId → profile id（roleId）：getProfile 命中即 profile id；否则 state.roleId（同 review-dispatcher 单 WU 口径） */
   private async resolveRoleId(assigneeId: string | null): Promise<string | null> {
     if (!assigneeId) return null;
-    if (await this.fileStore.getProfile(assigneeId)) return assigneeId;
-    const state = await this.fileStore.getState(assigneeId).catch(() => null);
+    const { agentProfileReadPort, agentStateReadPort } = await import('../agents/index.js');
+    if (await (await agentProfileReadPort()).get(assigneeId)) return assigneeId;
+    const state = await (await agentStateReadPort()).get(assigneeId).catch(() => null);
     return state?.roleId ?? null;
   }
 

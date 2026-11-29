@@ -16,7 +16,8 @@
  */
 import * as os from 'os';
 import * as path from 'path';
-import { FileStore, parseChannels, type AgentProfileData } from '@dommaker/studio-shared';
+import { FileStore, parseChannels } from '@dommaker/studio-shared';
+import { workUnitPort, type WorkUnitAgentProfile } from './workunit-ports.js';
 import type { WorkUnitMetadata } from './workunit.types.js';
 import type { WorkUnitData } from './workunit-crud.js';
 import { parseWuMetadata } from './wu-metadata.js';
@@ -63,7 +64,7 @@ export interface DelegationCheckInput {
   /** 父 WU（DELEGATE 所在的当前 WU） */
   parent: WorkUnitData;
   /** 派出方 profile（当前 loop 的角色） */
-  delegator: AgentProfileData;
+  delegator: WorkUnitAgentProfile;
   /** DELEGATE 协议中的目标 profile 名 */
   targetName: string;
 }
@@ -73,7 +74,7 @@ export interface DelegationCheckResult {
   /** 拒绝原因（人类可读，进入 NEED_INPUT 卡片） */
   reason?: string;
   /** 通过时解析出的目标 profile */
-  target?: AgentProfileData;
+  target?: WorkUnitAgentProfile;
 }
 
 /** §4.3 树级 token 预算上限 */
@@ -124,7 +125,7 @@ export async function checkDelegation(input: DelegationCheckInput): Promise<Dele
   const { fileStore, parent, delegator, targetName } = input;
 
   // 1. 目标 profile 存在且 active
-  const activeProfiles = await fileStore.listProfiles({ status: 'active' });
+  const activeProfiles = await (await workUnitPort('agentProfiles')).list({ status: 'active' });
   const target = activeProfiles.find(p => p.name === targetName) ?? null;
   if (!target) {
     return { pass: false, reason: `目标 @${targetName} 不存在或未激活` };

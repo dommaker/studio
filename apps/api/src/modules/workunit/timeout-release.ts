@@ -20,6 +20,7 @@ import type { WorkUnitMetadata } from './workunit.types.js';
 import { postWuSystemMessage } from './wu-messenger.js';
 import { parseWuMetadata } from './wu-metadata.js';
 import { withBlockedCta } from './blocked-cta.js';
+import { workUnitPort } from './workunit-ports.js';
 import { getStore } from '../../core/store.js';
 import { logger } from '@dommaker/studio-shared/node';
 
@@ -55,11 +56,11 @@ export async function pidStartMatchesInstance(pid: number, startedAt: string | n
  * holder 就是本进程（同进程扫描器）时跳过——在进程内的僵尸 holder 由其自身 fencing
  * （心跳易主自杀）收口，扫描器自杀会误杀全部健康 loop。
  */
-async function killOriginalHolder(fileStore: FileStore, assigneeId: string | null, wuId: string): Promise<void> {
+async function killOriginalHolder(assigneeId: string | null, wuId: string): Promise<void> {
   if (!assigneeId) return;
   let state;
   try {
-    state = await fileStore.getState(assigneeId);
+    state = await (await workUnitPort('agentStates')).get(assigneeId);
   } catch {
     return; // 实例记录读取失败 → best-effort 跳过
   }
@@ -144,7 +145,7 @@ export async function scanTimedOutWorkUnits(fs?: FileStore, now: Date = new Date
         );
       }
       // #178（#63 决议 3）：释放即杀原 holder 进程组（best-effort，不影响释放计数）
-      await killOriginalHolder(fileStore, wu.assigneeId, wu.id);
+      await killOriginalHolder(wu.assigneeId, wu.id);
       handled++;
     } catch (err) {
       logger.warn('[WorkUnitTimeout] Failed to handle timed-out WorkUnit', {

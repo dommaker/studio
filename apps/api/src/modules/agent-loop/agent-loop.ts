@@ -23,7 +23,8 @@
 // 本文件 = 门面：构造接线 + runLoop 主循环编排 + 全部对外/测试 seam 的薄委托；
 // 导出面 = AgentLoop + StepResult（#544 拆除 re-export 门面，
 // 测试 import 已迁真属主 agent-loop-parsers / agent-loop-events / agent-loop-guards）。
-import { type FileStore, type AgentProfileData, WorkUnitMetadataRepository } from '@dommaker/studio-shared';
+import { type FileStore, WorkUnitMetadataRepository } from '@dommaker/studio-shared';
+import type { AgentProfileData } from '../agents/index.js';
 import { WorkUnitService, ExecutionJournal, type WorkUnitData } from '../workunit/index.js';
 import type { MessageMeta } from '../channels/index.js';
 import { getErrorMessage } from '../../utils/errors.js';

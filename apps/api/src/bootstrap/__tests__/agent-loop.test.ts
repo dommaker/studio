@@ -20,6 +20,12 @@ vi.mock('@dommaker/studio-shared', async (importOriginal) => ({
     sweepEmptyAgentDirs = vi.fn(async () => ({ removed: state.sweptRemoved }));
   },
 }));
+vi.mock('../../core/store.js', () => ({
+  getAgentStore: () => ({
+    listProfiles: vi.fn(async () => { calls.push('listProfiles'); return state.profiles; }),
+  }),
+  getStore: () => ({}),
+}));
 vi.mock('../../modules/agent-loop/index.js', () => ({
   agentLoopRegistry: {
     subscribeToEvents: () => calls.push('registry.subscribeToEvents'),

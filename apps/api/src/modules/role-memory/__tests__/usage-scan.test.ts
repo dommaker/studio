@@ -50,6 +50,7 @@ vi.mock('../review-adapter.js', () => ({
 }));
 
 import { extractUsedMemoryTopics, RoleMemoryUsageScanner } from '../usage-scan.js';
+import { registerAgentReadPorts } from '../../agents/agent-read-ports.js';
 
 const memoryStore = { readTopic: mockReadTopic, recordUsage: mockRecordUsage };
 
@@ -127,6 +128,11 @@ describe('RoleMemoryUsageScanner（#718）', () => {
     state.statusChangedHandler = null;
     snapshot = finalSnapshot();
     fileStore = makeFileStore(snapshot);
+    registerAgentReadPorts({
+      profile: { get: id => fileStore.getProfile(id), list: async () => [] },
+      state: { get: id => fileStore.getState(id), list: async () => [] },
+      directoryMaintenance: { sweepEmptyAgentDirs: async () => ({ removed: 0 }) },
+    });
     scanner = new RoleMemoryUsageScanner(fileStore as never, memoryStore as never);
     mockCommitted([]);
     mockReadTopic.mockImplementation(async (_roleId, slug) => slug === 'missing' ? null : { slug });
@@ -161,6 +167,11 @@ describe('RoleMemoryUsageScanner（#718）', () => {
       ],
     } as WorkUnitSnapshot);
     fileStore = makeFileStore(snapshot);
+    registerAgentReadPorts({
+      profile: { get: id => fileStore.getProfile(id), list: async () => [] },
+      state: { get: id => fileStore.getState(id), list: async () => [] },
+      directoryMaintenance: { sweepEmptyAgentDirs: async () => ({ removed: 0 }) },
+    });
     scanner = new RoleMemoryUsageScanner(fileStore as never, memoryStore as never);
     mockCommitted([{
       workUnitId: 'wu-1', assignmentId: 'assignment-old', step: 1,

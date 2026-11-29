@@ -15,6 +15,7 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import { FileStore, stringifyChannels } from '@dommaker/studio-shared';
 import { resolveStageRouting, resolveOrNotice, resetFallbackReminderCooldown, validateRouting } from '../routing.js';
+import { initStore } from '../../../core/store.js';
 
 let tmpDir: string;
 let fileStore: FileStore;
@@ -41,7 +42,7 @@ async function seedChannel(id: string, opts: { members?: string[]; routing?: Rec
 
 beforeEach(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'routing-test-'));
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
 });
 
 afterEach(() => {

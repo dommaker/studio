@@ -17,6 +17,7 @@ import { WorkUnitService, postWuSystemMessage, type WorkUnitData } from '../work
 import { matchMentionAgent, stripMentionScope } from './mention-match.js';
 import { resolveReqIdForDispatch, OWNERSHIP_WAITING_QUESTION, resolveWorkspaceForWU } from '../requirements/index.js';
 import { STUDIO_ROLE_NAME } from '../../core/system-role.js';
+import { agentProfileReadPort } from '../agents/index.js';
 import { recordAgentDecision } from '../audit-logs/index.js';
 import { logger } from '@dommaker/studio-shared/node';
 
@@ -160,7 +161,7 @@ export async function dispatchMentionMessage(
   // B2：profile 列表 / 频道记录 / REQ 绑定三者互不依赖（REQ 绑定不依赖 profile
   // 匹配结果，也不读 channel 记录），并行发出；归属解析依赖 reqId + channel 仍在其后。
   const [allProfiles, channel, reqId] = await Promise.all([
-    fs.listProfiles({ status: 'active' }),
+    agentProfileReadPort().then(profiles => profiles.list({ status: 'active' })),
     opts.channel !== undefined ? Promise.resolve(opts.channel) : fs.getChannel(channelId),
     // REQ 需求编号（vision §5.3）：显式 > #REQ-XXXX token > 自动新建。
     // best-effort：绑定失败不阻断 WorkUnit 创建（log + 不带 reqId 继续）。

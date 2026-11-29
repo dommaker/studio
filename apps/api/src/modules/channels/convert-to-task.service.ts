@@ -11,7 +11,7 @@ import type { WorkUnitData } from '../workunit/index.js';
 import { ChannelMessageService, getChannelMessageService, type MessageMeta } from './channel-message.service.js';
 import { buildOwnershipMetadata, postOwnershipQuestion } from './wu-dispatch.js';
 import { resolveReqIdForDispatch, resolveWorkspaceForWU } from '../requirements/index.js';
-import { getSystemExecutor } from '../agents/index.js';
+import { agentProfileReadPort, getSystemExecutor } from '../agents/index.js';
 import { getStore } from '../../core/store.js';
 import { logger } from '@dommaker/studio-shared/node';
 
@@ -142,7 +142,7 @@ export class ConvertToTaskService {
     try {
       // 只把显式 active 频道成员提供给 LLM；空频道候选为空（#699）
       const [profiles, channel] = await Promise.all([
-        this.fileStore.listProfiles({ status: 'active' }),
+        agentProfileReadPort().then(profiles => profiles.list({ status: 'active' })),
         this.fileStore.getChannel(channelId),
       ]);
       const memberIds = parseChannels(channel?.members);

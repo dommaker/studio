@@ -23,6 +23,7 @@ vi.mock('../monitor-alerts.js', () => ({
 }));
 
 import { scanStaleAgentInstances } from '../instance-timeout-scan';
+import { initStore } from '../../../core/store.js';
 
 let tmpDir: string;
 let fileStore: FileStore;
@@ -48,7 +49,7 @@ function makeState(id: string, overrides: Partial<RuntimeStateData>): RuntimeSta
 beforeEach(() => {
   vi.clearAllMocks();
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'instance-timeout-scan-'));
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
 });
 
 afterEach(() => {

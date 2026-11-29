@@ -102,6 +102,7 @@ import { AgentLoop } from '../agent-loop';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
 import { isProcessAlive } from '../agent-loop-parsers';
 import { writeToolCallEvents, resolveToolTraceFile } from '../agent-loop-events';
+import { initStore } from '../../../core/store.js';
 
 describe('AgentLoop', () => {
   let agentLoop: AgentLoop;
@@ -125,7 +126,7 @@ describe('AgentLoop', () => {
     mockExecSync.mockReturnValue('Claude Code CLI version 1.0.0');
     mockExec.mockImplementation(execSuccess);
     testDir = path.join(os.tmpdir(), `agent-loop-test-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
     wuService = new WorkUnitService(fileStore);
   });
 

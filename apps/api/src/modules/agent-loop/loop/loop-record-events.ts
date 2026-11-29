@@ -3,7 +3,7 @@ import type { MessageMeta } from '../../channels/index.js';
 import { emitWorkUnitFailedEvent } from '../execution-step-events.js';
 import type { CompletionGuardNotices } from '../completion-gates.js';
 import type { StepResult } from '../agent-loop.types.js';
-import type { AgentProfileData } from '@dommaker/studio-shared';
+import type { AgentProfileData } from '../../agents/index.js';
 import type { LeasePort } from './loop-deps.js';
 
 export interface ResultEventsInput {

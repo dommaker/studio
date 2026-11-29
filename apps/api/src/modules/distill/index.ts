@@ -5,3 +5,9 @@
  * 公共面 = 生成时实际被模块外消费的符号；新增跨模块消费时在此补导出。
  */
 export { initDistillLoop } from './distill-runtime.js';
+export {
+  distillAgentProfilePort,
+  registerDistillAgentProfilePort,
+  resetDistillAgentProfilePort,
+} from './agent-profile-port.js';
+export type { DistillAgentProfilePort } from './agent-profile-port.js';

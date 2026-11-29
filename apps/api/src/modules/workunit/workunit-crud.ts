@@ -527,7 +527,7 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
     const existing = await this.fileStore.getIndex();
     if (existing.some(s => s.parentId === parent.id)) return;
 
-    const firstProfile = await this.fileStore.getProfile(routing.profileId);
+    const firstProfile = await (await workUnitPort('agentProfiles')).get(routing.profileId);
     if (!firstProfile) return; // 解析与建单间的竞态（角色刚被删）——按不展开处理
 
     const childMeta: WorkUnitMetadata = {
@@ -720,7 +720,7 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
 
     // 认领方是运行实例时取其 roleId 冗余快照到 WU（实例回收后展示层仍能解析角色名）；
     // 人工 REST 认领 agentId=用户 id，getState 落空 → null（回退短 UUID，与既有表现一致）
-    const assigneeRoleId = (await this.fileStore.getState(agentId))?.roleId ?? null;
+    const assigneeRoleId = (await (await workUnitPort('agentStates')).get(agentId))?.roleId ?? null;
 
     // B6 指名预检：mention 指名单只许被指名角色（其实例 roleId 命中）或同 id 认领方认领——
     // 此前可见性只靠 AgentLoop.observe 过滤，REST 人工认领能抢走指名单

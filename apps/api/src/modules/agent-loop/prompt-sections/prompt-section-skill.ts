@@ -3,7 +3,7 @@
  */
 
 import { estimateTokens } from '@dommaker/harness';
-import type { AgentProfileData } from '@dommaker/studio-shared';
+import type { AgentProfileData } from '../../agents/index.js';
 import { studioPath } from '@dommaker/studio-shared/studio-dir';
 import { loadManifest } from '../../skills/index.js';
 import { selectSkillsForInjection, parseSkillHintsFromScope } from '../../skills/index.js';

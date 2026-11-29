@@ -3,7 +3,8 @@
  */
 
 import { estimateTokens } from '@dommaker/harness';
-import { parseChannels, type AgentProfileData, type FileStore } from '@dommaker/studio-shared';
+import { parseChannels, type FileStore } from '@dommaker/studio-shared';
+import { agentProfileReadPort, type AgentProfileData } from '../../agents/index.js';
 import { resolveMaxDepth, MAX_DELEGATIONS_PER_PARENT } from '../../workunit/index.js';
 import type { WorkUnitData } from '../../workunit/index.js';
 import { sliceToTokenBudget, type BuiltSection } from '../prompt-quota.js';
@@ -30,7 +31,8 @@ export async function buildRosterSection(
 
   const channel = await deps.fileStore.getChannel(wu.channelId);
   const memberIds = parseChannels(channel?.members);
-  const resolved = await Promise.all(memberIds.map(id => deps.fileStore.getProfile(id).catch(() => null)));
+  const profiles = await agentProfileReadPort();
+  const resolved = await Promise.all(memberIds.map(id => profiles.get(id).catch(() => null)));
   const members = resolved
     .filter((p): p is AgentProfileData => !!p && p.status === 'active')
     .filter(p => p.id !== deps.role.id);

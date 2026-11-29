@@ -3,7 +3,7 @@
  */
 
 import { estimateTokens } from '@dommaker/harness';
-import type { AgentProfileData } from '@dommaker/studio-shared';
+import type { AgentProfileData } from '../../agents/index.js';
 import { sliceToTokenBudget, type BuiltSection } from '../prompt-quota.js';
 
 /**

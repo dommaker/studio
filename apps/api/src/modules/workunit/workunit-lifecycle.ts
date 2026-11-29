@@ -238,7 +238,7 @@ export class WorkUnitLifecycleService implements WorkUnitLifecycle, WorkUnitLife
     if (opts.status !== undefined && opts.status !== current.status) {
       let actor = opts.auditActor;
       if (!actor && updated.assigneeId) {
-        const state = await this.fileStore.getState(updated.assigneeId).catch(() => null);
+        const state = await (await workUnitPort('agentStates')).get(updated.assigneeId).catch(() => null);
         if (state) actor = { id: updated.assigneeId, type: 'agent' };
       }
       (await workUnitPort('audit'))({

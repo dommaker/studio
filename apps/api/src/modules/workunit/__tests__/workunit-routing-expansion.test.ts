@@ -11,6 +11,7 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import { FileStore, stringifyChannels } from '@dommaker/studio-shared';
 import { WorkUnitService } from '../workunit-review.js';
+import { initStore } from '../../../core/store.js';
 
 describe('#466: WorkUnit create() routing.implement expansion', () => {
   let tmpDir: string;
@@ -39,7 +40,7 @@ describe('#466: WorkUnit create() routing.implement expansion', () => {
 
   beforeAll(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wu-routing-test-'));
-    fileStore = new FileStore(tmpDir);
+    fileStore = initStore(tmpDir);
     service = new WorkUnitService(fileStore);
 
     const now = new Date().toISOString();

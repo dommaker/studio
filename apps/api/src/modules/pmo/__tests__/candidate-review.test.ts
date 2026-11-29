@@ -9,6 +9,7 @@ import { WorkUnitService } from '../../workunit/workunit-review.js';
 import { parseWuMetadata, EffectService } from '../../workunit/index.js';
 import { buildPmoCandidate, CandidateReviewService, parsePmoCandidateReview } from '../candidate-review.js';
 import type { ProjectData } from '../model.js';
+import { initStore } from '../../../core/store.js';
 
 let root: string;
 let store: FileStore;
@@ -71,7 +72,7 @@ function candidateService(): CandidateReviewService {
 
 beforeEach(async () => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'pmo-candidate-review-'));
-  store = new FileStore(path.join(root, 'data'));
+  store = initStore(path.join(root, 'data'));
   service = new WorkUnitService(store);
   projects = new Map();
   recordLearningOutcome = vi.fn().mockResolvedValue(undefined);

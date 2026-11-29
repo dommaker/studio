@@ -2,7 +2,7 @@
  * AgentProfile Service — 简化 Agent 身份 CRUD
  *
  * AS-025 Phase 2: name + description + channels
- * Storage: FileStore (迁移自 Prisma)
+ * Storage: AgentStore（Profile）+ FileStore（Channel config，待下一提交归域）
  * 决策 9: create 支持 preset——从 `.agents/roles/<preset>.yaml` 带入
  * description/persona/acceptedTypes（显式传入字段优先于预设）。
  */
@@ -11,7 +11,10 @@ import { randomUUID } from 'crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import yaml from 'js-yaml';
-import { eventBus, FileStore, parseChannels, stringifyChannels, type AgentProfileData, type ChannelData } from '@dommaker/studio-shared';
+import { eventBus, FileStore, parseChannels, stringifyChannels, type ChannelData } from '@dommaker/studio-shared';
+import type { AgentProfileData } from './persistence-types.js';
+import type { AgentStore } from './persistence.js';
+import { getAgentStore } from '../../core/store.js';
 import { clearCache } from '../../middleware/api-cache.js';
 import { resolveDefaultProviderAsync } from './default-provider.js';
 import { summarizeRoleStates } from './agent-instance.service.js';
@@ -163,8 +166,10 @@ export type AgentProfileWithOnline = AgentProfileData & {
  * L2: provider 同口径——新建写入 STUDIO_ROLE_DEFAULT_PROVIDER；
  * 存量 provider 为空（未配置）时回填，用户显式配置的 provider 不覆盖。
  */
-export async function ensureStudioProfile(fileStore: FileStore): Promise<AgentProfileData> {
-  const all = await fileStore.listProfiles();
+export async function ensureStudioProfile(
+  agentStore: Pick<AgentStore, 'listProfiles' | 'updateProfile' | 'createProfile'>,
+): Promise<AgentProfileData> {
+  const all = await agentStore.listProfiles();
   const existing = all.find(p => p.name === STUDIO_ROLE_NAME);
   if (existing) {
     const patch: Partial<AgentProfileData> = {};
@@ -181,7 +186,7 @@ export async function ensureStudioProfile(fileStore: FileStore): Promise<AgentPr
     if (Object.keys(patch).length === 0) {
       return existing;
     }
-    await fileStore.updateProfile(existing.id, patch);
+    await agentStore.updateProfile(existing.id, patch);
     return { ...existing, ...patch };
   }
 
@@ -197,7 +202,7 @@ export async function ensureStudioProfile(fileStore: FileStore): Promise<AgentPr
     createdAt: now,
     updatedAt: now,
   };
-  await fileStore.createProfile(data);
+  await agentStore.createProfile(data);
   // 故意不发 agent-profile.created 事件：mount 由启动批量挂载统一负责（index.ts），
   // 走事件流会抢在批量挂载前单独 mount，事件语义也不对（不是用户创建）。
   return data;
@@ -206,6 +211,7 @@ export async function ensureStudioProfile(fileStore: FileStore): Promise<AgentPr
 export class AgentProfileService {
   constructor(
     private fileStore: FileStore,
+    private agentStore: AgentStore = getAgentStore(),
   ) {}
 
   async create(input: CreateAgentProfileInput): Promise<AgentProfileData> {
@@ -215,7 +221,7 @@ export class AgentProfileService {
     }
 
     // Check name uniqueness by scanning all profiles
-    const all = await this.fileStore.listProfiles();
+    const all = await this.agentStore.listProfiles();
     if (all.some(p => p.name === input.name)) {
       throw new Error(`Unique constraint: AgentProfile with name "${input.name}" already exists`);
     }
@@ -254,18 +260,18 @@ export class AgentProfileService {
       ...(preset?.tools?.length ? { tools: preset.tools } : {}),
       ...(preset?.constraints ? { constraints: preset.constraints } : {}),
     };
-    await this.fileStore.createProfile(data);
+    await this.agentStore.createProfile(data);
     // F1: notify AgentLoopRegistry (mounts a loop when created already active)
     eventBus.publish('agent-profile.created', { profile: data });
     return data;
   }
 
   async getById(id: string): Promise<AgentProfileData | null> {
-    return this.fileStore.getProfile(id);
+    return this.agentStore.getProfile(id);
   }
 
   async getByName(name: string): Promise<AgentProfileData | null> {
-    const all = await this.fileStore.listProfiles();
+    const all = await this.agentStore.listProfiles();
     return all.find(p => p.name === name) ?? null;
   }
 
@@ -280,7 +286,7 @@ export class AgentProfileService {
   }): Promise<{ data: AgentProfileWithOnline[]; total: number }> {
     const { status, channelId, provider, page = 1, limit = 20, includeSystem = false } = options ?? {};
 
-    let profiles = await this.fileStore.listProfiles(status ? { status } : undefined);
+    let profiles = await this.agentStore.listProfiles(status ? { status } : undefined);
 
     // AC-1.4: 默认排除系统角色（不面向用户）；#631 起按 kind 判定（历史记录由 isSystemRole 兜底）
     if (!includeSystem) {
@@ -304,7 +310,7 @@ export class AgentProfileService {
 
     // isOnline + 每角色最新启动失败：实例态聚合收口在 agent-instance.service（一次 listStates 产出双聚合）
     const roleIds = profiles.map(p => p.id);
-    const { onlineRoleIds, latestErrorByRole } = await summarizeRoleStates(this.fileStore, roleIds);
+    const { onlineRoleIds, latestErrorByRole } = await summarizeRoleStates(this.agentStore, roleIds);
 
     const data: AgentProfileWithOnline[] = profiles.map(p => ({
       ...p,
@@ -329,7 +335,7 @@ export class AgentProfileService {
   }
 
   async update(id: string, input: UpdateAgentProfileInput): Promise<AgentProfileData> {
-    const existing = await this.fileStore.getProfile(id);
+    const existing = await this.agentStore.getProfile(id);
     if (!existing) throw new Error(`AgentProfile not found: ${id}`);
 
     // AC-1.2: 拒绝改名到 studio
@@ -347,7 +353,7 @@ export class AgentProfileService {
     // #298: 名字唯一性校验（与 create 同口径；排除自身 id 以支持改名为自己当前名=幂等）。
     // 不分 status：inactive profile 占用名字也拒绝，与 create 一致。
     if (input.name !== undefined && input.name !== existing.name) {
-      const all = await this.fileStore.listProfiles();
+      const all = await this.agentStore.listProfiles();
       if (all.some(p => p.name === input.name && p.id !== id)) {
         throw new Error(`Unique constraint: AgentProfile with name "${input.name}" already exists`);
       }
@@ -369,8 +375,8 @@ export class AgentProfileService {
     // #633: acceptedTypes（[] = 清空，与 skills 同口径）
     if (input.acceptedTypes !== undefined) patch.acceptedTypes = input.acceptedTypes;
 
-    await this.fileStore.updateProfile(id, patch);
-    const updated = await this.fileStore.getProfile(id);
+    await this.agentStore.updateProfile(id, patch);
+    const updated = await this.agentStore.getProfile(id);
     if (!updated) throw new Error(`AgentProfile not found: ${id}`);
 
     // F1 + #634: 任何字段实际变更都发 agent-profile.updated（payload 带 changedFields），
@@ -388,12 +394,12 @@ export class AgentProfileService {
 
   async delete(id: string): Promise<void> {
     // AC-1.5: 拒绝删除系统角色（#631 起按 kind 判定，历史记录由 isSystemRole 兜底）
-    const existing = await this.fileStore.getProfile(id);
+    const existing = await this.agentStore.getProfile(id);
     if (existing && isSystemRole(existing)) {
       throw new Error(`studio role cannot be deleted`);
     }
 
-    await this.fileStore.deleteProfile(id);
+    await this.agentStore.deleteProfile(id);
     // 清理 channel.members 中的悬空引用（channel.members 是成员关系唯一事实源）
     // #497: 同步收敛 channel.routing 中指名该 profile 的档（归一化为 null，其他档不动）——
     // 否则悬空指名此后每次派生单都触发 fallback 提醒，配置漂移无人修。

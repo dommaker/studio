@@ -7,6 +7,7 @@ import { executeCreateAction, setTriggerActionFileStore } from '../trigger-actio
 import { FileStore } from '@dommaker/studio-shared';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
 import type { TriggerAction } from '../trigger.types';
+import { initStore } from '../../../core/store.js';
 
 describe('TriggerAction — CREATE WorkUnit', () => {
   let tmpDir: string;
@@ -15,7 +16,7 @@ describe('TriggerAction — CREATE WorkUnit', () => {
   beforeAll(() => {
     // Temp FileStore — 不触碰默认 ~/.studio/data（本机可能有运行中的 server 并发写）
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trigger-action-test-'));
-    fileStore = new FileStore(tmpDir);
+    fileStore = initStore(tmpDir);
     // trigger-action 模块级单例同样注入 tmp store
     setTriggerActionFileStore(fileStore);
   });
@@ -138,7 +139,7 @@ describe('TriggerAction — B3 幂等去重（2026-08-03 token-burn issue）', (
 
   beforeAll(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trigger-action-dedupe-'));
-    setTriggerActionFileStore(new FileStore(tmpDir));
+    setTriggerActionFileStore(initStore(tmpDir));
   });
 
   afterAll(() => {
@@ -185,7 +186,7 @@ describe('TriggerAction — assigneeRole 点名（系统维护任务钉死角色
 
   beforeAll(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trigger-action-role-test-'));
-    fileStore = new FileStore(tmpDir);
+    fileStore = initStore(tmpDir);
     setTriggerActionFileStore(fileStore);
     const now = new Date().toISOString();
     await fileStore.createProfile({

@@ -9,6 +9,7 @@ import { FileStore, type AgentProfileData } from '@dommaker/studio-shared';
 import { dispatchMentionMessage, dispatchNewTaskMessage, type WuDispatchDeps } from '../wu-dispatch.js';
 import { getChannelMessageService } from '../channel-message.service.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { initStore } from '../../../core/store.js';
 
 let channelId: string;
 let tmpDir: string;
@@ -54,7 +55,7 @@ describe('wu-dispatch：@mention 派单', () => {
   beforeEach(async () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
     fs.mkdirSync(tmpDir, { recursive: true });
-    fileStore = new FileStore(tmpDir);
+    fileStore = initStore(tmpDir);
     workUnitService = new WorkUnitService(fileStore);
     channelId = `test-dispatch-${Date.now()}`;
     await fileStore.createChannel({
@@ -151,7 +152,7 @@ describe('wu-dispatch：intent=new-task 显式建单', () => {
   beforeEach(async () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
     fs.mkdirSync(tmpDir, { recursive: true });
-    fileStore = new FileStore(tmpDir);
+    fileStore = initStore(tmpDir);
     workUnitService = new WorkUnitService(fileStore);
     channelId = `test-newtask-${Date.now()}`;
     await fileStore.createChannel({

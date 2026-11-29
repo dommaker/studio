@@ -6,7 +6,7 @@
  *     （payload: { workUnitId, injectedTokens, executionTokens|null, totalTokens }，agent-loop.ts M2）
  *   - FileStore workunits/index.json（assigneeId 双语义：认领后 = 实例 id；
  *     未认领（unassigned，@mention/委派指名）= profile id。metadata 可能含 collab.rootId）
- *   - FileStore agents/\<id\>/state.json（RuntimeState.id = 实例 id → roleId = profileId）
+ *   - AgentStore agents/\<id\>/state.json（RuntimeState.id = 实例 id → roleId = profileId）
  *
  * 归因链：event.workUnitId → WU.assigneeId（实例）→ state.roleId（profile）；
  * assigneeId 本身就是 profile id 时（未认领指名）直接按 profile 归因。
@@ -29,7 +29,7 @@ import { buildAssigneeProfileResolver } from '../workunit/index.js';
 import { resolveStudioEventsFile } from '@dommaker/studio-shared';
 // #342：窗口读口（尾部倒读 + 窗口外早停）——三个事件读点切到此读口
 import { readStudioEventsSince } from '../../utils/studio-events-tail.js';
-import { getStore } from '../../core/store.js';
+import { getAgentStore, getStore } from '../../core/store.js';
 
 
 /** #342：事件读窗口 30d——对齐 #173 事件热保留期（#335 先例：wu-changed-files 同款 30d） */
@@ -138,13 +138,14 @@ async function computeAgentTokenUsage(
   now: number,
 ): Promise<AgentTokenUsage> {
   const fileStore = fileStoreOpt ?? getStore();
+  const agentStore = getAgentStore();
   const usage = zeroUsage(profileId);
 
   // assigneeId 双语义解析（共享 helper，workunit/assignee-resolver.ts）：
   // 实例形态经 state.roleId 反查；未认领指名形态（profile id）直通
   const [states, profiles] = await Promise.all([
-    fileStore.listStates().catch(() => []),
-    fileStore.listProfiles().catch(() => [] as Array<{ id: string }>),
+    agentStore.listStates().catch(() => []),
+    agentStore.listProfiles().catch(() => [] as Array<{ id: string }>),
   ]);
   const resolveAssigneeProfile = buildAssigneeProfileResolver({
     states,
@@ -294,8 +295,9 @@ export async function aggregateTreeTokens(
 
   // 3. 读 profiles 拿 name（assigneeId 双语义解析走共享 helper：
   // 认领后 = instance id，经 state.roleId 反查；未认领指名 = profile id 直通）
-  const allStates = await fileStore.listStates().catch(() => []);
-  const allProfiles = await fileStore.listProfiles().catch(() => []);
+  const agentStore = getAgentStore();
+  const allStates = await agentStore.listStates().catch(() => []);
+  const allProfiles = await agentStore.listProfiles().catch(() => []);
   const resolveAssigneeProfile = buildAssigneeProfileResolver({
     states: allStates,
     profileIds: new Set(allProfiles.map(p => p.id)),

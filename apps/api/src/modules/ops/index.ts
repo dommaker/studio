@@ -6,9 +6,12 @@
  */
 import type { ChannelData } from '@dommaker/studio-shared';
 
-export interface AgentStateCleanupPort {
-  deleteState(agentId: string): Promise<void>;
-}
+export {
+  agentStateCleanupPort,
+  registerAgentStateCleanupPort,
+  resetAgentStateCleanupPort,
+} from './agent-state-cleanup-port.js';
+export type { AgentStateCleanupPort } from './agent-state-cleanup-port.js';
 
 export interface DefaultChannelWritePort {
   createChannel(data: ChannelData): Promise<void>;

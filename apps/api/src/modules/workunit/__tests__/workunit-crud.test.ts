@@ -27,6 +27,7 @@ import {
 } from '../workunit-crud.js';
 import { WU_LEASE_TTL_MS } from '../workunit.types.js';
 import type { WorkUnitMetadata } from '../workunit.types.js';
+import { initStore } from '../../../core/store.js';
 
 let tmpDir: string;
 let fileStore: FileStore;
@@ -36,7 +37,7 @@ let statusHandler: (payload: { workunit: WorkUnitData }) => void;
 
 beforeEach(() => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'workunit-crud-test-'));
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   service = new WorkUnitCrudService(fileStore);
   statusEvents = [];
   statusHandler = (payload) => { statusEvents.push(payload.workunit); };
