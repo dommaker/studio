@@ -1,6 +1,6 @@
 /**
- * Phase 0 persistence adapters：只机械委托旧 FileStore。
- * Phase 1 各域迁移时替换实现，不在此夹带调用方业务流程或建立 API 总 FileStore。
+ * Persistence adapters：已迁域委托所属域 store，其余暂委托旧 FileStore。
+ * 不在此夹带调用方业务流程或建立 API 总 FileStore。
  */
 import type { FileStore } from '@dommaker/studio-shared';
 import type { AgentChannelWritePort, AgentDirectoryMaintenancePort, AgentProfileReadPort, AgentStateReadPort } from '../modules/agents/index.js';
@@ -10,8 +10,10 @@ import type { EvolutionAgentProfilePort } from '../modules/evolution/index.js';
 import type { AgentStateCleanupPort, DefaultChannelWritePort } from '../modules/ops/index.js';
 import type { RequirementReadPort } from '../modules/requirements/index.js';
 
-export function createRequirementReadAdapter(fileStore: FileStore): RequirementReadPort {
-  return { list: () => fileStore.listRequirements() };
+export function createRequirementReadAdapter(
+  requirementStore: { list(): ReturnType<RequirementReadPort['list']> },
+): RequirementReadPort {
+  return { list: () => requirementStore.list() };
 }
 
 export function createAgentProfileReadAdapter(fileStore: FileStore): AgentProfileReadPort {

@@ -16,6 +16,7 @@ import type { ProjectData } from '../../pmo/project.service.js';
 import { initRequirementRollup } from '../rollup.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
 import { logger } from '@dommaker/studio-shared/node';
+import { initStore, resetStoreForTesting } from '../../../core/store.js';
 
 let tmpDir: string;
 let fileStore: FileStore;
@@ -24,7 +25,7 @@ let workUnitService: WorkUnitService;
 
 beforeEach(() => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'req-service-test-'));
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   // 中性化 PMO 依赖（默认实现绑模块级 projectService，读 #219 隔离根 projects/——与本文件 tmpDir store 不同源）
   service = new RequirementService(fileStore, {
     getProjectByAlias: async () => null,
@@ -36,6 +37,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  resetStoreForTesting();
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 

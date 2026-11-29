@@ -8,7 +8,7 @@
  * 路由测试：STUDIO_DATA_DIR / STUDIO_HOME 指向临时目录后才动态 import channel.routes
  * （模块级 FileStore 与 project.service 的 PROJECTS_DIR 在 import 时解析数据根）。
  */
-import { describe, it, expect, beforeEach, beforeAll, afterAll, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
@@ -16,6 +16,7 @@ import express from 'express';
 import type { Server } from 'node:http';
 import { FileStore } from '@dommaker/studio-shared';
 import { deriveChannelCurrentPmo, type CurrentPmoDeps } from '../current-pmo.js';
+import { initStore, resetStoreForTesting } from '../../../core/store.js';
 
 // 数据根前置：vi.hoisted 先于一切 import 求值——project.service 的 PROJECTS_DIR、
 // channel.routes / auth 中间件的模块级 FileStore 都在 import 时固化数据根。
@@ -43,13 +44,18 @@ describe('deriveChannelCurrentPmo（派生逻辑）', () => {
 
   beforeEach(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'current-pmo-unit-'));
-    fileStore = new FileStore(tmpDir);
+    fileStore = initStore(tmpDir);
     await fileStore.createChannel({
       id: channelId, name: '#研发', type: 'rnd',
        defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: '[]', createdAt: now(), updatedAt: now(),
     });
+  });
+
+  afterEach(() => {
+    resetStoreForTesting();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
   async function createReq(id: string, seq: number, projectId: string | null) {

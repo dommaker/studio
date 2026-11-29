@@ -19,6 +19,8 @@ import {
   type FileRefVocabularyDeps,
 } from '../file-ref-vocabulary.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { initStore, resetStoreForTesting } from '../../../core/store.js';
+import type { RequirementStore } from '../../requirements/persistence.js';
 
 let tmpDir: string;
 let fileStore: FileStore;
@@ -54,11 +56,12 @@ const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
 beforeEach(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fileref-vocab-test-'));
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   invalidateFileRefVocabularyCache();
 });
 
 afterAll(() => {
+  resetStoreForTesting();
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
@@ -261,9 +264,9 @@ describe('listChannelReqPmoProjects（频道 REQ 挂接 PMO 工程共用查询�
 
   it('REQ 列表读取失败 → 抛出（调用方各自决定降级路径）', async () => {
     const broken = {
-      listRequirements: async () => { throw new Error('disk gone'); },
-    } as unknown as FileStore;
-    await expect(listChannelReqPmoProjects(channelId, { fileStore: broken }))
+      list: async () => { throw new Error('disk gone'); },
+    } as unknown as RequirementStore;
+    await expect(listChannelReqPmoProjects(channelId, { requirementStore: broken }))
       .rejects.toThrow('disk gone');
   });
 

@@ -9,9 +9,13 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { FileStore, type RuntimeStateData, type WorkUnitSnapshot, type RequirementData } from '@dommaker/studio-shared';
+import { FileStore, type RuntimeStateData, type WorkUnitSnapshot } from '@dommaker/studio-shared';
 import type { ProjectData } from '../../pmo/project.service.js';
 import { MonitoringService } from '../monitoring.service.js';
+import type { RequirementData } from '../../requirements/persistence-types.js';
+import { registerRequirementReadPort, resetRequirementReadPort } from '../../requirements/requirement-read-port.js';
+import { createRequirementReadAdapter } from '../../../bootstrap/persistence-adapters.js';
+import { getRequirementStore, initStore, resetStoreForTesting } from '../../../core/store.js';
 
 function project(overrides: Partial<ProjectData>): ProjectData {
   return {
@@ -57,7 +61,8 @@ describe('MonitoringService.getAgentSummary — 2026-07 聚合扩展', () => {
 
   beforeEach(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'monitor-agents-'));
-    fileStore = new FileStore(tmpDir);
+    fileStore = initStore(tmpDir);
+    registerRequirementReadPort(createRequirementReadAdapter(getRequirementStore()));
     service = new MonitoringService(fileStore, undefined, { listProjects: async () => PROJECTS });
     await fileStore.createProfile({
       id: 'prof-1', name: 'dev-agent', description: null, channels: '[]',
@@ -67,6 +72,8 @@ describe('MonitoringService.getAgentSummary — 2026-07 聚合扩展', () => {
   });
 
   afterEach(() => {
+    resetRequirementReadPort();
+    resetStoreForTesting();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 

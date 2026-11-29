@@ -23,6 +23,7 @@ import { initPmoProgressRollup, waitForPmoProgressRollupSettled, rollupTiming } 
 import { projectService, PROJECT_STATUS, type ProjectData } from '../project.service.js';
 import { RequirementService } from '../../requirements/requirement.service.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { initStore, resetStoreForTesting } from '../../../core/store.js';
 
 const att = (kind: string) => ({ verdict: 'approved', by: 'x', at: '2026-07-29T00:30:00Z', kind });
 const fullEvidence = {
@@ -58,7 +59,7 @@ function pubStatus(wu: { id: string; status: string; type: string; reqId?: strin
 
 beforeEach(() => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pmo-rollup-memo-test-'));
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   reqService = new RequirementService(fileStore);
   wuService = new WorkUnitService(fileStore);
 });
@@ -67,6 +68,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
   rollupTiming.debounceMs = 50; // 复位去抖窗口（生产默认值）
   for (const off of offs.splice(0)) off();
+  resetStoreForTesting();
   fs.rmSync(tmpDir, { recursive: true, force: true });
   for (const id of createdProjectIds.splice(0)) {
     await projectService.update(id, { status: PROJECT_STATUS.PENDING }).catch(() => {});

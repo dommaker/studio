@@ -21,6 +21,7 @@ import { initPmoProgressRollup, syncProjectProgress, syncProjectProgressByReqId,
 import { projectService, PROJECT_STATUS, type ProjectData } from '../project.service.js';
 import { RequirementService } from '../../requirements/requirement.service.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { initStore, resetStoreForTesting } from '../../../core/store.js';
 
 /** 三层证据齐全的 metadata（l1 自动验证 / l2 agent 评审 / l3 人工确认 + #768 清理哨兵） */
 const att = (kind: string) => ({ verdict: 'approved', by: 'x', at: '2026-07-29T00:30:00Z', kind });
@@ -50,12 +51,13 @@ async function createRealProject(): Promise<ProjectData> {
 
 beforeEach(() => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pmo-rollup-test-'));
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   reqService = new RequirementService(fileStore);
   wuService = new WorkUnitService(fileStore);
 });
 
 afterEach(async () => {
+  resetStoreForTesting();
   fs.rmSync(tmpDir, { recursive: true, force: true });
   for (const id of createdProjectIds.splice(0)) {
     // delete 仅允许 pending/cancelled —— 先复位再删

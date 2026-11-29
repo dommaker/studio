@@ -9,7 +9,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { FileStore } from '@dommaker/studio-shared';
 import { getDefaultFileIo } from '@dommaker/studio-shared/file-io';
-import { initStore, getStore, getCoreComposition, resetStoreForTesting } from '../store.js';
+import { initStore, getStore, getRequirementStore, resetStoreForTesting } from '../store.js';
+import { RequirementStore } from '../../modules/requirements/persistence.js';
 
 const origDataDir = process.env.STUDIO_DATA_DIR;
 
@@ -58,20 +59,18 @@ describe('core/store', () => {
     expect(getDefaultFileIo()).toBe(pinned);
   });
 
-  it('组合对象按 core 缓存，env 变根与 reset 后均重新组合', () => {
-    const first = getCoreComposition(core => ({ core }));
-    expect(getCoreComposition(() => { throw new Error('不应重复组合'); })).toBe(first);
-    expect(first.composition.core).toBe(first.core);
+  it('RequirementStore 按 core 缓存，env 变根与 reset 后均重新组合', () => {
+    const first = getRequirementStore();
+    expect(first).toBeInstanceOf(RequirementStore);
+    expect(getRequirementStore()).toBe(first);
 
     process.env.STUDIO_DATA_DIR = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'store-other-'));
-    const second = getCoreComposition(core => ({ core }));
+    const second = getRequirementStore();
     expect(second).not.toBe(first);
-    expect(second.core).not.toBe(first.core);
 
     resetStoreForTesting();
-    const third = getCoreComposition(core => ({ core }));
+    const third = getRequirementStore();
     expect(third).not.toBe(second);
-    expect(third.core).not.toBe(second.core);
   });
 
   it('resetStoreForTesting 清除钉定，恢复 env 惰性兜底', () => {

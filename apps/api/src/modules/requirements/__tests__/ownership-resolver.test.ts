@@ -13,6 +13,7 @@ import os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
 import { resolveWorkspaceForWU, OWNERSHIP_WAITING_QUESTION } from '../ownership-resolver.js';
 import { RequirementService } from '../requirement.service.js';
+import { initStore, resetStoreForTesting } from '../../../core/store.js';
 
 let tmpDir: string;
 let fileStore: FileStore;
@@ -21,7 +22,7 @@ const channelId = 'ownership-ch';
 
 beforeEach(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ownership-resolver-test-'));
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   // projectExists stub：挂接 projectId（隔离 PMO 依赖）
   reqService = new RequirementService(fileStore, { projectExists: async () => true });
   await fileStore.createChannel({
@@ -33,6 +34,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  resetStoreForTesting();
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 

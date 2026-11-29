@@ -20,6 +20,7 @@ import { syncProjectProgress } from '../progress-rollup.js';
 import { projectService, PROJECT_STATUS, type ProjectData } from '../project.service.js';
 import { RequirementService } from '../../requirements/requirement.service.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { initStore, resetStoreForTesting } from '../../../core/store.js';
 
 const att = (kind: string) => ({ verdict: 'approved', by: 'x', at: '2026-07-29T00:30:00Z', kind });
 /** #768：证据夹具按腿生成——receipt 目标必须等于当前腿分支，且带 mergeCleanedAt 清理哨兵 */
@@ -55,12 +56,13 @@ async function createMultiLegProject(): Promise<ProjectData> {
 
 beforeEach(() => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pmo-rollup-legs-test-'));
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   reqService = new RequirementService(fileStore);
   wuService = new WorkUnitService(fileStore);
 });
 
 afterEach(async () => {
+  resetStoreForTesting();
   fs.rmSync(tmpDir, { recursive: true, force: true });
   for (const id of createdProjectIds.splice(0)) {
     await projectService.update(id, { status: PROJECT_STATUS.PENDING }).catch(() => {});

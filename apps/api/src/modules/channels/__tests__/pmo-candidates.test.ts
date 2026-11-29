@@ -13,6 +13,7 @@ import os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
 import { deriveChannelPmoCandidates } from '../pmo-candidates.js';
 import type { CurrentPmoProject } from '../current-pmo.js';
+import { initStore, resetStoreForTesting } from '../../../core/store.js';
 
 let tmpDir: string;
 let fileStore: FileStore;
@@ -21,10 +22,11 @@ const now = () => new Date().toISOString();
 
 beforeEach(() => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pmo-candidates-test-'));
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
 });
 
 afterEach(() => {
+  resetStoreForTesting();
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 

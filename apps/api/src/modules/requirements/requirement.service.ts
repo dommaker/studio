@@ -3,7 +3,8 @@
  *
  * Requirement 是一组 WorkUnit 的父实体：编号 REQ-<seq> 在频道首次
  * @mention 派发时自动分配（best-effort，见 req-binding.ts），也可手动创建。
- * 存储：FileStore `~/.studio/data/requirements/{id}.json` + index.json 序号计数器。
+ * 存储：本域 RequirementStore `~/.studio/data/requirements/{id}.json` + index.json 序号计数器；
+ * 旧 FileStore 仅保留 WU index 读取。
  *
  * B3a 工程归属链（决策 D2）：Requirement 可挂 PMO 项目（projectId），
  * 创建/更新时校验项目存在；WU 归属解析经此继承 PMO 项目 gitRepo（见 ownership-resolver.ts）。
@@ -18,26 +19,25 @@
  */
 import {
   eventBus,
-  FileStore,
-  formatRequirementId,
   deriveDisplayState,
-  type RequirementData,
-  type RequirementStatus,
+  type FileStore,
   type WorkUnitSnapshot,
 } from '@dommaker/studio-shared';
 import { logger } from '@dommaker/studio-shared/node';
 import { projectReadPort, type ProjectReadData } from './project-read-port.js';
 import { parseWuPmoId } from './wu-pmo-attribution.js';
 import { deriveChannelReqPmo } from './channel-req-pmo.js';
-import { getStore } from '../../core/store.js';
+import { formatRequirementId, type RequirementData, type RequirementStatus } from './persistence-types.js';
+import type { RequirementStore } from './persistence.js';
+import { getRequirementStore, getStore } from '../../core/store.js';
 
 
 export const REQUIREMENT_STATUSES: RequirementStatus[] = ['open', 'in-progress', 'done', 'archived'];
 
 /**
  * B3a 工程归属链（决策 D2）：Requirement 可挂 PMO 项目（projectId，工程归属锚点）。
- * studio-shared 的 RequirementData 暂未加该字段（本批改动限 apps/api/src），
- * FileStore 读写原样透传 JSON —— 本地扩展类型承载，运行时无差异。
+ * 本域 persistence-types.ts 的 RequirementData 不加该字段，
+ * RequirementStore 读写原样透传 JSON —— 本地扩展类型承载，运行时无差异。
  */
 export type RequirementWithProject = RequirementData & {
   projectId?: string | null; // B3a: 挂接的 PMO 项目 id（WU 经此继承工程 gitRepo）
@@ -145,6 +145,7 @@ export function deriveTitle(message: string): string {
 
 export class RequirementService {
   private fileStore: FileStore;
+  private requirementStore: RequirementStore;
   private projectExists: (projectId: string) => Promise<boolean>;
   private getProjectByAlias: (reqId: string) => Promise<ProjectReadData | null>;
   private findChoreProject: (channelId: string) => Promise<ProjectReadData | null>;
@@ -152,8 +153,9 @@ export class RequirementService {
   private getProjectByPmoNumber: (pmoNumber: string) => Promise<ProjectReadData | null>;
   private deriveChannelProject: (channelId: string) => Promise<ProjectReadData | null>;
 
-  constructor(fileStore?: FileStore, deps?: RequirementServiceDeps) {
+  constructor(fileStore?: FileStore, deps?: RequirementServiceDeps, requirementStore?: RequirementStore) {
     this.fileStore = fileStore ?? getStore();
+    this.requirementStore = requirementStore ?? getRequirementStore();
     // ARCH-04：缺省读路径仅经已装配端口；deps 注入口与既有测试签名不变。
     this.projectExists = deps?.projectExists ?? (async id => (await (await projectReadPort()).get(id)) !== null);
     this.getProjectByAlias = deps?.getProjectByAlias ?? (async id => (await projectReadPort()).getByReqAlias(id));
@@ -161,7 +163,7 @@ export class RequirementService {
     this.listAliasProjects = deps?.listAliasProjects ?? (async () => (await projectReadPort()).list({ limit: 100000 }));
     this.getProjectByPmoNumber = deps?.getProjectByPmoNumber ?? (async n => (await projectReadPort()).getByPmoNumber(n));
     this.deriveChannelProject = deps?.deriveChannelProject
-      ?? (async id => deriveChannelReqPmo(id, { fileStore: this.fileStore }));
+      ?? (async id => deriveChannelReqPmo(id, { requirementStore: this.requirementStore }));
   }
 
   /** 决策 4：#PMO-n token → REQ 别名（仅统一编号对象可解析；存量无别名 → null） */
@@ -177,7 +179,7 @@ export class RequirementService {
    */
   async create(input: CreateRequirementInput): Promise<RequirementWithProject> {
     if (input.projectId) await this.assertProjectExists(input.projectId);
-    const seq = await this.fileStore.allocateRequirementSeq();
+    const seq = await this.requirementStore.allocateSeq();
     const requirement: RequirementWithProject = {
       id: formatRequirementId(seq),
       seq,
@@ -190,7 +192,7 @@ export class RequirementService {
       ...(input.description !== undefined ? { description: input.description } : {}),
       ...(input.docs !== undefined ? { docs: input.docs } : {}),
     };
-    await this.fileStore.createRequirement(requirement);
+    await this.requirementStore.create(requirement);
     this.publish('requirement.created', requirement);
     return requirement;
   }
@@ -240,12 +242,12 @@ export class RequirementService {
       const alias = await this.getProjectByAlias(id.toUpperCase());
       if (alias) return toRequirementAliasView(alias);
     }
-    return (await this.fileStore.getRequirement(id)) as RequirementWithProject | null;
+    return (await this.requirementStore.get(id)) as RequirementWithProject | null;
   }
 
   /** 决策 4：legacy REQ + 别名视图合并（按 id 去重，别名优先；过滤在合并后应用） */
   async list(filter?: { status?: string; channelId?: string }): Promise<RequirementWithProject[]> {
-    const legacy = (await this.fileStore.listRequirements(filter)) as RequirementWithProject[];
+    const legacy = (await this.requirementStore.list(filter)) as RequirementWithProject[];
     const aliasProjects = await this.listAliasProjects();
     const legacyIds = new Set(legacy.map(r => r.id));
     const aliasViews = aliasProjects
@@ -270,7 +272,7 @@ export class RequirementService {
     // 项目台账消失——记 warn 供对账，不拦截（解绑 = 解除挂接语义；有戳 WU 经戳兜底
     // 仍归属原项目，逐 WU 归属口径见 pmo/evidence-summary.ts）
     if (input.projectId === null) {
-      const existing = (await this.fileStore.getRequirement(id)) as RequirementWithProject | null;
+      const existing = (await this.requirementStore.get(id)) as RequirementWithProject | null;
       if (existing?.projectId) {
         const unattributed = (await this.fileStore.getIndex())
           .filter(s => s.reqId === id && !parseWuPmoId(s.metadata));
@@ -292,14 +294,14 @@ export class RequirementService {
       if (input.projectId) await this.assertProjectExists(input.projectId);
       patch.projectId = input.projectId;
     }
-    const updated = (await this.fileStore.updateRequirement(id, patch)) as RequirementWithProject;
+    const updated = (await this.requirementStore.update(id, patch)) as RequirementWithProject;
     this.publish('requirement.updated', updated);
     return updated;
   }
 
   /** 关联文档（去重追加） */
   async addDoc(id: string, docPath: string): Promise<RequirementWithProject> {
-    const existing = await this.fileStore.getRequirement(id);
+    const existing = await this.requirementStore.get(id);
     if (!existing) throw new Error(`Requirement not found: ${id}`);
     const docs = [...new Set([...(existing.docs ?? []), docPath])];
     return this.update(id, { docs });
@@ -358,7 +360,7 @@ export class RequirementService {
       const own = snapshots.filter(s => s.reqId === reqId);
       if (own.length === 0) {
         const exists = aliases.has(reqId.toUpperCase())
-          || (await this.fileStore.getRequirement(reqId)) !== null;
+          || (await this.requirementStore.get(reqId)) !== null;
         if (!exists) continue;
       }
       result[reqId] = {

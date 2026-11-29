@@ -6,6 +6,9 @@ import { registerAlertChannelPoster } from '../modules/notifications/index.js';
 import { registerChannelCardPoster } from '../modules/review-proposal/index.js';
 import { getAuditService } from '../modules/audit-logs/index.js';
 import { getChannelMessageService } from '../modules/channels/index.js';
+import { registerRequirementReadPort } from '../modules/requirements/index.js';
+import { getRequirementStore } from '../core/store.js';
+import { createRequirementReadAdapter } from './persistence-adapters.js';
 import { registerWorkUnitSinks } from './workunit-sinks.js';
 import { registerProjectReadSink } from './project-read-sinks.js';
 
@@ -27,5 +30,6 @@ export function registerModuleSinks(): void {
       .then(() => undefined),
   );
   registerProjectReadSink();
+  registerRequirementReadPort(createRequirementReadAdapter(getRequirementStore()));
   registerWorkUnitSinks();
 }

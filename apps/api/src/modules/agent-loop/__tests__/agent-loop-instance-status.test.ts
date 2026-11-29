@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { FileStore, eventBus } from '@dommaker/studio-shared';
+import { initStore, resetStoreForTesting } from '../../../core/store.js';
 
 const { mockExecuteLightweight } = vi.hoisted(() => ({
   mockExecuteLightweight: vi.fn(),
@@ -93,7 +94,7 @@ describe('AgentLoop instance 忙闲 SSE（2026-07 §6-2）', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-loop-sse-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
     loop = new AgentLoop(mockRole, fileStore, {
       instance: {
         id: 'inst-sse-1', roleId: mockRole.id, sessionId: null, status: 'idle',
@@ -106,6 +107,7 @@ describe('AgentLoop instance 忙闲 SSE（2026-07 §6-2）', () => {
 
   afterEach(() => {
     publishSpy.mockRestore();
+    resetStoreForTesting();
     fs.rmSync(testDir, { recursive: true, force: true });
   });
 

@@ -21,6 +21,7 @@ import { routeMessage } from '../message-routing.js';
 import { getChannelMessageService } from '../channel-message.service.js';
 import { RequirementService } from '../../requirements/requirement.service.js';
 import { projectService, type ProjectData } from '../../pmo/project.service.js';
+import { initStore, resetStoreForTesting } from '../../../core/store.js';
 
 let tmpDir: string;
 let fileStore: FileStore;
@@ -60,12 +61,13 @@ async function createRealProject(gitRepo: string | null): Promise<ProjectData> {
 
 beforeEach(() => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'msg-ownership-test-'));
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   reqService = new RequirementService(fileStore);
   getChannelMessageService().setFileStore(fileStore);
 });
 
 afterEach(async () => {
+  resetStoreForTesting();
   fs.rmSync(tmpDir, { recursive: true, force: true });
   for (const id of createdProjectIds.splice(0)) {
     await projectService.delete(id).catch(() => { /* 已删除/状态不可删时忽略 */ });

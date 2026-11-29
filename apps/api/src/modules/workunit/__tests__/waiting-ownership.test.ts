@@ -36,6 +36,7 @@ import {
 } from '../../projects/project-discovery.service.js';
 import { RequirementService } from '../../requirements/requirement.service.js';
 import { projectService } from '../../pmo/project.service.js';
+import { initStore, resetStoreForTesting } from '../../../core/store.js';
 
 let tmpDir: string;
 let discoveryRoot: string;
@@ -113,7 +114,7 @@ async function createRealProject(gitRepo: string) {
 beforeEach(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'waiting-ownership-test-'));
   discoveryRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'waiting-ownership-projects-'));
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   wuService = new WorkUnitService(fileStore);
   reqService = new RequirementService(fileStore);
   channelId = `ch-waiting-b3a-${Date.now()}`;
@@ -133,6 +134,7 @@ afterEach(async () => {
   } else {
     process.env.STUDIO_PROJECTS_ROOT = savedProjectsRoot;
   }
+  resetStoreForTesting();
   fs.rmSync(tmpDir, { recursive: true, force: true });
   fs.rmSync(discoveryRoot, { recursive: true, force: true });
   for (const id of createdProjectIds.splice(0)) {

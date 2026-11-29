@@ -9,6 +9,7 @@ import os from 'node:os';
 import { FileStore, type WorkUnitSnapshot } from '@dommaker/studio-shared';
 import type { ProjectData } from '../../pmo/project.service.js';
 import { loadCurrentWuContexts } from '../current-wu-context.js';
+import { initStore, resetStoreForTesting } from '../../../core/store.js';
 
 function project(overrides: Partial<ProjectData>): ProjectData {
   return {
@@ -39,10 +40,11 @@ describe('loadCurrentWuContexts — 共享 WU 聚合上下文（#318 提取）',
 
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wu-ctx-'));
-    fileStore = new FileStore(tmpDir);
+    fileStore = initStore(tmpDir);
   });
 
   afterEach(() => {
+    resetStoreForTesting();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 

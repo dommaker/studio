@@ -20,6 +20,7 @@ import { ConvertToTaskService } from '../../channels/convert-to-task.service.js'
 import { RequirementService, type RequirementWithProject } from '../requirement.service.js';
 import { deriveChannelReqPmo } from '../channel-req-pmo.js';
 import { parseReqToken, normalizeReqId, resolveReqIdForDispatch } from '../req-binding.js';
+import { initStore, resetStoreForTesting } from '../../../core/store.js';
 
 let tmpDir: string;
 let fileStore: FileStore;
@@ -33,7 +34,7 @@ async function findWuByMessage(workUnitId: string | null | undefined) {
 
 beforeEach(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'req-binding-test-'));
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   // 中性化 PMO 依赖（默认实现绑模块级 projectService，读 #219 隔离根 projects/——与本文件 tmpDir store 不同源）
   reqService = new RequirementService(fileStore, {
     getProjectByAlias: async () => null,
@@ -54,6 +55,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   delete process.env.STUDIO_PROJECTS_ROOT;
+  resetStoreForTesting();
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 

@@ -3,14 +3,15 @@
  * getAgentSummary 与 agent.instance.status_changed 负载（agent-loop publishInstanceStatus）共用——
  * 防两处拷贝契约漂移（同 parseWuTitle 的「唯一对齐出口」原则）。
  *
- * WU 快照 / requirement / project 各读一次（FileStore JSON），内存 map 匹配——不逐 WU 串行读文件。
+ * WU 快照 / requirement / project 各读一次（WU 经 FileStore，REQ 经 RequirementReadPort），
+ * 内存 map 匹配——不逐 WU 串行读文件。
  * WU 不存在于 index（悬空 currentWorkUnitId）→ 无 map 项（调用方得 null）。
  * projects 由调用方注入（测试 stub 隔离 PMO 依赖；生产 = projectService.list 大页）。
  */
 
 import type { FileStore } from '@dommaker/studio-shared';
-import type { RequirementWithProject } from '../requirements/index.js';
-import { resolvePmoProjectIdForWU } from '../requirements/index.js';
+import type { RequirementReadPort, RequirementWithProject } from '../requirements/index.js';
+import { requirementReadPort, resolvePmoProjectIdForWU } from '../requirements/index.js';
 import type { ProjectData } from '../pmo/index.js';
 import { parseWuTitle } from '../workunit/index.js';
 
@@ -42,6 +43,7 @@ export async function loadCurrentWuContexts(
   fileStore: FileStore,
   wuIds: string[],
   listProjects: () => Promise<ProjectData[]>,
+  requirementRead?: RequirementReadPort,
 ): Promise<Map<string, CurrentWuContext>> {
   const contexts = new Map<string, CurrentWuContext>();
   if (wuIds.length === 0) return contexts;
@@ -53,7 +55,7 @@ export async function loadCurrentWuContexts(
   const reqIds = new Set(snapshots.map(s => s.reqId).filter((id): id is string => !!id));
   const [requirements, projects] = await Promise.all([
     reqIds.size > 0
-      ? fileStore.listRequirements()
+      ? (requirementRead ?? await requirementReadPort()).list()
       : Promise.resolve([] as RequirementWithProject[]),
     listProjects().catch(() => [] as ProjectData[]),
   ]);

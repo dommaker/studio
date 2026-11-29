@@ -12,6 +12,7 @@ const {
   mockRegisterAuthAuditSink,
   mockRegisterAlertChannelPoster,
   mockRegisterChannelCardPoster,
+  mockRegisterRequirementReadPort,
   mockRegisterWorkUnitPorts,
   mockAuditLog,
   mockRecordAgentDecision,
@@ -25,6 +26,7 @@ const {
   mockRegisterAuthAuditSink: vi.fn(),
   mockRegisterAlertChannelPoster: vi.fn(),
   mockRegisterChannelCardPoster: vi.fn(),
+  mockRegisterRequirementReadPort: vi.fn(),
   mockRegisterWorkUnitPorts: vi.fn(),
   mockAuditLog: vi.fn(),
   mockRecordAgentDecision: vi.fn(),
@@ -55,6 +57,10 @@ const mockRegisterWorkUnitSinks = vi.hoisted(() => vi.fn());
 vi.mock('../workunit-sinks.js', () => ({ registerWorkUnitSinks: mockRegisterWorkUnitSinks }));
 const mockRegisterProjectReadSink = vi.hoisted(() => vi.fn());
 vi.mock('../project-read-sinks.js', () => ({ registerProjectReadSink: mockRegisterProjectReadSink }));
+const mockRequirementList = vi.hoisted(() => vi.fn());
+vi.mock('../../core/store.js', () => ({
+  getRequirementStore: () => ({ list: mockRequirementList }),
+}));
 
 vi.mock('../../modules/audit-logs/index.js', () => ({
   getAuditService: () => ({ log: mockAuditLog }),
@@ -77,6 +83,7 @@ vi.mock('../../modules/channels/index.js', () => ({
 
 vi.mock('../../modules/requirements/index.js', () => ({
   RequirementService: vi.fn(),
+  registerRequirementReadPort: mockRegisterRequirementReadPort,
   resolvePmoProjectIdForWU: mockResolvePmoId,
 }));
 
@@ -139,8 +146,13 @@ describe('bootstrap/module-sinks 装配', () => {
     expect(mockCreateCardMessage).toHaveBeenCalledWith('ch-sys', 'KK', 'md', 'distill_proposal', { proposalId: 'p-1' });
   });
 
-  it('ARCH-02/04 跨域读口装配委托独立组合步骤', () => {
+  it('ARCH-02/04 与 RequirementReadPort 跨域读口完成装配', async () => {
     expect(mockRegisterProjectReadSink).toHaveBeenCalledTimes(1);
     expect(mockRegisterWorkUnitSinks).toHaveBeenCalledTimes(1);
+    expect(mockRegisterRequirementReadPort).toHaveBeenCalledTimes(1);
+    const requirementRead = mockRegisterRequirementReadPort.mock.calls[0][0];
+    mockRequirementList.mockResolvedValue([{ id: 'REQ-0001' }]);
+    await expect(requirementRead.list()).resolves.toEqual([{ id: 'REQ-0001' }]);
+    expect(mockRequirementList).toHaveBeenCalledOnce();
   });
 });

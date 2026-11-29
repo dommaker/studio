@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { FileStore } from '@dommaker/studio-shared';
+import type { RequirementStore } from '../../modules/requirements/persistence.js';
 import {
   createAgentChannelWriteAdapter,
   createAgentDirectoryMaintenanceAdapter,
@@ -15,13 +16,15 @@ import {
 } from '../persistence-adapters.js';
 
 describe('bootstrap/persistence-adapters', () => {
-  it('provider-owned read ports 只委托对应旧 FileStore 读取', async () => {
+  it('provider-owned read ports 委托所属域 store 或迁移期旧 FileStore', async () => {
     const requirement = { id: 'REQ-1' };
     const profile = { id: 'agent-1' };
     const state = { id: 'instance-1' };
     const channel = { id: 'channel-1' };
+    const requirementStore = {
+      list: vi.fn().mockResolvedValue([requirement]),
+    } as unknown as RequirementStore;
     const fileStore = {
-      listRequirements: vi.fn().mockResolvedValue([requirement]),
       getProfile: vi.fn().mockResolvedValue(profile),
       listProfiles: vi.fn().mockResolvedValue([profile]),
       getState: vi.fn().mockResolvedValue(state),
@@ -30,7 +33,8 @@ describe('bootstrap/persistence-adapters', () => {
       listChannels: vi.fn().mockResolvedValue([channel]),
     } as unknown as FileStore;
 
-    await expect(createRequirementReadAdapter(fileStore).list()).resolves.toEqual([requirement]);
+    await expect(createRequirementReadAdapter(requirementStore).list()).resolves.toEqual([requirement]);
+    expect(requirementStore.list).toHaveBeenCalledOnce();
     const profiles = createAgentProfileReadAdapter(fileStore);
     await expect(profiles.get('agent-1')).resolves.toBe(profile);
     await expect(profiles.list({ status: 'active' })).resolves.toEqual([profile]);
