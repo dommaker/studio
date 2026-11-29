@@ -20,20 +20,20 @@ Harness 监控与治理 API（FL-029 / T-015）：轨迹采集分析、约束生
 | `agents.routes.ts` | Agent 生命周期（/agents*） |
 | `diagnostics.routes.ts` | 错误分类（/classify、/failures；/check-spec、/verify* 随 harness 1.2.0 ADR-0003 断链删除） |
 | `dashboard.routes.ts` | 健康检查（/health；/dashboard 随 harness 1.2.0 ADR-0003 断链删除） |
-| `cso.routes.ts` | CSO 验证（/validate——harness 3.0.0 起 CSOValidator.getInstance() 单例壳出清，路由改 new CSOValidator() 直建，可选链假绿分支已由构造计数测试钉住；2026-07 起 /api/v1/cso 只挂本文件，不再整挂 routes.ts 门面——否则 harness 的 Admin 收紧可被 /cso/* 双挂载绕过） |
+| ~~cso.routes.ts~~ | #659（2026-11-29）整体删除：CSO 验证恒返回 valid 且无消费方；路由、公开契约、Lurk Wall 白名单、route-registry 挂载与专属测试一并摘除 |
 | ~~iron-laws.routes.ts~~ | P4.4（2026-10-17）整体删除：/api/v1/iron-laws 四端点（GET /、GET /:id、POST /check、POST /check-all）为孤儿面（前端/CLI/MCP/studio-config 均无消费方；MCP checkConstraint 直连 @dommaker/harness 库不经 HTTP），路由文件 + 契约 iron-laws.ts + 路由测试 + response-map 映射 + route-registry 挂载一并摘除；sanitize-context.ts 保留（constraints.routes /check-constraints 与 mcp/safety.tools 消费） |
 | `sanitize-context.ts` | #641 证据标志信任边界唯一口（mcp/safety.tools 复用）：被检查者不能自证，sanitizeConstraintContext 剥离请求侧 has* 标志；harness 3.0.0/ADR-0041 起死证据标志管道自 ConstraintContext 类型面出清（仅剩 hasPlanApproval），本清单转 studio 本地 wire 卫生面、入参放宽为候选 context——客户端自报键仍被剥、绝不进 harness 约束检查；downgradeAnnotation 负责响应面降级标注（strippedEvidenceFlags）。#748 起不再承担违规异常或部分视图转换 |
 
 ### 核心导出
 
 - `index.ts` — 模块公共出口 barrel（P2-c 立界：跨模块唯一合法 import 面，实际消费反推生成；深路径 import 由 eslint `local/no-deep-module-import` 拦截）
-- `routes.ts` default export：express Router（32 个端点，见门面注释）
+- `routes.ts` default export：express Router（31 个端点，见门面注释）
 
 ### 依赖关系
 
 - 依赖 `@dommaker/harness`（懒加载，不可用时端点降级 503）
 - 依赖 `@dommaker/studio-shared`（logger）、`../knowledge/knowledge-singletons.js`（UNIFIED_KNOWLEDGE_DIR）
-- 被 `apps/api/src/route-registry.ts` 引用（/api/v1/harness = requireAuth+requireAdmin；/api/v1/cso 仅挂 cso.routes 的 /validate，公开不变）
+- 被 `apps/api/src/route-registry.ts` 引用（/api/v1/harness = requireAuth+requireAdmin）
 
 ### 注意事项
 
@@ -64,5 +64,5 @@ Harness 监控与治理 API（FL-029 / T-015）：轨迹采集分析、约束生
   不捕获 `ConstraintViolationError`，不再返回 `violationPartialView`。HTTP 500 与 MCP
   `harnessUnavailable` 只留给真实 harness 故障，证据标志剥离及 `strippedEvidenceFlags` 标注不变。
   `checkConstraint(id)` 单约束面与 docs-freshness 的 `checkConstraints` 消费不在本票范围。
-- **契约驱动迁移（2026-10 批次 6/7）**：harness 八子路由 + cso + iron-laws 全端点走 defineRoute——必填 guard 收进 zod（traces 三件套/knowledge budget+三件套/sessions id+event/agents id/diagnostics message/estimate-tokens 二选一 refine/propose-upgrade constraintId 字符集/check-constraints operation；iron-laws lawId/context，MISSING_LAW_ID/MISSING_CONTEXT 手写码退役）；列表壳内层 data 键改名词键进 `{ data }` 壳（traces/constraints/retired/knowledge entries/lint issues/agents，避免 data.data 双包，无消费方）；propose-upgrade success 标志与 iron-laws `{ success, data, count, source }` 壳退役；rollback rolledBack、check-constraints 与 iron-laws 标注键收进 data 内（violationPartialView 后由 #748 删除）；#641 证据标志剥离依赖 schema 声明保留 has* 键（check-constraints hasRequirement 声明、iron-laws context 用 record）；503 统一 code SERVICE_UNAVAILABLE（GET /health 的 status:'unknown' 兄弟键退役）；500 message 由固定串变为实际错误消息。cso /validate 恒 200 降级语义不变（原注释的前端 api.validateCSO() 死面清除）。
+- **契约驱动迁移（2026-10 批次 6/7）**：harness 现存七子路由全端点走 defineRoute——必填 guard 收进 zod（traces 三件套/knowledge budget+三件套/sessions id+event/agents id/diagnostics message/estimate-tokens 二选一 refine/propose-upgrade constraintId 字符集/check-constraints operation；已删 iron-laws 的 lawId/context，MISSING_LAW_ID/MISSING_CONTEXT 手写码退役）；列表壳内层 data 键改名词键进 `{ data }` 壳（traces/constraints/retired/knowledge entries/lint issues/agents，避免 data.data 双包，无消费方）；propose-upgrade success 标志与已删 iron-laws `{ success, data, count, source }` 壳退役；rollback rolledBack、check-constraints 与 iron-laws 标注键收进 data 内（violationPartialView 后由 #748 删除）；#641 证据标志剥离依赖 schema 声明保留 has* 键（check-constraints hasRequirement 声明、iron-laws context 用 record）；503 统一 code SERVICE_UNAVAILABLE（GET /health 的 status:'unknown' 兄弟键退役）；500 message 由固定串变为实际错误消息。
 - **活消费方台账（P4.4 补记，2026-10-17）**：`POST /harness/check-constraints`（constraints.routes.ts）有活消费方 = CLI `studio test` 冒烟（apps/api/src/cli/dev.ts:118 live 冒烟，删面禁区）；harness knowledge 面（GET/POST /harness/knowledge*）CLI 消费方 = `studio test` 冒烟（cli/dev.ts:131）。`/api/v1/iron-laws` 四端点无消费方已删（见路由表 iron-laws 条）；MCP checkConstraint（mcp/safety.tools.ts:17）直连 @dommaker/harness 库不经 HTTP，不受影响。

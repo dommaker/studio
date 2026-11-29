@@ -101,7 +101,6 @@ export async function registerRoutes(): Promise<void> {
       '/auth/status',         // 前端检测登录状态（未登录返回 mode:on + user:null）
       '/discord/interactions',
       '/deploy/webhook',     // GitHub webhook（HMAC 即认证）
-      '/cso/validate',
       // /events/stream 不在白名单：只接受上方已消费的资源绑定流式票据或 Bearer。
       // Public read-only endpoints (Lurk Wall bypass)
       // 2026-09-14：'/channels' 移出——读路由已挂 requireAuth（见 channel.routes.ts），

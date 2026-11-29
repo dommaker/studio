@@ -34,7 +34,6 @@ export * from './outbound-notify.js';
 export * from './auth.js';
 export * from './audit-logs.js';
 export * from './harness.js';
-export * from './cso.js';
 export * from './mcp.js';
 export * from './discord.js';
 export * from './deploy.js';

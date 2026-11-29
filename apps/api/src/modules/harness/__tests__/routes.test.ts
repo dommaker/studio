@@ -2,10 +2,10 @@
  * routes.ts 门面测试（T3 拆分新增，pre-commit TDD 门禁）。
  *
  * 验证拆分后门面（default export router）：
- * 1. 全部 8 个子路由的 32 个 (method, path) 完整注册（集合比较）；
+ * 1. 全部 7 个子路由的 31 个 (method, path) 完整注册（集合比较）；
  * 2. 关键顺序约束：GET /constraints/stats 必须在 GET /constraints/:id 之前；
- * 3. HTTP 层冒烟：/health、/agents、/api/v1/cso/validate 可达
- *    （部分 mock @dommaker/harness：保留真实模块，仅覆盖 AgentLifecycle/CSOValidator）。
+ * 3. HTTP 层冒烟：/health、/agents 可达，已删除的 /validate 返回 404
+ *    （部分 mock @dommaker/harness：保留真实模块，仅覆盖 AgentLifecycle）。
  * HOME 指向临时目录隔离 knowledge-bus 链路。
  */
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
@@ -17,7 +17,7 @@ import path from 'node:path';
 import os from 'node:os';
 
 // 部分 mock：保留真实模块（studio-shared 初始化需要 CheckpointValidator 等真实导出），
-// 仅覆盖 HTTP 冒烟涉及的 AgentLifecycle / CSOValidator。
+// 仅覆盖 HTTP 冒烟涉及的 AgentLifecycle。
 vi.mock('@dommaker/harness', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@dommaker/harness')>();
   return {
@@ -27,7 +27,6 @@ vi.mock('@dommaker/harness', async (importOriginal) => {
         return [];
       }
     },
-    CSOValidator: undefined,
   };
 });
 
@@ -56,7 +55,8 @@ function flattenRoutes(router: any): FlatRoute[] {
  *  （孤儿子系统断链，前端零消费）→ 34 个；
  *  ADR-0033 子项 8：增 POST /constraints/propose-upgrade → 35 个。
  *  #648：删 proposals.routes（/proposals、/proposals/:id/review、
- *  /proposals/:id/execute，legacy 面退役）→ 32 个。 */
+ *  /proposals/:id/execute，legacy 面退役）→ 32 个。
+ *  #659：删 cso.routes（恒返回 valid 的孤儿端点）→ 31 个。 */
 const EXPECTED: Array<[string, string]> = [
   // traces.routes
   ['GET', '/traces'], ['POST', '/traces'], ['GET', '/analysis'],
@@ -79,8 +79,6 @@ const EXPECTED: Array<[string, string]> = [
   ['POST', '/classify'], ['POST', '/failures'],
   // dashboard.routes
   ['GET', '/health'],
-  // cso.routes
-  ['GET', '/validate'],
 ];
 
 let tmpHome: string;
@@ -88,7 +86,6 @@ let prevHome: string | undefined;
 let harnessRoutes: any;
 let server: Server;
 let baseHarness: string;
-let baseCso: string;
 
 beforeAll(async () => {
   tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-facade-'));
@@ -101,11 +98,9 @@ beforeAll(async () => {
   const app = express();
   app.use(express.json());
   app.use('/api/v1/harness', harnessRoutes);
-  app.use('/api/v1/cso', harnessRoutes);
   await new Promise<void>(resolve => { server = app.listen(0, '127.0.0.1', () => resolve()); });
   const port = (server.address() as AddressInfo).port;
   baseHarness = `http://127.0.0.1:${port}/api/v1/harness`;
-  baseCso = `http://127.0.0.1:${port}/api/v1/cso`;
 }, 30000);
 
 afterAll(async () => {
@@ -121,7 +116,7 @@ describe('harness routes facade', () => {
     expect(typeof harnessRoutes.handle).toBe('function');
   });
 
-  it('all 8 sub-routers fully registered: 32 routes (set comparison)', () => {
+  it('all 7 sub-routers fully registered: 31 routes (set comparison)', () => {
     const flat = flattenRoutes(harnessRoutes);
     const actualSet = new Set(flat.map(r => `${r.method} ${r.path}`));
     const expectedSet = new Set(EXPECTED.map(r => `${r[0]} ${r[1]}`));
@@ -131,7 +126,7 @@ describe('harness routes facade', () => {
 
     expect(missing).toEqual([]);
     expect(extra).toEqual([]);
-    expect(flat).toHaveLength(32);
+    expect(flat).toHaveLength(31);
   });
 
   it('GET /constraints/stats registered before GET /constraints/:id (no shadowing)', () => {
@@ -159,10 +154,9 @@ describe('harness routes facade', () => {
     expect(await res.json()).toEqual({ data: { agents: [], total: 0 } });
   });
 
-  it('GET /api/v1/cso/validate reachable on cso mount (validator unavailable note)', async () => {
-    const res = await fetch(`${baseCso}/validate`);
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ data: { valid: true, issues: [], note: 'CSOValidator not available' } });
+  it('retired CSO surface is gone (#659): GET /validate → 404', async () => {
+    const res = await fetch(`${baseHarness}/validate`);
+    expect(res.status).toBe(404);
   });
 
   it('unregistered path falls through to Express 404', async () => {

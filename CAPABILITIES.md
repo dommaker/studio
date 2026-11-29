@@ -1,6 +1,6 @@
 # CAPABILITIES.md
 
-> 最后更新: 2026-11-26
+> 最后更新: 2026-11-29
 
 ---
 
@@ -76,7 +76,6 @@
 | auth | packages/studio-contract/src/auth.ts | auth 域契约（批次 6/7；敏感域）——本文件 schema 即 wire 正本（#685 归一： |
 | channels | packages/studio-contract/src/channels.ts | channels 域契约——正本字段以 apps/api/src/modules/channels/channel.service.ts |
 | companies | packages/studio-contract/src/companies.ts | companies 域契约——正本字段以 apps/api/src/modules/companies/routes.ts 实际 wire 行为为准 |
-| cso | packages/studio-contract/src/cso.ts | cso 域契约（批次 6/7）——正本以 apps/api/src/modules/harness/cso.routes.ts |
 | deploy | packages/studio-contract/src/deploy.ts | deploy 域契约（批次 7/8）——**协议面例外，只做形状声明，路由保持原样**。 |
 | discord | packages/studio-contract/src/discord.ts | discord 域契约（批次 7/8）——**协议面例外，只做形状声明，路由保持原样**。 |
 | envelope | packages/studio-contract/src/envelope.ts | 统一响应壳（target-architecture.md §契约）： |

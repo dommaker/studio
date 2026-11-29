@@ -2,9 +2,7 @@
  * FL-029: Harness Monitoring Routes (T-015)（挂载门面）
  *
  * 本文件为路由门面：创建 Router、按原注册顺序挂载子路由、默认导出不变
- * （route-registry.ts 将其挂载于 /api/v1/harness（requireAuth+requireAdmin）。
- * 2026-07 收紧：/api/v1/cso 不再整挂本 router，只挂 cso.routes 的
- * GET /validate——否则本文件的 Admin 收紧可被 /cso/* 双挂载绕过）：
+ * （route-registry.ts 将其挂载于 /api/v1/harness，requireAuth+requireAdmin）。
  * 处理器实现已按资源拆分为子路由（T3 大文件拆分序列 5/N，零行为变更）：
  *
  * - runtime.ts           共享运行时：@dommaker/harness 懒加载、Collector/Analyzer/
@@ -32,12 +30,11 @@
  *                        ADR-0003 断链删除）
  * - dashboard.routes.ts  健康检查（T-017）：GET /health
  *                        （GET /dashboard 随 harness 1.2.0 ADR-0003 断链删除）
- * - cso.routes.ts        CSO 验证（Decision #5）：GET /validate
  *
  * 挂载顺序等价性（Express 路由匹配顺序敏感）：
  * 各子路由的路径首段字面前缀互不重叠（traces/analysis/
  * constraints/check-constraints/knowledge/
- * estimate-tokens/sessions/agents/classify/failures/health/validate），
+ * estimate-tokens/sessions/agents/classify/failures/health），
  * router.use 无匹配时自动 fallthrough；唯一的前缀包含关系
  * GET /constraints/stats 与 GET /constraints/:id 位于同一子路由内且保持
  * stats 在前。因此任一 method+path 的第一个匹配处理器与原单文件注册顺序完全一致。
@@ -51,7 +48,6 @@ import { sessionsRoutes } from './sessions.routes.js';
 import { agentsRoutes } from './agents.routes.js';
 import { diagnosticsRoutes } from './diagnostics.routes.js';
 import { dashboardRoutes } from './dashboard.routes.js';
-import { csoRoutes } from './cso.routes.js';
 
 const router = Router();
 
@@ -63,6 +59,5 @@ router.use(sessionsRoutes);
 router.use(agentsRoutes);
 router.use(diagnosticsRoutes);
 router.use(dashboardRoutes);
-router.use(csoRoutes);
 
 export default router;
