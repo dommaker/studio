@@ -34,7 +34,7 @@
 
 ### 核心导出
 
-- `index.ts` — 模块公共出口 barrel：`agentLoopRegistry`、`getReviewDispatcher`、`getDailyTokenUsage`/`resolveDailyTokenBudget`/`tokenBudgetGuardEnabled`、`EXECUTION_STREAM_SSE_TYPE`、`CODE_WORKTREE_TYPES`/`resolveVerifyCommands`/`runWuVerification`、`reconcileDispatchBreaks`
+- `index.ts` — 模块公共出口 barrel：`agentLoopRegistry`、`getReviewDispatcher`、`getDailyTokenUsage`/`resolveDailyTokenBudget`/`tokenBudgetGuardEnabled`、`EXECUTION_STREAM_SSE_TYPE`、`CODE_WORKTREE_TYPES`/`resolveVerifyCommands`/`runWuVerification`、`reconcileDispatchBreaks`；#769 增 caller-owned `AgentStateWritePort` 纯类型写口，Phase 0 由 bootstrap 适配旧 FileStore
 
 ### 依赖关系
 

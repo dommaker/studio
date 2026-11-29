@@ -26,16 +26,45 @@
  * 共享同一实例。
  */
 import { FileStore, setDefaultFileStore, resetDefaultFileStoreForTesting } from '@dommaker/studio-shared';
+import { createFileStoreCore, type FileStoreCore } from '@dommaker/studio-shared/file-io';
 import { studioPath } from '@dommaker/studio-shared/studio-dir';
 
+interface StoreEntry {
+  readonly core: FileStoreCore;
+  readonly store: FileStore;
+}
+
+export interface CoreComposition<T> {
+  readonly core: FileStoreCore;
+  readonly composition: T;
+}
+
 /** 按数据根缓存的惰性实例（未钉定时的兜底面） */
-const storesByRoot = new Map<string, FileStore>();
+const storesByRoot = new Map<string, StoreEntry>();
 /** 显式钉定的实例（initStore 后生效） */
-let pinned: FileStore | undefined;
+let pinned: StoreEntry | undefined;
+/** 后续业务 persistence 的组合位置：同一 core 只组合一次，reset 整体更换。 */
+let compositions = new WeakMap<FileStoreCore, CoreComposition<unknown>>();
 
 /** 与 FileStore 无参构造同源的数据根解析式 */
 function resolveDefaultRoot(): string {
   return process.env.STUDIO_DATA_DIR ?? studioPath('data');
+}
+
+function createEntry(root: string): StoreEntry {
+  const core = createFileStoreCore(root);
+  return { core, store: new FileStore(root, undefined, core) };
+}
+
+function getEntry(): StoreEntry {
+  if (pinned) return pinned;
+  const root = resolveDefaultRoot();
+  let entry = storesByRoot.get(root);
+  if (!entry) {
+    entry = createEntry(root);
+    storesByRoot.set(root, entry);
+  }
+  return entry;
 }
 
 /**
@@ -44,27 +73,32 @@ function resolveDefaultRoot(): string {
  * （存量模块级 `new XService(getStore())`）与钉定后是同一实例；显式 root 则新建并钉定。
  */
 export function initStore(root?: string): FileStore {
-  const store = root === undefined ? getStore() : new FileStore(root);
-  pinned = store;
-  setDefaultFileStore(store);
-  return store;
+  const entry = root === undefined ? getEntry() : createEntry(root);
+  pinned = entry;
+  setDefaultFileStore(entry.store);
+  return entry.store;
 }
 
 /** 获取进程级 FileStore（消费方唯一入口；函数内调用时获取，禁模块级捕获） */
 export function getStore(): FileStore {
-  if (pinned) return pinned;
-  const root = resolveDefaultRoot();
-  let store = storesByRoot.get(root);
-  if (!store) {
-    store = new FileStore(root);
-    storesByRoot.set(root, store);
+  return getEntry().store;
+}
+
+/** 组合根专用：在当前 core 上惰性建立唯一 persistence 组合，不向消费方暴露总 store。 */
+export function getCoreComposition<T>(factory: (core: FileStoreCore) => T): CoreComposition<T> {
+  const { core } = getEntry();
+  let entry = compositions.get(core) as CoreComposition<T> | undefined;
+  if (!entry) {
+    entry = { core, composition: factory(core) };
+    compositions.set(core, entry as CoreComposition<unknown>);
   }
-  return store;
+  return entry;
 }
 
 /** 测试专用：清除钉定与惰性缓存（业务代码/业务测试不应调用） */
 export function resetStoreForTesting(): void {
   pinned = undefined;
   storesByRoot.clear();
+  compositions = new WeakMap();
   resetDefaultFileStoreForTesting();
 }

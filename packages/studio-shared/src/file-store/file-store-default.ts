@@ -18,6 +18,7 @@
  */
 import { FileStore } from './index';
 import { studioPath } from '../config/studio-dir';
+import { resetDefaultFileIoForTesting, setDefaultFileIo } from '../file-io-default';
 
 /** 按数据根缓存的惰性实例（未钉定时的兜底面） */
 const storesByRoot = new Map<string, FileStore>();
@@ -46,14 +47,16 @@ export function getDefaultFileStore(): FileStore {
 
 /**
  * 钉定进程默认实例（生产 = apps/api bootstrap initStore() 启动早期调一次）。
- * 钉定后 getDefaultFileStore() 恒返回该实例，env 兜底面关闭。
+ * 钉定后 getDefaultFileStore() 恒返回该实例，env 兜底面关闭；通用 IO 同步 pin 原对象。
  */
 export function setDefaultFileStore(store: FileStore): void {
   pinned = store;
+  setDefaultFileIo(store);
 }
 
 /** 测试专用：清除钉定与缓存（core/store 单测用；业务测试不应调用） */
 export function resetDefaultFileStoreForTesting(): void {
   pinned = undefined;
   storesByRoot.clear();
+  resetDefaultFileIoForTesting();
 }

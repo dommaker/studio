@@ -1,7 +1,6 @@
 /**
- * agent-profiles / agent-instances 域契约（批次 8/8）——实体类型与 studio-shared
- * file-store-types（AgentProfileData / RuntimeStateData）import type 同源 + 编译期互锚（#685），
- * schema 推型漂移即编译错误。
+ * agent-profiles / agent-instances 域契约（批次 8/8）——实体类型由本文件 zod schema 推型，
+ * 不依赖 shared persistence；schema 即 wire 正本。
  *
  * 端点（route-registry /api/v1/agent-profiles、/api/v1/agent-instances）：
  *   GET    /agent-profiles           列表（status/channelId/includeSystem 过滤 + 分页）
@@ -25,17 +24,14 @@
  */
 
 import { z } from 'zod';
-import type { AgentProfileData, RuntimeStateData } from '@dommaker/studio-shared/types';
 import { dataBodySchema, paginatedBodySchema } from './envelope.js';
-import type { MutualExtends } from './type-assert.js';
 
 // ── 实体 ──
 
 /**
- * 角色档案（= studio-shared AgentProfileData，import type 同源 + 下方互锚）。
- * channels 是 JSON 串（历史数据可能双重编码；§9.5 起写侧已停，channel.members 为成员关系唯一事实源）。
+ * 角色档案。channels 是 JSON 串（历史数据可能双重编码；§9.5 起写侧已停，
+ * channel.members 为成员关系唯一事实源）。
  */
-export type AgentProfile = AgentProfileData;
 export const agentProfileSchema = z.object({
   id: z.string(),
   name: z.string(),
@@ -52,7 +48,7 @@ export const agentProfileSchema = z.object({
   constraints: z.record(z.string(), z.unknown()).optional(),
   kind: z.enum(['system', 'user']).optional(),
 });
-const _assertAgentProfile: MutualExtends<z.infer<typeof agentProfileSchema>, AgentProfileData> = true;
+export type AgentProfile = z.infer<typeof agentProfileSchema>;
 
 /**
  * 列表行 = AgentProfile + 实例态聚合三键（isOnline/最近启动失败；
@@ -72,8 +68,7 @@ export const rolePresetSummarySchema = z.object({
 });
 export type RolePresetSummary = z.infer<typeof rolePresetSummarySchema>;
 
-/** 运行实例（= studio-shared RuntimeStateData，import type 同源 + 下方互锚）。 */
-export type AgentInstance = RuntimeStateData;
+/** 运行实例。 */
 export const agentInstanceSchema = z.object({
   id: z.string(),
   roleId: z.string(),
@@ -89,7 +84,7 @@ export const agentInstanceSchema = z.object({
   lastErrorAt: z.string().nullable().optional(),
   updatedAt: z.string().optional(),
 });
-const _assertAgentInstance: MutualExtends<z.infer<typeof agentInstanceSchema>, RuntimeStateData> = true;
+export type AgentInstance = z.infer<typeof agentInstanceSchema>;
 
 // ── 请求 ──
 

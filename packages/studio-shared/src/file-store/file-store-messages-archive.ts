@@ -7,7 +7,7 @@
  * file-store-messages-core.ts（MessagesCoreStore），查询面在
  * file-store-messages-query.ts（MessagesQueryStore）。
  * 组合依赖：core（路径件/锁目录/计龄配置）、query（冷月清单）、
- * workunit（getIndex 供归档计龄锚点）——均为显式构造注入，替代原跨层 this 调用。
+ * workunit（窄锚点 reader 供归档计龄）——均为显式构造注入，替代原跨层 this 调用。
  */
 
 import fs from 'node:fs';
@@ -15,12 +15,18 @@ import { isErrnoError } from './file-store-base';
 import type { FileStoreCore } from './file-store-core';
 import { type MessagesCoreStore, mergeActiveRows } from './file-store-messages-core';
 import type { MessagesQueryStore } from './file-store-messages-query';
-import type { WorkUnitStore } from './file-store-workunit';
-import type {
-  ChannelMessageData,
-  ChannelMessageRow,
-  WorkUnitSnapshot,
-} from './file-store-types';
+import type { ChannelMessageData, ChannelMessageRow } from './file-store-types';
+
+export interface WorkUnitArchiveAnchor {
+  readonly id: string;
+  readonly status: string;
+  readonly closedAt?: string | null;
+  readonly updatedAt: string;
+}
+
+export interface WorkUnitArchiveAnchorReader {
+  listArchiveAnchors(): Promise<readonly WorkUnitArchiveAnchor[]>;
+}
 
 // ─── MessagesArchiveStore 类 ───
 
@@ -28,9 +34,9 @@ export class MessagesArchiveStore {
   private readonly ctx: FileStoreCore;
   private readonly core: MessagesCoreStore;
   private readonly query: MessagesQueryStore;
-  private readonly workunit: WorkUnitStore;
+  private readonly workunit: WorkUnitArchiveAnchorReader;
 
-  constructor(ctx: FileStoreCore, core: MessagesCoreStore, query: MessagesQueryStore, workunit: WorkUnitStore) {
+  constructor(ctx: FileStoreCore, core: MessagesCoreStore, query: MessagesQueryStore, workunit: WorkUnitArchiveAnchorReader) {
     this.ctx = ctx;
     this.core = core;
     this.query = query;
@@ -56,7 +62,7 @@ export class MessagesArchiveStore {
     const nowMs = this.core.messageArchive.now().getTime();
     const maxAgeMs = this.core.messageArchive.maxAgeDays * 86_400_000;
     // WU 计龄锚点索引（读穿缓存 mtime 校验；sweep 是离线任务，锚点滞后最多影响一轮）
-    const wuIndex = new Map((await this.workunit.getIndex()).map(s => [s.id, s]));
+    const wuIndex = new Map((await this.workunit.listArchiveAnchors()).map(s => [s.id, s]));
 
     let entries: fs.Dirent[];
     try {
@@ -78,7 +84,7 @@ export class MessagesArchiveStore {
   /** 单频道归档（锁内专用：withLock 不可重入，调用方须已持 messages.lock） */
   private async archiveChannelMessagesLocked(
     channelId: string,
-    wuIndex: Map<string, WorkUnitSnapshot>,
+    wuIndex: Map<string, WorkUnitArchiveAnchor>,
     nowMs: number,
     maxAgeMs: number,
   ): Promise<number> {
@@ -123,7 +129,7 @@ export class MessagesArchiveStore {
    * 单条消息的计龄锚点（epoch ms）；返回 null = 一律保留（活 WU / 锚点日期损坏）。
    * 损坏锚点按保留处理：宁可多留一轮不丢可读性。
    */
-  private archiveAnchorMs(msg: ChannelMessageData, wuIndex: Map<string, WorkUnitSnapshot>): number | null {
+  private archiveAnchorMs(msg: ChannelMessageData, wuIndex: Map<string, WorkUnitArchiveAnchor>): number | null {
     let anchorIso: string;
     if (msg.workUnitId) {
       const wu = wuIndex.get(msg.workUnitId);

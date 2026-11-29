@@ -10,7 +10,7 @@ Channel 域：频道 CRUD/成员/路由表、消息创建与路由（replyTo 线
 
 | 模块 | 导出 | 职责 |
 |------|------|------|
-| index.ts | 模块公共出口（barrel） | P2-c 立界：跨模块唯一合法 import 面（实际消费反推生成）；深路径 import 由 eslint `local/no-deep-module-import` 拦截 |
+| index.ts | 模块公共出口（barrel） | P2-c 立界：跨模块唯一合法 import 面（实际消费反推生成）；深路径 import 由 eslint `local/no-deep-module-import` 拦截；#769 增 `ChannelConfigReadPort` 与 caller-owned `ChannelAgentProfileWritePort` 纯类型窄口，Phase 0 由 bootstrap 适配旧 FileStore |
 | channel-message.service.ts | `getChannelMessageService()`（惰性单例）/ `ChannelMessageService` / `toChannelMessageWire` | 消息创建/更新/删除 + event/SSE 发布（系统消息唯一发布路径）；REST 出口把 MessageRecord 的 Date/meta 归一为 contract wire；#709 `AgentMessageOptions.messageId` 允许持久 Effect 固定身份 |
 | external-reply.service.ts | `ExternalReplyService` / `getExternalReplyService()` / `recoverExternalReplies()` | #709 WU 外部回复持久执行 adapter：提交 `external-reply` Effect 后执行，payload 固定消息正文与 messageId，重试/重启按 id 认养去重；启动与周期恢复、三次失败 critical 告警 |
 | channel.service.ts | `getChannelService()`（惰性单例）/ `ChannelService` / `ChannelError` | #532 频道记录读写收口：404 判定单点（getOrThrow）、写路径内部失效列表缓存（create/update/archive/restore/deleteWithFallback/updateMembers）、初始 agent 创建 |

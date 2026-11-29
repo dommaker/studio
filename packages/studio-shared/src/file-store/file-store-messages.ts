@@ -6,15 +6,14 @@
  *   file-store-messages-core.ts    MessagesCoreStore     写路径/压实（#319）/路径件
  *   file-store-messages-query.ts   MessagesQueryStore    尾部倒扫/分页（#524/B4）/增量水位线（B5）/跨频道查询
  *   file-store-messages-archive.ts MessagesArchiveStore  冷热归档与解冻（#327）
- * 归档件的 WU 计龄锚点依赖经构造注入 WorkUnitStore.getIndex（替代原跨层 this 调用）。
+ * 归档件的 WU 计龄锚点依赖经构造注入窄 reader（替代原跨层 this 调用）。
  * 门面 FileStore 持有本类实例委托消息方法群，对外方法签名不变。
  */
 
 import type { FileStoreCore } from './file-store-core';
 import { MessagesCoreStore, type FileStoreOptions } from './file-store-messages-core';
 import { MessagesQueryStore } from './file-store-messages-query';
-import { MessagesArchiveStore } from './file-store-messages-archive';
-import type { WorkUnitStore } from './file-store-workunit';
+import { MessagesArchiveStore, type WorkUnitArchiveAnchorReader } from './file-store-messages-archive';
 import type {
   ChannelMessageData,
   QueryOpts,
@@ -29,7 +28,7 @@ export class MessagesStore {
   private readonly query: MessagesQueryStore;
   private readonly archive: MessagesArchiveStore;
 
-  constructor(ctx: FileStoreCore, workunit: WorkUnitStore, opts?: FileStoreOptions) {
+  constructor(ctx: FileStoreCore, workunit: WorkUnitArchiveAnchorReader, opts?: FileStoreOptions) {
     this.core = new MessagesCoreStore(ctx, opts);
     this.query = new MessagesQueryStore(ctx, this.core);
     this.archive = new MessagesArchiveStore(ctx, this.core, this.query, workunit);

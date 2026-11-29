@@ -7,7 +7,8 @@
  * docs/architecture/data-directory-contract.md（#570）——布局变更须先修订契约。
  *
  * 本文件为组合门面（原 file-store.ts，现为本目录 index）：持有四个域 store 实例并逐方法委托，
- * 对外类名/构造签名/方法签名/导出面 100% 不变（消费方零改动）。内部结构（均在本目录）：
+ * 对外类名/既有两参构造/方法签名/导出面不变；可选第三参 core 仅供组合根复用共享设施。
+ * 内部结构（均在本目录）：
  *   file-store-core.ts             FileStoreCore/createFileStoreCore  共享设施上下文（baseDir/base/io）
  *   file-store-base.ts             FileStoreBase                      JSON/锁裸原语（锁内/实时路径专用）
  *   file-store-cached.ts           CachedFileIo                       读穿缓存读写原语（唯一实现）
@@ -28,6 +29,7 @@ import { createFileStoreCore, type FileStoreCore } from './file-store-core';
 import type { FileStoreLockOptions } from './file-store-base';
 import { WorkUnitStore, type WorkUnitReconcileResult } from './file-store-workunit';
 import { MessagesStore, type FileStoreOptions } from './file-store-messages';
+import type { WorkUnitArchiveAnchorReader } from './file-store-messages-archive';
 import { EntityStore } from './file-store-entities';
 import { DocsStore } from './file-store-docs';
 import type {
@@ -111,10 +113,15 @@ export class FileStore {
   private readonly entityStore: EntityStore;
   private readonly docsStore: DocsStore;
 
-  constructor(baseDir?: string, opts?: FileStoreOptions) {
-    this.ctx = createFileStoreCore(baseDir);
+  constructor(baseDir?: string, opts?: FileStoreOptions, core?: FileStoreCore) {
+    this.ctx = core ?? createFileStoreCore(baseDir);
     this.workunitStore = new WorkUnitStore(this.ctx, opts);
-    this.messagesStore = new MessagesStore(this.ctx, this.workunitStore, opts);
+    const archiveAnchorReader: WorkUnitArchiveAnchorReader = {
+      listArchiveAnchors: async () => (await this.workunitStore.getIndex()).map(
+        ({ id, status, closedAt, updatedAt }) => ({ id, status, closedAt, updatedAt }),
+      ),
+    };
+    this.messagesStore = new MessagesStore(this.ctx, archiveAnchorReader, opts);
     this.entityStore = new EntityStore(this.ctx);
     this.docsStore = new DocsStore(this.ctx);
   }

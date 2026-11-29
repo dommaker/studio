@@ -37,7 +37,7 @@
 
 ### 核心导出
 
-- `index.ts` — 模块公共出口 barrel：`getMetrics`、`loadCurrentWuContexts` + `CurrentWuContext`（type）、`scanStaleAgentInstances`、`initLockEventsBridge`、`dispatchMonitorAlerts` / `emitMonitorEvent`、`getMonitorService()`（惰性单例）、`MonitorAlert` / `MonitorAlertSource`（type）、`createOpsService`
+- `index.ts` — 模块公共出口 barrel：`getMetrics`、`loadCurrentWuContexts` + `CurrentWuContext`（type）、`scanStaleAgentInstances`、`initLockEventsBridge`、`dispatchMonitorAlerts` / `emitMonitorEvent`、`getMonitorService()`（惰性单例）、`MonitorAlert` / `MonitorAlertSource`（type）、`createOpsService`；#769 增 caller-owned `AgentStateCleanupPort`/`DefaultChannelWritePort` 纯类型写口，Phase 0 由 bootstrap 适配旧 FileStore
 - `default` (Router) — `monitoring.routes.ts`（深路径动态 import 仅限 route-registry 白名单）
 - `MonitoringService` / `MetricsService` / `INJECTED_TOKEN_BUDGET` / `OVERHEAD_RATIO_BUDGET` 等维持深路径消费现状（bench、模块内测试、prompt-composer 测试）
 - `KnowledgeMetricsSource` (接口) — 知识度量源接口（DI 注入，默认 lazy 获取生产单例，避免模块加载期副作用），定义 `getFlywheelMetrics` 和 `getAuditReport`

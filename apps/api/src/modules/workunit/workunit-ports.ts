@@ -48,6 +48,9 @@ export interface WorkUnitMessagePort {
     resolution: { profileId: string | null; fallback?: string; profileName?: string };
     notice: string | null;
   }>;
+  thawWorkUnitMessages(input: {
+    fileStore: FileStore; workUnitId: string;
+  }): Promise<{ thawedMessages: number }>;
 }
 
 export interface WorkUnitAuditActor { id: string; type: 'human' | 'agent' }

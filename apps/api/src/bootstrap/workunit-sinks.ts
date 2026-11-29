@@ -83,6 +83,7 @@ export function registerWorkUnitSinks(): void {
       resolveRouting: input => resolveOrNotice(input.fileStore, input.channelId, input.stage, {
         notConfiguredText: input.notConfiguredText,
       }),
+      thawWorkUnitMessages: input => input.fileStore.thawWorkUnitMessages(input.workUnitId),
     },
     audit: recordAgentDecision,
     projectRead: {
