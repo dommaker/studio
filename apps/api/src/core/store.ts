@@ -29,6 +29,7 @@ import { FileStore, setDefaultFileStore, resetDefaultFileStoreForTesting } from 
 import { createFileStoreCore, type FileStoreCore } from '@dommaker/studio-shared/file-io';
 import { studioPath } from '@dommaker/studio-shared/studio-dir';
 import { RequirementStore } from '../modules/requirements/persistence.js';
+import { EvolutionProposalStore } from '../modules/evolution/persistence.js';
 
 interface StoreEntry {
   readonly core: FileStoreCore;
@@ -38,6 +39,7 @@ interface StoreEntry {
 /** 统一内部 persistence 组合；后续域在此扩展，不向消费方暴露总 store。 */
 interface PersistenceComposition {
   readonly requirementStore: RequirementStore;
+  readonly evolutionProposalStore: EvolutionProposalStore;
 }
 
 /** 按数据根缓存的惰性实例（未钉定时的兜底面） */
@@ -89,7 +91,10 @@ function getPersistenceComposition(): PersistenceComposition {
   const { core } = getEntry();
   let composition = compositions.get(core);
   if (!composition) {
-    composition = { requirementStore: new RequirementStore(core) };
+    composition = {
+      requirementStore: new RequirementStore(core),
+      evolutionProposalStore: new EvolutionProposalStore(core),
+    };
     compositions.set(core, composition);
   }
   return composition;
@@ -98,6 +103,11 @@ function getPersistenceComposition(): PersistenceComposition {
 /** Requirements owner 与 bootstrap 专用；同 root/core 恒为同一实例。 */
 export function getRequirementStore(): RequirementStore {
   return getPersistenceComposition().requirementStore;
+}
+
+/** Evolution owner 与 bootstrap 专用；同 root/core 恒为同一实例。 */
+export function getEvolutionProposalStore(): EvolutionProposalStore {
+  return getPersistenceComposition().evolutionProposalStore;
 }
 
 /** 测试专用：清除钉定与惰性缓存（业务代码/业务测试不应调用） */

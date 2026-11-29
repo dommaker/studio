@@ -14,11 +14,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
+import { createFileStoreCore } from '@dommaker/studio-shared/file-io';
 import { generateEvolutionProposals } from '../generator';
+import { EvolutionProposalStore } from '../persistence.js';
 import { resolveEvolutionPaths, type EvolutionPaths } from '../signals';
 
 let tmpDir: string;
 let fileStore: FileStore;
+let proposalStore: EvolutionProposalStore;
 let paths: EvolutionPaths;
 
 const NOW = Date.now();
@@ -62,7 +65,9 @@ persona: |
 
 beforeEach(() => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'evolution-generator-test-'));
-  fileStore = new FileStore(tmpDir);
+  const core = createFileStoreCore(tmpDir);
+  fileStore = new FileStore(tmpDir, undefined, core);
+  proposalStore = new EvolutionProposalStore(core);
   fs.mkdirSync(path.join(tmpDir, '.agents', 'roles'), { recursive: true });
   fs.writeFileSync(path.join(tmpDir, '.agents', 'roles', 'developer.yaml'), ROLE_YAML, 'utf-8');
   paths = resolveEvolutionPaths({
@@ -81,10 +86,10 @@ afterEach(() => {
 
 describe('generateEvolutionProposals (E1)', () => {
   it('quiet when signals are thin: zero proposals, no files written', async () => {
-    const result = await generateEvolutionProposals({ fileStore, paths, windowHours: 24 });
+    const result = await generateEvolutionProposals({ fileStore, proposalStore, paths, windowHours: 24 });
     expect(result.created).toEqual([]);
     expect(result.scanned).toEqual({ constraintTraces: 0, toolCalls: 0, outcomes: 0, incidents: 0 });
-    expect(await fileStore.listEvolutionProposals()).toEqual([]);
+    expect(await proposalStore.list()).toEqual([]);
     // 未写任何目标文件（绝不自动生效）
     expect(fs.existsSync(path.join(tmpDir, '.harness', 'config.yml'))).toBe(false);
   });
@@ -107,7 +112,7 @@ describe('generateEvolutionProposals (E1)', () => {
       })),
     ]);
 
-    const result = await generateEvolutionProposals({ fileStore, paths, windowHours: 24 });
+    const result = await generateEvolutionProposals({ fileStore, proposalStore, paths, windowHours: 24 });
     const constraintProps = result.created.filter(p => p.constraintChange === 'retire');
     // 仅 high_noise 产提案，且只有 1 个
     expect(constraintProps.length).toBe(1);
@@ -131,10 +136,10 @@ describe('generateEvolutionProposals (E1)', () => {
       result: i < 21 ? 'fail' : 'pass',
       operation: 'code_implementation',
     })));
-    const first = await generateEvolutionProposals({ fileStore, paths, windowHours: 24 });
+    const first = await generateEvolutionProposals({ fileStore, proposalStore, paths, windowHours: 24 });
     expect(first.created.length).toBe(1);
     // 人审拒绝，且拟被拒绝的是旧格式提案（proposedText 内嵌统计数字——修复前形态）
-    await fileStore.updateEvolutionProposal(first.created[0].id, {
+    await proposalStore.update(first.created[0].id, {
       status: 'rejected',
       proposedText: '退役（高噪）：fail 率 84%（21/25），疑似误报源',
     });
@@ -146,20 +151,20 @@ describe('generateEvolutionProposals (E1)', () => {
       operation: 'code_implementation',
     })));
 
-    const second = await generateEvolutionProposals({ fileStore, paths, windowHours: 24 });
+    const second = await generateEvolutionProposals({ fileStore, proposalStore, paths, windowHours: 24 });
     expect(second.created).toEqual([]);
     expect(second.skipped['duplicate']).toBe(1);
   });
 
   it('(a) 信号稀薄（traces 不存在）时零提案，不报错', async () => {
-    const result = await generateEvolutionProposals({ fileStore, paths, windowHours: 24 });
+    const result = await generateEvolutionProposals({ fileStore, proposalStore, paths, windowHours: 24 });
     expect(result.created.filter(p => p.constraintChange === 'retire')).toEqual([]);
   });
 
   it('(b) high failure rate despite injected knowledge → one prompt-template proposal', async () => {
     writeOutcomeEvents(paths.studioEventsFile);
 
-    const result = await generateEvolutionProposals({ fileStore, paths, windowHours: 24 });
+    const result = await generateEvolutionProposals({ fileStore, proposalStore, paths, windowHours: 24 });
     expect(result.created.length).toBe(1);
     const p = result.created[0];
     expect(p.targetType).toBe('prompt-template');
@@ -177,7 +182,7 @@ describe('generateEvolutionProposals (E1)', () => {
       { type: 'knowledge:outcome:failure', payload: JSON.stringify({ success: false, consumedKnowledge: ['k'] }), createdAt: new Date(NOW - 1000).toISOString() },
       { type: 'knowledge:outcome:failure', payload: JSON.stringify({ success: false, consumedKnowledge: ['k'] }), createdAt: new Date(NOW - 1000).toISOString() },
     ]);
-    const result = await generateEvolutionProposals({ fileStore, paths, windowHours: 24 });
+    const result = await generateEvolutionProposals({ fileStore, proposalStore, paths, windowHours: 24 });
     expect(result.created).toEqual([]);
   });
 
@@ -185,7 +190,7 @@ describe('generateEvolutionProposals (E1)', () => {
     // D18: tool:call 与 outcome 同一统一事件文件
     writeToolCallEvents(paths.studioEventsFile);
 
-    const result = await generateEvolutionProposals({ fileStore, paths, windowHours: 24 });
+    const result = await generateEvolutionProposals({ fileStore, proposalStore, paths, windowHours: 24 });
     expect(result.created.length).toBe(1);
     const p = result.created[0];
     expect(p.targetType).toBe('role-preset');
@@ -199,20 +204,20 @@ describe('generateEvolutionProposals (E1)', () => {
 
   it('dedupes: second run with an open proposal for the same target creates nothing', async () => {
     writeOutcomeEvents(paths.studioEventsFile);
-    const first = await generateEvolutionProposals({ fileStore, paths, windowHours: 24 });
+    const first = await generateEvolutionProposals({ fileStore, proposalStore, paths, windowHours: 24 });
     expect(first.created.length).toBe(1);
 
-    const second = await generateEvolutionProposals({ fileStore, paths, windowHours: 24 });
+    const second = await generateEvolutionProposals({ fileStore, proposalStore, paths, windowHours: 24 });
     expect(second.created).toEqual([]);
     expect(second.skipped['open-exists']).toBe(1);
   });
 
   it('dedupes exact repeats against rejected proposals (duplicate)', async () => {
     writeOutcomeEvents(paths.studioEventsFile);
-    const first = await generateEvolutionProposals({ fileStore, paths, windowHours: 24 });
-    await fileStore.updateEvolutionProposal(first.created[0].id, { status: 'rejected' });
+    const first = await generateEvolutionProposals({ fileStore, proposalStore, paths, windowHours: 24 });
+    await proposalStore.update(first.created[0].id, { status: 'rejected' });
 
-    const second = await generateEvolutionProposals({ fileStore, paths, windowHours: 24 });
+    const second = await generateEvolutionProposals({ fileStore, proposalStore, paths, windowHours: 24 });
     expect(second.created).toEqual([]);
     expect(second.skipped['duplicate']).toBe(1);
   });
@@ -220,16 +225,16 @@ describe('generateEvolutionProposals (E1)', () => {
   it('TTL: expired open proposal is swept to stale and the same target can be re-proposed (#602)', async () => {
     // EP-0002 自锁场景：pending 超期未审（人为老化到 20 天前，TTL=14d）→ 转 stale 放行
     writeOutcomeEvents(paths.studioEventsFile);
-    const first = await generateEvolutionProposals({ fileStore, paths, windowHours: 24 });
+    const first = await generateEvolutionProposals({ fileStore, proposalStore, paths, windowHours: 24 });
     expect(first.created.length).toBe(1);
     const id = first.created[0].id;
-    await fileStore.updateEvolutionProposal(id, {
+    await proposalStore.update(id, {
       createdAt: new Date(NOW - 20 * 24 * 3600_000).toISOString(),
     });
 
-    const second = await generateEvolutionProposals({ fileStore, paths, windowHours: 24 });
+    const second = await generateEvolutionProposals({ fileStore, proposalStore, paths, windowHours: 24 });
     expect(second.staled).toEqual([id]);
-    const old = await fileStore.getEvolutionProposal(id);
+    const old = await proposalStore.get(id);
     expect(old?.status).toBe('stale');
     expect(old?.staledAt).toBeTruthy();
     // stale 不算 open（不触发 open-exists），也不算 duplicate（从未人审，允许同文案重提）
@@ -239,14 +244,14 @@ describe('generateEvolutionProposals (E1)', () => {
 
   it('TTL: expired approved proposal (apply stuck) is also swept to stale', async () => {
     writeOutcomeEvents(paths.studioEventsFile);
-    const first = await generateEvolutionProposals({ fileStore, paths, windowHours: 24 });
+    const first = await generateEvolutionProposals({ fileStore, proposalStore, paths, windowHours: 24 });
     const id = first.created[0].id;
-    await fileStore.updateEvolutionProposal(id, {
+    await proposalStore.update(id, {
       status: 'approved',
       createdAt: new Date(NOW - 30 * 24 * 3600_000).toISOString(),
     });
 
-    const second = await generateEvolutionProposals({ fileStore, paths, windowHours: 24 });
+    const second = await generateEvolutionProposals({ fileStore, proposalStore, paths, windowHours: 24 });
     expect(second.staled).toEqual([id]);
     expect(second.created.length).toBe(1);
   });

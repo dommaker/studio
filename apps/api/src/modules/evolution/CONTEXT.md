@@ -23,10 +23,15 @@ E1 约束进化（vision §6 / docs/plans/2026-07-flywheel-repair.md §4）：�
 - `incident-ledger.ts` — 历史事故台账（#602 D5）：append-only incident-ledger.jsonl
   （ci-red/review-reject/incident-commit，kind+ref 去重），runScan scanned.incidents
   只观测不进启发式；Phase 2 违规计数器续写同一格式。存量回填已于 #602 一次性完成
+- `persistence-types.ts` / `persistence.ts` — #770 Evolution persistence 正本：提案全部
+  persistence 类型/filter、`formatEvolutionId` 与 `EvolutionProposalStore`（构造接
+  `FileStoreCore`，allocateSeq/create/get/list/update 复用 core `SeqEntryStore`）。
+  保持 `<dataDir>/evolution/EP-XXXX.json` + flock/index 恢复、严格 EP 文件枚举、过滤、
+  seq 排序与 id/seq 不可变；store 不进模块 barrel，shared 旧实现仅作迁移期兼容面
 - `review-adapter.ts` — review-proposal 正本 adapter（kind='evolution'，#623：频道文本
   审核退役、归位正本卡片）：renderCardContent（当前/提案/理由/证据窗口）、onApprove/
   onReject 调 EvolutionService.decide（apply/幂等/APPLY_FAILED 重试语义复用）；
-  EvolutionProposalStore 包现有 FileStore 读写（EP-XXXX.json 单提案文件零迁移），
+  EvolutionReviewProposalStore 显式包本域 proposalStore 读写（EP-XXXX.json 零迁移），
   读侧归一 applied→executed / approved→pending（保重试通道）/ stale→stale，
   appendStatus no-op（状态唯一写入点 = decide）
 - `constraint-adapter.ts` — review-proposal 正本 adapter（kind='constraint'，

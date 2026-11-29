@@ -12,14 +12,14 @@
  *   - 可重试 —— approve 后 apply 失败：状态停留 'approved'，抛 APPLY_FAILED，
  *     再次 approve 可重试 apply。
  */
-import {
-  eventBus,
-  FileStore,
-  type EvolutionMetricSnapshot,
-  type EvolutionProposalData,
-  type EvolutionProposalFilter,
-} from '@dommaker/studio-shared';
+import { eventBus, FileStore } from '@dommaker/studio-shared';
 import { logger } from '@dommaker/studio-shared/node';
+import type { EvolutionProposalStore } from './persistence.js';
+import type {
+  EvolutionMetricSnapshot,
+  EvolutionProposalData,
+  EvolutionProposalFilter,
+} from './persistence-types.js';
 import { applyProposal, rollbackProposal, type ApplyResult } from './applier.js';
 import {
   EVOLUTION_PROPOSAL_TTL_MS,
@@ -39,7 +39,7 @@ import { sharedStore } from '../knowledge/index.js';
 import type { KnowledgeEntry, KnowledgeStore } from '@dommaker/harness';
 import { loadWindowSignals, resolveEvolutionPaths, type EvolutionPaths } from './signals.js';
 import { getErrorMessage } from '../../utils/errors.js';
-import { getStore } from '../../core/store.js';
+import { getEvolutionProposalStore, getStore } from '../../core/store.js';
 
 async function captureEvolutionMetrics(
   proposal: EvolutionProposalData,
@@ -71,6 +71,7 @@ export class EvolutionError extends Error {
 
 export interface EvolutionServiceOptions {
   fileStore?: FileStore;
+  proposalStore?: EvolutionProposalStore;
   paths?: Partial<EvolutionPaths>;
   /** 信号窗口，默认 env EVOLUTION_WINDOW_HOURS || 24 */
   windowHours?: number;
@@ -91,6 +92,7 @@ export interface EvolutionServiceOptions {
 
 export class EvolutionService {
   private fileStore: FileStore;
+  private proposalStore: EvolutionProposalStore;
   private paths: EvolutionPaths;
   private windowHours: number;
   private observationWindowHours: number;
@@ -104,13 +106,18 @@ export class EvolutionService {
 
   constructor(options?: EvolutionServiceOptions) {
     this.fileStore = options?.fileStore ?? getStore();
+    this.proposalStore = options?.proposalStore ?? getEvolutionProposalStore();
     this.paths = resolveEvolutionPaths(options?.paths);
     this.windowHours = options?.windowHours ?? (Number(process.env.EVOLUTION_WINDOW_HOURS) > 0 ? Number(process.env.EVOLUTION_WINDOW_HOURS) : 24);
     this.observationWindowHours = options?.observationWindowHours ?? (Number(process.env.EVOLUTION_OBSERVATION_WINDOW_HOURS) > 0 ? Number(process.env.EVOLUTION_OBSERVATION_WINDOW_HOURS) : 24);
     this.postCard = options?.postCard !== false;
     this.constraintCandidates = options?.constraintCandidates;
     this.knowledgeStore = options?.knowledgeStore ?? sharedStore;
-    this.reviewAdapter = registerEvolutionReviewAdapter({ fileStore: this.fileStore, service: this });
+    this.reviewAdapter = registerEvolutionReviewAdapter({
+      fileStore: this.fileStore,
+      proposalStore: this.proposalStore,
+      service: this,
+    });
     this.constraintAdapter = registerConstraintReviewAdapter({
       fileStore: this.fileStore,
       ...(options?.constraintDataDir ? { dataDir: options.constraintDataDir } : {}),
@@ -122,11 +129,11 @@ export class EvolutionService {
   }
 
   async list(filter?: EvolutionProposalFilter): Promise<EvolutionProposalData[]> {
-    return this.fileStore.listEvolutionProposals(filter);
+    return this.proposalStore.list(filter);
   }
 
   async get(id: string): Promise<EvolutionProposalData | null> {
-    return this.fileStore.getEvolutionProposal(id);
+    return this.proposalStore.get(id);
   }
 
   /** 跑一轮提案生成并把新提案发审核卡到 #系统（best-effort）。目标仓库必须显式选择。 */
@@ -139,6 +146,7 @@ export class EvolutionService {
     const paths = resolveEvolutionPaths({ repoRoot, studioEventsFile: this.paths.studioEventsFile });
     const result = await generateEvolutionProposals({
       fileStore: this.fileStore,
+      proposalStore: this.proposalStore,
       paths,
       windowHours: this.windowHours,
       ...(options?.roleProfileTargets ? { roleProfileTargets: options.roleProfileTargets } : {}),
@@ -180,7 +188,7 @@ export class EvolutionService {
   async settleObservations(): Promise<{ kept: string[]; rolledBack: string[] }> {
     const kept: string[] = [];
     const rolledBack: string[] = [];
-    const proposals = await this.fileStore.listEvolutionProposals({ status: 'applied' });
+    const proposals = await this.proposalStore.list({ status: 'applied' });
     for (const proposal of proposals) {
       const observation = proposal.observation;
       if (!observation || observation.decision || Date.parse(observation.endsAt) > Date.now()) continue;
@@ -215,7 +223,7 @@ export class EvolutionService {
           logger.error('[Evolution] rollback failed', { id: proposal.id, error: rollbackError });
         }
       }
-      const updated = await this.fileStore.updateEvolutionProposal(proposal.id, {
+      const updated = await this.proposalStore.update(proposal.id, {
         observation: {
           ...observation,
           afterMetrics,
@@ -243,13 +251,13 @@ export class EvolutionService {
     decision: 'approve' | 'reject',
     opts?: { decidedBy?: string; reason?: string },
   ): Promise<EvolutionProposalData> {
-    const existing = await this.fileStore.getEvolutionProposal(id);
+    const existing = await this.proposalStore.get(id);
     if (!existing) throw new EvolutionError('NOT_FOUND', `Evolution proposal not found: ${id}`);
 
     // TTL（#602 D2）：超期未审的 pending/approved 不再接受决策，惰性转 stale，
     // 等下一轮扫描重新生成带新证据的提案。
     if (isProposalExpired(existing)) {
-      await this.fileStore.updateEvolutionProposal(id, { status: 'stale', staledAt: new Date().toISOString() });
+      await this.proposalStore.update(id, { status: 'stale', staledAt: new Date().toISOString() });
       const ttlDays = Math.round(EVOLUTION_PROPOSAL_TTL_MS / 86_400_000);
       throw new EvolutionError('CONFLICT', `${id} 超期未审（TTL ${ttlDays}d），已转 stale；触发新一轮扫描可重新生成`);
     }
@@ -258,7 +266,7 @@ export class EvolutionService {
       if (existing.status !== 'pending') {
         throw new EvolutionError('CONFLICT', `${id} is already ${existing.status}, cannot reject`);
       }
-      return this.fileStore.updateEvolutionProposal(id, {
+      return this.proposalStore.update(id, {
         status: 'rejected',
         decidedBy: opts?.decidedBy ?? null,
         decidedAt: new Date().toISOString(),
@@ -278,7 +286,7 @@ export class EvolutionService {
     }
     let proposal = existing;
     if (proposal.status === 'pending') {
-      proposal = await this.fileStore.updateEvolutionProposal(id, {
+      proposal = await this.proposalStore.update(id, {
         status: 'approved',
         decidedBy: opts?.decidedBy ?? null,
         decidedAt: new Date().toISOString(),
@@ -298,7 +306,7 @@ export class EvolutionService {
     }
     const startedAt = new Date();
     const beforeMetrics = await captureEvolutionMetrics(proposal, targetPaths, this.observationWindowHours, startedAt.getTime());
-    proposal = await this.fileStore.updateEvolutionProposal(id, {
+    proposal = await this.proposalStore.update(id, {
       status: 'applied',
       appliedAt: startedAt.toISOString(),
       observation: {

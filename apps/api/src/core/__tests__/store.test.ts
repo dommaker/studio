@@ -9,8 +9,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { FileStore } from '@dommaker/studio-shared';
 import { getDefaultFileIo } from '@dommaker/studio-shared/file-io';
-import { initStore, getStore, getRequirementStore, resetStoreForTesting } from '../store.js';
+import {
+  getEvolutionProposalStore,
+  getRequirementStore,
+  getStore,
+  initStore,
+  resetStoreForTesting,
+} from '../store.js';
 import { RequirementStore } from '../../modules/requirements/persistence.js';
+import { EvolutionProposalStore } from '../../modules/evolution/persistence.js';
 
 const origDataDir = process.env.STUDIO_DATA_DIR;
 
@@ -71,6 +78,19 @@ describe('core/store', () => {
     resetStoreForTesting();
     const third = getRequirementStore();
     expect(third).not.toBe(second);
+  });
+
+  it('EvolutionProposalStore 与 Requirements 同属按 core 缓存的 PersistenceComposition', () => {
+    const first = getEvolutionProposalStore();
+    expect(first).toBeInstanceOf(EvolutionProposalStore);
+    expect(getEvolutionProposalStore()).toBe(first);
+
+    process.env.STUDIO_DATA_DIR = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'store-other-'));
+    const second = getEvolutionProposalStore();
+    expect(second).not.toBe(first);
+
+    resetStoreForTesting();
+    expect(getEvolutionProposalStore()).not.toBe(second);
   });
 
   it('resetStoreForTesting 清除钉定，恢复 env 惰性兜底', () => {

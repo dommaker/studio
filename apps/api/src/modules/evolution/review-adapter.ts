@@ -10,18 +10,16 @@
  *   归本文件；存取/发卡/审批生命周期归 review-proposal 正本。
  * - 存储形态例外（同 #353 memory 先例）：正本默认物化单文件 JSONL 不适用——evolution
  *   提案是 `<dataDir>/evolution/EP-XXXX.json` 单提案文件 + flock 序号（Requirement 模式），
- *   故经 registry config.store 注入 EvolutionProposalStore 包现有 FileStore 读写，
+ *   故经 registry config.store 注入 EvolutionReviewProposalStore 包本域 proposalStore 读写，
  *   存量历史提案零迁移。
  * - EP 编号体系保留；原 admin API decide 路径（evolution.routes.ts）已随 P4.4
  *   孤儿端点批整体删除，审批唯一入口 = review-proposal 正本卡片。
  */
 import * as path from 'node:path';
-import {
-  FileStore,
-  type EvolutionProposalData,
-  type EvolutionProposalStatus,
-} from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
 import { studioPath } from '@dommaker/studio-shared/studio-dir';
+import type { EvolutionProposalStore } from './persistence.js';
+import type { EvolutionProposalData, EvolutionProposalStatus } from './persistence-types.js';
 import { postReviewProposalCard } from '../review-proposal/index.js';
 import {
   registerReviewProposalAdapter,
@@ -71,21 +69,21 @@ function toRecord(p: EvolutionProposalData): ReviewProposalRecord<EvolutionRevie
 }
 
 /**
- * evolution 提案存取：包 FileStore 的 evolution 读写（EP-XXXX.json 单提案文件）。
- * 提案创建不归本类（generator 直写 createEvolutionProposal）；appendProposal 仅为
+ * evolution 提案存取适配层：包本域 EvolutionProposalStore（EP-XXXX.json 单提案文件）。
+ * 提案创建不归本类（generator 直写 proposalStore.create）；appendProposal 仅为
  * 正本 submitProposal 路径兼容而写穿（补 status:'pending' 落盘形态）。appendStatus 是
  * no-op：evolution 状态唯一写入点 = EvolutionService.decide（含 appliedAt/decidedBy/
  * rejectReason/stale 惰性转换元数据），正本墓碑追加在此不落盘，避免与 decide 的落盘形态分叉。
  */
-export class EvolutionProposalStore extends ReviewProposalStore<EvolutionReviewProposal> {
-  constructor(private fs: FileStore) {
+export class EvolutionReviewProposalStore extends ReviewProposalStore<EvolutionReviewProposal> {
+  constructor(fileStore: FileStore, private proposalStore: EvolutionProposalStore) {
     // 名义路径：自定义存取覆盖全部 I/O，本文件永不落盘
-    super(fs, path.join(studioPath('data', 'evolution'), 'proposals.jsonl'));
+    super(fileStore, path.join(studioPath('data', 'evolution'), 'proposals.jsonl'));
   }
 
-  /** 写穿到 evolution FileStore（新提案 pending，无需墓碑） */
+  /** 写穿到 evolution 域 store（新提案 pending，无需墓碑） */
   override async appendProposal(proposal: EvolutionReviewProposal): Promise<void> {
-    await this.fs.createEvolutionProposal({ ...proposal, status: 'pending' });
+    await this.proposalStore.create({ ...proposal, status: 'pending' });
   }
 
   /** no-op：状态只经 EvolutionService.decide 落盘（见文件头注释） */
@@ -95,12 +93,12 @@ export class EvolutionProposalStore extends ReviewProposalStore<EvolutionReviewP
 
   /** 全量读 + 读侧归一 */
   override async listProposals(): Promise<ReviewProposalRecord<EvolutionReviewProposal>[]> {
-    return (await this.fs.listEvolutionProposals()).map(toRecord);
+    return (await this.proposalStore.list()).map(toRecord);
   }
 
   /** 按 id 直读单提案文件（免全量扫描）+ 读侧归一 */
   override async getProposal(id: string): Promise<ReviewProposalRecord<EvolutionReviewProposal> | null> {
-    const p = await this.fs.getEvolutionProposal(id);
+    const p = await this.proposalStore.get(id);
     return p ? toRecord(p) : null;
   }
 }
@@ -166,10 +164,11 @@ function renderEvolutionCard(p: EvolutionReviewProposal): { content: string; car
  */
 export function registerEvolutionReviewAdapter(deps: {
   fileStore: FileStore;
-  /** decide 路径（复用 apply/幂等/APPLY_FAILED 重试语义）；须与 fileStore 同源 */
+  proposalStore: EvolutionProposalStore;
+  /** decide 路径（复用 apply/幂等/APPLY_FAILED 重试语义）；须与 proposalStore 同源 */
   service: EvolutionService;
 }): ReviewProposalAdapter<EvolutionReviewProposal> {
-  const { fileStore, service } = deps;
+  const { fileStore, proposalStore, service } = deps;
   return registerReviewProposalAdapter<EvolutionReviewProposal>({
     kind: 'evolution',
     cardType: 'evolution_proposal',
@@ -177,7 +176,7 @@ export function registerEvolutionReviewAdapter(deps: {
     storeNamespace: 'evolution',
     dataDir: studioPath('data', 'evolution'),
     fileStore,
-    store: new EvolutionProposalStore(fileStore),
+    store: new EvolutionReviewProposalStore(fileStore, proposalStore),
     // 卡片作者沿用频道时代的系统作者名
     author: 'Evolution',
     renderCardContent: renderEvolutionCard,

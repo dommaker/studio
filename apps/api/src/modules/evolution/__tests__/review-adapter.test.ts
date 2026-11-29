@@ -2,7 +2,7 @@
  * evolution review-adapter 测试（#623：evolution 归位 review-proposal 正本卡片）
  *
  * 覆盖：
- *   - EvolutionProposalStore 读侧归一（applied→executed / approved→pending 可重试 /
+ *   - EvolutionReviewProposalStore 读侧归一（applied→executed / approved→pending 可重试 /
  *     rejected→rejected / stale→stale 原值保留）与 appendStatus no-op
  *   - renderCardContent：当前/提案/理由/证据窗口 + cardData（proposalId 接线通用端点）
  *   - runScan 发布路径：新提案发 evolution_proposal 卡到 #系统（替代旧频道文本消息）
@@ -14,12 +14,15 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { FileStore, formatEvolutionId, type EvolutionProposalData } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
+import { createFileStoreCore } from '@dommaker/studio-shared/file-io';
+import { formatEvolutionId, type EvolutionProposalData } from '../persistence-types.js';
+import { EvolutionProposalStore } from '../persistence.js';
 import { approveProposal, rejectProposal, getProposalStatus } from '../../review-proposal/service.js';
 import { clearReviewProposalAdapters } from '../../review-proposal/registry.js';
 import { EvolutionService } from '../evolution.service.js';
 import {
-  EvolutionProposalStore,
+  EvolutionReviewProposalStore,
   registerEvolutionReviewAdapter,
   toReviewProposalStatus,
 } from '../review-adapter.js';
@@ -31,12 +34,13 @@ import { registerChannelCardPoster } from '../../review-proposal/card.js';
 
 let tmpDir: string;
 let fileStore: FileStore;
+let proposalStore: EvolutionProposalStore;
 let service: EvolutionService;
 let paths: EvolutionPaths;
 let prevEnv: string | undefined;
 
 async function seedProposal(patch?: Partial<EvolutionProposalData>): Promise<EvolutionProposalData> {
-  const seq = await fileStore.allocateEvolutionSeq();
+  const seq = await proposalStore.allocateSeq();
   const p: EvolutionProposalData = {
     id: formatEvolutionId(seq),
     seq,
@@ -53,7 +57,7 @@ async function seedProposal(patch?: Partial<EvolutionProposalData>): Promise<Evo
     createdAt: new Date().toISOString(),
     ...patch,
   };
-  await fileStore.createEvolutionProposal(p);
+  await proposalStore.create(p);
   return p;
 }
 
@@ -65,15 +69,17 @@ beforeEach(async () => {
     mockCreateCardMessage(post.channelId, post.author, post.content, post.cardType, post.cardData),
   );
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'evolution-review-adapter-'));
-  fileStore = new FileStore(tmpDir);
+  const core = createFileStoreCore(tmpDir);
+  fileStore = new FileStore(tmpDir, undefined, core);
+  proposalStore = new EvolutionProposalStore(core);
   prevEnv = process.env.STUDIO_PROMPT_OVERRIDES_DIR;
   process.env.STUDIO_PROMPT_OVERRIDES_DIR = path.join(tmpDir, 'prompt-overrides');
   paths = resolveEvolutionPaths({
     repoRoot: tmpDir,
     studioEventsFile: path.join(tmpDir, 'studio-events.jsonl'),
   });
-  // 构造即注册 kind='evolution' adapter（绑定本实例的 fileStore/decide）
-  service = new EvolutionService({ fileStore, paths, postCard: false });
+  // 构造即注册 kind='evolution' adapter（绑定本实例的 proposalStore/fileStore/decide）
+  service = new EvolutionService({ fileStore, proposalStore, paths, postCard: false });
   const now = new Date().toISOString();
   await fileStore.createChannel({
     id: 'ch-sys', name: '#系统', type: 'system',
@@ -100,13 +106,13 @@ describe('toReviewProposalStatus 读侧归一', () => {
   });
 });
 
-describe('EvolutionProposalStore', () => {
-  it('listProposals/getProposal 包 evolution FileStore 读写并归一状态', async () => {
+describe('EvolutionReviewProposalStore', () => {
+  it('listProposals/getProposal 包 evolution 域 store 读写并归一状态', async () => {
     await seedProposal();
     await seedProposal({ targetId: 'tpl-b', status: 'applied', appliedAt: new Date().toISOString() });
     await seedProposal({ targetId: 'tpl-c', status: 'stale', staledAt: new Date().toISOString() });
 
-    const store = new EvolutionProposalStore(fileStore);
+    const store = new EvolutionReviewProposalStore(fileStore, proposalStore);
     const all = await store.listProposals();
     expect(all.map(p => p.status)).toEqual(['pending', 'executed', 'stale']);
 
@@ -118,16 +124,16 @@ describe('EvolutionProposalStore', () => {
 
   it('appendStatus 为 no-op（状态唯一写入点 = EvolutionService.decide）', async () => {
     const p = await seedProposal();
-    const store = new EvolutionProposalStore(fileStore);
+    const store = new EvolutionReviewProposalStore(fileStore, proposalStore);
     await store.appendStatus(p.id, 'executed');
-    expect((await fileStore.getEvolutionProposal(p.id))?.status).toBe('pending');
+    expect((await proposalStore.get(p.id))?.status).toBe('pending');
   });
 });
 
 describe('renderCardContent', () => {
   it('卡片正文含目标仓库/档案、当前/提案/理由/证据窗口，cardData 带 proposalId 接线', async () => {
     const p = await seedProposal({ targetProfileIds: ['profile-1'] });
-    const adapter = registerEvolutionReviewAdapter({ fileStore, service });
+    const adapter = registerEvolutionReviewAdapter({ fileStore, proposalStore, service });
     const { content, cardData } = adapter.renderCardContent(p);
     expect(content).toContain(p.id);
     expect(content).toContain(`目标仓库：${tmpDir}`);
@@ -155,7 +161,7 @@ describe('renderCardContent', () => {
         samples: ['zero_intercept'],
       },
     });
-    const adapter = registerEvolutionReviewAdapter({ fileStore, service });
+    const adapter = registerEvolutionReviewAdapter({ fileStore, proposalStore, service });
     const { content } = adapter.renderCardContent(p);
     expect(content).toContain('累计评估 60 次，拦到 0 次');
     expect(content).toContain('从来没拦到过');
@@ -167,7 +173,7 @@ describe('renderCardContent', () => {
 
 describe('runScan 发布路径', () => {
   it('新提案发 evolution_proposal 卡到 #系统（不再发文本消息）', async () => {
-    const cardService = new EvolutionService({ fileStore, paths });
+    const cardService = new EvolutionService({ fileStore, proposalStore, paths });
     // heuristic (b) fixture：6 失败（3 注入）+ 2 成功
     const rows = [
       ...Array.from({ length: 3 }, (_, i) => ({ success: false, consumedKnowledge: [`k${i}`] })),

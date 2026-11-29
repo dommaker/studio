@@ -32,15 +32,16 @@ import {
   CONSTRAINTS,
   type ConstraintsUsageReport,
 } from '@dommaker/harness';
-import {
-  FileStore,
-  formatEvolutionId,
-  type EvolutionProposalData,
-  type EvolutionTargetType,
-} from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
 import { logger } from '@dommaker/studio-shared/node';
 import { loadWindowSignals, type EvolutionPaths, type WindowSignals } from './signals.js';
 import { loadIncidentLedger } from './incident-ledger.js';
+import type { EvolutionProposalStore } from './persistence.js';
+import {
+  formatEvolutionId,
+  type EvolutionProposalData,
+  type EvolutionTargetType,
+} from './persistence-types.js';
 
 /** (b) 启发式阈值 */
 const MIN_OUTCOME_FAILURES = 5;
@@ -84,6 +85,7 @@ interface RawProposal {
 
 export interface GeneratorDeps {
   fileStore: FileStore;
+  proposalStore: EvolutionProposalStore;
   paths: EvolutionPaths;
   windowHours: number;
   /** 每个角色需经人审的既有 AgentProfile 显式目标；缺省只改 preset。 */
@@ -263,13 +265,13 @@ export async function generateEvolutionProposals(deps: GeneratorDeps): Promise<G
   ];
 
   // 去重：同目标已有 pending/approved（未闭环）→ 跳过；同目标已提过（历史任意状态，stale 除外）→ 跳过
-  const existing = await fileStore.listEvolutionProposals();
+  const existing = await deps.proposalStore.list();
   // TTL 清扫（#602 D2）：超期未审的 pending/approved 惰性转 stale —— 不开定时器，
   // 随每轮生成顺手做；stale 不再占 open 位，也未被人审过，允许同文案重提（不占 duplicate 位）。
   const staled: string[] = [];
   for (const p of existing) {
     if (!isProposalExpired(p)) continue;
-    await fileStore.updateEvolutionProposal(p.id, { status: 'stale', staledAt: new Date().toISOString() });
+    await deps.proposalStore.update(p.id, { status: 'stale', staledAt: new Date().toISOString() });
     p.status = 'stale';
     staled.push(p.id);
   }
@@ -294,7 +296,7 @@ export async function generateEvolutionProposals(deps: GeneratorDeps): Promise<G
     if (openTargets.has(targetKey)) { skipped['open-exists'] = (skipped['open-exists'] ?? 0) + 1; continue; }
     if (exactKeys.has(duplicateKeyOf(r))) { skipped['duplicate'] = (skipped['duplicate'] ?? 0) + 1; continue; }
 
-    const seq = await fileStore.allocateEvolutionSeq();
+    const seq = await deps.proposalStore.allocateSeq();
     const proposal: EvolutionProposalData = {
       id: formatEvolutionId(seq),
       seq,
@@ -312,7 +314,7 @@ export async function generateEvolutionProposals(deps: GeneratorDeps): Promise<G
       source: r.source,
       createdAt: new Date().toISOString(),
     };
-    await fileStore.createEvolutionProposal(proposal);
+    await deps.proposalStore.create(proposal);
     created.push(proposal);
   }
 

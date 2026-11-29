@@ -6,7 +6,9 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { FileStore } from '@dommaker/studio-shared';
+import { createFileStoreCore } from '@dommaker/studio-shared/file-io';
 import { EvolutionService, EvolutionError } from '../evolution.service.js';
+import { EvolutionProposalStore } from '../persistence.js';
 import { resolveEvolutionPaths } from '../signals.js';
 
 const hoistedHome = vi.hoisted(() => {
@@ -26,15 +28,20 @@ afterAll(() => fs.rmSync(hoistedHome.dir, { recursive: true, force: true }));
 
 let workDir: string;
 let fileStore: FileStore;
+let proposalStore: EvolutionProposalStore;
 let service: EvolutionService;
 
 beforeEach(async () => {
   // 每个用例一个干净子目录（FileStore 数据根 = homedir()/.studio）
   workDir = path.join(hoistedHome.dir, `.studio`, 'data', 'evolution');
   fs.rmSync(workDir, { recursive: true, force: true });
-  fileStore = new FileStore(path.join(hoistedHome.dir, '.studio', 'data'));
+  const dataDir = path.join(hoistedHome.dir, '.studio', 'data');
+  const core = createFileStoreCore(dataDir);
+  fileStore = new FileStore(dataDir, undefined, core);
+  proposalStore = new EvolutionProposalStore(core);
   service = new EvolutionService({
     fileStore,
+    proposalStore,
     paths: resolveEvolutionPaths({
       repoRoot: hoistedHome.dir,
       studioEventsFile: path.join(hoistedHome.dir, '.studio', 'data', 'test-events.jsonl'),
@@ -42,7 +49,7 @@ beforeEach(async () => {
     postCard: false,
   });
   // 造一个待审提案
-  await fileStore.createEvolutionProposal({
+  await proposalStore.create({
     id: 'EP-0001',
     seq: 1,
     targetType: 'iron-law',
@@ -78,7 +85,7 @@ describe('EvolutionService.decide', () => {
 
   it('decide on an expired pending marks it stale and conflicts (#602 TTL)', async () => {
     // 超期未审（TTL=14d）的 pending 不再接受决策，惰性转 stale
-    await fileStore.updateEvolutionProposal('EP-0001', {
+    await proposalStore.update('EP-0001', {
       createdAt: new Date(Date.now() - 20 * 24 * 3600_000).toISOString(),
     });
     await expect(service.decide('EP-0001', 'approve')).rejects.toThrow(/超期|stale/);
@@ -92,7 +99,7 @@ describe('EvolutionService.decide', () => {
     const previous = process.env.STUDIO_PROMPT_OVERRIDES_DIR;
     process.env.STUDIO_PROMPT_OVERRIDES_DIR = path.join(hoistedHome.dir, '.studio', 'prompt-overrides');
     try {
-      await fileStore.createEvolutionProposal({
+      await proposalStore.create({
         id: 'EP-0002', seq: 2, targetType: 'prompt-template', targetRepo: hoistedHome.dir,
         targetId: 'knowledge.rules-section', action: 'amend', currentText: '旧', proposedText: '新模板',
         rationale: 'test', evidence: { windowHours: 24, eventCounts: {} }, status: 'pending',
@@ -119,7 +126,7 @@ describe('EvolutionService.decide', () => {
 
 describe('EvolutionService.settleObservations', () => {
   async function approvePrompt(outcomes: boolean[]): Promise<void> {
-    await fileStore.createEvolutionProposal({
+    await proposalStore.create({
       id: 'EP-0002', seq: 2, targetType: 'prompt-template', targetRepo: hoistedHome.dir,
       targetId: 'knowledge.rules-section', action: 'amend', currentText: '旧', proposedText: '新模板',
       rationale: 'test', evidence: { windowHours: 24, eventCounts: {} }, status: 'pending',
@@ -136,7 +143,7 @@ describe('EvolutionService.settleObservations', () => {
 
   async function expireObservation(knowledgeEntryIds?: string[]): Promise<void> {
     const applied = await service.get('EP-0002');
-    await fileStore.updateEvolutionProposal('EP-0002', {
+    await proposalStore.update('EP-0002', {
       observation: {
         ...applied!.observation!,
         endsAt: new Date(Date.now() - 1000).toISOString(),
@@ -184,6 +191,7 @@ describe('EvolutionService.settleObservations', () => {
     };
     service = new EvolutionService({
       fileStore,
+      proposalStore,
       paths: resolveEvolutionPaths({
         repoRoot: hoistedHome.dir,
         studioEventsFile: path.join(hoistedHome.dir, '.studio', 'data', 'test-events.jsonl'),
@@ -220,7 +228,7 @@ describe('EvolutionService.settleObservations', () => {
   });
 
   it('约束退役后按整体执行结果评估，避免自身 trace 消失造成假 keep', async () => {
-    await fileStore.createEvolutionProposal({
+    await proposalStore.create({
       id: 'EP-0002', seq: 2, targetType: 'guideline', targetRepo: hoistedHome.dir,
       targetId: 'governance_presence', constraintChange: 'retire', action: 'amend',
       currentText: '旧', proposedText: '退役', rationale: 'test',

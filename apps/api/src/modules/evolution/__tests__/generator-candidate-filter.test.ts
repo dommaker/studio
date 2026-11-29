@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
+import { createFileStoreCore } from '@dommaker/studio-shared/file-io';
 import type { ConstraintsUsageReport, RetireCandidateKind } from '@dommaker/harness';
 
 vi.mock('@dommaker/harness', async importOriginal => {
@@ -21,12 +22,14 @@ vi.mock('@dommaker/harness', async importOriginal => {
 
 import { buildConstraintsUsageReport } from '@dommaker/harness';
 import { generateEvolutionProposals } from '../generator';
+import { EvolutionProposalStore } from '../persistence.js';
 import { resolveEvolutionPaths, type EvolutionPaths } from '../signals';
 
 const mockedReport = vi.mocked(buildConstraintsUsageReport);
 
 let tmpDir: string;
 let fileStore: FileStore;
+let proposalStore: EvolutionProposalStore;
 let paths: EvolutionPaths;
 
 function candidate(id: string, kind: RetireCandidateKind, severity: 'error' | 'warning') {
@@ -40,7 +43,9 @@ function candidate(id: string, kind: RetireCandidateKind, severity: 'error' | 'w
 
 beforeEach(() => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'evolution-candidate-filter-test-'));
-  fileStore = new FileStore(tmpDir);
+  const core = createFileStoreCore(tmpDir);
+  fileStore = new FileStore(tmpDir, undefined, core);
+  proposalStore = new EvolutionProposalStore(core);
   paths = resolveEvolutionPaths({
     repoRoot: tmpDir,
     rolesDir: path.join(tmpDir, '.agents', 'roles'),
@@ -63,7 +68,7 @@ afterEach(() => {
 
 describe('(a) 候选过滤：自动提案只留 high_noise（#624）', () => {
   it('四类候选各一条：仅 high_noise 产 retire 提案，其余三类 report-only 计数', async () => {
-    const result = await generateEvolutionProposals({ fileStore, paths, windowHours: 24 });
+    const result = await generateEvolutionProposals({ fileStore, proposalStore, paths, windowHours: 24 });
 
     expect(result.created.length).toBe(1);
     const p = result.created[0];
@@ -72,7 +77,7 @@ describe('(a) 候选过滤：自动提案只留 high_noise（#624）', () => {
     expect(p.constraintChange).toBe('retire');
     expect(result.skipped['report-only-candidate']).toBe(3);
     // 三类 report-only 候选不产任何提案
-    const ids = (await fileStore.listEvolutionProposals()).map(x => x.targetId);
+    const ids = (await proposalStore.list()).map(x => x.targetId);
     expect(ids).toEqual(['no_test_simplification']);
   });
 });

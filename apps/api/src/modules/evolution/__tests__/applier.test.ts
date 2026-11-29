@@ -20,7 +20,7 @@ import path from 'node:path';
 import os from 'node:os';
 import yaml from 'js-yaml';
 import { disableConstraint, retireConstraint, restoreConfig } from '@dommaker/harness';
-import type { EvolutionProposalData, EvolutionObservation } from '@dommaker/studio-shared';
+import type { EvolutionProposalData, EvolutionObservation } from '../persistence-types.js';
 import { initStore, resetStoreForTesting } from '../../../core/store.js';
 import { applyProposal, rollbackProposal, replacePersonaBlock } from '../applier';
 import { resolveEvolutionPaths, type EvolutionPaths } from '../signals';

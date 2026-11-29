@@ -50,13 +50,10 @@ import {
   restoreConfig,
   retireConstraint,
 } from '@dommaker/harness';
-import {
-  type FileStore,
-  resolvePromptOverridesDir,
-  type EvolutionProposalData,
-} from '@dommaker/studio-shared';
+import { type FileStore, resolvePromptOverridesDir } from '@dommaker/studio-shared';
 import { logger } from '@dommaker/studio-shared/node';
 import type { EvolutionPaths } from './signals.js';
+import type { EvolutionProposalData } from './persistence-types.js';
 import { UNIFIED_KNOWLEDGE_DIR } from '../knowledge/index.js';
 
 /** M3.5 生效留痕结果：commit 失败不阻断生效（config 已生效是事实），经 trail 暴露失败状态 */
