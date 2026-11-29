@@ -67,12 +67,14 @@ describe('bootstrap/workunit-sinks', () => {
       'alert', 'audit', 'execution', 'message', 'projectRead', 'read', 'review', 'verification',
     ]);
 
-    const fileStore = { id: 'fs' };
+    const fileStore = { id: 'fs', thawWorkUnitMessages: vi.fn().mockResolvedValue({ thawedMessages: 1 }) };
     mockCreateAgentMessage.mockResolvedValue({ id: 'msg-wu' });
     await ports.message.createAgentMessage({ fileStore, channelId: 'ch-wu', agentName: 'Studio', content: 'body' });
     expect(mockCreateAgentMessage).toHaveBeenCalledWith('ch-wu', 'Studio', 'body', {
       replyToId: undefined, meta: undefined, workUnitId: undefined,
     });
+    await expect(ports.message.thawWorkUnitMessages({ fileStore, workUnitId: 'wu-1' })).resolves.toEqual({ thawedMessages: 1 });
+    expect(fileStore.thawWorkUnitMessages).toHaveBeenCalledWith('wu-1');
 
     mockResolvePmoId.mockResolvedValue('pmo-1');
     await expect(ports.projectRead.resolvePmoId({ reqId: 'req-1' }, fileStore)).resolves.toBe('pmo-1');

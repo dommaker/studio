@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { FileStore } from '../file-store';
 import { getDefaultFileStore, setDefaultFileStore, resetDefaultFileStoreForTesting } from '../file-store/file-store-default';
+import { getDefaultFileIo } from '../file-io-default';
 
 const origDataDir = process.env.STUDIO_DATA_DIR;
 
@@ -40,15 +41,17 @@ describe('file-store-default', () => {
     expect(b.getDataDir()).toBe(newRoot);
   });
 
-  it('setDefaultFileStore 钉定后恒返回钉定实例，env 变化不影响', () => {
+  it('setDefaultFileStore 同步 pin 通用 IO，恒返回同一实例且不受 env 影响', () => {
     const pinned = new FileStore(mkRoot());
     setDefaultFileStore(pinned);
     expect(getDefaultFileStore()).toBe(pinned);
+    expect(getDefaultFileIo()).toBe(pinned);
     process.env.STUDIO_DATA_DIR = mkRoot();
     expect(getDefaultFileStore()).toBe(pinned);
+    expect(getDefaultFileIo()).toBe(pinned);
   });
 
-  it('resetDefaultFileStoreForTesting 清除钉定与缓存，恢复惰性', () => {
+  it('resetDefaultFileStoreForTesting 同步清除通用 IO pin 与缓存', () => {
     const pinned = new FileStore(mkRoot());
     setDefaultFileStore(pinned);
     resetDefaultFileStoreForTesting();
@@ -57,5 +60,7 @@ describe('file-store-default', () => {
     const lazy = getDefaultFileStore();
     expect(lazy).not.toBe(pinned);
     expect(lazy.getDataDir()).toBe(root);
+    expect(getDefaultFileIo()).not.toBe(pinned);
+    expect(getDefaultFileIo().getDataDir()).toBe(root);
   });
 });

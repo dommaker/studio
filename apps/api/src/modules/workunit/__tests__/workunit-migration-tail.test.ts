@@ -11,6 +11,7 @@ import { FileStore, eventBus, type WorkUnitSnapshot } from '@dommaker/studio-sha
 import { WorkUnitService } from '../workunit-review.js';
 import type { WorkUnitData } from '../workunit-crud.js';
 import { parseWuMetadata } from '../wu-metadata.js';
+import { registerWorkUnitPorts, resetWorkUnitPorts, workUnitPort } from '../workunit-ports.js';
 
 let tmpDir: string;
 let fileStore: FileStore;
@@ -30,6 +31,7 @@ beforeEach(() => {
 
 afterEach(() => {
   eventBus.unsubscribe('workunit.status_changed', statusHandler);
+  resetWorkUnitPorts();
   delete process.env.STUDIO_EVENTS_FILE;
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
@@ -134,8 +136,10 @@ describe('迁移类写路径统一尾部（#550）：不变式一处断言，全
     expect((await snapshotOf(parentB.id)).status).toBe('blocked');
   });
 
-  it('reopen（closed → unassigned）：closedAt 清除 + thaw 解冻触发', async () => {
-    const thawSpy = vi.spyOn(fileStore, 'thawWorkUnitMessages');
+  it('reopen（closed → unassigned）：closedAt 清除 + 经 message port thaw 解冻', async () => {
+    const message = await workUnitPort('message');
+    const thawSpy = vi.fn().mockResolvedValue({ thawedMessages: 0 });
+    registerWorkUnitPorts({ message: { ...message, thawWorkUnitMessages: thawSpy } });
     const wu = await wuService.create({ scope: '重开', type: 'task', status: 'active' });
     await wuService.transitionStatus(wu.id, 'closed');
     expect((await snapshotOf(wu.id)).closedAt).toBeTruthy();
@@ -145,7 +149,24 @@ describe('迁移类写路径统一尾部（#550）：不变式一处断言，全
     const snap = await snapshotOf(wu.id);
     expect(snap.status).toBe('unassigned');
     expect(snap.closedAt).toBeNull();
-    expect(thawSpy).toHaveBeenCalledWith(wu.id);
-    thawSpy.mockRestore();
+    expect(thawSpy).toHaveBeenCalledWith({ fileStore, workUnitId: wu.id });
+  });
+
+  it('reopen thaw 失败不阻断状态迁移', async () => {
+    const message = await workUnitPort('message');
+    const thawSpy = vi.fn().mockRejectedValue(new Error('thaw failed'));
+    registerWorkUnitPorts({ message: { ...message, thawWorkUnitMessages: thawSpy } });
+    const wu = await wuService.create({ scope: '重开降级', type: 'task', status: 'active' });
+    await wuService.transitionStatus(wu.id, 'closed');
+
+    await expect(wuService.transitionStatus(wu.id, 'unassigned')).resolves.toMatchObject({
+      id: wu.id,
+      status: 'unassigned',
+    });
+
+    const snap = await snapshotOf(wu.id);
+    expect(snap.status).toBe('unassigned');
+    expect(snap.closedAt).toBeNull();
+    expect(thawSpy).toHaveBeenCalledWith({ fileStore, workUnitId: wu.id });
   });
 });

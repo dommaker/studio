@@ -12,6 +12,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { FileStore, type ChannelData, type ChannelMessageData, type WorkUnitSnapshot } from '../file-store';
+import { createFileStoreCore } from '../file-store/file-store-core';
+import { MessagesStore } from '../file-store/file-store-messages';
+import type { WorkUnitArchiveAnchorReader } from '../file-store/file-store-messages-archive';
 
 const NOW = new Date('2026-08-25T00:00:00.000Z');
 
@@ -128,6 +131,31 @@ describe('频道消息归档 sweep（#327）', () => {
 
     expect(result.archivedMessages).toBe(1);
     expect(rawLines(hotPath()).map(r => r.id)).toEqual(['m2']);
+  });
+
+  it('archive 只经窄锚点 reader：closedAt/updatedAt、活 WU、悬空和坏日期行为不变', async () => {
+    const reader: WorkUnitArchiveAnchorReader = {
+      listArchiveAnchors: async () => [
+        { id: 'wu-closed', status: 'closed', closedAt: daysAgo(40), updatedAt: daysAgo(50) },
+        { id: 'wu-legacy', status: 'closed', updatedAt: daysAgo(40) },
+        { id: 'wu-active', status: 'active', closedAt: daysAgo(40), updatedAt: daysAgo(40) },
+        { id: 'wu-invalid', status: 'closed', closedAt: 'not-a-date', updatedAt: daysAgo(40) },
+      ],
+    };
+    const narrowStore = new MessagesStore(createFileStoreCore(tmpDir), reader, {
+      messageArchive: { maxAgeDays: 30, now: () => NOW },
+    });
+    await narrowStore.appendMessage(CH, makeMessage('m-closed', CH, { workUnitId: 'wu-closed', createdAt: daysAgo(50) }));
+    await narrowStore.appendMessage(CH, makeMessage('m-legacy', CH, { workUnitId: 'wu-legacy', createdAt: daysAgo(50) }));
+    await narrowStore.appendMessage(CH, makeMessage('m-active', CH, { workUnitId: 'wu-active', createdAt: daysAgo(50) }));
+    await narrowStore.appendMessage(CH, makeMessage('m-invalid', CH, { workUnitId: 'wu-invalid', createdAt: daysAgo(50) }));
+    await narrowStore.appendMessage(CH, makeMessage('m-ghost', CH, { workUnitId: 'wu-ghost', createdAt: daysAgo(40) }));
+
+    const result = await narrowStore.archiveChannelMessages();
+
+    expect(result.archivedMessages).toBe(3);
+    expect(rawLines(hotPath()).map(r => r.id)).toEqual(['m-active', 'm-invalid']);
+    expect(rawLines(coldPath('2026-07')).map(r => r.id)).toEqual(['m-closed', 'm-legacy', 'm-ghost']);
   });
 
   it('幂等：连跑两次不重复归档（冷文件不增行、热文件不再重写）', async () => {
