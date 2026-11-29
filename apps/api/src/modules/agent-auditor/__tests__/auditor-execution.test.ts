@@ -41,6 +41,7 @@ vi.mock('../../knowledge/producers/eval-case-generator.js', () => ({
 }));
 
 import { skillStore } from '../../skills/skill-store.js';
+import { registerChannelConfigReadPort } from '../../../core/channel-config-read-port.js';
 import {
   applyLowRiskSuggestions,
   pushConfirmationCards,
@@ -156,6 +157,10 @@ describe('pushConfirmationCards()', () => {
 
     beforeEach(() => {
       mockSubmitProposal.mockClear();
+      registerChannelConfigReadPort({
+        get: vi.fn(),
+        list: vi.fn(async () => [{ id: 'ch-sys', name: '#系统' }]),
+      } as any);
       savedStudioHome = process.env.STUDIO_HOME;
       process.env.STUDIO_HOME = studioHome;
       fs.mkdirSync(usersDir, { recursive: true });

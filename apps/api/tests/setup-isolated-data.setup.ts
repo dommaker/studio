@@ -29,6 +29,9 @@ import { registerEvolutionAgentProfilePortLoader, resetEvolutionAgentProfilePort
 import { registerAgentStateCleanupPortLoader, resetAgentStateCleanupPort } from '../src/modules/ops/agent-state-cleanup-port';
 import { registerTriggerAgentProfileReadPortLoader, resetTriggerAgentProfileReadPort } from '../src/modules/triggers/trigger-agent-profile-port';
 import { registerDistillAgentProfilePortLoader, resetDistillAgentProfilePort } from '../src/modules/distill/agent-profile-port';
+import { registerChannelConfigReadPortLoader, resetChannelConfigReadPort } from '../src/modules/channels/channel-config-read-port';
+import { registerRequirementChannelReadPortLoader, resetRequirementChannelReadPort } from '../src/modules/requirements/requirement-channel-read-port';
+import { registerDefaultChannelWritePortLoader, resetDefaultChannelWritePort } from '../src/modules/ops/default-channel-write-port';
 import { patchMktempCleanup, sweepStaleMkdtempDirs } from './mkdtemp-cleanup';
 
 // mkdtemp 泄漏防护（2026-08-26 /tmp 3.9 万残留事故）：先打补丁，本文件创建的
@@ -49,6 +52,9 @@ function registerTestPortLoaders(): void {
   resetAgentReadPorts();
   resetAgentStateWritePort();
   resetChannelAgentProfileWritePort();
+  resetChannelConfigReadPort();
+  resetRequirementChannelReadPort();
+  resetDefaultChannelWritePort();
   resetEvolutionAgentProfilePort();
   resetAgentStateCleanupPort();
   resetTriggerAgentProfileReadPort();
@@ -61,20 +67,31 @@ function registerTestPortLoaders(): void {
     ]);
     registerProjectReadPort(projectRead);
   });
+  const loadChannelPorts = async () => {
+    const { registerChannelPersistencePorts } = await import('../src/bootstrap/channel-sinks');
+    registerChannelPersistencePorts();
+  };
   const loadAgentPorts = async () => {
     const { registerAgentPersistencePorts } = await import('../src/bootstrap/agent-sinks');
     registerAgentPersistencePorts();
   };
-  registerAgentReadPortLoader(loadAgentPorts);
+  registerAgentReadPortLoader(async () => {
+    await loadAgentPorts();
+    await loadChannelPorts();
+  });
   registerAgentStateWritePortLoader(loadAgentPorts);
   registerChannelAgentProfileWritePortLoader(loadAgentPorts);
+  registerChannelConfigReadPortLoader(loadChannelPorts);
+  registerRequirementChannelReadPortLoader(loadChannelPorts);
+  registerDefaultChannelWritePortLoader(loadChannelPorts);
   registerEvolutionAgentProfilePortLoader(loadAgentPorts);
   registerAgentStateCleanupPortLoader(loadAgentPorts);
   registerTriggerAgentProfileReadPortLoader(loadAgentPorts);
   registerDistillAgentProfilePortLoader(loadAgentPorts);
-  registerWorkUnitPortLoader(async () => {
+  registerWorkUnitPortLoader(async (name) => {
     const { registerWorkUnitSinks } = await import('../src/bootstrap/workunit-sinks');
     await loadAgentPorts();
+    if (name === 'channel') await loadChannelPorts();
     registerWorkUnitSinks();
   });
 }

@@ -9,7 +9,7 @@ import { FileStore, type AgentProfileData } from '@dommaker/studio-shared';
 import { dispatchMentionMessage, dispatchNewTaskMessage, type WuDispatchDeps } from '../wu-dispatch.js';
 import { getChannelMessageService } from '../channel-message.service.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
-import { initStore } from '../../../core/store.js';
+import { getChannelConfigStore, initStore } from '../../../core/store.js';
 
 let channelId: string;
 let tmpDir: string;
@@ -33,6 +33,7 @@ function createTestAgent(store: FileStore, name: string, overrides?: Partial<Age
 function makeDeps(reportDroppedRefs?: (message: unknown) => Promise<void>): WuDispatchDeps {
   return {
     fs: fileStore,
+    configStore: getChannelConfigStore(),
     wuService: workUnitService,
     reportDroppedRefs: reportDroppedRefs ?? (async () => {}),
   };

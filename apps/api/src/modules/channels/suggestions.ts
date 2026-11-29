@@ -24,8 +24,9 @@ import { parseChannels, deriveDisplayState, FileStore, type WorkUnitSnapshot } f
 import { MANUAL_GATE_TYPES } from '../workunit/index.js';
 import { parseWuMetadata } from '../workunit/index.js';
 import { summarizeBlockReason } from '../workunit/index.js';
-import { getStore } from '../../core/store.js';
+import { getChannelConfigStore, getStore } from '../../core/store.js';
 import { logger } from '@dommaker/studio-shared/node';
+import type { ChannelConfigStore } from './persistence.js';
 
 /**
  * 宽限期阈值集中配置（#441 决议：断链/无接管判定带宽限期，阈值集中一处，
@@ -74,6 +75,7 @@ export interface ChannelSuggestionsResult {
 
 export interface ChannelSuggestionsDeps {
   fileStore?: FileStore;
+  configStore?: ChannelConfigStore;
   /** 测试注入：推导「现在」时刻（宽限/租约判定锚点） */
   now?: Date;
 }
@@ -194,9 +196,10 @@ async function deriveChannelSuggestionsInner(
   deps: ChannelSuggestionsDeps,
 ): Promise<DeriveInner> {
   const fileStore = deps.fileStore ?? getStore();
+  const configStore = deps.configStore ?? getChannelConfigStore();
   const now = deps.now ?? new Date();
   {
-    const channel = await fileStore.getChannel(channelId);
+    const channel = await configStore.get(channelId);
     if (!channel) return EMPTY;
 
     // B2：channelId 过滤下推 getIndex（缓存命中只克隆命中行，不再全量快照后手 filter）

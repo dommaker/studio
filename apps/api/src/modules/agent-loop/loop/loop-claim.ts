@@ -113,7 +113,7 @@ export class LoopClaim {
     try {
       const wu = await deps.workUnits.getById(wuId);
       if (!wu?.channelId) return;
-      const channel = await deps.fileStore.getChannel(wu.channelId);
+      const channel = await (await (await import('../../../core/channel-config-read-port.js')).channelConfigReadPort()).get(wu.channelId);
       const memberIds = parseChannels(channel?.members);
       if (memberIds.length === 0) return;
       const activeMembers = (await (await agentProfileReadPort()).list({ status: 'active' }))

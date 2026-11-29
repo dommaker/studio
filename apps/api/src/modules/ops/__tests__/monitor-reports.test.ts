@@ -75,6 +75,7 @@ vi.mock('@dommaker/harness', async (importOriginal) => {
 });
 
 import { evaluateTrajectory, dailyReflection } from '../monitor-reports.js';
+import { registerChannelConfigReadPort } from '../../../core/channel-config-read-port.js';
 
 function readEventLines(): any[] {
   if (!fs.existsSync(eventsFile)) return [];
@@ -85,13 +86,18 @@ function readEventLines(): any[] {
 }
 
 function makeFileStore(overrides: Record<string, unknown> = {}): any {
-  return {
+  const store = {
     getIndex: vi.fn(async () => []),
     readJsonl: vi.fn(async () => []),
     appendJsonl: vi.fn(async () => {}),
     listChannels: vi.fn(async () => []),
     ...overrides,
   };
+  registerChannelConfigReadPort({
+    get: vi.fn(async () => null),
+    list: store.listChannels,
+  } as any);
+  return store;
 }
 
 beforeEach(() => {
@@ -211,6 +217,8 @@ describe('dailyReflection', () => {
       }),
     }));
     vi.resetModules();
+    const { registerChannelConfigReadPort: register } = await import('../../../core/channel-config-read-port.js');
+    register({ get: vi.fn(), list: fileStore.listChannels } as any);
     const { dailyReflection: dr } = await import('../monitor-reports.js');
 
     await dr(fileStore, { lastDailyReflectionTs: 0 });
@@ -246,6 +254,8 @@ describe('dailyReflection', () => {
       }),
     }));
     vi.resetModules();
+    const { registerChannelConfigReadPort: register } = await import('../../../core/channel-config-read-port.js');
+    register({ get: vi.fn(), list: fileStore.listChannels } as any);
     const { dailyReflection: dr } = await import('../monitor-reports.js');
 
     await dr(fileStore, { lastDailyReflectionTs: 0 });
@@ -290,11 +300,13 @@ describe('dailyReflection', () => {
       }),
     }));
     vi.resetModules();
+    const { registerChannelConfigReadPort: register } = await import('../../../core/channel-config-read-port.js');
     const { dailyReflection: dr } = await import('../monitor-reports.js');
 
     const fileStore = makeFileStore({
       listChannels: vi.fn(async () => [{ id: 'ch-sys', name: '#系统' }]),
     });
+    register({ get: vi.fn(), list: fileStore.listChannels } as any);
     await dr(fileStore, { lastDailyReflectionTs: 0 });
 
     expect(posted.length).toBeGreaterThan(0);

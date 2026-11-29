@@ -16,8 +16,11 @@
  * 消费方：publish 建 plan 单（plan 档）、analysis-handoff TASK 拆派工与
  * workunit feature 展开（implement 档）、review-dispatcher 建评审单（review 档）。
  */
-import { parseChannels, type ChannelData, type FileStore } from '@dommaker/studio-shared';
+import { parseChannels, type FileStore } from '@dommaker/studio-shared';
 import { agentProfileReadPort } from '../agents/index.js';
+import { getChannelConfigStore } from '../../core/store.js';
+import type { ChannelConfigStore } from './persistence.js';
+import type { ChannelData } from './persistence-types.js';
 
 export const ROUTING_STAGES = ['plan', 'implement', 'review'] as const;
 export type RoutingStage = (typeof ROUTING_STAGES)[number];
@@ -43,11 +46,12 @@ export interface StageRoutingResolution {
 
 /** 解析频道某阶段的路由指名。任何失败都返回 profileId=null（回池涌现），不抛错 */
 export async function resolveStageRouting(
-  fileStore: FileStore,
+  _fileStore: FileStore,
   channelId: string,
   stage: RoutingStage,
+  configStore: ChannelConfigStore = getChannelConfigStore(),
 ): Promise<StageRoutingResolution> {
-  const channel = await fileStore.getChannel(channelId).catch(() => null);
+  const channel = await configStore.get(channelId).catch(() => null);
   const configured = channel?.routing?.[stage];
   if (!channel || !configured) return { profileId: null };
 
@@ -101,9 +105,9 @@ export async function resolveOrNotice(
   fileStore: FileStore,
   channelId: string,
   stage: RoutingStage,
-  opts: { notConfiguredText?: string } = {},
+  opts: { notConfiguredText?: string; configStore?: ChannelConfigStore } = {},
 ): Promise<ResolveOrNoticeResult> {
-  const resolution = await resolveStageRouting(fileStore, channelId, stage);
+  const resolution = await resolveStageRouting(fileStore, channelId, stage, opts.configStore);
   if (resolution.profileId) return { resolution, notice: null };
   if (resolution.fallback) {
     const notice = shouldEmitFallbackReminder(channelId, stage, resolution)

@@ -8,7 +8,7 @@
 
 | 导出 | 文件 | 说明 |
 | --- | --- | --- |
-| `triggerRequirement` | `command-runner.ts` | 提交需求到 #研发 频道并创建 WorkUnit，返回确认消息 |
+| `triggerRequirement` | `command-runner.ts` | 提交需求到 #研发 频道并创建 WorkUnit，返回确认消息；#770 起首个 rnd 频道经 ChannelConfigReadPort 读取，不接旧 FileStore |
 | `isAuthorizedInteraction` | `interaction-authorization.ts` | 按 guild/channel/user/role 环境 allowlist 判定非 PING 来源授权 |
 | `router` | `routes.ts` | Express Router，处理 `/interactions` POST 端点，含 Ed25519 签名验证 |
 

@@ -2,7 +2,7 @@
  * AgentProfile Service — 简化 Agent 身份 CRUD
  *
  * AS-025 Phase 2: name + description + channels
- * Storage: AgentStore（Profile）+ FileStore（Channel config，待下一提交归域）
+ * Storage: AgentStore（Profile）+ caller-owned channel port（Channel config）
  * 决策 9: create 支持 preset——从 `.agents/roles/<preset>.yaml` 带入
  * description/persona/acceptedTypes（显式传入字段优先于预设）。
  */
@@ -11,8 +11,9 @@ import { randomUUID } from 'crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import yaml from 'js-yaml';
-import { eventBus, FileStore, parseChannels, stringifyChannels, type ChannelData } from '@dommaker/studio-shared';
+import { eventBus, FileStore, parseChannels, stringifyChannels } from '@dommaker/studio-shared';
 import type { AgentProfileData } from './persistence-types.js';
+import { agentChannelPort, type AgentChannelConfig } from './agent-read-ports.js';
 import type { AgentStore } from './persistence.js';
 import { getAgentStore } from '../../core/store.js';
 import { clearCache } from '../../middleware/api-cache.js';
@@ -298,7 +299,7 @@ export class AgentProfileService {
 
     // Filter by channelId (Channel.members contains AgentProfile IDs; empty = no members, #699)
     if (channelId) {
-      const channel = await this.fileStore.getChannel(channelId);
+      const channel = await (await agentChannelPort()).get(channelId);
       const memberIds: string[] = channel?.members ? JSON.parse(channel.members) : [];
       profiles = profiles.filter(p => memberIds.includes(p.id));
     }
@@ -403,7 +404,8 @@ export class AgentProfileService {
     // 清理 channel.members 中的悬空引用（channel.members 是成员关系唯一事实源）
     // #497: 同步收敛 channel.routing 中指名该 profile 的档（归一化为 null，其他档不动）——
     // 否则悬空指名此后每次派生单都触发 fallback 提醒，配置漂移无人修。
-    const channels = await this.fileStore.listChannels();
+    const channelPort = await agentChannelPort();
+    const channels = await channelPort.list();
     let channelTouched = false;
     for (const ch of channels) {
       const ids = parseChannels(ch.members);
@@ -411,15 +413,15 @@ export class AgentProfileService {
       const routing = ch.routing;
       const routingHit = routing != null && Object.values(routing).some(v => v === id);
       if (!memberHit && !routingHit) continue;
-      await this.fileStore.updateChannel(ch.id, {
+      await channelPort.updateChannel(ch.id, {
         ...(memberHit ? { members: JSON.stringify(ids.filter(m => m !== id)) } : {}),
         ...(routingHit
-          ? { routing: Object.fromEntries(Object.entries(routing!).map(([k, v]) => [k, v === id ? null : v])) as ChannelData['routing'] }
+          ? { routing: Object.fromEntries(Object.entries(routing!).map(([k, v]) => [k, v === id ? null : v])) as AgentChannelConfig['routing'] }
           : {}),
       });
       channelTouched = true;
     }
-    // 直写 fileStore.updateChannel 绕过 channel.service 的写后失效——补同款失效，
+    // 直写 channel port 绕过 channel.service 的写后失效——补同款失效，
     // 否则 GET /channels 30s apiCache 继续服务旧 members/routing（键同 invalidateListCache）
     if (channelTouched) await clearCache('/api/v1/channels');
     // F1: notify AgentLoopRegistry (unmounts the loop)

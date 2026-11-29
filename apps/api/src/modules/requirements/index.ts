@@ -6,6 +6,8 @@
  */
 export { requirementReadPort, registerRequirementReadPort } from './requirement-read-port.js';
 export type { RequirementReadPort } from './requirement-read-port.js';
+export { requirementChannelReadPort, registerRequirementChannelReadPort, resetRequirementChannelReadPort } from './requirement-channel-read-port.js';
+export type { RequirementChannel, RequirementChannelReadPort } from './requirement-channel-read-port.js';
 export { deriveChannelReqPmo, listChannelReqPmoProjects } from './channel-req-pmo.js';
 export type { ChannelReqPmoLink, ProjectLike } from './channel-req-pmo.js';
 export { OWNERSHIP_WAITING_QUESTION, resolveWorkspaceForWU } from './ownership-resolver.js';

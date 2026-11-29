@@ -35,6 +35,8 @@ import { approveProposal, rejectProposal, getProposalStatus } from '../../review
 import { registerChannelCardPoster } from '../../review-proposal/card.js';
 import { registerAuditorReviewAdapter, submitAuditorSuggestionProposal, findAuditorCardMessageId } from '../review-adapter.js';
 import type { Suggestion } from '../auditor-rules.js';
+import { initStore } from '../../../core/store.js';
+import { registerChannelPersistencePorts } from '../../../bootstrap/channel-sinks.js';
 
 const SUGGESTIONS: Suggestion[] = [
   { type: 'param_tuning', risk: 'low', agentType: 'developer', detail: '调低重试上限到 2' },
@@ -71,7 +73,7 @@ beforeEach(() => {
   clearReviewProposalAdapters();
   tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'auditor-review-adapter-'));
   dataDir = path.join(tmpRoot, 'data');
-  fileStore = new FileStore(tmpRoot);
+  fileStore = initStore(tmpRoot);
   mockCreateCardMessage.mockResolvedValue({ id: 'msg-1' });
   // Phase 5 SCC 第一刀 #3：发卡经装配注入的 ChannelCardPoster
   registerChannelCardPoster((post) =>
@@ -189,7 +191,8 @@ describe('approve — onApprove 建未指派 task 工单（自旧 card-decision 
     const { proposalId } = await submitAuditorSuggestionProposal(SUGGESTIONS);
 
     // 换用一个没有 #系统 频道的 fileStore 重注册（提案存取在 dataDir 共享，频道解析走新 store）
-    const loneStore = new FileStore(path.join(tmpRoot, 'lone'));
+    const loneStore = initStore(path.join(tmpRoot, 'lone'));
+    registerChannelPersistencePorts();
     registerAuditorReviewAdapter({ fileStore: loneStore, dataDir });
 
     const result = await approveProposal('auditor', proposalId);

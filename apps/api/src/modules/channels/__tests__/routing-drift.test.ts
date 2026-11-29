@@ -11,6 +11,7 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import { FileStore, stringifyChannels } from '@dommaker/studio-shared';
 import { AgentProfileService } from '../../agents/agent-profile.service.js';
+import { initStore, resetStoreForTesting } from '../../../core/store.js';
 import {
   buildMemberRemovalWarning,
   shouldEmitFallbackReminder,
@@ -47,12 +48,13 @@ async function seedChannel(id: string, opts: {
 
 beforeEach(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'routing-drift-test-'));
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   service = new AgentProfileService(fileStore);
   resetFallbackReminderCooldown();
 });
 
 afterEach(() => {
+  resetStoreForTesting();
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 

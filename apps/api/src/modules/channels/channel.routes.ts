@@ -299,7 +299,7 @@ writeRoutes.patch('/:id', defineRoute(
         data.routing = validated.value;
       }
     }
-    return translating(getChannelService().update(params.id, data as Partial<import('@dommaker/studio-shared').ChannelData>));
+    return translating(getChannelService().update(params.id, data as Partial<import('./persistence-types.js').ChannelData>));
   },
 ));
 

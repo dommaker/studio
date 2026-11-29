@@ -8,6 +8,7 @@ import { WorkUnitService } from './workunit-review.js';
 import { parseWuMetadata } from './wu-metadata.js';
 import { postWuSystemMessage } from './wu-messenger.js';
 import type { DocUpdateIssue, DocUpdateRequestMetadata } from './workunit.types.js';
+import { workUnitPort } from './workunit-ports.js';
 
 export interface DocUpdateFinding extends DocUpdateIssue {
   channelId?: string;
@@ -126,7 +127,7 @@ async function resolveChannelId(input: DocUpdateFinding, fileStore: FileStore): 
     const source = (await fileStore.getIndex({ id: input.sourceWorkUnitId }))[0];
     if (source?.channelId) return source.channelId;
   }
-  const system = (await fileStore.listChannels({ name: '#系统', excludeArchived: true }))
+  const system = (await (await workUnitPort('channel')).list({ name: '#系统', excludeArchived: true }))
     .find(channel => channel.name === '#系统');
   return system?.id ?? '';
 }

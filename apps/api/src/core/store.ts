@@ -31,6 +31,7 @@ import { studioPath } from '@dommaker/studio-shared/studio-dir';
 import { RequirementStore } from '../modules/requirements/persistence.js';
 import { EvolutionProposalStore } from '../modules/evolution/persistence.js';
 import { AgentStore } from '../modules/agents/persistence.js';
+import { ChannelConfigStore } from '../modules/channels/persistence.js';
 
 interface StoreEntry {
   readonly core: FileStoreCore;
@@ -42,6 +43,7 @@ interface PersistenceComposition {
   readonly requirementStore: RequirementStore;
   readonly evolutionProposalStore: EvolutionProposalStore;
   readonly agentStore: AgentStore;
+  readonly channelConfigStore: ChannelConfigStore;
 }
 
 /** 按数据根缓存的惰性实例（未钉定时的兜底面） */
@@ -97,6 +99,7 @@ function getPersistenceComposition(): PersistenceComposition {
       requirementStore: new RequirementStore(core),
       evolutionProposalStore: new EvolutionProposalStore(core),
       agentStore: new AgentStore(core),
+      channelConfigStore: new ChannelConfigStore(core),
     };
     compositions.set(core, composition);
   }
@@ -116,6 +119,11 @@ export function getEvolutionProposalStore(): EvolutionProposalStore {
 /** Agents owner 与 bootstrap 专用；跨域消费只能经 ports。 */
 export function getAgentStore(): AgentStore {
   return getPersistenceComposition().agentStore;
+}
+
+/** Channels owner 与 bootstrap 专用；跨域消费只能经 ports。 */
+export function getChannelConfigStore(): ChannelConfigStore {
+  return getPersistenceComposition().channelConfigStore;
 }
 
 /** 测试专用：清除钉定与惰性缓存（业务代码/业务测试不应调用） */

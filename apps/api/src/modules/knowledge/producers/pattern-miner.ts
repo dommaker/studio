@@ -15,7 +15,6 @@ import {
 } from '@dommaker/studio-shared';
 // #335：窗口读口（尾部倒读 + 窗口外早停），替代 readFileSync 全量读
 import { readStudioEventsSince } from '../../../utils/studio-events-tail.js';
-import { getStore } from '../../../core/store.js';
 import { logger } from '@dommaker/studio-shared/node';
 
 // D18: tool:call trace 读自统一事件文件（~/.studio/logs/studio-events.jsonl，测试期隔离）
@@ -124,7 +123,7 @@ export class PatternMiner {
 
         if (activePatterns.length > 0) {
           const { getChannelMessageService } = await import('../../channels/index.js');
-          const sysChannels = await getStore().listChannels({ name: '#系统' });
+          const sysChannels = await (await (await import('../../../core/channel-config-read-port.js')).channelConfigReadPort()).list({ name: '#系统' });
           const sysChannel = sysChannels[0] ?? null;
           if (sysChannel) {
             const insightLines = activePatterns.map((e) => {

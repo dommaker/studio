@@ -1,16 +1,15 @@
 /**
- * Persistence adapters：已迁域委托所属域 store，其余暂委托旧 FileStore。
+ * Persistence adapters：跨域窄口机械委托所属域 store。
  * 不在此夹带调用方业务流程或建立 API 总 FileStore。
  */
-import type { FileStore } from '@dommaker/studio-shared';
-import type { AgentChannelWritePort, AgentDirectoryMaintenancePort, AgentProfileReadPort, AgentStateReadPort } from '../modules/agents/index.js';
+import type { AgentChannelReadPort, AgentChannelWritePort, AgentDirectoryMaintenancePort, AgentProfileReadPort, AgentStateReadPort } from '../modules/agents/index.js';
 import type { AgentStateWritePort } from '../modules/agent-loop/index.js';
 import type { ChannelAgentProfileWritePort, ChannelConfigReadPort } from '../modules/channels/index.js';
 import type { EvolutionAgentProfilePort } from '../modules/evolution/index.js';
 import type { AgentStateCleanupPort, DefaultChannelWritePort } from '../modules/ops/index.js';
-import type { RequirementReadPort } from '../modules/requirements/index.js';
+import type { RequirementChannelReadPort, RequirementReadPort } from '../modules/requirements/index.js';
 import type { TriggerAgentProfileReadPort } from '../modules/triggers/index.js';
-import type { WorkUnitAgentProfileReadPort, WorkUnitAgentStateReadPort } from '../modules/workunit/index.js';
+import type { WorkUnitAgentProfileReadPort, WorkUnitAgentStateReadPort, WorkUnitChannelConfigPort } from '../modules/workunit/index.js';
 
 type AgentPersistence = AgentDirectoryMaintenancePort & AgentStateCleanupPort & ChannelAgentProfileWritePort & {
   getProfile(id: string): ReturnType<AgentProfileReadPort['get']>;
@@ -20,6 +19,11 @@ type AgentPersistence = AgentDirectoryMaintenancePort & AgentStateCleanupPort & 
   listStates(): ReturnType<AgentStateReadPort['list']>;
   createState: AgentStateWritePort['createState'];
   updateState: AgentStateWritePort['updateState'];
+};
+
+type ChannelPersistence = ChannelConfigReadPort & {
+  create(data: Parameters<DefaultChannelWritePort['createChannel']>[0]): Promise<void>;
+  update(id: string, patch: Parameters<AgentChannelWritePort['updateChannel']>[1]): Promise<void>;
 };
 
 export function createRequirementReadAdapter(
@@ -42,10 +46,28 @@ export function createAgentStateReadAdapter(agentStore: AgentPersistence): Agent
   };
 }
 
-export function createChannelConfigReadAdapter(fileStore: FileStore): ChannelConfigReadPort {
+export function createChannelConfigReadAdapter(store: ChannelPersistence): ChannelConfigReadPort {
   return {
-    get: id => fileStore.getChannel(id),
-    list: filter => fileStore.listChannels(filter),
+    get: id => store.get(id),
+    list: filter => store.list(filter),
+  };
+}
+
+export function createAgentChannelReadAdapter(store: ChannelPersistence): AgentChannelReadPort {
+  return {
+    get: id => store.get(id),
+    list: () => store.list(),
+  };
+}
+
+export function createRequirementChannelReadAdapter(store: ChannelPersistence): RequirementChannelReadPort {
+  return { get: id => store.get(id) };
+}
+
+export function createWorkUnitChannelConfigAdapter(store: ChannelPersistence): WorkUnitChannelConfigPort {
+  return {
+    get: id => store.get(id),
+    list: filter => store.list(filter),
   };
 }
 
@@ -63,8 +85,8 @@ export function createChannelAgentProfileWriteAdapter(agentStore: AgentPersisten
   return { createProfile: data => agentStore.createProfile(data) };
 }
 
-export function createAgentChannelWriteAdapter(fileStore: FileStore): AgentChannelWritePort {
-  return { updateChannel: (id, patch) => fileStore.updateChannel(id, patch) };
+export function createAgentChannelWriteAdapter(store: ChannelPersistence): AgentChannelWritePort {
+  return { updateChannel: (id, patch) => store.update(id, patch) };
 }
 
 export function createAgentStateWriteAdapter(agentStore: AgentPersistence): AgentStateWritePort {
@@ -97,6 +119,6 @@ export function createTriggerAgentProfileAdapter(agentStore: AgentPersistence): 
   return { list: () => agentStore.listProfiles() };
 }
 
-export function createDefaultChannelWriteAdapter(fileStore: FileStore): DefaultChannelWritePort {
-  return { createChannel: data => fileStore.createChannel(data) };
+export function createDefaultChannelWriteAdapter(store: ChannelPersistence): DefaultChannelWritePort {
+  return { createChannel: data => store.create(data) };
 }

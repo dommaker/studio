@@ -29,7 +29,7 @@ export async function buildRosterSection(
 ): Promise<BuiltSection> {
   if (!wu.channelId || tokenBudget <= 0) return { section: '', tokens: 0, originalTokens: 0 };
 
-  const channel = await deps.fileStore.getChannel(wu.channelId);
+  const channel = await (await (await import('../../../core/channel-config-read-port.js')).channelConfigReadPort()).get(wu.channelId);
   const memberIds = parseChannels(channel?.members);
   const profiles = await agentProfileReadPort();
   const resolved = await Promise.all(memberIds.map(id => profiles.get(id).catch(() => null)));

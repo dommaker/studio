@@ -27,7 +27,7 @@ import { WorkUnitService, EffectService, snapshotToData, type EffectHandlerConte
 import { MANUAL_GATE_TYPES } from '../workunit/index.js';
 import { postWuSystemMessage } from '../workunit/index.js';
 import { parseWuMetadata, clearSessionBookkeeping } from '../workunit/index.js';
-import { resolveOrNotice } from '../channels/index.js';
+import { channelConfigReadPort, resolveOrNotice } from '../channels/index.js';
 import { dispatchMonitorAlerts } from '../ops/index.js';
 import { isSystemRole } from '../../core/system-role.js';
 import type { ParsedReviewReport } from './review-contract.js';
@@ -121,7 +121,7 @@ export class ReviewDispatcher {
 
   /** 频道 active 成员（不含 studio）；members 未回填（历史频道）返回 null = 成员未知 */
   private async getChannelActiveMembers(channelId: string): Promise<AgentProfileData[] | null> {
-    const channel = await this.fileStore.getChannel(channelId);
+    const channel = await (await channelConfigReadPort()).get(channelId);
     // P0 修复：安全解析 members —— 损坏 JSON / 非数组 / 双重编码一律按无成员处理
     const memberIds = parseChannels(channel?.members);
     if (memberIds.length === 0) return null;

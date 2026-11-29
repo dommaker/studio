@@ -18,8 +18,9 @@
  * 以 metadata.workspaceRoot 字符串形式进入 WU，agent-loop 直接作为执行根目录
  * （与 task.parameters.workspaceRoot 消费方式兼容，不经 workspace 记录解析）。
  */
-import { FileStore, stripTrailingSlashes, type ChannelData } from '@dommaker/studio-shared';
+import { FileStore, stripTrailingSlashes } from '@dommaker/studio-shared';
 import { projectReadPort } from './project-read-port.js';
+import { requirementChannelReadPort, type RequirementChannel } from './requirement-channel-read-port.js';
 import { RequirementService } from './requirement.service.js';
 import { getStore } from '../../core/store.js';
 import { logger } from '@dommaker/studio-shared/node';
@@ -52,7 +53,7 @@ export interface ResolveWorkspaceInput {
    * #525 P2-2（决策 #517 项 3）：调用方已读出的频道记录。
    * 传入时优先级 3（频道 defaultPath）不再重复 getChannel；未传入保持现状读。
    */
-  channel?: ChannelData | null;
+  channel?: RequirementChannel | null;
   /** 项目查询（可注入，测试用 stub 隔离 PMO 依赖） */
   getProject?: (projectId: string) => Promise<{ gitRepo?: string | null } | null>;
 }
@@ -110,7 +111,9 @@ export async function resolveWorkspaceForWU(input: ResolveWorkspaceInput): Promi
   // 3. 频道 defaultPath（#272 决策 #251 Q2'：默认工程 = 本地 repo，直接作执行根）
   if (input.channelId) {
     try {
-      const channel = input.channel !== undefined ? input.channel : await fileStore.getChannel(input.channelId);
+      const channel = input.channel !== undefined
+        ? input.channel
+        : await (await requirementChannelReadPort()).get(input.channelId);
       if (channel?.defaultPath) {
         return { source: 'channel-default-path', workspaceRoot: channel.defaultPath, projectId: null };
       }

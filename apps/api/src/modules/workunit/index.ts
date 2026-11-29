@@ -38,5 +38,5 @@ export type { DocUpdateDocument, DocUpdateIssue, DocUpdateRequestMetadata, Unfit
 export { buildStatusById, hasUnfinishedDeps } from './wu-dependencies.js';
 export { postWuSystemMessage } from './wu-messenger.js';
 export { registerWorkUnitPorts, resetWorkUnitPorts, workUnitPort } from './workunit-ports.js';
-export type { WorkUnitAgentProfileReadPort, WorkUnitAgentStateReadPort } from './workunit-ports.js';
+export type { WorkUnitAgentProfileReadPort, WorkUnitAgentStateReadPort, WorkUnitChannelConfigPort } from './workunit-ports.js';
 export { clearSessionBookkeeping, mergedWuView, parseWuMetadata, parseWuTitle } from './wu-metadata.js';

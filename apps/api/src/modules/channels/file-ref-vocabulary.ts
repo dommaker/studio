@@ -26,8 +26,9 @@ import { execFile } from 'node:child_process';
 import { FileStore, stripTrailingSlashes } from '@dommaker/studio-shared';
 // P2-c 拆环：projectService 转闭包内动态 import（channels→pmo 静态边清零）
 import { listChannelReqPmoProjects, type ChannelReqPmoLink, type ProjectLike } from '../requirements/index.js';
-import { getStore } from '../../core/store.js';
+import { getChannelConfigStore, getStore } from '../../core/store.js';
 import { logger } from '@dommaker/studio-shared/node';
+import type { ChannelConfigStore } from './persistence.js';
 import { withExecutionRepo } from '../../utils/execution-repo-policy.js';
 
 export { listChannelReqPmoProjects };
@@ -48,6 +49,7 @@ export interface FileRefDrop extends FileRef {
 
 export interface FileRefVocabularyDeps {
   fileStore?: FileStore;
+  configStore?: ChannelConfigStore;
   /** 默认 projectService.get（读取时合成单腿） */
   getProject?: (projectId: string) => Promise<ProjectLike | null>;
   /** 默认 projectService.findChoreProject（只查不建，热路径零副作用） */
@@ -155,13 +157,14 @@ async function computeCandidateReposFresh(
   deps: FileRefVocabularyDeps = {},
 ): Promise<string[]> {
   const fileStore = deps.fileStore ?? getStore();
+  const configStore = deps.configStore ?? getChannelConfigStore();
   const getProject = deps.getProject ?? (async (id: string) => (await import('../pmo/index.js')).projectService.get(id));
   const findChoreProject = deps.findChoreProject ?? (async (id: string) => (await import('../pmo/index.js')).projectService.findChoreProject(id));
 
   // 基础序：默认工程（defaultPath）→ REQ 挂接 PMO（含多腿）→ 杂务 PMO
   const base: string[] = [];
   try {
-    const channel = await fileStore.getChannel(channelId);
+    const channel = await configStore.get(channelId);
     if (channel?.defaultPath) base.push(channel.defaultPath);
   } catch (err) {
     logger.warn('[FileRefVocabulary] Channel default path resolution failed, skipped', {

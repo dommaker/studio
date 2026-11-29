@@ -11,7 +11,9 @@
  * 决策 11: 路由层不认识 skill——`+skill名` token 保留在 scope 原文，
  * 由 agent-loop step 时经 parseSkillHintsFromScope 解析（skill-selector.ts）。
  */
-import { FileStore, WorkUnitMetadataRepository, type ChannelData, type MandatePrincipal } from '@dommaker/studio-shared';
+import { FileStore, WorkUnitMetadataRepository, type MandatePrincipal } from '@dommaker/studio-shared';
+import type { ChannelData } from './persistence-types.js';
+import type { ChannelConfigStore } from './persistence.js';
 import { getChannelMessageService, type MessageMeta, type MessageRecord } from './channel-message.service.js';
 import { WorkUnitService, TraceLink, WaitingGate } from '../workunit/index.js';
 import { resumeWaitingWorkUnit } from '../workunit/index.js';
@@ -26,7 +28,7 @@ import {
 } from './file-ref-vocabulary.js';
 import { writeStudioEvent } from '@dommaker/studio-shared';
 import { recordAgentDecision } from '../audit-logs/index.js';
-import { getStore } from '../../core/store.js';
+import { getChannelConfigStore, getStore } from '../../core/store.js';
 import { logger } from '@dommaker/studio-shared/node';
 
 /**
@@ -34,6 +36,7 @@ import { logger } from '@dommaker/studio-shared/node';
  */
 export interface DispatchContext {
   fs?: FileStore;
+  configStore?: ChannelConfigStore;
   reqId?: string | null;
   traceId?: string | null;
   /** 服务端认证主体；消息文本/meta 不参与 Mandate 身份判定。 */
@@ -100,6 +103,7 @@ export async function routeMessage(
   ctx?: DispatchContext,
 ) {
   const resolvedFs = ctx?.fs ?? getStore();
+  const resolvedConfigStore = ctx?.configStore ?? getChannelConfigStore();
   // Use resolved FileStore for WorkUnitService (supports test injection)
   const wuService = new WorkUnitService(resolvedFs);
 
@@ -112,6 +116,7 @@ export async function routeMessage(
     try {
       const validation = await validateFileRefs(channelId, ctx.files, {
         fileStore: resolvedFs,
+        configStore: resolvedConfigStore,
         ...ctx.fileRefDeps,
       });
       if (validation.kept.length > 0) filesMeta = { files: validation.kept };
@@ -230,7 +235,7 @@ export async function routeMessage(
       reqId: ctx?.reqId,
       traceId: ctx?.traceId,
       channel: ctx?.channel,
-    }, { fs: resolvedFs, wuService, filesMeta, requestedBy: ctx?.requestedBy, reportDroppedRefs });
+    }, { fs: resolvedFs, configStore: resolvedConfigStore, wuService, filesMeta, requestedBy: ctx?.requestedBy, reportDroppedRefs });
   }
 
   // Priority 3（#632，决策12 默认角色退役后）：无 @ 无 replyTo 消息归宿。
@@ -244,7 +249,7 @@ export async function routeMessage(
       traceId: ctx.traceId,
       channel: ctx.channel,
     }, {
-      fs: resolvedFs, wuService, filesMeta, requestedBy: ctx?.requestedBy, reportDroppedRefs,
+      fs: resolvedFs, configStore: resolvedConfigStore, wuService, filesMeta, requestedBy: ctx?.requestedBy, reportDroppedRefs,
     });
   }
 

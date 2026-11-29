@@ -45,7 +45,7 @@ E1 约束进化（vision §6 / docs/plans/2026-07-flywheel-repair.md §4）：�
   （trailer `Governance-Approved: <提案号>`，同退休 applier 口径，commit 失败降级
   warn 不阻断）。action='upgrade'（应用层→通用层）：发起端点在
   harness/constraints.routes.ts `POST /constraints/propose-upgrade`；approve →
-  调 harness `packProposal` 库函数，使用返回的材料路径与正文回帖 #系统（不自动开 issue）。
+  调 harness `packProposal` 库函数，使用返回的材料路径与正文回帖 #系统（不自动开 issue）；#770 起频道经 core ChannelConfigReadPort 解析，接 ChannelConfigStore。
   防重复提案消耗标记 = 提案记录本身（同 entryId 任何状态含 rejected 即跳过），
   不回写知识条目。存储走正本默认物化 `<dataDir>/constraint-proposals.jsonl`
 - `format-constraint-stats.ts` — 约束统计白话渲染唯一出口（ADR-0033 子项 9，审卡 UI

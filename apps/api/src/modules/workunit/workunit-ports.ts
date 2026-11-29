@@ -136,6 +136,18 @@ export interface WorkUnitAgentStateReadPort {
   get(id: string): Promise<WorkUnitAgentState | null>;
 }
 
+/** WorkUnit caller-owned 频道局部投影；禁止 import Channels（含 type-only）。 */
+export interface WorkUnitChannel {
+  id: string;
+  name: string;
+  members: string;
+}
+
+export interface WorkUnitChannelConfigPort {
+  get(id: string): Promise<WorkUnitChannel | null>;
+  list(filter?: { name?: string; type?: string; excludeArchived?: boolean }): Promise<WorkUnitChannel[]>;
+}
+
 export interface WorkUnitPorts {
   message: WorkUnitMessagePort;
   audit: WorkUnitAuditPort;
@@ -147,6 +159,7 @@ export interface WorkUnitPorts {
   alert: WorkUnitAlertPort;
   agentProfiles: WorkUnitAgentProfileReadPort;
   agentStates: WorkUnitAgentStateReadPort;
+  channel: WorkUnitChannelConfigPort;
 }
 
 const ports: Partial<WorkUnitPorts> = {};

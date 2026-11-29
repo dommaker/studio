@@ -14,6 +14,7 @@ import { FileStore } from '@dommaker/studio-shared';
 import { routeMessage } from '../message-routing.js';
 import { getChannelMessageService } from '../channel-message.service.js';
 import { WorkUnitService } from '../../workunit/index.js';
+import { initStore } from '../../../core/store.js';
 import { readStudioEvents, parseStudioEventPayload } from '@dommaker/studio-shared';
 import {
   invalidateFileRefVocabularyCache,
@@ -54,7 +55,7 @@ afterAll(() => {
 beforeEach(async () => {
   fs.rmSync(tmpDir, { recursive: true, force: true });
   fs.mkdirSync(tmpDir, { recursive: true });
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   await fileStore.createChannel({
     id: channelId, name: '#test-fileref-routing', type: 'rnd',
     defaultPath: '/repo/default',

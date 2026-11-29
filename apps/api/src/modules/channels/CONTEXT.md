@@ -10,10 +10,11 @@ Channel 域：频道 CRUD/成员/路由表、消息创建与路由（replyTo 线
 
 | 模块 | 导出 | 职责 |
 |------|------|------|
-| index.ts | 模块公共出口（barrel） | P2-c 立界：跨模块唯一合法 import 面（实际消费反推生成）；深路径 import 由 eslint `local/no-deep-module-import` 拦截；`ChannelConfigReadPort` 仍适配旧 FileStore（下一提交迁 Channel config）；#770 起 Profile 读走 Agents `AgentProfileReadPort`，初始角色创建经 caller-owned `ChannelAgentProfileWritePort` 接 AgentStore |
+| index.ts | 模块公共出口（barrel） | P2-c 立界：跨模块唯一合法 import 面（实际消费反推生成）；深路径 import 由 eslint `local/no-deep-module-import` 拦截；#770 起 type-only 导出 canonical `ChannelData`/`ChannelConfigReadPort`，读口 holder 在 core 防 barrel 回环，不 value export store；Profile 读走 Agents `AgentProfileReadPort`，初始角色创建经 caller-owned `ChannelAgentProfileWritePort` 接 AgentStore |
+| persistence-types.ts / persistence.ts | `ChannelData` / `ChannelConfigStore` | #770 Channel config canonical 与域内 store：只拥有 `channels/<id>/config.json` 的 get/list/create/update/delete，保留过滤、错误、强制 updatedAt 与整目录删除；复用 core DirEntityStore，不迁 Messages，不进 barrel value 面 |
 | channel-message.service.ts | `getChannelMessageService()`（惰性单例）/ `ChannelMessageService` / `toChannelMessageWire` | 消息创建/更新/删除 + event/SSE 发布（系统消息唯一发布路径）；REST 出口把 MessageRecord 的 Date/meta 归一为 contract wire；#709 `AgentMessageOptions.messageId` 允许持久 Effect 固定身份 |
 | external-reply.service.ts | `ExternalReplyService` / `getExternalReplyService()` / `recoverExternalReplies()` | #709 WU 外部回复持久执行 adapter：提交 `external-reply` Effect 后执行，payload 固定消息正文与 messageId，重试/重启按 id 认养去重；启动与周期恢复、三次失败 critical 告警 |
-| channel.service.ts | `getChannelService()`（惰性单例）/ `ChannelService` / `ChannelError` | #532 频道记录读写收口：404 判定单点（getOrThrow）、写路径内部失效列表缓存（create/update/archive/restore/deleteWithFallback/updateMembers）、初始 agent 创建 |
+| channel.service.ts | `getChannelService()`（惰性单例）/ `ChannelService` / `ChannelError` | #532 频道记录读写收口：404 判定单点（getOrThrow）、写路径内部失效列表缓存（create/update/archive/restore/deleteWithFallback/updateMembers）、初始 agent 创建；#770 起配置经可选注入的同 core ChannelConfigStore，Messages/WU 仍保留 FileStore |
 | message-routing.ts | `routeMessage()` / `DispatchContext` | 消息路由编排骨架：#281 文件引用校验/剔除面 → replyTo 线程回复（继承 + #327 降级放行 + F5 复活）→ @mention / intent 委托 wu-dispatch → 合并窗口并入（判定委托 merge-target）→ 纯存储 |
 | merge-target.ts | `resolveMergeTarget()` / `getMergeWindowMs()` / `MergeTargetResolution` | #632 合并目标三态判定（唯一并入 / 歧义守卫 fail-closed / 无目标纯存储；#495 在途状态集与窗口 env 覆盖）：发送前预览端点与 routeMessage 共用（预览 = 实际路由）；#688 自 message-routing.ts 拆出 |
 | mention-match.ts | `detectMention()` / `matchMentionAgent()` / `stripMentionScope()` | @mention 纯函数件（#688 拆出）：检测（Unicode 正则）、§9.5 成员界匹配（#699 起 members 空 = 无匹配）+ #632 系统角色排除 + #496 中文连写最长前缀兜底（等长歧义回退）、scope 剥离两种口径 |
@@ -31,7 +32,7 @@ Channel 域：频道 CRUD/成员/路由表、消息创建与路由（replyTo 线
 ### 依赖关系
 
 **本模块依赖**：
-- `@dommaker/studio-shared` — FileStore（Channel / RequirementsDoc 等文件存储，已替代 studio-prisma DB）, logger, modelGateway, eventBus, toKebab
+- `@dommaker/studio-shared` — 旧 FileStore 仅保留 Messages/WU 等未迁能力, logger, modelGateway, eventBus, toKebab；Channel config 归本域 ChannelConfigStore，经 core/store 同 core 组合
 - `workunit` — #709 ExternalReplyService 复用 EffectService 与告警端口；WorkUnit 反向经 message 端口调用，不直接 import Channels
 - `agents/monitor-agent` — 管线监控
 

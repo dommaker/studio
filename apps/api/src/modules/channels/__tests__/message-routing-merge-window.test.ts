@@ -12,6 +12,7 @@ import { routeMessage } from '../message-routing.js';
 import { getMergeWindowMs, resolveMergeTarget } from '../merge-target.js';
 import { getChannelMessageService } from '../channel-message.service.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { initStore } from '../../../core/store.js';
 
 let channelId: string;
 let tmpDir: string;
@@ -52,7 +53,7 @@ async function seedInFlightWuWithMessage(
 describe('#632: 合并窗口解耦 + 歧义守卫 + 显式意图', () => {
   beforeAll(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'msg-routing-merge-test-'));
-    fileStore = new FileStore(tmpDir);
+    fileStore = initStore(tmpDir);
     channelId = `test-merge-${Date.now()}`;
   });
 
@@ -63,7 +64,7 @@ describe('#632: 合并窗口解耦 + 歧义守卫 + 显式意图', () => {
   beforeEach(async () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
     fs.mkdirSync(tmpDir, { recursive: true });
-    fileStore = new FileStore(tmpDir);
+    fileStore = initStore(tmpDir);
     workUnitService = new WorkUnitService(fileStore);
     // #632：无需任何频道配置——合并窗口对所有无 @ 无 replyTo 消息生效
     await fileStore.createChannel({

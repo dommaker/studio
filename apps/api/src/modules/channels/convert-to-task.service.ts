@@ -12,8 +12,9 @@ import { ChannelMessageService, getChannelMessageService, type MessageMeta } fro
 import { buildOwnershipMetadata, postOwnershipQuestion } from './wu-dispatch.js';
 import { resolveReqIdForDispatch, resolveWorkspaceForWU } from '../requirements/index.js';
 import { agentProfileReadPort, getSystemExecutor } from '../agents/index.js';
-import { getStore } from '../../core/store.js';
+import { getChannelConfigStore, getStore } from '../../core/store.js';
 import { logger } from '@dommaker/studio-shared/node';
+import type { ChannelConfigStore } from './persistence.js';
 
 export interface ConvertInput {
   title?: string;
@@ -33,15 +34,17 @@ export interface ConvertSuggestion {
 
 export class ConvertToTaskService {
   private fileStore: FileStore;
+  private configStore: ChannelConfigStore;
   private workUnitService: WorkUnitService;
   private messageService: ChannelMessageService;
 
-  constructor(fileStore?: FileStore, messageService?: ChannelMessageService) {
+  constructor(fileStore?: FileStore, messageService?: ChannelMessageService, configStore?: ChannelConfigStore) {
     this.fileStore = fileStore ?? getStore();
+    this.configStore = configStore ?? getChannelConfigStore();
     this.workUnitService = new WorkUnitService(this.fileStore);
     // #333：关联 WU 走 ChannelMessageService 统一更新路径（自带 channel.message_updated 双发）；
     // 注入口径：可注入；缺省 fileStore 新建 ChannelMessageService，无 fileStore 用单例
-    this.messageService = messageService ?? (fileStore ? new ChannelMessageService(fileStore) : getChannelMessageService());
+    this.messageService = messageService ?? (fileStore ? new ChannelMessageService(fileStore, this.configStore) : getChannelMessageService());
   }
 
   /**
@@ -57,8 +60,8 @@ export class ConvertToTaskService {
     if (found.message.workUnitId) {
       throw new Error(`Message already has WorkUnit ${found.message.workUnitId}`);
     }
+    const channel = await this.configStore.get(channelId);
     if (input.assigneeId) {
-      const channel = await this.fileStore.getChannel(channelId);
       const memberIds = parseChannels(channel?.members);
       if (!memberIds.includes(input.assigneeId)) {
         throw new Error(`Assignee ${input.assigneeId} is not a channel member`);
@@ -90,6 +93,7 @@ export class ConvertToTaskService {
       channelId,
       fileRefs: messageMeta.files,
       fileStore: this.fileStore,
+      channel,
     }).catch(err => {
       logger.warn('[ConvertToTask] Ownership resolution failed, continuing without attribution', { error: String(err) });
       return null;
@@ -143,7 +147,7 @@ export class ConvertToTaskService {
       // 只把显式 active 频道成员提供给 LLM；空频道候选为空（#699）
       const [profiles, channel] = await Promise.all([
         agentProfileReadPort().then(profiles => profiles.list({ status: 'active' })),
-        this.fileStore.getChannel(channelId),
+        this.configStore.get(channelId),
       ]);
       const memberIds = parseChannels(channel?.members);
       const agents = profiles

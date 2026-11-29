@@ -15,6 +15,7 @@ import os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
 import { WorkUnitService } from '../workunit-review.js';
 import { getChannelMessageService } from '../../channels/channel-message.service.js';
+import { getChannelConfigStore, initStore } from '../../../core/store.js';
 
 describe('Phase 2 Verification Scenarios', () => {
   let service: WorkUnitService;
@@ -27,9 +28,9 @@ describe('Phase 2 Verification Scenarios', () => {
   beforeAll(async () => {
     // Isolated temp dir for FileStore
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'phase2-verify-'));
-    fileStore = new FileStore(tmpDir);
+    fileStore = initStore(tmpDir);
     service = new WorkUnitService(fileStore);
-    getChannelMessageService().setFileStore(fileStore);
+    getChannelMessageService().setFileStore(fileStore, getChannelConfigStore());
 
     // Create channel in FileStore (for message ops)
     const channelName = `#phase2-verify-${Date.now()}`;

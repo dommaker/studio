@@ -4,12 +4,13 @@
  * 跨模块只允许 import 本文件（模块根）；深路径 import 由 eslint local/no-deep-module-import 拦截。
  * 公共面 = 生成时实际被模块外消费的符号；新增跨模块消费时在此补导出。
  */
-import type { ChannelData } from '@dommaker/studio-shared';
-
-export interface ChannelConfigReadPort {
-  get(id: string): Promise<ChannelData | null>;
-  list(filter?: { name?: string; type?: string; excludeArchived?: boolean }): Promise<ChannelData[]>;
-}
+export {
+  channelConfigReadPort,
+  registerChannelConfigReadPort,
+  resetChannelConfigReadPort,
+} from './channel-config-read-port.js';
+export type { ChannelConfigReadPort } from './channel-config-read-port.js';
+export type { ChannelConfigFilter, ChannelData } from './persistence-types.js';
 
 export {
   channelAgentProfileWritePort,

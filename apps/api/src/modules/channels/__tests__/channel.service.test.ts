@@ -21,6 +21,7 @@ vi.mock('../../../middleware/api-cache.js', async (importActual) => {
 
 import { clearCache } from '../../../middleware/api-cache.js';
 import { ChannelService, ChannelError } from '../channel.service.js';
+import { initStore } from '../../../core/store.js';
 
 const clearCacheMock = vi.mocked(clearCache);
 
@@ -28,7 +29,7 @@ let fileStore: FileStore;
 let service: ChannelService;
 
 beforeEach(() => {
-  fileStore = new FileStore();
+  fileStore = initStore(process.env.STUDIO_DATA_DIR);
   service = new ChannelService(fileStore);
   clearCacheMock.mockClear();
 });
@@ -127,7 +128,7 @@ describe('写路径内部失效缓存', () => {
   it('deleteWithFallback → 删除 + 返回兜底频道 + 失效', async () => {
     // 独立数据根：共享根里有其他用例的 rnd 频道，fallback 拣选前提不成立
     const dir = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'ch-svc-del-'));
-    const store = new FileStore(dir);
+    const store = initStore(dir);
     const isolated = new ChannelService(store);
     const id = `ch-svc-del-${Date.now()}`;
     const fallbackId = `ch-svc-del-fb-${Date.now()}`;
@@ -148,7 +149,7 @@ describe('写路径内部失效缓存', () => {
 
   it('deleteWithFallback 无其他 rnd 频道 → 自建 #研发 兜底', async () => {
     const dir = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'ch-svc-alone-'));
-    const store = new FileStore(dir);
+    const store = initStore(dir);
     const isolated = new ChannelService(store);
     const id = `ch-svc-del-alone-${Date.now()}`;
     const now = new Date().toISOString();

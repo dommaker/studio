@@ -30,6 +30,7 @@ vi.mock('../../knowledge/knowledge-service', () => ({
 }));
 
 import { AgentLoop } from '../agent-loop';
+import { initStore } from '../../../core/store.js';
 
 const ROLE_ID = 'role-member';
 const OTHER_ROLE_ID = 'role-other';
@@ -55,7 +56,7 @@ describe('§9.5: observe() 过滤以 channel.members 为准', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-loop-members-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
     wuService = new WorkUnitService(fileStore);
   });
 

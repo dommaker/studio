@@ -87,7 +87,7 @@ async function executeAuditorApproval(
   p: ReviewProposalRecord<AuditorReviewProposal>,
 ): Promise<ApproveOutcome> {
   try {
-    const channel = (await fileStore.listChannels({ name: SYSTEM_CHANNEL_NAME }))[0] ?? null;
+    const channel = (await (await (await import('../../core/channel-config-read-port.js')).channelConfigReadPort()).list({ name: SYSTEM_CHANNEL_NAME }))[0] ?? null;
     if (!channel) return { status: 'aborted', error: 'system-channel-missing' };
 
     // 反查卡消息（取原卡链接用）；查不到不阻断（见 docstring 根因说明）

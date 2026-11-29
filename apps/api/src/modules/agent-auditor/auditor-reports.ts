@@ -204,7 +204,7 @@ export function trackTrends(snapshot: {
 
 export async function postToSystemChannel(fileStore: FileStore, content: string): Promise<void> {
   try {
-    const channel = (await fileStore.listChannels({ name: SYSTEM_CHANNEL_NAME }))[0] ?? null;
+    const channel = (await (await (await import('../../core/channel-config-read-port.js')).channelConfigReadPort()).list({ name: SYSTEM_CHANNEL_NAME }))[0] ?? null;
     if (!channel) {
       logger.warn('[AuditorService] System channel not found');
       return;

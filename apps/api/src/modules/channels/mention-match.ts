@@ -12,7 +12,8 @@
  * 决策 11: 路由层不认识 skill——`+skill名` token 保留在 scope 原文，
  * 由 agent-loop step 时经 parseSkillHintsFromScope 解析（skill-selector.ts）。
  */
-import { parseChannels, type ChannelData } from '@dommaker/studio-shared';
+import { parseChannels } from '@dommaker/studio-shared';
+import type { ChannelData } from './persistence-types.js';
 import type { AgentProfileData } from '../agents/index.js';
 import { STUDIO_ROLE_NAME, isSystemRole } from '../../core/system-role.js';
 

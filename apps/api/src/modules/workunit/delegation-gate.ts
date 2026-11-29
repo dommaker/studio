@@ -133,7 +133,7 @@ export async function checkDelegation(input: DelegationCheckInput): Promise<Dele
 
   // 1b. 频道成员约束（members 为空 = 无可委派成员，不回退全量 active profile）
   if (parent.channelId) {
-    const channel = await fileStore.getChannel(parent.channelId);
+    const channel = await (await workUnitPort('channel')).get(parent.channelId);
     const memberIds = parseChannels(channel?.members);
     if (!memberIds.includes(target.id)) {
       return { pass: false, reason: `目标 @${targetName} 不是本频道成员` };

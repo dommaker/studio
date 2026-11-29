@@ -27,10 +27,12 @@ describe('WorkUnit discussion application（ARCH-06）', () => {
   it('post 无 WU 频道时回退首个 rnd 频道，无可用频道报 NO_CHANNEL', async () => {
     const createHumanMessage = vi.fn().mockResolvedValue(message);
     const fileStore = { listChannels: vi.fn().mockResolvedValue([{ id: 'ch-system' }]) };
+    const channel = { get: vi.fn(), list: fileStore.listChannels };
     await postDiscussionMessage('wu-1', { content: 'hello' }, {
       service: { getById: vi.fn().mockResolvedValue(validWorkUnit({ channelId: null })) } as any,
       fileStore: fileStore as any,
       message: { createHumanMessage } as any,
+      channel: channel as any,
     });
     expect(createHumanMessage).toHaveBeenCalledWith(expect.objectContaining({ channelId: 'ch-system', workUnitId: 'wu-1' }));
 
@@ -39,6 +41,7 @@ describe('WorkUnit discussion application（ARCH-06）', () => {
       service: { getById: vi.fn().mockResolvedValue(validWorkUnit({ channelId: null })) } as any,
       fileStore: fileStore as any,
       message: { createHumanMessage } as any,
+      channel: channel as any,
     })).rejects.toMatchObject({ code: 'NO_CHANNEL' });
   });
 

@@ -5,9 +5,8 @@
  * reuse this logic to submit a requirement to #研发 and create a WorkUnit.
  */
 
-import { getChannelMessageService } from '../channels/index.js';
+import { channelConfigReadPort, getChannelMessageService } from '../channels/index.js';
 import { WorkUnitService } from '../workunit/index.js';
-import { getStore } from '../../core/store.js';
 import { logger } from '@dommaker/studio-shared/node';
 
 const workUnitService = new WorkUnitService();
@@ -18,7 +17,7 @@ const workUnitService = new WorkUnitService();
  */
 export async function triggerRequirement(requirement: string): Promise<string> {
   // Find #研发 channel
-  const rndChannels = await getStore().listChannels({ type: 'rnd' });
+  const rndChannels = await (await channelConfigReadPort()).list({ type: 'rnd' });
   const rndChannel = rndChannels[0] ?? null;
   if (!rndChannel) {
     throw new Error('#研发 channel not found. Start studio first.');

@@ -1,7 +1,6 @@
 // Seed default channels on startup (B1-001)
 import { randomUUID } from 'crypto';
-import { FileStore } from '@dommaker/studio-shared';
-import { getStore } from '../../core/store.js';
+import { getChannelConfigStore } from '../../core/store.js';
 import { logger } from '@dommaker/studio-shared/node';
 
 const DEFAULT_CHANNELS: Array<{ name: string; type: string }> = [
@@ -11,12 +10,13 @@ const DEFAULT_CHANNELS: Array<{ name: string; type: string }> = [
 ];
 
 export async function ensureDefaultChannels(): Promise<void> {
+  const store = getChannelConfigStore();
   for (const ch of DEFAULT_CHANNELS) {
-    // Check if exists in FileStore
-    const existing = await getStore().listChannels({ name: ch.name });
+    // Check if exists in ChannelConfigStore
+    const existing = await store.list({ name: ch.name });
     if (existing.length === 0) {
       const now = new Date().toISOString();
-      await getStore().createChannel({
+      await store.create({
         id: randomUUID(),
         name: ch.name,
         type: ch.type,

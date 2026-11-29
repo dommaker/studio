@@ -53,11 +53,11 @@ export interface ReviewProposalCardPayload {
  */
 export async function postReviewProposalCard(
   card: ReviewProposalCardPayload,
-  deps: { fileStore: FileStore },
+  _deps: { fileStore: FileStore },
 ): Promise<boolean> {
   const logTag = card.logTag ?? card.cardType;
   try {
-    const channel = (await deps.fileStore.listChannels({ name: SYSTEM_CHANNEL_NAME }))[0] ?? null;
+    const channel = (await (await (await import('../../core/channel-config-read-port.js')).channelConfigReadPort()).list({ name: SYSTEM_CHANNEL_NAME }))[0] ?? null;
     if (!channel) return false; // 频道未播种 → 静默跳过
 
     if (!cardPoster) {

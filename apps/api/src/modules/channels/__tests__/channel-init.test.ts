@@ -13,17 +13,12 @@ vi.mock('@dommaker/studio-shared/node', async (importOriginal) => {
   return { ...actual, logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } };
 });
 
-vi.mock('@dommaker/studio-shared', async () => {
-  const actual = await vi.importActual<typeof import('@dommaker/studio-shared')>('@dommaker/studio-shared');
-  return {
-    ...actual,
-    FileStore: vi.fn(function () { return {
-      listChannels: listChannelsMock,
-      createChannel: createChannelMock,
-    }; }),
-    logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-  };
-});
+vi.mock('../../../core/store.js', () => ({
+  getChannelConfigStore: () => ({
+    list: listChannelsMock,
+    create: createChannelMock,
+  }),
+}));
 
 import { ensureDefaultChannels } from '../channel-init.js';
 

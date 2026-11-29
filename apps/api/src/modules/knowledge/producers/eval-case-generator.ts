@@ -5,9 +5,8 @@
  * 飞轮：失败 → eval case → harness 改进 → 回归验证 → 标记饱和。
  */
 
-import { getChannelMessageService } from '../../channels/index.js';
+import { channelConfigReadPort, getChannelMessageService } from '../../channels/index.js';
 import { listEvalCases, createEvalCase, updateEvalCase } from './eval-case-store.js';
-import { getStore } from '../../../core/store.js';
 import { logger } from '@dommaker/studio-shared/node';
 
 const SYSTEM_CHANNEL_NAME = '#系统';
@@ -236,7 +235,7 @@ export class EvalCaseGenerator {
 
   private async pushToSystemChannel(created: number, total: number): Promise<void> {
     try {
-      const sysChannels = await getStore().listChannels({ name: SYSTEM_CHANNEL_NAME });
+      const sysChannels = await (await channelConfigReadPort()).list({ name: SYSTEM_CHANNEL_NAME });
       const channel = sysChannels[0] ?? null;
       if (!channel) return;
 

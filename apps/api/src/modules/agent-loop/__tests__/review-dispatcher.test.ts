@@ -20,8 +20,9 @@ import { WorkUnitService } from '../../workunit/workunit-review.js';
 import { EffectService } from '../../workunit/index.js';
 import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
 import { ReviewDispatcher, REVIEW_DISPATCH_RETRY_DELAY_MS } from '../review-dispatcher.js';
-import { initStore } from '../../../core/store.js';
+import { getChannelConfigStore, initStore } from '../../../core/store.js';
 import { registerAgentPersistencePorts } from '../../../bootstrap/agent-sinks.js';
+import { registerChannelPersistencePorts } from '../../../bootstrap/channel-sinks.js';
 
 const { mockPostWuSystemMessage, mockDispatchMonitorAlerts } = vi.hoisted(() => ({
   mockPostWuSystemMessage: vi.fn(),
@@ -31,6 +32,7 @@ const { mockPostWuSystemMessage, mockDispatchMonitorAlerts } = vi.hoisted(() => 
 vi.mock('../../ops/index.js', () => ({
   dispatchMonitorAlerts: mockDispatchMonitorAlerts,
   registerAgentStateCleanupPort: vi.fn(),
+  registerDefaultChannelWritePort: vi.fn(),
 }));
 
 // wu-messenger 间谍包装：真实发送保留（消息断言不受影响），另断言委托参数（milestone 等）
@@ -76,6 +78,8 @@ beforeEach(async () => {
   mockDispatchMonitorAlerts.mockClear();
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'review-dispatcher-'));
   fileStore = initStore(tmpDir);
+  registerAgentPersistencePorts();
+  registerChannelPersistencePorts();
   wuService = new WorkUnitService(fileStore);
   dispatcher = new ReviewDispatcher(fileStore, wuService);
 
@@ -283,6 +287,7 @@ describe('ReviewDispatcher (AC-4.1 ~ AC-4.5 + F4)', () => {
 
     const restartedStore = initStore(tmpDir);
     registerAgentPersistencePorts();
+    registerChannelPersistencePorts();
     const restarted = new ReviewDispatcher(restartedStore, new WorkUnitService(restartedStore));
     await restarted.recoverEffects();
 
@@ -321,6 +326,7 @@ describe('ReviewDispatcher (AC-4.1 ~ AC-4.5 + F4)', () => {
 
     const restartedStore = initStore(tmpDir);
     registerAgentPersistencePorts();
+    registerChannelPersistencePorts();
     const restarted = new ReviewDispatcher(restartedStore, new WorkUnitService(restartedStore));
     await restarted.recoverEffects();
 
@@ -346,6 +352,7 @@ describe('ReviewDispatcher (AC-4.1 ~ AC-4.5 + F4)', () => {
 
     const restartedStore = initStore(tmpDir);
     registerAgentPersistencePorts();
+    registerChannelPersistencePorts();
     const restarted = new ReviewDispatcher(restartedStore, new WorkUnitService(restartedStore));
     await restarted.recoverEffects();
 
@@ -920,7 +927,7 @@ describe('2026-09 性能治理：路径 A 事件链失败 30s 进程内重试', 
   it('首次建单瞬时失败 → 30s 后自动重试成功建评审子 WU', async () => {
     vi.useFakeTimers();
     // 首次事件链 getChannel 抖动失败一次，其后恢复正常（spyOn 默认透传原实现）
-    const getChannelSpy = vi.spyOn(fileStore, 'getChannel')
+    const getChannelSpy = vi.spyOn(getChannelConfigStore(), 'get')
       .mockRejectedValueOnce(new Error('fs jitter'));
 
     const parent = await createActiveParent('实现功能 RT1');
@@ -956,8 +963,9 @@ describe('2026-09 性能治理：路径 A 事件链失败 30s 进程内重试', 
 
     const restartedStore = initStore(tmpDir);
     registerAgentPersistencePorts();
+    registerChannelPersistencePorts();
     const restarted = new ReviewDispatcher(restartedStore, new WorkUnitService(restartedStore));
-    const getChannelSpy = vi.spyOn(restartedStore, 'getChannel');
+    const getChannelSpy = vi.spyOn(getChannelConfigStore(), 'get');
     await restarted.recoverEffects();
     expect(getChannelSpy).not.toHaveBeenCalled();
 
@@ -969,7 +977,7 @@ describe('2026-09 性能治理：路径 A 事件链失败 30s 进程内重试', 
 
   it('三次执行都失败 → 永久失败，不再叠加重试', async () => {
     vi.useFakeTimers();
-    const getChannelSpy = vi.spyOn(fileStore, 'getChannel')
+    const getChannelSpy = vi.spyOn(getChannelConfigStore(), 'get')
       .mockRejectedValue(new Error('persistent jitter'));
 
     const parent = await createActiveParent('实现功能 RT2');
@@ -1010,7 +1018,8 @@ describe('2026-09 性能治理：路径 A 事件链失败 30s 进程内重试', 
     }, queued);
 
     const restartedStore = initStore(tmpDir);
-    vi.spyOn(restartedStore, 'getChannel').mockRejectedValue(new Error('still failing'));
+    registerChannelPersistencePorts();
+    vi.spyOn(getChannelConfigStore(), 'get').mockRejectedValue(new Error('still failing'));
     const restarted = new ReviewDispatcher(restartedStore, new WorkUnitService(restartedStore));
     await restarted.recoverEffects();
 
@@ -1021,7 +1030,7 @@ describe('2026-09 性能治理：路径 A 事件链失败 30s 进程内重试', 
 
   it('重试触发时父 WU 已离开 in_review（人工已收口）→ 跳过不建单', async () => {
     vi.useFakeTimers();
-    vi.spyOn(fileStore, 'getChannel').mockRejectedValueOnce(new Error('fs jitter'));
+    vi.spyOn(getChannelConfigStore(), 'get').mockRejectedValueOnce(new Error('fs jitter'));
 
     const parent = await createActiveParent('实现功能 RT3');
     await wuService.transitionStatus(parent.id, 'in_review');

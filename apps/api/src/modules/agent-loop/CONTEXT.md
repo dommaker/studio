@@ -34,7 +34,7 @@
 
 ### 核心导出
 
-- `index.ts` / `agent-state-write-port.ts` — 模块公共出口 barrel + caller-owned `AgentStateWritePort` 注册/调用口；#770 起由 bootstrap 接 AgentStore。loop-lifecycle 的 State list/create/update、loop-claim/registry/review-dispatcher 与 prompt roster 的 Profile/State 读取均走 Agents 窄 read ports；FileStore 仅保留 WU/messages/Channel config 等未迁能力。canonical `AgentProfileData`/`RuntimeStateData` 仅从 Agents barrel type-only 消费，不导出 AgentStore value
+- `index.ts` / `agent-state-write-port.ts` — 模块公共出口 barrel + caller-owned `AgentStateWritePort` 注册/调用口；#770 起由 bootstrap 接 AgentStore。loop-lifecycle 的 State list/create/update、loop-claim/registry/review-dispatcher 与 prompt roster 的 Profile/State 读取均走 Agents 窄 read ports；FileStore 仅保留 WU/messages 等未迁能力；#770 起 observation/claim/prompt roster/review-dispatcher 的 Channel config 读取经 core 已注册窄口，由 bootstrap 接 ChannelConfigStore，失败吞没与 fallback 不变。canonical `AgentProfileData`/`RuntimeStateData` 仅从 Agents barrel type-only 消费，不导出 AgentStore value
 
 ### 依赖关系
 

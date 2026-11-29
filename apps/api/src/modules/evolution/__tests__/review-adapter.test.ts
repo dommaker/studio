@@ -18,6 +18,8 @@ import { FileStore } from '@dommaker/studio-shared';
 import { createFileStoreCore } from '@dommaker/studio-shared/file-io';
 import { formatEvolutionId, type EvolutionProposalData } from '../persistence-types.js';
 import { EvolutionProposalStore } from '../persistence.js';
+import { ChannelConfigStore } from '../../channels/persistence.js';
+import { registerChannelConfigReadPort } from '../../../core/channel-config-read-port.js';
 import { approveProposal, rejectProposal, getProposalStatus } from '../../review-proposal/service.js';
 import { clearReviewProposalAdapters } from '../../review-proposal/registry.js';
 import { EvolutionService } from '../evolution.service.js';
@@ -71,6 +73,11 @@ beforeEach(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'evolution-review-adapter-'));
   const core = createFileStoreCore(tmpDir);
   fileStore = new FileStore(tmpDir, undefined, core);
+  const channelStore = new ChannelConfigStore(core);
+  registerChannelConfigReadPort({
+    get: id => channelStore.get(id),
+    list: filter => channelStore.list(filter),
+  });
   proposalStore = new EvolutionProposalStore(core);
   prevEnv = process.env.STUDIO_PROMPT_OVERRIDES_DIR;
   process.env.STUDIO_PROMPT_OVERRIDES_DIR = path.join(tmpDir, 'prompt-overrides');

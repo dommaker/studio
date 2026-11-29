@@ -222,7 +222,7 @@ async function postUpgradeMaterialNote(
   materialContent: string,
 ): Promise<void> {
   try {
-    const channel = (await fileStore.listChannels({ name: '#系统' }))[0] ?? null;
+    const channel = (await (await (await import('../../core/channel-config-read-port.js')).channelConfigReadPort()).list({ name: '#系统' }))[0] ?? null;
     if (!channel) return;
     const head = materialContent.slice(0, 800);
     const content = [

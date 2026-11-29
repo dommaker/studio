@@ -366,7 +366,7 @@ export class CandidateReviewService {
     if (currentCandidate.id !== candidate.id) return { stale: true };
 
     const channelId = project.channelId ?? anchor.channelId;
-    const channel = channelId ? await this.fileStore.getChannel(channelId) : null;
+    const channel = channelId ? await (await (await import('../../core/channel-config-read-port.js')).channelConfigReadPort()).get(channelId) : null;
     const memberIds = parseChannels(channel?.members);
     const profiles = memberIds.length > 0 ? await (await agentProfileReadPort()).list({ status: 'active' }) : [];
     const eligible = profiles.filter(profile => memberIds.includes(profile.id)

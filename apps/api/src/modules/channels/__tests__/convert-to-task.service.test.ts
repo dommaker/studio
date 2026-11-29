@@ -11,6 +11,7 @@ import { WorkUnitService } from '../../workunit/workunit-review.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { initStore } from '../../../core/store.js';
 
 // We'll import convert-to-task service once implemented
 let ConvertToTaskService: typeof import('../convert-to-task.service.js').ConvertToTaskService;
@@ -24,7 +25,7 @@ describe('AC-E1+E2: Convert to Task', () => {
 
   beforeAll(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'convert-task-'));
-    fileStore = new FileStore(tmpDir);
+    fileStore = initStore(tmpDir);
     workUnitService = new WorkUnitService(fileStore);
     try {
       const mod = await import('../convert-to-task.service.js');
@@ -45,7 +46,7 @@ describe('AC-E1+E2: Convert to Task', () => {
     // Recreate FileStore for clean state
     fs.rmSync(tmpDir, { recursive: true, force: true });
     fs.mkdirSync(tmpDir, { recursive: true });
-    fileStore = new FileStore(tmpDir);
+    fileStore = initStore(tmpDir);
   });
 
   /** 在 FileStore 中创建消息，返回 {channelId, msgId} */

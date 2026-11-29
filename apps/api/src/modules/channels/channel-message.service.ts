@@ -5,8 +5,9 @@ import { v4 as uuidv4 } from 'uuid';
 // 字段集取自契约 payload 类型；message 在进程内是 MessageRecord（createdAt: Date），
 // wire 上 JSON 序列化为 ISO string 后 = 契约 ChannelMessage（wire parity 见契约 __tests__）。
 import type { ChannelMessage, SseEventPayloadMap } from '@dommaker/studio-contract';
-import { getStore } from '../../core/store.js';
+import { getChannelConfigStore, getStore } from '../../core/store.js';
 import { createLazyService } from '../../utils/services.js';
+import type { ChannelConfigStore } from './persistence.js';
 
 type SseChannelEventType = 'channel.message_sent' | 'channel.message_updated';
 type SseChannelData<K extends SseChannelEventType> =
@@ -77,14 +78,17 @@ export function shapeMessageData(data: ChannelMessageData): MessageRecord {
 
 export class ChannelMessageService {
   private fileStore: FileStore;
+  private configStore: ChannelConfigStore;
 
-  constructor(fileStore?: FileStore) {
+  constructor(fileStore?: FileStore, configStore?: ChannelConfigStore) {
     this.fileStore = fileStore ?? getStore();
+    this.configStore = configStore ?? getChannelConfigStore();
   }
 
-  /** 测试用：替换 FileStore 实例 */
-  setFileStore(fs: FileStore): void {
+  /** 测试用：同 core 替换 Messages 与 Channel config persistence。 */
+  setFileStore(fs: FileStore, configStore?: ChannelConfigStore): void {
     this.fileStore = fs;
+    if (configStore) this.configStore = configStore;
   }
 
   /** B2: 发布 SSE 事件到 events channel（供前端 EventSource 消费） */
@@ -290,7 +294,7 @@ export class ChannelMessageService {
       // 对这类 WU 落第一个 #研发 频道，讨论消息可能散在任一频道，只能保留扇出。
       // 每频道各取最新 pageLimit 条再归并截断：全局最新 N ⊆ 各频道最新 N 之并，不丢。
       matched = [];
-      const allChannels = await this.fileStore.listChannels();
+      const allChannels = await this.configStore.list();
       // 各频道并行点查（结果随后按 createdAt 归并排序，并发不序不影响语义）
       const perChannel = await Promise.all(
         allChannels.map(ch => this.fileStore.queryMessages(ch.id, { workUnitId, before, limit: pageLimit })),

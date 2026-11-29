@@ -123,7 +123,7 @@ export class LoopObservationCoordinator {
     const allSnapshots = await this.fileStore.getIndex();
     const channelMembers = new Map<string, readonly string[]>();
     try {
-      const channels = await this.fileStore.listChannels();
+      const channels = await (await (await import('../../../core/channel-config-read-port.js')).channelConfigReadPort()).list();
       for (const ch of channels) channelMembers.set(ch.id, parseChannels(ch.members));
     } catch { /* map miss 放行不裁决，与既有 loadChannelMembers 容错一致 */ }
 

@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { ChannelMessageService } from '../channel-message.service.js';
+import { getChannelConfigStore, initStore } from '../../../core/store.js';
 
 let channelId: string;
 let tmpDir: string;
@@ -15,7 +16,7 @@ describe('ChannelMessageService', () => {
   beforeAll(async () => {
     // Temporary directory for FileStore
     tmpDir = path.join(os.tmpdir(), `channel-msg-test-${Date.now()}`);
-    fileStore = new FileStore(tmpDir);
+    fileStore = initStore(tmpDir);
     service = new ChannelMessageService(fileStore);
 
     // Create a dedicated test channel in FileStore
@@ -380,7 +381,7 @@ describe('#529 listByWorkUnitId channelId 直查', () => {
 
   beforeAll(async () => {
     dir529 = path.join(os.tmpdir(), `channel-msg-529-${Date.now()}`);
-    fs529 = new FileStore(dir529);
+    fs529 = initStore(dir529);
     svc529 = new ChannelMessageService(fs529);
     const mk = async (id: string) => fs529.createChannel({
       id,
@@ -409,7 +410,7 @@ describe('#529 listByWorkUnitId channelId 直查', () => {
     await svc529.createHumanMessage(chB, 'no WU');
 
     const spyQuery = vi.spyOn(fs529, 'queryMessages');
-    const spyListChannels = vi.spyOn(fs529, 'listChannels');
+    const spyListChannels = vi.spyOn(getChannelConfigStore(), 'list');
     try {
       const result = await svc529.listByWorkUnitId('wu-529', { channelId: chA });
       expect(result.data.map(m => m.id)).toEqual([mA.id]);
@@ -445,7 +446,7 @@ describe('#576 listByWorkUnitId limit 下推（命中 B5 谓词倒扫快径）',
 
   beforeAll(async () => {
     dir576 = path.join(os.tmpdir(), `channel-msg-576-${Date.now()}`);
-    fs576 = new FileStore(dir576);
+    fs576 = initStore(dir576);
     svc576 = new ChannelMessageService(fs576);
     ch576 = `ch-576-${Date.now()}`;
     await fs576.createChannel({

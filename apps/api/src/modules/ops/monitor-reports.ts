@@ -148,7 +148,7 @@ export async function dailyReflection(fileStore: FileStore, state: ReportState):
     // Post to #系统 channel
     const content = lines.join('\n');
     try {
-      const sysChannels = await fileStore.listChannels({ name: '#系统' });
+      const sysChannels = await (await (await import('../../core/channel-config-read-port.js')).channelConfigReadPort()).list({ name: '#系统' });
       const sysChannel = sysChannels[0] ?? null;
       if (sysChannel) {
         const { getChannelMessageService } = await import('../channels/index.js');

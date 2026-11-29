@@ -11,6 +11,7 @@ import { FileStore } from '@dommaker/studio-shared';
 import { getDefaultFileIo } from '@dommaker/studio-shared/file-io';
 import {
   getAgentStore,
+  getChannelConfigStore,
   getEvolutionProposalStore,
   getRequirementStore,
   getStore,
@@ -20,6 +21,7 @@ import {
 import { RequirementStore } from '../../modules/requirements/persistence.js';
 import { EvolutionProposalStore } from '../../modules/evolution/persistence.js';
 import { AgentStore } from '../../modules/agents/persistence.js';
+import { ChannelConfigStore } from '../../modules/channels/persistence.js';
 
 const origDataDir = process.env.STUDIO_DATA_DIR;
 
@@ -106,6 +108,19 @@ describe('core/store', () => {
 
     resetStoreForTesting();
     expect(getAgentStore()).not.toBe(second);
+  });
+
+  it('ChannelConfigStore 同属按 core 缓存的 PersistenceComposition，env/reset 换根有效', () => {
+    const first = getChannelConfigStore();
+    expect(first).toBeInstanceOf(ChannelConfigStore);
+    expect(getChannelConfigStore()).toBe(first);
+
+    process.env.STUDIO_DATA_DIR = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'store-other-'));
+    const second = getChannelConfigStore();
+    expect(second).not.toBe(first);
+
+    resetStoreForTesting();
+    expect(getChannelConfigStore()).not.toBe(second);
   });
 
   it('resetStoreForTesting 清除钉定，恢复 env 惰性兜底', () => {

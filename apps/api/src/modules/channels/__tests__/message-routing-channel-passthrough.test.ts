@@ -7,21 +7,25 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { FileStore, type AgentProfileData, type ChannelData } from '@dommaker/studio-shared';
+import { FileStore, type AgentProfileData } from '@dommaker/studio-shared';
+import { createFileStoreCore } from '@dommaker/studio-shared/file-io';
 import { routeMessage } from '../message-routing.js';
 import { getChannelMessageService } from '../channel-message.service.js';
+import { ChannelConfigStore } from '../persistence.js';
+import type { ChannelData } from '../persistence-types.js';
 
-/** 计数包装：统计 routeMessage 链路对 getChannel 的读取次数 */
-class CountingFileStore extends FileStore {
+/** 计数包装：统计 routeMessage 链路对 ChannelConfigStore.get 的读取次数。 */
+class CountingChannelConfigStore extends ChannelConfigStore {
   getChannelCalls = 0;
-  override async getChannel(id: string): Promise<ChannelData | null> {
+  override async get(id: string): Promise<ChannelData | null> {
     this.getChannelCalls += 1;
-    return super.getChannel(id);
+    return super.get(id);
   }
 }
 
 let tmpDir: string;
-let fileStore: CountingFileStore;
+let fileStore: FileStore;
+let configStore: CountingChannelConfigStore;
 
 function makeChannel(id: string, overrides?: Partial<ChannelData>): ChannelData {
   const now = new Date().toISOString();
@@ -52,8 +56,10 @@ describe('routeMessage options.channel 传参（#525 P2-2）', () => {
   beforeEach(async () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
     fs.mkdirSync(tmpDir, { recursive: true });
-    fileStore = new CountingFileStore(tmpDir);
-    getChannelMessageService().setFileStore(fileStore);
+    const core = createFileStoreCore(tmpDir);
+    fileStore = new FileStore(tmpDir, undefined, core);
+    configStore = new CountingChannelConfigStore(core);
+    getChannelMessageService().setFileStore(fileStore, configStore);
   });
 
   it('@mention 路径：传入 channel 时全程零次 getChannel', async () => {
@@ -62,10 +68,10 @@ describe('routeMessage options.channel 传参（#525 P2-2）', () => {
     await fileStore.createChannel(channel);
     await fileStore.createProfile(makeProfile('agent-mention-1', 'MentionAgent'));
 
-    const result = await routeMessage(channelId, '@MentionAgent do this', undefined, { fs: fileStore, channel });
+    const result = await routeMessage(channelId, '@MentionAgent do this', undefined, { fs: fileStore, configStore, channel });
 
     expect(result.workUnitId).toBeTruthy();
-    expect(fileStore.getChannelCalls).toBe(0);
+    expect(configStore.getChannelCalls).toBe(0);
   });
 
   it('无地址路径（intent=new-task）：传入 channel 时全程零次 getChannel', async () => {
@@ -73,10 +79,10 @@ describe('routeMessage options.channel 传参（#525 P2-2）', () => {
     const channel = makeChannel(channelId);
     await fileStore.createChannel(channel);
 
-    const result = await routeMessage(channelId, 'plain message no mention', undefined, { fs: fileStore, channel, intent: 'new-task' });
+    const result = await routeMessage(channelId, 'plain message no mention', undefined, { fs: fileStore, configStore, channel, intent: 'new-task' });
 
     expect(result.workUnitId).toBeTruthy();
-    expect(fileStore.getChannelCalls).toBe(0);
+    expect(configStore.getChannelCalls).toBe(0);
   });
 
   it('@mention 路径：未传 channel 时保持现状读（行为不变）', async () => {
@@ -84,20 +90,20 @@ describe('routeMessage options.channel 传参（#525 P2-2）', () => {
     await fileStore.createChannel(makeChannel(channelId));
     await fileStore.createProfile(makeProfile('agent-mention-2', 'MentionAgent2'));
 
-    const result = await routeMessage(channelId, '@MentionAgent2 do this', undefined, { fs: fileStore });
+    const result = await routeMessage(channelId, '@MentionAgent2 do this', undefined, { fs: fileStore, configStore });
 
     expect(result.workUnitId).toBeTruthy();
     // 现状：routeMessage 自身读（成员界定）+ 归属解析读（频道 defaultPath）
-    expect(fileStore.getChannelCalls).toBeGreaterThan(0);
+    expect(configStore.getChannelCalls).toBeGreaterThan(0);
   });
 
   it('无地址路径（合并窗口判定）：未传 channel 时也不读 getChannel（#632 解耦后无频道配置依赖）', async () => {
     const channelId = 'ch-merge-nopass';
     await fileStore.createChannel(makeChannel(channelId));
 
-    const result = await routeMessage(channelId, 'plain message no mention', undefined, { fs: fileStore });
+    const result = await routeMessage(channelId, 'plain message no mention', undefined, { fs: fileStore, configStore });
 
     expect(result.workUnitId).toBeNull(); // 无合并目标 → 纯存储
-    expect(fileStore.getChannelCalls).toBe(0);
+    expect(configStore.getChannelCalls).toBe(0);
   });
 });

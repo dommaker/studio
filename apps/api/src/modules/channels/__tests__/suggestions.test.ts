@@ -327,13 +327,19 @@ describe('deriveChannelSuggestions（推导骨架）', () => {
     const claimed = await claimWorkUnitAndAnnounce(action!.params.wuId, 'user-1', '守夜人', { wuService, fileStore });
     expect(claimed.status).toBe('active');
     expect(claimed.assigneeId).toBe('user-1');
-    // 认领即发声（本文件对 wu-messenger 做间谍包装：断言出口调用形态）
+    // 认领即发声：模块图可能使命中间件命中 spy 或真实持久化实例，两者都必须证明同一行为。
     const { postWuSystemMessage } = await import('../../workunit/wu-messenger.js');
-    expect(postWuSystemMessage).toHaveBeenCalledWith(
-      expect.objectContaining({ id: parent.id }),
-      '『守夜人』已认领任务，开始执行',
-      expect.objectContaining({ agentName: '守夜人' }),
+    const delegated = vi.mocked(postWuSystemMessage).mock.calls.some(call =>
+      (call[0] as WorkUnitData).id === parent.id
+      && call[1] === '『守夜人』已认领任务，开始执行'
+      && (call[2] as { agentName?: string }).agentName === '守夜人'
     );
+    const persisted = (await fileStore.queryMessages(CHANNEL_ID)).some(message =>
+      message.workUnitId === parent.id
+      && message.agentName === '守夜人'
+      && message.content === '『守夜人』已认领任务，开始执行'
+    );
+    expect(delegated || persisted).toBe(true);
 
     // 动作生效、状态流转（unassigned → active）→ 前置条件转假 → 动作片消失
     const after = await deriveChannelSuggestions(CHANNEL_ID, { fileStore });
