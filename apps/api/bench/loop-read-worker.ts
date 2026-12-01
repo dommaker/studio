@@ -21,7 +21,9 @@ import http from 'node:http';
 import path from 'node:path';
 import os from 'node:os';
 import { performance } from 'node:perf_hooks';
-import { FileStore, parseWorkUnitIndexContent } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
+import { createFileStoreCore } from '@dommaker/studio-shared/file-io';
+import { parseWorkUnitIndexContent, WorkUnitStore } from '../src/modules/workunit/persistence.js';
 // 子路径 exports（studio-dir 先例）；与 file-store/index.ts 的 '../read-metrics' 解析到同一文件 → 同一模块实例（sink 生效前提）
 import { setReadMetricsSink, setSegmentMetricsSink, runWithLoopLabel } from '@dommaker/studio-shared/read-metrics';
 import { scanTimedOutWorkUnits } from '../src/modules/workunit/timeout-release.js';
@@ -87,7 +89,9 @@ const triageCalls: unknown[] = [];
 
 async function main(): Promise<void> {
   const dataDir = path.join(HOME, 'data');
-  const fileStore = new FileStore(dataDir);
+  const core = createFileStoreCore(dataDir);
+  const fileStore = new FileStore(dataDir, undefined, core);
+  const workUnitStore = new WorkUnitStore(core);
 
   // #363：模拟 API 启动时的一次性存量清扫——合成数据集继承模板的历史空实例目录，
   // 清扫后才测得出目录闭环的读口收益（生产同路径在 index.ts 启动段）。
@@ -116,9 +120,9 @@ async function main(): Promise<void> {
   const evolutionPaths = resolveEvolutionPaths({ repoRoot: benchRepo });
 
   const loops: Array<{ label: string; run: () => Promise<unknown> }> = [
-    { label: 'wu-timeout', run: () => scanTimedOutWorkUnits(fileStore) },
+    { label: 'wu-timeout', run: () => scanTimedOutWorkUnits(workUnitStore) },
     { label: 'agent-timeout', run: () => scanStaleAgentInstances(fileStore) },
-    { label: 'workunit-input-reminder', run: () => scanWaitingForInputReminders(fileStore) },
+    { label: 'workunit-input-reminder', run: () => scanWaitingForInputReminders(workUnitStore) },
     { label: 'dispatch-reconciliation', run: () => reconcileDispatchBreaks(fileStore) },
     { label: 'monitor-round', run: () => (monitor as any).check() },
     { label: 'ops-round', run: () => (ops as any).healthCheck() },

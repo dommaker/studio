@@ -13,6 +13,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { FileStore, type ChannelMessageData } from '@dommaker/studio-shared';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { initStore } from '../../../core/store.js';
 import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
 import type { AgentTask } from '@dommaker/studio-agent';
 import { claudeCwdSlug } from '../session-resume.js';
@@ -84,7 +85,7 @@ describe('#94: 会话号 per-WU 化与续用降级', () => {
     fs.mkdirSync(FAKE_CWD);
     homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-loop-home-'));
     vi.stubEnv('HOME', homeDir);
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
     wuService = new WorkUnitService(fileStore);
     channelId = `ch-resume-${Date.now()}`;
     await fileStore.createChannel({

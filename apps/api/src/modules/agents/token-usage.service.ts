@@ -4,7 +4,7 @@
  * 数据源：
  *   - ~/.studio/logs/studio-events.jsonl 的 `workunit:tokens` 事件
  *     （payload: { workUnitId, injectedTokens, executionTokens|null, totalTokens }，agent-loop.ts M2）
- *   - FileStore workunits/index.json（assigneeId 双语义：认领后 = 实例 id；
+ *   - workUnitSnapshotReader().list（assigneeId 双语义：认领后 = 实例 id；
  *     未认领（unassigned，@mention/委派指名）= profile id。metadata 可能含 collab.rootId）
  *   - AgentStore agents/\<id\>/state.json（RuntimeState.id = 实例 id → roleId = profileId）
  *
@@ -22,15 +22,13 @@
 
 import * as os from 'os';
 import * as path from 'path';
-import { FileStore, type WorkUnitSnapshot } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
 import type { AgentStore } from './persistence.js';
-import { TREE_TOKEN_BUDGET } from '../workunit/index.js';
-import { readCollab } from '../workunit/index.js';
-import { buildAssigneeProfileResolver } from '../workunit/index.js';
+import { TREE_TOKEN_BUDGET, readCollab, buildAssigneeProfileResolver, workUnitSnapshotReader, type WorkUnitSnapshot } from '../workunit/index.js';
 import { resolveStudioEventsFile } from '@dommaker/studio-shared';
 // #342：窗口读口（尾部倒读 + 窗口外早停）——三个事件读点切到此读口
 import { readStudioEventsSince } from '../../utils/studio-events-tail.js';
-import { getAgentStore, getStore } from '../../core/store.js';
+import { getAgentStore } from '../../core/store.js';
 
 
 /** #342：事件读窗口 30d——对齐 #173 事件热保留期（#335 先例：wu-changed-files 同款 30d） */
@@ -137,11 +135,10 @@ export async function getAgentTokenUsage(profileId: string, opts?: TokenUsageOpt
 async function computeAgentTokenUsage(
   profileId: string,
   eventsFile: string,
-  fileStoreOpt: FileStore | undefined,
+  _fileStoreOpt: FileStore | undefined,
   agentStoreOpt: AgentStore | undefined,
   now: number,
 ): Promise<AgentTokenUsage> {
-  const fileStore = fileStoreOpt ?? getStore();
   const agentStore = agentStoreOpt ?? getAgentStore();
   const usage = zeroUsage(profileId);
 
@@ -157,7 +154,7 @@ async function computeAgentTokenUsage(
   });
 
   // WU 索引：id → snapshot；树大小按全量索引统计
-  const wus = await fileStore.getIndex().catch(() => []);
+  const wus = await workUnitSnapshotReader().then(reader => reader.list()).catch(() => []);
   const wuById = new Map<string, WorkUnitSnapshot>(wus.map(w => [w.id, w] as [string, WorkUnitSnapshot]));
   const treeSize = new Map<string, number>();
   for (const wu of wus) {
@@ -262,7 +259,7 @@ export async function aggregateTreeTokens(
   const eventsFile = opts?.eventsFile ?? resolveStudioEventsFile(); // #654：调用时惰性解析
 
   // 1. 找出子树 WU + 建立 workUnitId -> snapshot 映射
-  const snapshots = await fileStore.getIndex().catch(() => [] as WorkUnitSnapshot[]);
+  const snapshots = await workUnitSnapshotReader().then(reader => reader.list()).catch(() => [] as WorkUnitSnapshot[]);
   const treeNodes = new Map<string, WorkUnitSnapshot>();
   const root = snapshots.find(s => s.id === rootId);
   if (root) treeNodes.set(rootId, root);

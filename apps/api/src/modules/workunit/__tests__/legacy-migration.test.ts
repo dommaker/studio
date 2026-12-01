@@ -3,7 +3,10 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { FileStore, type WorkUnitSnapshot } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
+import { getWorkUnitStore, initStore } from '../../../core/store.js';
+import type { WorkUnitStore } from '../persistence.js';
+import type { WorkUnitSnapshot } from '../persistence-types.js';
 import { migrateLegacyWorkUnits } from '../legacy-migration.js';
 import { WorkUnitService } from '../workunit-review.js';
 import { parseWuMetadata } from '../wu-metadata.js';
@@ -18,15 +21,17 @@ const passedVerification: WorkUnitVerificationPort['run'] = async () => ({
 });
 
 let tmpDir: string;
-let store: FileStore;
+let fileStore: FileStore;
+let store: WorkUnitStore;
 let service: WorkUnitService;
 let previousGitRoots: string | undefined;
 let previousWorktreesDir: string | undefined;
 
 beforeEach(() => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'legacy-wu-migration-'));
-  store = new FileStore(tmpDir);
-  service = new WorkUnitService(store);
+  fileStore = initStore(tmpDir);
+  store = getWorkUnitStore();
+  service = new WorkUnitService(fileStore);
   previousGitRoots = process.env.PMO_GIT_REPO_ROOTS;
   previousWorktreesDir = process.env.WORKTREES_DIR;
   process.env.PMO_GIT_REPO_ROOTS = tmpDir;
@@ -142,7 +147,7 @@ describe('存量在途 WU 迁移', () => {
       metadata: { ...reliable, sessionId: 'studio-session-3', attestations: approvedEvidence },
     });
 
-    await migrateLegacyWorkUnits(store);
+    await migrateLegacyWorkUnits(fileStore);
     const active = (await service.getById('legacy-active'))!;
     const waiting = (await service.getById('legacy-waiting'))!;
     const review = (await service.getById('legacy-review'))!;
@@ -165,7 +170,7 @@ describe('存量在途 WU 迁移', () => {
     }
 
     const before = await store.getIndex();
-    await migrateLegacyWorkUnits(store);
+    await migrateLegacyWorkUnits(fileStore);
     expect(await store.getIndex()).toEqual(before);
   });
 
@@ -178,7 +183,7 @@ describe('存量在途 WU 迁移', () => {
       },
     });
 
-    await migrateLegacyWorkUnits(store);
+    await migrateLegacyWorkUnits(fileStore);
 
     const blocked = (await service.getById('legacy-untrusted'))!;
     expect(blocked.status).toBe('blocked');
@@ -202,7 +207,7 @@ describe('历史完成代码 WU 的真实 Git 对账', () => {
       metadata: { ...legacyGitMetadata(repo, branch), pmoId: 'PMO-1', mergeCleanedAt: COMPLETED, attestations: approvedEvidence },
     });
 
-    await migrateLegacyWorkUnits(store, { verify: passedVerification });
+    await migrateLegacyWorkUnits(fileStore, { verify: passedVerification });
 
     const migrated = (await service.getById(original.id))!;
     const metadata = parseWuMetadata(migrated.metadata);
@@ -225,8 +230,8 @@ describe('历史完成代码 WU 的真实 Git 对账', () => {
       metadata: { ...legacyGitMetadata(repo, branch), pmoId: 'PMO-2', attestations: approvedEvidence },
     });
 
-    await migrateLegacyWorkUnits(store, { verify: passedVerification });
-    await migrateLegacyWorkUnits(store, { verify: passedVerification });
+    await migrateLegacyWorkUnits(fileStore, { verify: passedVerification });
+    await migrateLegacyWorkUnits(fileStore, { verify: passedVerification });
 
     const snapshots = await store.getIndex();
     const historical = snapshots.find(s => s.id === original.id)!;
@@ -256,7 +261,7 @@ describe('历史完成代码 WU 的真实 Git 对账', () => {
     });
     const verify = vi.fn(passedVerification);
 
-    await migrateLegacyWorkUnits(store, { verify });
+    await migrateLegacyWorkUnits(fileStore, { verify });
 
     const snapshots = await store.getIndex();
     const historical = snapshots.find(s => s.id === original.id)!;
@@ -275,7 +280,7 @@ describe('历史完成代码 WU 的真实 Git 对账', () => {
       id: 'legacy-failed-verify', status: 'done', metadata: legacyGitMetadata(repo, branch),
     });
 
-    await migrateLegacyWorkUnits(store, {
+    await migrateLegacyWorkUnits(fileStore, {
       verify: async () => ({ ran: [], source: 'convention', failure: { command: 'test', tail: 'red' } }),
     });
 

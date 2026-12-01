@@ -9,7 +9,8 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
-import { FileStore, type MandateRecord, type WorkUnitSnapshot } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
+import type { MandateRecord, WorkUnitSnapshot } from '../../workunit/index.js';
 import { trustedAgentGitArgs } from '@dommaker/studio-shared/node';
 import { getDeliveryStatus, deliverProject, markProjectDelivered } from '../delivery.js';
 import type { ProjectData } from '../project.service.js';

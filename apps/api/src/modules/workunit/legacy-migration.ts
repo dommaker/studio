@@ -5,15 +5,11 @@
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import {
-  parseAttestations,
-  withAttestation,
-  WorkUnitMetadataRepository,
-  type AssignmentRecord,
-  type FileStore,
-  type MandateRecord,
-  type WorkUnitSnapshot,
-} from '@dommaker/studio-shared';
+import { parseAttestations, withAttestation, type FileStore } from '@dommaker/studio-shared';
+import { getWorkUnitStore } from '../../core/store.js';
+import type { WorkUnitStore } from './persistence.js';
+import { WorkUnitMetadataRepository } from './persistence/metadata-repository.js';
+import type { AssignmentRecord, MandateRecord, WorkUnitSnapshot } from './persistence-types.js';
 import { isValidGitBranch } from '@dommaker/studio-contract';
 import { logger } from '@dommaker/studio-shared/node';
 import { studioPath } from '@dommaker/studio-shared/studio-dir';
@@ -219,10 +215,10 @@ async function ensureRepair(
   service: WorkUnitService,
   repository: WorkUnitMetadataRepository,
   result: LegacyMigrationResult,
-  fileStore: FileStore,
+  workUnitStore: WorkUnitStore,
 ): Promise<void> {
   const metadata = parseWuMetadata(snapshot.metadata);
-  const findRepair = async () => (await fileStore.getIndex())
+  const findRepair = async () => (await workUnitStore.getIndex())
     .find(item => parseWuMetadata(item.metadata).legacyRepairOf === snapshot.id);
   const existing = await findRepair();
   const created = existing ? null : await service.createGuarded({
@@ -301,18 +297,19 @@ async function migrateHistoricalDone(
   fileStore: FileStore,
   options: LegacyMigrationOptions,
   result: LegacyMigrationResult,
+  workUnitStore: WorkUnitStore,
 ): Promise<void> {
   const metadata = parseWuMetadata(snapshot.metadata);
   if (metadata.legacyEvidence?.status === 'legacy-unverified' && metadata.legacyEvidence.repairWorkUnitId) return;
   if (!validString(metadata.worktreeBranch) || !validString(metadata.worktreeBaseRepo)
     || !validString(metadata.worktreeBaseBranch)
     || (metadata.pmoBranch !== undefined && !validString(metadata.pmoBranch))) {
-    await ensureRepair(snapshot, '无法判定：旧 WU 缺少完整 Git 来源/目标记录', service, repository, result, fileStore);
+    await ensureRepair(snapshot, '无法判定：旧 WU 缺少完整 Git 来源/目标记录', service, repository, result, workUnitStore);
     return;
   }
   if (![metadata.worktreeBranch, metadata.worktreeBaseBranch, ...(metadata.pmoBranch ? [metadata.pmoBranch] : [])]
     .every(isValidGitBranch)) {
-    await ensureRepair(snapshot, '无法判定：旧 WU 的 Git 分支记录无效', service, repository, result, fileStore);
+    await ensureRepair(snapshot, '无法判定：旧 WU 的 Git 分支记录无效', service, repository, result, workUnitStore);
     return;
   }
 
@@ -322,7 +319,7 @@ async function migrateHistoricalDone(
     }, async () => {
       const inspected = await inspectLegacyMerge(repo, snapshot, metadata);
       if (inspected.kind === 'unmerged') {
-        await ensureRepair(snapshot, '历史来源分支未进入目标分支', service, repository, result, fileStore);
+        await ensureRepair(snapshot, '历史来源分支未进入目标分支', service, repository, result, workUnitStore);
         return;
       }
       const verify = options.verify ?? (await workUnitPort('verification')).run;
@@ -331,13 +328,13 @@ async function migrateHistoricalDone(
         const reason = verification.failure
           ? `历史合并目标验证失败（${verification.failure.command}）`
           : '历史合并目标没有可执行的验证，不能自动补证';
-        await ensureRepair(snapshot, reason, service, repository, result, fileStore);
+        await ensureRepair(snapshot, reason, service, repository, result, workUnitStore);
         return;
       }
       if (await recordLegacyReceipt(snapshot, inspected.fact, verification, repository)) result.receipts++;
     }));
   } catch (error) {
-    await ensureRepair(snapshot, `无法判定：真实 Git 对账失败（${String(error).slice(0, 240)}）`, service, repository, result, fileStore);
+    await ensureRepair(snapshot, `无法判定：真实 Git 对账失败（${String(error).slice(0, 240)}）`, service, repository, result, workUnitStore);
   }
 }
 
@@ -346,14 +343,15 @@ export async function migrateLegacyWorkUnits(
   fileStore: FileStore,
   options: LegacyMigrationOptions = {},
 ): Promise<LegacyMigrationResult> {
-  const repository = new WorkUnitMetadataRepository(fileStore);
-  const service = new WorkUnitService(fileStore);
+  const workUnitStore = getWorkUnitStore();
+  const repository = new WorkUnitMetadataRepository(workUnitStore);
+  const service = new WorkUnitService(fileStore, undefined, workUnitStore);
   const result: LegacyMigrationResult = { assignments: 0, mandates: 0, reauthorizations: 0, receipts: 0, repairs: 0 };
-  const snapshots = await fileStore.getIndex();
+  const snapshots = await workUnitStore.getIndex();
   for (const snapshot of snapshots) {
     const metadata = parseWuMetadata(snapshot.metadata);
     if (snapshot.status === 'done' && CODE_TYPES.has(snapshot.type) && !metadata.mergeReceipt) {
-      await migrateHistoricalDone(snapshot, service, repository, fileStore, options, result);
+      await migrateHistoricalDone(snapshot, service, repository, fileStore, options, result, workUnitStore);
     } else if (snapshot.status === 'active' || snapshot.status === 'in_review'
       || (snapshot.status === 'blocked' && metadata.waitingForInput === true)) {
       await migrateInFlight(snapshot, repository, service, result);

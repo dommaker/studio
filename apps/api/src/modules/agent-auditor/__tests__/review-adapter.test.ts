@@ -37,6 +37,7 @@ import { registerAuditorReviewAdapter, submitAuditorSuggestionProposal, findAudi
 import type { Suggestion } from '../auditor-rules.js';
 import { initStore } from '../../../core/store.js';
 import { registerChannelPersistencePorts } from '../../../bootstrap/channel-sinks.js';
+import { workUnitSnapshotReader } from '../../workunit/index.js';
 
 const SUGGESTIONS: Suggestion[] = [
   { type: 'param_tuning', risk: 'low', agentType: 'developer', detail: '调低重试上限到 2' },
@@ -143,7 +144,7 @@ describe('approve — onApprove 建未指派 task 工单（自旧 card-decision 
     expect(workUnitId).toBeTruthy();
     expect(await getProposalStatus('auditor', proposalId)).toMatchObject({ ok: true, status: 'executed' });
 
-    const wu = (await fileStore.getIndex()).find(s => s.id === workUnitId);
+    const wu = (await (await workUnitSnapshotReader()).list()).find(s => s.id === workUnitId);
     expect(wu).toBeTruthy();
     expect(wu!.channelId).toBe(channelId);
     expect(wu!.type).toBe('task');
@@ -178,7 +179,7 @@ describe('approve — onApprove 建未指派 task 工单（自旧 card-decision 
 
     expect(result).toMatchObject({ kind: 'executed' });
     const workUnitId = (result as { data?: { workUnitId?: string } }).data?.workUnitId;
-    const wu = (await fileStore.getIndex()).find(s => s.id === workUnitId);
+    const wu = (await (await workUnitSnapshotReader()).list()).find(s => s.id === workUnitId);
     const metadata = typeof wu!.metadata === 'string' ? JSON.parse(wu!.metadata) : wu!.metadata;
     expect(metadata.creationMode).toBe('card-decision');
     expect(metadata.originalMessageId).toBeUndefined();
@@ -212,7 +213,7 @@ describe('reject — 仅留痕（墓碑归正本，零业务副作用）', () =>
 
     expect(result).toMatchObject({ ok: true });
     expect(await getProposalStatus('auditor', proposalId)).toMatchObject({ ok: true, status: 'rejected' });
-    expect((await fileStore.getIndex()).filter(s => s.channelId === channelId)).toHaveLength(0);
+    expect((await (await workUnitSnapshotReader()).list()).filter(s => s.channelId === channelId)).toHaveLength(0);
   });
 });
 

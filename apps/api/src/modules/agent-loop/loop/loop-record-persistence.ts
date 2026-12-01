@@ -1,5 +1,5 @@
-import { withAttestation, type WorkUnitSnapshot } from '@dommaker/studio-shared';
-import type { WorkUnitData, WorkUnitMetadata } from '../../workunit/index.js';
+import { withAttestation } from '@dommaker/studio-shared';
+import type { WorkUnitData, WorkUnitMetadata, WorkUnitSnapshot } from '../../workunit/index.js';
 import { CODE_WORKTREE_TYPES, runWuVerification } from '../wu-verification.js';
 import { prepareRecordBookkeeping } from '../result-bookkeeping.js';
 import type { CompletionGuardNotices } from '../completion-gates.js';

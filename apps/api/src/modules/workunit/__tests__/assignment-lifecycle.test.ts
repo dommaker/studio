@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { FileStore } from '@dommaker/studio-shared';
+import { getWorkUnitStore, initStore } from '../../../core/store.js';
 import { workUnitSchema } from '@dommaker/studio-contract';
 import { WorkUnitService } from '../workunit-review.js';
 import { toWorkUnitWire } from '../workunit-crud.js';
@@ -15,7 +16,7 @@ let service: WorkUnitService;
 
 beforeEach(() => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'assignment-lifecycle-'));
-  store = new FileStore(tmpDir);
+  store = initStore(tmpDir);
   service = new WorkUnitService(store);
 });
 
@@ -37,7 +38,7 @@ describe('WorkUnit Assignment 执行轮次', () => {
     expect(read?.execution?.assignments).toHaveLength(1);
     expect(read?.execution?.current?.id).toBe(claimed.execution?.current?.id);
     expect(workUnitSchema.parse(toWorkUnitWire(read!)).execution?.current?.status).toBe('queued');
-    await store.rebuildIndex();
+    await getWorkUnitStore().rebuildIndex();
     expect((await service.getById(created.id))?.execution?.current?.id).toBe(claimed.execution?.current?.id);
     await expect(service.claim(created.id, 'instance-2')).rejects.toThrow('Claim failed');
     expect((await service.getById(created.id))?.execution?.assignments).toHaveLength(1);

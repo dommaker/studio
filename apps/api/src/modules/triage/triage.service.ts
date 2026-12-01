@@ -1,5 +1,6 @@
 // Triage Service — incident response: diagnose → classify → act → resolve/escalate
 import { eventBus, FileStore, resolveStudioLogFile } from '@dommaker/studio-shared';
+import { workUnitSnapshotReader } from '../workunit/index.js';
 import { classifySystemError } from './error-class.js';
 import { knowledgePorts } from '../knowledge/index.js';
 import type { SystemTriageResult } from './error-class.js';
@@ -183,7 +184,7 @@ class TriageService {
       // Cross-execution pattern diagnosis (Phase 3: Auditor)
       if (input.type === 'agent_type_failure_trend') {
         try {
-          const runningCount = (await this.fileStore.getIndex()).filter(s => ['active', 'unassigned'].includes(s.status) && s.parentId !== null).length;
+          const runningCount = (await (await workUnitSnapshotReader()).list()).filter(s => ['active', 'unassigned'].includes(s.status) && s.parentId !== null).length;
           findings.push(`Running/pending executions: ${runningCount}`);
         } catch {
           findings.push('Unable to query execution counts');

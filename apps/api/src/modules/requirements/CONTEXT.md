@@ -13,7 +13,7 @@ PMO-a 别名层（2026-07-28 分析文档，决策 4）：REQ 退化为 PMO 的�
 - `persistence.ts` — #770 起本域私有 `RequirementStore`：构造注入 `FileStoreCore`，提供 `allocateSeq/create/get/list/update`；保留 REQ 锁内序号唯一、missing/corrupt/stale index 恢复、padding、seq 排序、id/seq 不可变与「任意 `*.json` 但排除 `index.json`」枚举口径；不进 barrel
 - `requirement-read-port.ts` — Requirements provider-owned 窄读口及装配 holder；实现由 bootstrap 用本域 store adapter 注册，生产未注册 fail-fast，Ops 等非 owner 消费方不得直接获取 `RequirementStore`
 - `project-read-port.ts` — ARCH-04 Requirements 持有的 PMO 只读端口与最小结构模型：项目 get/list/别名/杂务查询 + 交付纯投影 + WU→腿归属；实现由 bootstrap `project-read-sinks.ts` 装配，生产未注册 fail-fast，禁止静态/type-only/动态 import PMO 回退。Requirements 因此退出 PMO SCC（17→16）；#715 起 `ProjectReadData` 增可选 `companyId` 并导出 `projectReadPort()`，供 agent-loop 构造 company/project 知识召回作用域
-- `requirement.service.ts` — Requirement Service（REQ CRUD 与编号分配；B3a: projectId 挂接 PMO 项目；决策 4 别名层 get/list/update/getChain 别名感知；createFromDispatch：#636 A′ 裁决——无 token 派单先派生频道当前 PMO 第一级（最近挂接 REQ 所属非杂务 PMO），命中新 REQ 挂接其 projectId；派生落杂务/无结果/失败降级决策 2 杂务归集（只查不建）→ 孤儿新建）。#770 起 REQ 读写经本域 `RequirementStore`，旧 FileStore 仅服务 WU index；ARCH-04 起所有缺省 PMO 读路径只经 `ProjectReadPort`，不再加载 PMO barrel/WU/频道链
+- `requirement.service.ts` — Requirement Service（REQ CRUD 与编号分配；B3a: projectId 挂接 PMO 项目；决策 4 别名层 get/list/update/getChain 别名感知；createFromDispatch：#636 A′ 裁决——无 token 派单先派生频道当前 PMO 第一级（最近挂接 REQ 所属非杂务 PMO），命中新 REQ 挂接其 projectId；派生落杂务/无结果/失败降级决策 2 杂务归集（只查不建）→ 孤儿新建）。#770 起 REQ 读写经本域 `RequirementStore`，#771 起 WU 快照经 `workUnitSnapshotReader().list`；ARCH-04 起所有缺省 PMO 读路径只经 `ProjectReadPort`，不再加载 PMO barrel/WU/频道链
 - `requirement.routes.ts` — Requirement API 路由
 - `req-binding.ts` — REQ 绑定解析（显式 reqId > #REQ-XXXX token > #PMO-n/#PM-n token（决策 4 别名层解析，无别名存量拒绝歧义降级）> 自动新建（含 #636 当前 PMO 挂接）），@mention / new-task / convert-to-task 共用
 - `channel-req-pmo.ts` — 频道 REQ 挂接 PMO 查询原语（#636 自 channels/file-ref-vocabulary 下沉：channels 是 requirements 下游，派生核心查询须落在 requirements 可达位置）：`listChannelReqPmoProjects`（候选集与 current-pmo 共用，逐条容错）+ `deriveChannelReqPmo`（current-pmo 派生链第一级「最近挂接 REQ 所属 PMO」，seq 大→小取首个；只查不建、失败返回 null 绝不抛出；**B2（2026-09-27）起按 seq 降序惰性解析、首个命中即停**，不再 Promise.all 解析全部挂接项目，单条失败/缺失顺延口径不变）
@@ -24,7 +24,7 @@ PMO-a 别名层（2026-07-28 分析文档，决策 4）：REQ 退化为 PMO 的�
 
 ### 依赖关系
 
-- 上游：`@dommaker/studio-shared`（eventBus；旧 FileStore 仅读 WU index）、`@dommaker/studio-shared/file-io`（FileStoreCore）、`core/store`（组合根）、`core/persistence/seq-entry-store`（私有通用算法）、workunit 模块事件、自有 `ProjectReadPort`（项目存在性 / gitRepo / 别名 / 杂务只读）；ARCH-04 起无 PMO 模块出边，PMO 实现仅由 bootstrap 注入
+- 上游：`@dommaker/studio-shared`（eventBus/通用 IO）、`@dommaker/studio-shared/file-io`（FileStoreCore）、`core/store`（组合根）、`core/persistence/seq-entry-store`（私有通用算法）、workunit 模块事件与 `workUnitSnapshotReader`、自有 `ProjectReadPort`（项目存在性 / gitRepo / 别名 / 杂务只读）；ARCH-04 起无 PMO 模块出边，PMO 实现仅由 bootstrap 注入
 - 下游：channels（@mention 派发、convert-to-task）、pmo（progress-rollup 进度回写）、agents（agent-loop 经 pmo-branch-resolver 决定 worktree base）、apps/api 路由挂载、apps/web 需求页；这些入边不再与 PMO 形成 SCC
 
 ### 注意事项

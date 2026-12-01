@@ -6,6 +6,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { eventBus, FileStore } from '@dommaker/studio-shared';
+import { initStore } from '../../../core/store.js';
 import { WorkUnitService } from '../workunit-review.js';
 import { getChannelMessageService } from '../../channels/channel-message.service.js';
 
@@ -28,7 +29,7 @@ describe('WorkUnit API service', () => {
   beforeAll(async () => {
     // Use temp directory for FileStore isolation
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wu-test-'));
-    fileStore = new FileStore(tmpDir);
+    fileStore = initStore(tmpDir);
     service = new WorkUnitService(fileStore);
     mockPrepareVerificationSandbox.mockImplementation(async (opts: { command: string; env: NodeJS.ProcessEnv }) => ({
       command: opts.command, env: opts.env, dispose: vi.fn(),

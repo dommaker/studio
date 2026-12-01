@@ -68,6 +68,7 @@ vi.mock('../../knowledge/knowledge-service', () => ({
 import * as agentLoopModule from '../agent-loop';
 import { AgentLoop } from '../agent-loop';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { initStore } from '../../../core/store.js';
 import type { AgentTask } from '@dommaker/studio-agent';
 
 describe('#171 三层超时（#54 决议）', () => {
@@ -99,7 +100,7 @@ describe('#171 三层超时（#54 决议）', () => {
     vi.clearAllMocks();
     mockExecSync.mockReturnValue('Claude Code CLI version 1.0.0');
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-loop-timeout-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
     wuService = new WorkUnitService(fileStore);
     mockExecuteLightweight.mockResolvedValue({
       success: true, outputText: 'ACTION: PROGRESS:working',

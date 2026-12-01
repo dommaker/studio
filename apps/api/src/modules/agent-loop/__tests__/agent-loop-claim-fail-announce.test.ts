@@ -12,6 +12,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { FileStore, type ChannelMessageData } from '@dommaker/studio-shared';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { initStore } from '../../../core/store.js';
 import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
 
 const { mockExecuteLightweight } = vi.hoisted(() => ({
@@ -61,7 +62,7 @@ describe('#175: 认领/步失败频道发声（#55 决议）', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-loop-175-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
     wuService = new WorkUnitService(fileStore);
     channelId = `ch-175-${Date.now()}`;
     await fileStore.createChannel({

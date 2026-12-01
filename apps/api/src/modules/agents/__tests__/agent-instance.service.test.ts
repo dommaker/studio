@@ -6,8 +6,8 @@ import os from 'node:os';
 import { FileStore, type RuntimeStateData } from '@dommaker/studio-shared';
 
 import { AgentInstanceService, summarizeRoleStates } from '../agent-instance.service';
-import { WorkUnitService } from '../../workunit/workunit-review.js';
-import { initStore } from '../../../core/store.js';
+import { WorkUnitService, workUnitSnapshotReader } from '../../workunit/index.js';
+import { getWorkUnitStore, initStore } from '../../../core/store.js';
 
 function createTempDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'agent-instance-test-'));
@@ -156,7 +156,7 @@ describe('AgentInstanceService', () => {
     it('should unclaim current WorkUnit and block it for manual release when currentWorkUnitId exists', async () => {
       // Set up a WorkUnit snapshot in FileStore
       const now = new Date().toISOString();
-      await fileStore.upsertSnapshot({
+      await getWorkUnitStore().upsertSnapshot({
         id: 'wu-1', parentId: null, type: 'task', scope: 'test',
         assigneeId: 'inst-1', status: 'active', failureType: null, retryCount: 0,
         timeoutAt: null, channelId: null, projectPath: null, metadata: null,
@@ -172,7 +172,7 @@ describe('AgentInstanceService', () => {
 
       // 2026-07 §4 语义修正：WU 不再回 unassigned（活 loop ≤15s 会重新认领），
       // 而是置 blocked 转人工 + assigneeId/claimedAt 清空 + metadata.manualRelease 留痕
-      const snapshots = await fileStore.getIndex();
+      const snapshots = await (await workUnitSnapshotReader()).list();
       const wu = snapshots.find(s => s.id === 'wu-1');
       expect(wu).toBeDefined();
       expect(wu!.assigneeId).toBeNull();
@@ -183,7 +183,7 @@ describe('AgentInstanceService', () => {
       expect(meta.manualReleaseReason).toBe('terminate instance inst-1');
 
       // loop 不认领 blocked WU（claim 只认 unassigned）——释放不会回弹
-      const wuService = new WorkUnitService(fileStore);
+      const wuService = new WorkUnitService();
       await expect(wuService.claim('wu-1', 'other-instance')).rejects.toThrow();
     });
 

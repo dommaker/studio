@@ -17,9 +17,8 @@ import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vite
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { FileStore, eventBus, WorkUnitMetadataRepository, type WorkUnitSnapshot } from '@dommaker/studio-shared';
-import { WorkUnitService } from '../../workunit/workunit-review.js';
-import type { WorkUnitData } from '../../workunit/workunit-crud.js';
+import { FileStore, eventBus } from '@dommaker/studio-shared';
+import { ExecutionJournal, WorkUnitService, type WorkUnitData, type WorkUnitSnapshot } from '../../workunit/index.js';
 import { appendTranscriptStep, finalizeTranscriptAssignment, transcriptsDir } from '../../transcripts/transcript-archive.js';
 import { roleMemoryRoot, roleMemoryStore } from '../role-memory.js';
 import { roleMemoryMaintenance } from '../maintenance.js';
@@ -103,7 +102,7 @@ beforeEach(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'completion-extraction-'));
   eventsFile = path.join(tmpDir, 'studio-events.jsonl');
   fileStore = initStore(tmpDir);
-  wuService = new WorkUnitService(fileStore);
+  wuService = new WorkUnitService();
   eventBus.unsubscribeAll?.('workunit.status_changed');
   extractor = new WuCompletionExtractor(fileStore, wuService, eventsFile);
   extractor.subscribeToEvents();
@@ -249,26 +248,29 @@ describe('buildCompletionLearningMetadata（#718）', () => {
     const wu = await wuService.create({ type: 'task', scope: '带来源提取', status: 'done', assigneeId: roleId });
     createdWuIds.push(wu.id);
     const at = new Date().toISOString();
-    await new WorkUnitMetadataRepository(fileStore).mutateSnapshot(wu.id, current => ({
-      ...current,
-      currentAssignmentId: 'assignment-learning',
-      assignments: [{
-        id: 'assignment-learning', workUnitId: wu.id, attempt: 1, previousAssignmentId: null,
-        status: 'succeeded', reason: 'claim', createdAt: at, updatedAt: at,
-        tokenCount: 0, transcriptCount: 1, progress: [], evidence: [],
-      }],
-      stepRecords: [{
-        id: 'step-learning', workUnitId: wu.id, assignmentId: 'assignment-learning', step: 1,
-        action: 'complete', result: 'done', at,
-        verification: { status: 'passed', commands: ['pnpm test'], at },
-        nextStep: null, acProgress: [], modifiedFiles: [], commands: [], decisions: [],
-        artifacts: ['evidence.txt'], transcriptRefs: ['transcript.jsonl'],
-      }],
-    }));
-    await appendTranscriptStep({
-      workUnitId: wu.id, assignmentId: 'assignment-learning', step: 1, action: 'complete', rawOutput: 'LEARNING-RAW',
+    const journal = new ExecutionJournal();
+    const started = await journal.beginStep({ wu, provider: 'test' });
+    const assignmentId = started!.currentAssignmentId!;
+    const recorded = await journal.recordStepResult({
+      wu,
+      metadata: {},
+      action: 'complete',
+      result: {
+        action: 'complete', summary: 'done', assignmentId, transcriptRecorded: true,
+        stepRecord: {
+          verification: { status: 'passed', commands: ['pnpm test'], at },
+          artifacts: ['evidence.txt'], transcriptRefs: ['transcript.jsonl'],
+        },
+      },
+      guardUpdates: {},
+      freshnessUpdates: {},
+      bookkeeping: { stepCount: 1, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
     });
-    await finalizeTranscriptAssignment({ workUnitId: wu.id, assignmentId: 'assignment-learning', status: 'succeeded' });
+    const stepRecordId = recorded!.stepRecords![0].id;
+    await appendTranscriptStep({
+      workUnitId: wu.id, assignmentId, step: 1, action: 'complete', rawOutput: 'LEARNING-RAW',
+    });
+    await finalizeTranscriptAssignment({ workUnitId: wu.id, assignmentId, status: 'succeeded' });
     mockRun.mockResolvedValue({
       output: JSON.stringify({ entries: [
         { kind: 'execution-knowledge', title: 'Auto Learning', content: 'auto', review: 'auto' },
@@ -283,8 +285,8 @@ describe('buildCompletionLearningMetadata（#718）', () => {
     const manual = await roleMemoryStore.readDraft(roleId);
     expect(auto?.learning).toMatchObject({
       workUnitId: wu.id,
-      assignmentId: 'assignment-learning',
-      stepRecordId: 'step-learning',
+      assignmentId,
+      stepRecordId,
       extractionVersion: 'memory-1',
       outcome: { execution: 'succeeded', verification: 'passed', delivery: 'unmerged' },
     });

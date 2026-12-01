@@ -6,10 +6,12 @@
  * 评审验收在 workunit-review.ts；ARCH-05 起四类用例经构造注入组合，无继承。
  */
 
-import { parseWuPmoId, type FileStore, type WorkUnitSnapshot } from '@dommaker/studio-shared';
+import { parseWuPmoId, type FileStore } from '@dommaker/studio-shared';
+import type { WorkUnitStore } from './persistence.js';
+import type { WorkUnitSnapshot } from './persistence-types.js';
 import { snapshotToData, type WorkUnitData } from './workunit-crud.js';
 import { workUnitPort } from './workunit-ports.js';
-import { getStore } from '../../core/store.js';
+import { getStore, getWorkUnitStore } from '../../core/store.js';
 
 export interface WorkUnitQuery {
   getById(id: string): Promise<WorkUnitData | null>;
@@ -33,13 +35,16 @@ export interface WorkUnitListOptions {
 }
 
 export class WorkUnitQueryService implements WorkUnitQuery {
-  constructor(private readonly fileStore: FileStore = getStore()) {}
+  constructor(
+    private readonly fileStore: FileStore = getStore(),
+    private readonly workUnitStore: WorkUnitStore = getWorkUnitStore(),
+  ) {}
 
   /**
    * Get a WorkUnit by id. Returns null if not found.
    */
   async getById(id: string): Promise<WorkUnitData | null> {
-    const found = (await this.fileStore.getIndex({ id }))[0];
+    const found = (await this.workUnitStore.getIndex({ id }))[0];
     return found ? snapshotToData(found) : null;
   }
 
@@ -49,7 +54,7 @@ export class WorkUnitQueryService implements WorkUnitQuery {
   async list(options?: WorkUnitListOptions): Promise<{ data: WorkUnitData[]; total: number }> {
     const { type, status, assigneeId, channelId, parentId, failureType, timedOutBefore, attributed, projectId, q, page = 1, limit = 20 } = options ?? {};
 
-    let snapshots = await this.fileStore.getIndex();
+    let snapshots = await this.workUnitStore.getIndex();
 
     // In-memory filter
     if (type) snapshots = snapshots.filter(s => s.type === type);
@@ -97,7 +102,7 @@ export class WorkUnitQueryService implements WorkUnitQuery {
    * （那会漏掉 20 条之外更早的完成单）。
    */
   async lastDoneByAssignee(assigneeIds: readonly string[]): Promise<Record<string, WorkUnitData | null>> {
-    const snapshots = await this.fileStore.getIndex();
+    const snapshots = await this.workUnitStore.getIndex();
     const lastByAssignee = new Map<string, WorkUnitSnapshot>();
     for (const s of snapshots) {
       if (!s.assigneeId || (s.status !== 'done' && s.status !== 'completed')) continue;

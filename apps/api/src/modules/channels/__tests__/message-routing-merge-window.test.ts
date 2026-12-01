@@ -11,8 +11,9 @@ import { FileStore, type ChannelMessageData } from '@dommaker/studio-shared';
 import { routeMessage } from '../message-routing.js';
 import { getMergeWindowMs, resolveMergeTarget } from '../merge-target.js';
 import { getChannelMessageService } from '../channel-message.service.js';
+import { workUnitSnapshotReader } from '../../workunit/index.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
-import { initStore } from '../../../core/store.js';
+import { getWorkUnitStore, initStore } from '../../../core/store.js';
 
 let channelId: string;
 let tmpDir: string;
@@ -20,12 +21,12 @@ let fileStore: FileStore;
 let workUnitService: WorkUnitService;
 
 async function findWu(id: string) {
-  const snapshots = await fileStore.getIndex();
+  const snapshots = await (await workUnitSnapshotReader()).list();
   return snapshots.find(s => s.id === id) ?? null;
 }
 
 async function countWu(channelId: string): Promise<number> {
-  return (await fileStore.getIndex()).filter(s => s.channelId === channelId).length;
+  return (await (await workUnitSnapshotReader()).list()).filter(s => s.channelId === channelId).length;
 }
 
 function parseMeta(raw: unknown): Record<string, unknown> {
@@ -215,7 +216,7 @@ describe('#632: 合并窗口解耦 + 歧义守卫 + 显式意图', () => {
   it('在途 WU metadata 为畸形 JSON → 合并不抛错，照章并入（parseWuMetadata 容错口径）', async () => {
     const wu = await seedInFlightWuWithMessage('畸形元数据任务');
     const snap = await findWu(wu.id);
-    await fileStore.upsertSnapshot({ ...snap!, metadata: '{corrupted-json' });
+    await getWorkUnitStore().upsertSnapshot({ ...snap!, metadata: '{corrupted-json' });
 
     const merged = await routeMessage(channelId, '继续补充', undefined, { fs: fileStore });
 

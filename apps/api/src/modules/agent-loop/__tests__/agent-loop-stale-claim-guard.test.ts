@@ -9,6 +9,8 @@ import path from 'node:path';
 import os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { workUnitSnapshotReader } from '../../workunit/index.js';
+import { getWorkUnitStore, initStore } from '../../../core/store.js';
 import type { WorkUnitData } from '../../workunit/workunit-crud.js';
 
 const { mockExecuteLightweight } = vi.hoisted(() => ({
@@ -65,7 +67,7 @@ describe('认领陈旧守卫（#221：observe 可见性层拦截）', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-loop-stale-guard-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
     wuService = new WorkUnitService(fileStore);
     agentLoop = new AgentLoop(mockRole, fileStore, {
       instance: {
@@ -92,10 +94,10 @@ describe('认领陈旧守卫（#221：observe 可见性层拦截）', () => {
 
   /** 把已建 WU 的 updatedAt 回填为陈旧（模拟沉睡 >72h 的僵尸 WU） */
   async function backdateUpdatedAt(wuId: string, staleMs: number): Promise<string> {
-    const snap = (await fileStore.getIndex()).find(s => s.id === wuId);
+    const snap = (await (await workUnitSnapshotReader()).list()).find(s => s.id === wuId);
     if (!snap) throw new Error(`wu ${wuId} not found`);
     const staleIso = new Date(Date.now() - staleMs).toISOString();
-    await fileStore.upsertSnapshot({ ...snap, updatedAt: staleIso });
+    await getWorkUnitStore().upsertSnapshot({ ...snap, updatedAt: staleIso });
     return staleIso;
   }
 
@@ -111,7 +113,7 @@ describe('认领陈旧守卫（#221：observe 可见性层拦截）', () => {
     expect(resolveTarget(obs)).toBeNull();
 
     // 状态不动、不写事件流 WU 状态（observe 纯过滤无副作用）
-    const snap = (await fileStore.getIndex()).find(s => s.id === wu.id)!;
+    const snap = (await (await workUnitSnapshotReader()).list()).find(s => s.id === wu.id)!;
     expect(snap.status).toBe('unassigned');
     expect(snap.updatedAt).toBe(staleIso);
   });
@@ -150,7 +152,7 @@ describe('认领陈旧守卫（#221：observe 可见性层拦截）', () => {
     expect((await observe()).unassigned.map(w => w.id)).not.toContain(wu.id);
 
     // 任何写操作刷新 updatedAt（此处以 metadata 合并写模拟人工介入）
-    await fileStore.updateMetadata(wu.id, cur => ({ ...cur, humanTouched: true }));
+    await getWorkUnitStore().updateMetadata(wu.id, cur => ({ ...cur, humanTouched: true }));
 
     const obs = await observe();
     expect(obs.unassigned.map(w => w.id)).toContain(wu.id);

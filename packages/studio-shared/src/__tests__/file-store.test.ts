@@ -2,17 +2,13 @@
  * FileStore 单元测试
  *
  * 覆盖：创建/读取/更新/列表/软删除/查询/count
- * JSONL append-only 写入正确性
- * index.json 重建逻辑正确性
- * flock claim 并发测试
+ * JSONL append-only 写入、通用原子写与缓存行为
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { spawn } from 'node:child_process';
-import { pathToFileURL } from 'node:url';
 import {
   FileStore,
   LockTimeoutError,
@@ -24,8 +20,6 @@ import {
   type RuntimeStateData,
   type ChannelData,
   type ChannelMessageData,
-  type WorkUnitEvent,
-  type WorkUnitSnapshot,
 } from '../file-store';
 
 function createTempDir(): string {
@@ -463,112 +457,6 @@ describe('FileStore', () => {
     });
   });
 
-  // ═══ WorkUnit Event Sourcing ═══
-
-  describe('WorkUnit', () => {
-    function makeWuSnapshot(id: string, overrides?: Partial<WorkUnitSnapshot>): WorkUnitSnapshot {
-      const now = new Date().toISOString();
-      return {
-        id,
-        parentId: null,
-        type: 'task',
-        scope: `scope-${id}`,
-        assigneeId: null,
-        status: 'unassigned',
-        failureType: null,
-        retryCount: 0,
-        timeoutAt: null,
-        channelId: null,
-        projectPath: null,
-        metadata: null,
-        createdAt: now,
-        updatedAt: now,
-        claimedAt: null,
-        completedAt: null,
-        ...overrides,
-      };
-    }
-
-    describe('appendEvent / getIndex', () => {
-      it('should filter index by status', async () => {
-        const wu1 = makeWuSnapshot('wu1', { status: 'active' });
-        const wu2 = makeWuSnapshot('wu2', { status: 'unassigned' });
-        await store.appendEvent({ type: 'created', wuId: 'wu1', timestamp: new Date().toISOString(), data: wu1 as unknown as Record<string, unknown> });
-        await store.appendEvent({ type: 'created', wuId: 'wu2', timestamp: new Date().toISOString(), data: wu2 as unknown as Record<string, unknown> });
-        await store.upsertSnapshot(wu1);
-        await store.upsertSnapshot(wu2);
-
-        const active = await store.getIndex({ status: 'active' });
-        expect(active).toHaveLength(1);
-        expect(active[0].id).toBe('wu1');
-      });
-
-      it('should return snapshots from getIndex when index.json exists', async () => {
-        const wu1 = makeWuSnapshot('wu1');
-        await store.appendEvent({ type: 'created', wuId: 'wu1', timestamp: new Date().toISOString(), data: wu1 as unknown as Record<string, unknown> });
-        await store.upsertSnapshot(wu1);
-
-        // Now getIndex should read from index.json (already written by upsertSnapshot)
-        const index = await store.getIndex();
-        expect(index).toHaveLength(1);
-        expect(index[0].id).toBe('wu1');
-      });
-
-      it('should return empty array when no events', async () => {
-        const index = await store.getIndex();
-        expect(index).toHaveLength(0);
-      });
-    });
-
-    describe('claimWorkUnit', () => {
-      it('should successfully claim an unassigned work unit', async () => {
-        const wu1 = makeWuSnapshot('wu1');
-        await store.appendEvent({ type: 'created', wuId: 'wu1', timestamp: new Date().toISOString(), data: wu1 as unknown as Record<string, unknown> });
-        await store.upsertSnapshot(wu1);
-
-        const claimed = await store.claimWorkUnit('wu1', 'agent1');
-        expect(claimed).toBe(true);
-
-        const index = await store.getIndex();
-        const wu = index.find(i => i.id === 'wu1');
-        expect(wu?.status).toBe('active');
-        expect(wu?.assigneeId).toBe('agent1');
-      });
-
-      it('should not claim an already claimed work unit', async () => {
-        const wu1 = makeWuSnapshot('wu1');
-        await store.appendEvent({ type: 'created', wuId: 'wu1', timestamp: new Date().toISOString(), data: wu1 as unknown as Record<string, unknown> });
-        await store.upsertSnapshot(wu1);
-
-        const claim1 = await store.claimWorkUnit('wu1', 'agent1');
-        expect(claim1).toBe(true);
-
-        const claim2 = await store.claimWorkUnit('wu1', 'agent2');
-        expect(claim2).toBe(false);
-      });
-
-      it('should return false for non-existent work unit', async () => {
-        const claimed = await store.claimWorkUnit('nonexistent', 'agent1');
-        expect(claimed).toBe(false);
-      });
-
-      it('should handle concurrent claims using flock', async () => {
-        const wu1 = makeWuSnapshot('wu1');
-        await store.appendEvent({ type: 'created', wuId: 'wu1', timestamp: new Date().toISOString(), data: wu1 as unknown as Record<string, unknown> });
-        await store.upsertSnapshot(wu1);
-
-        // 模拟并发 claim：2 个同时 claim，仅 1 个成功
-        const results = await Promise.all([
-          store.claimWorkUnit('wu1', 'agent1'),
-          store.claimWorkUnit('wu1', 'agent2'),
-        ]);
-
-        const successCount = results.filter(r => r).length;
-        expect(successCount).toBe(1);
-      });
-    });
-  });
-
   describe('FileStore Markdown', () => {
     let store: FileStore;
     let tmpDir: string;
@@ -899,7 +787,7 @@ describe('stringifyChannels (F3)', () => {
   });
 });
 
-// ─── T6: writeJson 原子写 + WorkUnit index 并发写加锁 + getIndex 损坏语义 ───
+// ─── T6: writeJson 原子写 ───
 
 describe('FileStore T6: 原子写与并发', () => {
   let tmpDir: string;
@@ -913,36 +801,6 @@ describe('FileStore T6: 原子写与并发', () => {
   afterEach(() => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
-
-  function makeSnapshot(id: string): WorkUnitSnapshot {
-    const now = new Date().toISOString();
-    return {
-      id,
-      parentId: null,
-      type: 'task',
-      scope: `scope-${id}`,
-      assigneeId: null,
-      status: 'unassigned',
-      failureType: null,
-      retryCount: 0,
-      timeoutAt: null,
-      channelId: null,
-      projectPath: null,
-      metadata: null,
-      createdAt: now,
-      updatedAt: now,
-      claimedAt: null,
-      completedAt: null,
-    };
-  }
-
-  const indexJsonPath = () => path.join(tmpDir, 'workunits', 'index.json');
-
-  function writeTornIndex(content = '[{"id":"wu1",'): string {
-    fs.mkdirSync(path.dirname(indexJsonPath()), { recursive: true });
-    fs.writeFileSync(indexJsonPath(), content);
-    return content;
-  }
 
   describe('writeJson 原子写', () => {
     it('写入后不残留 tmp 文件', async () => {
@@ -969,151 +827,6 @@ describe('FileStore T6: 原子写与并发', () => {
     });
   });
 
-  describe('getIndex 损坏文件语义', () => {
-    it('index.json 缺失 → 返回空数组', async () => {
-      expect(await store.getIndex()).toEqual([]);
-    });
-
-    it('index.json 撕裂 → 抛出带路径的错误（不再静默当空）', async () => {
-      writeTornIndex();
-      await expect(store.getIndex()).rejects.toThrow(indexJsonPath());
-    });
-
-    it('index.json 内容不是数组 → 同样抛错', async () => {
-      writeTornIndex('{"not":"an array"}');
-      await expect(store.getIndex()).rejects.toThrow(indexJsonPath());
-    });
-
-    it('upsertSnapshot 遇到撕裂 index → 抛错且不覆盖原文件', async () => {
-      const torn = writeTornIndex();
-      await expect(store.upsertSnapshot(makeSnapshot('wu-x'))).rejects.toThrow('index.json');
-      // 不允许基于空数组回写把撕裂文件"洗白"（数据全丢路径）
-      expect(fs.readFileSync(indexJsonPath(), 'utf-8')).toBe(torn);
-    });
-
-    it('removeSnapshot 遇到撕裂 index → 抛错', async () => {
-      writeTornIndex();
-      await expect(store.removeSnapshot('wu1')).rejects.toThrow('index.json');
-    });
-
-    it('claimWorkUnit 遇到撕裂 index → 抛错而非幻影 false', async () => {
-      writeTornIndex();
-      await expect(store.claimWorkUnit('wu1', 'agent1')).rejects.toThrow('index.json');
-    });
-  });
-
-  describe('upsertSnapshot/removeSnapshot 锁（同进程）', () => {
-    it('并发 upsert 50 个不同 id 全部保留', async () => {
-      await Promise.all(Array.from({ length: 50 }, (_, i) => store.upsertSnapshot(makeSnapshot(`c-${i}`))));
-      const ids = (await store.getIndex()).map(s => s.id);
-      expect(ids).toHaveLength(50);
-      expect(new Set(ids).size).toBe(50);
-    });
-
-    it('并发 remove 与 upsert 混合不丢数据', async () => {
-      for (let i = 0; i < 20; i++) await store.upsertSnapshot(makeSnapshot(`keep-${i}`));
-      await Promise.all([
-        ...Array.from({ length: 20 }, (_, i) => store.upsertSnapshot(makeSnapshot(`new-${i}`))),
-        ...Array.from({ length: 10 }, (_, i) => store.removeSnapshot(`keep-${i}`)),
-      ]);
-      const ids = (await store.getIndex()).map(s => s.id);
-      expect(ids).toHaveLength(30);
-      for (let i = 10; i < 20; i++) expect(ids).toContain(`keep-${i}`);
-      for (let i = 0; i < 20; i++) expect(ids).toContain(`new-${i}`);
-    });
-  });
-
-  // 多进程压测：tsx 起子进程跑真实 FileStore，验证跨进程锁 + 原子写
-  describe('多进程并发压测', () => {
-    const REPO_ROOT = path.resolve(__dirname, '../../../..');
-    const TSX_BIN = path.join(REPO_ROOT, 'node_modules', '.bin', 'tsx');
-    const FILE_STORE_TS = pathToFileURL(path.resolve(__dirname, '..', 'file-store', 'index.ts')).href;
-
-    function writeWorker(): string {
-      const workerPath = path.join(tmpDir, 't6-worker.ts');
-      fs.writeFileSync(workerPath, `
-import { FileStore } from ${JSON.stringify(FILE_STORE_TS)};
-import type { WorkUnitSnapshot } from ${JSON.stringify(FILE_STORE_TS)};
-
-const [baseDir, mode, workerId, countStr] = process.argv.slice(2);
-const count = parseInt(countStr, 10);
-const store = new FileStore(baseDir);
-
-function makeSnapshot(id: string): WorkUnitSnapshot {
-  const now = new Date().toISOString();
-  return {
-    id, parentId: null, type: 'task', scope: 'scope-' + id, assigneeId: null,
-    status: 'unassigned', failureType: null, retryCount: 0, timeoutAt: null,
-    channelId: null, projectPath: null, metadata: null,
-    createdAt: now, updatedAt: now, claimedAt: null, completedAt: null,
-  };
-}
-
-async function main() {
-  for (let j = 0; j < count; j++) {
-    const id = workerId + '-' + j;
-    if (mode === 'upsert') {
-      await store.upsertSnapshot(makeSnapshot(id));
-    } else {
-      await store.removeSnapshot(id);
-    }
-  }
-}
-
-main().catch(err => {
-  console.error(err);
-  process.exit(1);
-});
-`);
-      return workerPath;
-    }
-
-    function runWorker(workerPath: string, args: string[]): Promise<void> {
-      return new Promise((resolve, reject) => {
-        const child = spawn(TSX_BIN, [workerPath, ...args], { stdio: ['ignore', 'ignore', 'pipe'] });
-        let stderr = '';
-        child.stderr!.on('data', (d: Buffer) => { stderr += d.toString(); });
-        child.on('error', reject);
-        child.on('exit', code => {
-          if (code === 0) resolve();
-          else reject(new Error(`worker exited ${code}: ${stderr}`));
-        });
-      });
-    }
-
-    it('8 进程 × 25 upsert：无丢无重、无 tmp 残留', async () => {
-      expect(fs.existsSync(TSX_BIN)).toBe(true);
-      const PROCS = 8, PER = 25;
-      const workerPath = writeWorker();
-      await Promise.all(Array.from({ length: PROCS }, (_, i) =>
-        runWorker(workerPath, [tmpDir, 'upsert', `w${i}`, String(PER)])));
-
-      const index = await store.getIndex();
-      const ids = index.map(s => s.id);
-      expect(ids).toHaveLength(PROCS * PER);
-      expect(new Set(ids).size).toBe(PROCS * PER);
-      for (let i = 0; i < PROCS; i++) {
-        for (let j = 0; j < PER; j++) expect(ids).toContain(`w${i}-${j}`);
-      }
-      const leftovers = fs.readdirSync(path.join(tmpDir, 'workunits')).filter(f => f.includes('.tmp-'));
-      expect(leftovers).toEqual([]);
-    }, 30000);
-
-    it('8 进程 × 25 remove：全部删除', async () => {
-      expect(fs.existsSync(TSX_BIN)).toBe(true);
-      const PROCS = 8, PER = 25;
-      // 预置 PROCS*PER 条（直接原子写 index，避免 200 次串行 upsert 拖慢测试）
-      const seed: WorkUnitSnapshot[] = [];
-      for (let i = 0; i < PROCS; i++) for (let j = 0; j < PER; j++) seed.push(makeSnapshot(`w${i}-${j}`));
-      await store.writeJson(indexJsonPath(), seed);
-
-      const workerPath = writeWorker();
-      await Promise.all(Array.from({ length: PROCS }, (_, i) =>
-        runWorker(workerPath, [tmpDir, 'remove', `w${i}`, String(PER)])));
-
-      expect(await store.getIndex()).toEqual([]);
-    }, 30000);
-  });
 });
 
 // CWD 陷阱修复：FileStore baseDir 解耦 HOME，改读 STUDIO_DATA_DIR env。
@@ -1240,24 +953,6 @@ describe('FileStore 读穿缓存 (A1)', () => {
     expect((await store.listChannels())[0].name).toBe('#new');
   });
 
-  it('upsertSnapshot/removeSnapshot 后 getIndex 立即反映', async () => {
-    const now = new Date().toISOString();
-    const snap: WorkUnitSnapshot = {
-      id: 'wu1', parentId: null, type: 'task', scope: 's', assigneeId: null,
-      status: 'unassigned', failureType: null, retryCount: 0, timeoutAt: null,
-      channelId: null, projectPath: null, metadata: null,
-      createdAt: now, updatedAt: now, claimedAt: null, completedAt: null,
-    };
-    await store.upsertSnapshot(snap);
-    expect((await store.getIndex()).map(s => s.id)).toEqual(['wu1']);
-
-    await store.upsertSnapshot({ ...snap, status: 'active' });
-    expect((await store.getIndex())[0].status).toBe('active');
-
-    await store.removeSnapshot('wu1');
-    expect(await store.getIndex()).toEqual([]);
-  });
-
   it('appendMessage 后 queryMessages 立即可见（JSONL 缓存失效）', async () => {
     await store.createChannel(makeChannel('ch-m'));
     await store.appendMessage('ch-m', makeMessage('m1', 'ch-m'));
@@ -1288,171 +983,6 @@ describe('FileStore 读穿缓存 (A1)', () => {
 
     await store.softDeleteMessage('ch-d', 'm1');
     expect((await store.queryMessages('ch-d')).length).toBe(1);
-  });
-});
-
-// ─── #314（D1）：getIndex 走读穿缓存 ───
-
-describe('FileStore getIndex 读穿缓存 (#314)', () => {
-  let tmpDir: string;
-  let store: FileStore;
-
-  beforeEach(() => {
-    tmpDir = createTempDir();
-    store = new FileStore(tmpDir);
-  });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  });
-
-  const indexPath = () => path.join(tmpDir, 'workunits', 'index.json');
-
-  function makeSnap(id: string, overrides?: Partial<WorkUnitSnapshot>): WorkUnitSnapshot {
-    const now = new Date().toISOString();
-    return {
-      id, parentId: null, type: 'task', scope: `scope-${id}`, assigneeId: null,
-      status: 'unassigned', failureType: null, retryCount: 0, timeoutAt: null,
-      channelId: null, projectPath: null, metadata: null,
-      createdAt: now, updatedAt: now, claimedAt: null, completedAt: null,
-      ...overrides,
-    };
-  }
-
-  it('index.json 未变化时重复 getIndex 不重读文件（stat 校验命中缓存）', async () => {
-    await store.upsertSnapshot(makeSnap('wu1'));
-    const readSpy = vi.spyOn(fs.promises, 'readFile');
-    const indexReads = () => readSpy.mock.calls.filter(c => String(c[0]) === indexPath()).length;
-
-    const first = await store.getIndex();
-    expect(first.map(s => s.id)).toEqual(['wu1']);
-    const readsAfterFirst = indexReads();
-    expect(readsAfterFirst).toBe(1);
-
-    await store.getIndex();
-    await store.getIndex({ status: 'unassigned' });
-    expect(indexReads()).toBe(readsAfterFirst); // 命中缓存，零新增 readFile
-  });
-
-  it('外部写入（绕过 FileStore，mtime 变化）后 getIndex 不返回陈旧缓存', async () => {
-    await store.upsertSnapshot(makeSnap('wu1'));
-    expect((await store.getIndex()).map(s => s.id)).toEqual(['wu1']); // 填充缓存
-
-    // 模拟另一进程直接改 index.json，并显式推进 mtime 避免同毫秒粒度
-    fs.writeFileSync(indexPath(), JSON.stringify([makeSnap('wu1'), makeSnap('wu2-ext')]));
-    const future = new Date(Date.now() + 5000);
-    fs.utimesSync(indexPath(), future, future);
-
-    expect((await store.getIndex()).map(s => s.id)).toEqual(['wu1', 'wu2-ext']);
-  });
-
-  it('getIndex 缓存命中返回结构克隆，调用方原地 mutate 不污染缓存', async () => {
-    await store.upsertSnapshot(makeSnap('wu1', { scope: 'pristine' }));
-    const first = await store.getIndex();
-    first[0].scope = 'mutated-by-caller';
-
-    const second = await store.getIndex();
-    expect(second[0].scope).toBe('pristine');
-  });
-
-  it('index.json 撕裂 → getIndex 仍抛带路径的错误（缓存不吞严格语义）', async () => {
-    await store.upsertSnapshot(makeSnap('wu1'));
-    expect(await store.getIndex()).toHaveLength(1); // 填充缓存
-
-    fs.mkdirSync(path.dirname(indexPath()), { recursive: true });
-    fs.writeFileSync(indexPath(), '[{"id":"wu1",');
-    const future = new Date(Date.now() + 5000);
-    fs.utimesSync(indexPath(), future, future);
-
-    await expect(store.getIndex()).rejects.toThrow(indexPath());
-  });
-});
-
-// ─── #406：getIndex filter 下推（克隆在过滤之前）───
-
-describe('FileStore getIndex filter 下推 (#406)', () => {
-  let tmpDir: string;
-  let store: FileStore;
-
-  beforeEach(() => {
-    tmpDir = createTempDir();
-    store = new FileStore(tmpDir);
-  });
-
-  afterEach(() => {
-    vi.restoreAllMocks();
-    fs.rmSync(tmpDir, { recursive: true, force: true });
-  });
-
-  const indexPath = () => path.join(tmpDir, 'workunits', 'index.json');
-
-  function makeSnap(id: string, overrides?: Partial<WorkUnitSnapshot>): WorkUnitSnapshot {
-    const now = new Date().toISOString();
-    return {
-      id, parentId: null, type: 'task', scope: `scope-${id}`, assigneeId: null,
-      status: 'unassigned', failureType: null, retryCount: 0, timeoutAt: null,
-      channelId: null, projectPath: null, metadata: null,
-      createdAt: now, updatedAt: now, claimedAt: null, completedAt: null,
-      ...overrides,
-    };
-  }
-
-  it('命中路径先按 filter 选行再克隆（structuredClone 只见命中子集）', async () => {
-    await store.upsertSnapshot(makeSnap('wu1', { status: 'active' }));
-    await store.upsertSnapshot(makeSnap('wu2', { status: 'unassigned' }));
-    await store.upsertSnapshot(makeSnap('wu3', { status: 'active' }));
-    await store.getIndex(); // 填充缓存
-
-    const cloneSpy = vi.spyOn(globalThis, 'structuredClone');
-    const active = await store.getIndex({ status: 'active' });
-    expect(active.map(s => s.id)).toEqual(['wu1', 'wu3']);
-
-    const clonedArrays = cloneSpy.mock.calls.map(c => c[0]).filter(v => Array.isArray(v));
-    expect(clonedArrays).toHaveLength(1);
-    expect(clonedArrays[0].map((s: WorkUnitSnapshot) => s.id)).toEqual(['wu1', 'wu3']);
-  });
-
-  it('filter 命中行仍为结构克隆，mutate 不污染缓存', async () => {
-    await store.upsertSnapshot(makeSnap('wu1', { status: 'active', scope: 'pristine' }));
-    await store.upsertSnapshot(makeSnap('wu2', { status: 'unassigned' }));
-    await store.getIndex(); // 填充缓存
-
-    const active = await store.getIndex({ status: 'active' });
-    active[0].scope = 'mutated-by-caller';
-
-    expect((await store.getIndex({ status: 'active' }))[0].scope).toBe('pristine');
-    const all = await store.getIndex();
-    expect(all.find(s => s.id === 'wu1')!.scope).toBe('pristine');
-  });
-
-  it('id 点读只克隆命中单行，mutate 不污染缓存', async () => {
-    await store.upsertSnapshot(makeSnap('wu1', { status: 'active', scope: 'pristine' }));
-    await store.upsertSnapshot(makeSnap('wu2', { status: 'active' }));
-    await store.getIndex(); // 填充缓存
-
-    const cloneSpy = vi.spyOn(globalThis, 'structuredClone');
-    const hit = await store.getIndex({ id: 'wu1' });
-    expect(hit.map(s => s.id)).toEqual(['wu1']);
-
-    const clonedArrays = cloneSpy.mock.calls.map(c => c[0]).filter(v => Array.isArray(v));
-    expect(clonedArrays).toHaveLength(1);
-    expect(clonedArrays[0]).toHaveLength(1);
-
-    hit[0].scope = 'mutated-by-caller';
-    expect((await store.getIndex({ id: 'wu1' }))[0].scope).toBe('pristine');
-    expect((await store.getIndex()).find(s => s.id === 'wu1')!.scope).toBe('pristine');
-  });
-
-  it('撕裂 index + filter 查询 → 仍抛带路径的错误（严格语义不因下推丢失）', async () => {
-    await store.upsertSnapshot(makeSnap('wu1'));
-    await store.getIndex(); // 填充缓存
-
-    fs.writeFileSync(indexPath(), '[{"id":"wu1",');
-    const future = new Date(Date.now() + 5000);
-    fs.utimesSync(indexPath(), future, future);
-
-    await expect(store.getIndex({ status: 'active' })).rejects.toThrow(indexPath());
   });
 });
 

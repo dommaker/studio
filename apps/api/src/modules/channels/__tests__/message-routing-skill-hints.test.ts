@@ -10,21 +10,23 @@ import os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
 import { routeMessage } from '../message-routing.js';
 import { getChannelMessageService } from '../channel-message.service.js';
+import { workUnitSnapshotReader, type WorkUnitSnapshot } from '../../workunit/index.js';
+import { initStore } from '../../../core/store.js';
 
 let channelId: string;
 let tmpDir: string;
 let fileStore: FileStore;
 
 /** 从 FileStore 中按 id 查找 WorkUnit snapshot */
-async function findWu(id: string): Promise<import('@dommaker/studio-shared').WorkUnitSnapshot | null> {
-  const snapshots = await fileStore.getIndex();
+async function findWu(id: string): Promise<WorkUnitSnapshot | null> {
+  const snapshots = await (await workUnitSnapshotReader()).list();
   return snapshots.find(s => s.id === id) ?? null;
 }
 
 describe('§10.3 → 决策 11: routeMessage 与 +skill 解耦', () => {
   beforeAll(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'skill-hints-routing-'));
-    fileStore = new FileStore(tmpDir);
+    fileStore = initStore(tmpDir);
     channelId = `test-hints-${Date.now()}`;
     await fileStore.createChannel({
       id: channelId, name: '#test-hints', type: 'rnd',
@@ -42,7 +44,7 @@ describe('§10.3 → 决策 11: routeMessage 与 +skill 解耦', () => {
   beforeEach(async () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
     fs.mkdirSync(tmpDir, { recursive: true });
-    fileStore = new FileStore(tmpDir);
+    fileStore = initStore(tmpDir);
     await fileStore.createChannel({
       id: channelId, name: '#test-hints', type: 'rnd',
        defaultPath: null,
@@ -76,6 +78,6 @@ describe('§10.3 → 决策 11: routeMessage 与 +skill 解耦', () => {
     const result = await routeMessage(channelId, '+tdd 随便聊聊', undefined, { fs: fileStore });
 
     expect(result.workUnitId).toBeFalsy();
-    expect((await fileStore.getIndex()).filter(s => s.channelId === channelId)).toHaveLength(0);
+    expect((await (await workUnitSnapshotReader()).list()).filter(s => s.channelId === channelId)).toHaveLength(0);
   });
 });

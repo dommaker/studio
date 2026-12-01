@@ -19,13 +19,13 @@
  */
 
 import { createHash } from 'node:crypto';
-import { FileStore, type PresentedContextCursor } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
 import type { AgentProfileData } from '../agents/index.js';
 import { estimateTokens } from '@dommaker/harness';
 import { knowledgePorts } from '../knowledge/index.js';
 import { loadRecoveryPacket, postWuSystemMessage } from '../workunit/index.js';
 import { projectReadPort, resolvePmoProjectIdForWU } from '../requirements/index.js';
-import type { WorkUnitData, WorkUnitMetadata } from '../workunit/index.js';
+import type { PresentedContextCursor, WorkUnitData, WorkUnitMetadata } from '../workunit/index.js';
 import { buildContinuePrompt, buildReplyPrompt } from './agent-loop-parsers.js';
 import { metricsFileStore } from './agent-loop-events.js';
 import { getErrorMessage } from '../../utils/errors.js';
@@ -40,6 +40,7 @@ import { buildContractSection } from './prompt-sections/prompt-section-contract.
 import { buildHandoffSection, WAITING_QUESTION_REPLAY_MAX_CHARS, type PromptPurpose } from './prompt-sections/prompt-section-handoff.js';
 import { logger, withDirectoryCapability } from '@dommaker/studio-shared/node';
 import { execFileAsync } from '../../core/exec-async.js';
+import { getWorkUnitStore } from '../../core/store.js';
 
 // #671：拆分前公共面 re-export——定额表 / 段模板 / 段常量原经本文件导出，拆后出口不变
 export { SECTION_QUOTAS } from './prompt-quota.js';
@@ -352,7 +353,7 @@ export async function composeStepPrompt(
   // #711：有 StepRecord 的新会话注入结构化恢复包；旧单保留 #95 前序进展回退。
   const handoff = await runSection('handoff', async budget => {
     const [recovery, diff] = await Promise.all([
-      ctx.isNewSession === true ? loadRecoveryPacket(deps.fileStore, wu) : null,
+      ctx.isNewSession === true ? loadRecoveryPacket(getWorkUnitStore(), wu) : null,
       purpose === 'review' ? readReviewDiff(metadata) : null,
     ]);
     const committedRecovery = recovery && recovery.steps.length > 0 ? recovery : null;

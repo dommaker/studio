@@ -11,14 +11,17 @@
  */
 
 import { randomUUID } from 'crypto';
-import { eventBus, FileStore, parseAttestations, parseWuPmoId, WorkUnitMetadataRepository, type AssignmentRecord, type EffectReceipt, type EffectRecord, type MandateRecord, type StepVerificationRecord, type WorkUnitSnapshot, type WorkUnitEvent } from '@dommaker/studio-shared';
+import { eventBus, FileStore, parseAttestations, parseWuPmoId } from '@dommaker/studio-shared';
+import type { WorkUnitStore } from './persistence.js';
+import { WorkUnitMetadataRepository } from './persistence/metadata-repository.js';
+import type { AssignmentRecord, EffectReceipt, EffectRecord, MandateRecord, StepVerificationRecord, WorkUnitSnapshot, WorkUnitEvent } from './persistence-types.js';
 import { assertExecutionMandate, issueMandate, type MandateAuthorization } from './mandate.js';
 import { workUnitPort } from './workunit-ports.js';
 import { postWuSystemMessage } from './wu-messenger.js';
 import { resolveInitialStatus, WU_LEASE_TTL_MS } from './workunit.types.js';
 import { buildStatusById, parseBlockedBy, resolveClaimable } from './wu-dependencies.js';
 import type { WorkUnitMetadata } from './workunit.types.js';
-import { getStore } from '../../core/store.js';
+import { getStore, getWorkUnitStore } from '../../core/store.js';
 import { logger } from '@dommaker/studio-shared/node';
 import type { WorkUnit } from '@dommaker/studio-contract';
 
@@ -348,12 +351,18 @@ export interface WorkUnitLifecycleRepository {
 
 export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycleRepository {
   private readonly fileStore: FileStore;
+  private readonly workUnitStore: WorkUnitStore;
   private readonly metadataRepository: WorkUnitMetadataRepository;
   private readonly messageService?: WorkUnitMessageLinker;
 
-  constructor(fileStore?: FileStore, messageService?: WorkUnitMessageLinker) {
+  constructor(
+    fileStore?: FileStore,
+    messageService?: WorkUnitMessageLinker,
+    workUnitStore: WorkUnitStore = getWorkUnitStore(),
+  ) {
     this.fileStore = fileStore ?? getStore();
-    this.metadataRepository = new WorkUnitMetadataRepository(this.fileStore);
+    this.workUnitStore = workUnitStore;
+    this.metadataRepository = new WorkUnitMetadataRepository(workUnitStore);
     // #333：关联 WU 经 message 端口走 ChannelMessageService 统一更新路径。
     this.messageService = messageService;
   }
@@ -375,7 +384,7 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
    */
   private async inheritParentPmoId(input: CreateWorkUnitInput): Promise<CreateWorkUnitInput> {
     if (!input.parentId) return input;
-    const parent = (await this.fileStore.getIndex({ id: input.parentId }))[0];
+    const parent = (await this.workUnitStore.getIndex({ id: input.parentId }))[0];
     if (parent && !parent.mandate) throw new Error('Mandate authorization required for legacy parent');
     const stamp = parseWuPmoId(input.metadata ? JSON.stringify(input.metadata) : null)
       ?? (parent ? parseWuPmoId(parent.metadata) : null);
@@ -402,7 +411,7 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
       timestamp: now.toISOString(),
       data: snapshot as unknown as Record<string, unknown>,
     };
-    await this.fileStore.commitSnapshot(event, snapshot);
+    await this.workUnitStore.commitSnapshot(event, snapshot);
 
     // Publish event for EVENT trigger consumers (AgentLoop, etc.)
     await this.publishCreated(snapshot);
@@ -455,7 +464,7 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
     const now = new Date();
     const snapshot = inputToSnapshot(id, input, now);
 
-    const created = await this.fileStore.createSnapshotGuarded(snapshot, guard);
+    const created = await this.workUnitStore.createSnapshotGuarded(snapshot, guard);
     if (!created) return null;
 
     await this.publishCreated(snapshot);
@@ -469,7 +478,7 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
   private async resolveEventClaimable(snapshot: WorkUnitSnapshot): Promise<boolean> {
     if (snapshot.status !== 'unassigned') return false;
     if (parseBlockedBy(snapshot.metadata).length === 0) return true;
-    const statusById = buildStatusById(await this.fileStore.getIndex());
+    const statusById = buildStatusById(await this.workUnitStore.getIndex());
     return resolveClaimable(snapshot, statusById);
   }
 
@@ -524,7 +533,7 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
       return;
     }
 
-    const existing = await this.fileStore.getIndex();
+    const existing = await this.workUnitStore.getIndex();
     if (existing.some(s => s.parentId === parent.id)) return;
 
     const firstProfile = await (await workUnitPort('agentProfiles')).get(routing.profileId);
@@ -592,7 +601,7 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
    * Update a WorkUnit.
    */
   async update(id: string, input: UpdateWorkUnitInput): Promise<WorkUnitData> {
-    const existing = (await this.fileStore.getIndex({ id }))[0];
+    const existing = (await this.workUnitStore.getIndex({ id }))[0];
     if (!existing) throw new Error(`WorkUnit not found: ${id}`);
 
     const now = new Date();
@@ -605,7 +614,7 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
       timestamp: now.toISOString(),
       data: updated as unknown as Record<string, unknown>,
     };
-    await this.fileStore.commitSnapshot(event, updated);
+    await this.workUnitStore.commitSnapshot(event, updated);
 
     return snapshotToData(updated);
   }
@@ -631,7 +640,7 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
    * 不进频道出声（数据卫生非对账修复）。
    */
   async delete(id: string, opts?: { reason?: string }): Promise<void> {
-    const existing = (await this.fileStore.getIndex({ id }))[0];
+    const existing = (await this.workUnitStore.getIndex({ id }))[0];
     if (!existing) throw new Error(`WorkUnit not found: ${id}`);
 
     const now = new Date();
@@ -644,7 +653,7 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
       timestamp: now.toISOString(),
       data: { deleted: true, ...(opts?.reason ? { reason: opts.reason } : {}) },
     };
-    await this.fileStore.commitRemoval(event, id);
+    await this.workUnitStore.commitRemoval(event, id);
 
     // best-effort：删除出声失败只记日志（同 publishStatusChanged 口径）
     try {
@@ -676,7 +685,7 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
 
     const fileSet = new Set(files);
     // B6：一次 getIndex 读盘，内存过滤 active/in_review 两状态（原各调一次 = 两次全量读 index）
-    const snapshots = await this.fileStore.getIndex();
+    const snapshots = await this.workUnitStore.getIndex();
     const activeWorkUnits = snapshots.filter(
       s => s.id !== id && (s.status === 'active' || s.status === 'in_review'),
     );
@@ -708,7 +717,7 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
     logger.info(`[WorkUnit] Claiming WorkUnit: ${id} by agent ${agentId}`);
 
     // Read current state
-    const wuToClaim = (await this.fileStore.getIndex({ id }))[0];
+    const wuToClaim = (await this.workUnitStore.getIndex({ id }))[0];
     if (!wuToClaim) throw new Error('WorkUnit not found');
     assertExecutionMandate(wuToClaim);
 
@@ -736,7 +745,7 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
     // 持有期间由 loop 30s 心跳经 refreshWorkUnitLease 推前（agents/loop/lease-heartbeat）。
     // 2026-09 性能治理：timeoutAt 随 claim 锁内一次写入，不再二次 flock + updated 事件。
     const timeoutAt = new Date(Date.now() + WU_LEASE_TTL_MS);
-    const claimed = await this.fileStore.claimWorkUnit(id, agentId, {
+    const claimed = await this.workUnitStore.claimWorkUnit(id, agentId, {
       assigneeRoleId,
       timeoutAt: timeoutAt.toISOString(),
       guard: assertExecutionMandate,
@@ -746,7 +755,7 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
     }
 
     // Re-read after claim
-    const wu = (await this.fileStore.getIndex({ id }))[0];
+    const wu = (await this.workUnitStore.getIndex({ id }))[0];
     if (!wu) throw new Error('WorkUnit not found');
 
     // 认领即状态变化（unassigned → active）：补发 status_changed（WU 列表实时刷新/接力订阅消费）
@@ -758,7 +767,7 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
    * Unclaim a WorkUnit. Resets to unassigned state.
    */
   async unclaim(id: string): Promise<WorkUnitData> {
-    const existing = (await this.fileStore.getIndex({ id }))[0];
+    const existing = (await this.workUnitStore.getIndex({ id }))[0];
     if (!existing) throw new Error(`WorkUnit not found: ${id}`);
 
     const now = new Date();
@@ -778,7 +787,7 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
       timestamp: now.toISOString(),
       data: updated as unknown as Record<string, unknown>,
     };
-    await this.fileStore.commitSnapshot(event, updated);
+    await this.workUnitStore.commitSnapshot(event, updated);
 
     // 释放回池（→ unassigned）同样发 status_changed（列表实时刷新/重新派工可见）
     await this.publishStatusChanged(updated);
@@ -834,7 +843,7 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
    * Skips if parent doesn't exist.
    */
   async aggregateParentStatus(childId: string): Promise<void> {
-    const snapshots = await this.fileStore.getIndex();
+    const snapshots = await this.workUnitStore.getIndex();
     const child = snapshots.find(s => s.id === childId);
     if (!child?.parentId) return;
 
@@ -869,7 +878,7 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
       timestamp: now,
       data: updatedParent as unknown as Record<string, unknown>,
     };
-    await this.fileStore.commitSnapshot(event, updatedParent);
+    await this.workUnitStore.commitSnapshot(event, updatedParent);
 
     // 聚合翻状态同样发 status_changed（列表实时刷新/评审触发消费，与 unclaim 等路径同口径）
     await this.publishStatusChanged(updatedParent);

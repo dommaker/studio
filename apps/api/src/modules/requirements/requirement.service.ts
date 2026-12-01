@@ -4,7 +4,7 @@
  * Requirement 是一组 WorkUnit 的父实体：编号 REQ-<seq> 在频道首次
  * @mention 派发时自动分配（best-effort，见 req-binding.ts），也可手动创建。
  * 存储：本域 RequirementStore `~/.studio/data/requirements/{id}.json` + index.json 序号计数器；
- * 旧 FileStore 仅保留 WU index 读取。
+ * WU 快照经 WorkUnit provider-owned snapshot reader 读取。
  *
  * B3a 工程归属链（决策 D2）：Requirement 可挂 PMO 项目（projectId），
  * 创建/更新时校验项目存在；WU 归属解析经此继承 PMO 项目 gitRepo（见 ownership-resolver.ts）。
@@ -21,15 +21,15 @@ import {
   eventBus,
   deriveDisplayState,
   type FileStore,
-  type WorkUnitSnapshot,
 } from '@dommaker/studio-shared';
+import { workUnitSnapshotReader, type WorkUnitSnapshot } from '../workunit/index.js';
 import { logger } from '@dommaker/studio-shared/node';
 import { projectReadPort, type ProjectReadData } from './project-read-port.js';
 import { parseWuPmoId } from './wu-pmo-attribution.js';
 import { deriveChannelReqPmo } from './channel-req-pmo.js';
 import { formatRequirementId, type RequirementData, type RequirementStatus } from './persistence-types.js';
 import type { RequirementStore } from './persistence.js';
-import { getRequirementStore, getStore } from '../../core/store.js';
+import { getRequirementStore } from '../../core/store.js';
 
 
 export const REQUIREMENT_STATUSES: RequirementStatus[] = ['open', 'in-progress', 'done', 'archived'];
@@ -144,7 +144,6 @@ export function deriveTitle(message: string): string {
 }
 
 export class RequirementService {
-  private fileStore: FileStore;
   private requirementStore: RequirementStore;
   private projectExists: (projectId: string) => Promise<boolean>;
   private getProjectByAlias: (reqId: string) => Promise<ProjectReadData | null>;
@@ -153,8 +152,7 @@ export class RequirementService {
   private getProjectByPmoNumber: (pmoNumber: string) => Promise<ProjectReadData | null>;
   private deriveChannelProject: (channelId: string) => Promise<ProjectReadData | null>;
 
-  constructor(fileStore?: FileStore, deps?: RequirementServiceDeps, requirementStore?: RequirementStore) {
-    this.fileStore = fileStore ?? getStore();
+  constructor(_fileStore?: FileStore, deps?: RequirementServiceDeps, requirementStore?: RequirementStore) {
     this.requirementStore = requirementStore ?? getRequirementStore();
     // ARCH-04：缺省读路径仅经已装配端口；deps 注入口与既有测试签名不变。
     this.projectExists = deps?.projectExists ?? (async id => (await (await projectReadPort()).get(id)) !== null);
@@ -274,7 +272,7 @@ export class RequirementService {
     if (input.projectId === null) {
       const existing = (await this.requirementStore.get(id)) as RequirementWithProject | null;
       if (existing?.projectId) {
-        const unattributed = (await this.fileStore.getIndex())
+        const unattributed = (await (await workUnitSnapshotReader()).list())
           .filter(s => s.reqId === id && !parseWuPmoId(s.metadata));
         if (unattributed.length > 0) {
           logger.warn('[Requirement] Project unbind leaves reqId-linked WUs without attribution', {
@@ -321,7 +319,7 @@ export class RequirementService {
   async getChain(id: string): Promise<RequirementChain | null> {
     const requirement = await this.get(id);
     if (!requirement) return null;
-    const snapshots = (await this.fileStore.getIndex()).filter(s => s.reqId === id);
+    const snapshots = (await (await workUnitSnapshotReader()).list()).filter(s => s.reqId === id);
     snapshots.sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
     return {
       requirement,
@@ -347,7 +345,7 @@ export class RequirementService {
    * 全量扫描解析。查无此需求 → 结果不含该 key（前端徽章静默缺省，同原 404 口径）。
    */
   async getChainStats(reqIds: readonly string[]): Promise<Record<string, { finished: number; total: number }>> {
-    const snapshots = await this.fileStore.getIndex();
+    const snapshots = await (await workUnitSnapshotReader()).list();
     const aliasProjects = await this.listAliasProjects();
     const aliases = new Set(
       aliasProjects
@@ -383,7 +381,7 @@ export class RequirementService {
     const requirement = await this.get(reqId);
     if (!requirement || requirement.status === 'done' || requirement.status === 'archived') return false;
     if (requirement.createdBy === 'pmo-alias') return false;
-    const snapshots = knownSnapshots ?? (await this.fileStore.getIndex()).filter(s => s.reqId === reqId);
+    const snapshots = knownSnapshots ?? (await (await workUnitSnapshotReader()).list()).filter(s => s.reqId === reqId);
     if (snapshots.length === 0) return false;
     if (!snapshots.every(s => TERMINAL_WORKUNIT_STATUSES.includes(s.status))) return false;
     await this.update(reqId, { status: 'done' });
@@ -396,7 +394,7 @@ export class RequirementService {
    * 一次索引读取。事件路径只在 memo 冷启动时调用一次，稳态零调用。
    */
   async listWorkUnitSnapshots(reqId: string): Promise<WorkUnitSnapshot[]> {
-    return (await this.fileStore.getIndex()).filter(s => s.reqId === reqId);
+    return (await (await workUnitSnapshotReader()).list()).filter(s => s.reqId === reqId);
   }
 
   private publish(event: 'requirement.created' | 'requirement.updated', requirement: RequirementData): void {

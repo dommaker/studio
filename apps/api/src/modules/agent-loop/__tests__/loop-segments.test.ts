@@ -23,6 +23,7 @@ vi.mock('../../knowledge/knowledge-service', () => ({
 }));
 
 import { AgentLoop } from '../agent-loop';
+import { initStore } from '../../../core/store.js';
 import { LoopLifecycle } from '../loop/loop-lifecycle';
 import { LoopObserver } from '../loop/loop-observe';
 import { LoopClaim } from '../loop/loop-claim';
@@ -58,7 +59,7 @@ describe('AgentLoop 窄段接口与 StepContext（ARCH-05）', () => {
 
   beforeEach(() => {
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-loop-segments-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
     loop = new AgentLoop(mockRole, fileStore, { instance });
   });
 

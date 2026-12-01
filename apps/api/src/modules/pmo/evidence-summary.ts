@@ -22,9 +22,9 @@
  *     与当前腿分支（expectedMergeTarget 注入，存在才校验），且 mergeCleanedAt 清理哨兵
  *     缺失单列 cleanupMissing——两者都阻断 deliverable。
  */
-import { deriveDisplayState, type WorkUnitSnapshot } from '@dommaker/studio-shared';
+import { deriveDisplayState } from '@dommaker/studio-shared';
 import { parseWuPmoId } from '../requirements/index.js';
-import { hasCompleteMergeReceipt, MANUAL_GATE_TYPES, parseWuMetadata } from '../workunit/index.js';
+import { hasCompleteMergeReceipt, MANUAL_GATE_TYPES, parseWuMetadata, type WorkUnitSnapshot } from '../workunit/index.js';
 import type { DeliveryLeg } from './model.js';
 import { matchWuToLeg } from './project-read.js';
 

@@ -18,6 +18,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { workUnitSnapshotReader } from '../../workunit/index.js';
 import type { WorkUnitData } from '../../workunit/workunit-crud.js';
 import { parseWuMetadata } from '../../workunit/wu-metadata.js';
 
@@ -56,7 +57,7 @@ import {
   buildClaimFitnessPrompt, parseFitnessVerdict, parseUnfitRoles, isRoleUnfit,
   judgeClaimFitness, FITNESS_SCOPE_MAX_CHARS,
 } from '../claim-fitness';
-import { initStore } from '../../../core/store.js';
+import { getWorkUnitStore, initStore } from '../../../core/store.js';
 
 const SELF_ROLE_ID = 'role-self';
 const OTHER_ROLE_ID = 'role-other';
@@ -135,9 +136,9 @@ async function createUnassignedWu(scope: string, metadata?: Record<string, unkno
 
 /** 把 WU createdAt 回填到过去（控制 observe 的 createdAt asc 排序） */
 async function backdateCreatedAt(wuId: string, ms: number): Promise<void> {
-  const snap = (await fileStore.getIndex()).find(s => s.id === wuId);
+  const snap = (await (await workUnitSnapshotReader()).list()).find(s => s.id === wuId);
   if (!snap) throw new Error(`wu ${wuId} not found`);
-  await fileStore.upsertSnapshot({ ...snap, createdAt: new Date(Date.now() - ms).toISOString() });
+  await getWorkUnitStore().upsertSnapshot({ ...snap, createdAt: new Date(Date.now() - ms).toISOString() });
 }
 
 async function createChannelWithMembers(memberIds: string[]): Promise<void> {

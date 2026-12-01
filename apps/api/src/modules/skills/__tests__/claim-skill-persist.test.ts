@@ -82,7 +82,7 @@ describe('§10 P0 → 决策 7: claim 不再落盘 metadata.matchedSkills', () =
     mockFileStore.getProfile.mockResolvedValue({ id: 'role-1', description: '负责实现' });
     registerWorkUnitPorts({ agentStates: { get: mockFileStore.getState } });
 
-    service = new WorkUnitService(mockFileStore as never);
+    service = new WorkUnitService(mockFileStore as never, undefined, mockFileStore as never);
   });
 
   it('claim 成功但不写索引/事件（匹配挪到 step 时，无 fire-and-forget 落盘）', async () => {

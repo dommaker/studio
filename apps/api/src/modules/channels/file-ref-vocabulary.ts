@@ -26,6 +26,7 @@ import { execFile } from 'node:child_process';
 import { FileStore, stripTrailingSlashes } from '@dommaker/studio-shared';
 // P2-c 拆环：projectService 转闭包内动态 import（channels→pmo 静态边清零）
 import { listChannelReqPmoProjects, type ChannelReqPmoLink, type ProjectLike } from '../requirements/index.js';
+import { workUnitSnapshotReader } from '../workunit/index.js';
 import { getChannelConfigStore, getStore } from '../../core/store.js';
 import { logger } from '@dommaker/studio-shared/node';
 import type { ChannelConfigStore } from './persistence.js';
@@ -85,7 +86,7 @@ export function reposOfProject(project: ProjectLike | null): string[] {
 const vocabCache = new Map<string, { files: string[]; at: number }>();
 
 // ─── 候选集内存缓存（进程级；channelId 为键；B7，2026-09-16 channel 性能审计） ───
-// computeCandidateRepos 每请求要读频道记录 + REQ 列表 + getIndex 全量快照并逐条
+// computeCandidateRepos 每请求要读频道记录 + REQ 列表 + WU reader 快照并逐条
 // JSON.parse WU metadata——发消息路径（validateFileRefs）与词表端点都会触发。
 // 候选集由频道配置/REQ 挂接/WU 归属派生，短 TTL（默认 10s）内容忍秒级滞后。
 
@@ -198,8 +199,8 @@ async function computeCandidateReposFresh(
   // 最近使用优先：频道内 WU 的 metadata.workspaceRoot，按 updatedAt 新→旧；
   // 仅重排已在候选集内的工程（最近使用是排序信号，不扩张候选集）
   try {
-    // B2：channelId 过滤下推 getIndex（同 suggestions 口径）
-    const index = await fileStore.getIndex({ channelId });
+    // B2：channelId 过滤下推 WU snapshot reader（同 suggestions 口径）
+    const index = await (await workUnitSnapshotReader()).list({ channelId });
     const recentKeys: string[] = [];
     const recentSeen = new Set<string>();
     const channelWus = index

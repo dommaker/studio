@@ -23,7 +23,7 @@
 // 本文件 = 门面：构造接线 + runLoop 主循环编排 + 全部对外/测试 seam 的薄委托；
 // 导出面 = AgentLoop + StepResult（#544 拆除 re-export 门面，
 // 测试 import 已迁真属主 agent-loop-parsers / agent-loop-events / agent-loop-guards）。
-import { type FileStore, WorkUnitMetadataRepository } from '@dommaker/studio-shared';
+import { type FileStore } from '@dommaker/studio-shared';
 import type { AgentProfileData } from '../agents/index.js';
 import { WorkUnitService, ExecutionJournal, type WorkUnitData } from '../workunit/index.js';
 import type { MessageMeta } from '../channels/index.js';
@@ -70,7 +70,7 @@ export class AgentLoop {
     this.role = role;
     this.fileStore = fileStore ?? getStore();
     this.workUnitService = new WorkUnitService(this.fileStore);
-    this.executionJournal = new ExecutionJournal(new WorkUnitMetadataRepository(this.fileStore));
+    this.executionJournal = new ExecutionJournal();
     this.acceptedTypes = role.acceptedTypes ?? [];
     this.executor = options.executor ?? new LocalExecutor();
 
@@ -85,7 +85,6 @@ export class AgentLoop {
       onAssignment: (assignmentId, wu) => this.wuLease.ensure(wu, assignmentId),
     });
     this.wuLease = new WuLeaseTracker({
-      fileStore: this.fileStore,
       getAssigneeId: () => this.currentInstance?.id ?? null,
       getCurrentExecutionId: () => this.stepRunner.getCurrentExecutionId() ?? undefined,
       heartbeatIntervalMs: options.leaseHeartbeatIntervalMs,

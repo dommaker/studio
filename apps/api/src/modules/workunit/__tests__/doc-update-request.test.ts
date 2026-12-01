@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
+import { getWorkUnitStore, initStore } from '../../../core/store.js';
 import { WorkUnitService } from '../index.js';
 import { requestDocUpdate, type DocUpdateFinding } from '../doc-update-request.js';
 
@@ -13,7 +14,7 @@ let channelId: string;
 
 beforeEach(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'doc-update-request-'));
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   workUnits = new WorkUnitService(fileStore);
   channelId = 'ch-docs';
   const now = new Date().toISOString();
@@ -87,7 +88,7 @@ describe('requestDocUpdate', () => {
     const result = await requestDocUpdate(input, fileStore);
 
     expect(result).toEqual({ outcome: 'invalid', errors: ['文档 1缺少可核对证据'] });
-    expect(await fileStore.getIndex()).toHaveLength(0);
+    expect(await getWorkUnitStore().getIndex()).toHaveLength(0);
     expect(await fileStore.queryMessages(channelId)).toHaveLength(0);
   });
 
@@ -115,7 +116,7 @@ describe('requestDocUpdate', () => {
     await workUnits.transitionStatus(first.workUnitId!, 'unassigned');
     const third = await requestDocUpdate(finding(), fileStore);
     expect(third).toEqual({ outcome: 'duplicate', workUnitId: first.workUnitId! });
-    expect(await fileStore.getIndex()).toHaveLength(1);
+    expect(await getWorkUnitStore().getIndex()).toHaveLength(1);
     expect(await fileStore.queryMessages(channelId)).toHaveLength(1);
   });
 
@@ -130,7 +131,7 @@ describe('requestDocUpdate', () => {
     expect(await requestDocUpdate(finding(), fileStore)).toEqual({
       outcome: 'duplicate', workUnitId: first.workUnitId!,
     });
-    expect(await fileStore.getIndex()).toHaveLength(1);
+    expect(await getWorkUnitStore().getIndex()).toHaveLength(1);
     expect(await fileStore.queryMessages(channelId)).toHaveLength(1);
   });
 
@@ -148,6 +149,6 @@ describe('requestDocUpdate', () => {
     const next = await requestDocUpdate(changed, fileStore);
     expect(next.outcome).toBe('created');
     expect(next.workUnitId).not.toBe(first.workUnitId);
-    expect(await fileStore.getIndex()).toHaveLength(2);
+    expect(await getWorkUnitStore().getIndex()).toHaveLength(2);
   });
 });

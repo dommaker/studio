@@ -6,8 +6,7 @@
  */
 
 import { parseStudioEventPayload, getStudioEventTime } from '@dommaker/studio-shared';
-import type { WorkUnitSnapshot } from '@dommaker/studio-shared';
-import type { AssigneeProfileResolver } from '../workunit/index.js';
+import type { AssigneeProfileResolver, WorkUnitSnapshot } from '../workunit/index.js';
 import type {
   CacheHitRateMetrics,
   StepCacheHitRate,

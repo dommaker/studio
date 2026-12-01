@@ -8,6 +8,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { v4 as uuidv4 } from 'uuid';
 import { FileStore, eventBus, type ChannelMessageData } from '@dommaker/studio-shared';
+import { getWorkUnitStore, initStore } from '../../../core/store.js';
 import { WorkUnitService } from '../workunit-review.js';
 import type { WorkUnitData } from '../workunit-crud.js';
 import { buildDeadLetterNotice } from '../blocked-cta.js';
@@ -24,7 +25,7 @@ beforeEach(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wu-close-test-'));
   studioEventsFile = path.join(tmpDir, 'studio-events.jsonl');
   process.env.STUDIO_EVENTS_FILE = studioEventsFile;
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   wuService = new WorkUnitService(fileStore);
   channelId = `ch-close-${Date.now()}`;
   await fileStore.createChannel({
@@ -85,7 +86,7 @@ describe('WorkUnitService.close（#550 系统侧关闭唯一入口）', () => {
 
     expect(closed.status).toBe('closed');
     // 1) 快照：status=closed + completedAt/closedAt 同刻落锚
-    const after = (await fileStore.getIndex()).find(s => s.id === wu.id)!;
+    const after = (await getWorkUnitStore().getIndex()).find(s => s.id === wu.id)!;
     expect(after.status).toBe('closed');
     expect(after.completedAt).toBeTruthy();
     expect(after.closedAt).toBe(after.completedAt);
@@ -123,7 +124,7 @@ describe('WorkUnitService.close（#550 系统侧关闭唯一入口）', () => {
     });
 
     expect(closed.status).toBe('closed');
-    expect((await fileStore.getIndex()).find(s => s.id === wu.id)!.status).toBe('closed');
+    expect((await getWorkUnitStore().getIndex()).find(s => s.id === wu.id)!.status).toBe('closed');
     const events = readStudioEvents()
       .filter(e => e.type === 'workunit:closed')
       .map(e => ({ ...e, payload: JSON.parse(e.payload) }));
@@ -141,7 +142,7 @@ describe('WorkUnitService.close（#550 系统侧关闭唯一入口）', () => {
     await expect(wuService.close(wu.id, { reason: '人类关闭指令', closedBy: 'human-command' }))
       .rejects.toThrow('Invalid status transition: blocked → closed');
 
-    const after = (await fileStore.getIndex()).find(s => s.id === wu.id)!;
+    const after = (await getWorkUnitStore().getIndex()).find(s => s.id === wu.id)!;
     expect(after.status).toBe('blocked');
     expect(readStudioEvents().filter(e => e.type === 'workunit:closed')).toHaveLength(0);
     expect(statusEvents.find(e => e.id === wu.id)).toBeUndefined();
@@ -173,7 +174,7 @@ describe('WorkUnitService.close（#550 系统侧关闭唯一入口）', () => {
     await wuService.close(child.id, { reason: '系统关闭', closedBy: 'total-time-kill' });
     await flushAsync(); // aggregateParentStatus 是 fire-and-forget（同 transitionStatus 先例）
 
-    const parentAfter = (await fileStore.getIndex()).find(s => s.id === parent.id)!;
+    const parentAfter = (await getWorkUnitStore().getIndex()).find(s => s.id === parent.id)!;
     expect(parentAfter.status).toBe('closed');
   });
 });

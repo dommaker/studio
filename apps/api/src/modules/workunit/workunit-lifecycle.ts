@@ -7,7 +7,10 @@
  * ARCH-05：状态机留在本 owner，Repository 经构造注入；不再继承 Query。
  */
 
-import { type FileStore, type WorkUnitSnapshot, type WorkUnitEvent } from '@dommaker/studio-shared';
+import { type FileStore } from '@dommaker/studio-shared';
+import type { WorkUnitStore } from './persistence.js';
+import type { WorkUnitSnapshot, WorkUnitEvent } from './persistence-types.js';
+import { getWorkUnitStore } from '../../core/store.js';
 import { parseWuMetadata } from './wu-metadata.js';
 import { isAcceptedMergeReceipt, resolveValidTransitions, WORKUNIT_CLOSED_EVENT_TYPE, type WorkUnitMetadata, type CloseWorkUnitOptions } from './workunit.types.js';
 import { cancelUnresolvedAssignments, snapshotToData, syncCurrentAssignmentEvidence, type WorkUnitData, type WorkUnitLifecycleRepository } from './workunit-crud.js';
@@ -48,6 +51,7 @@ export class WorkUnitLifecycleService implements WorkUnitLifecycle, WorkUnitLife
   constructor(
     private readonly fileStore: FileStore,
     private readonly repository: WorkUnitLifecycleRepository,
+    private readonly workUnitStore: WorkUnitStore = getWorkUnitStore(),
   ) {}
 
   /**
@@ -57,7 +61,7 @@ export class WorkUnitLifecycleService implements WorkUnitLifecycle, WorkUnitLife
    * @throws Error if transition is not allowed
    */
   async transitionStatus(id: string, newStatus: string, actor?: WorkUnitAuditActor, opts?: { expectedAssignmentId?: string }): Promise<WorkUnitData> {
-    const current = (await this.fileStore.getIndex({ id }))[0];
+    const current = (await this.workUnitStore.getIndex({ id }))[0];
     if (!current) {
       throw new Error('WorkUnit not found');
     }
@@ -124,7 +128,7 @@ export class WorkUnitLifecycleService implements WorkUnitLifecycle, WorkUnitLife
    * 常态，与 blockForManualRelease 终态不动先例一致）。
    */
   async close(id: string, opts: CloseWorkUnitOptions): Promise<WorkUnitData> {
-    const current = (await this.fileStore.getIndex({ id }))[0];
+    const current = (await this.workUnitStore.getIndex({ id }))[0];
     if (!current) throw new Error('WorkUnit not found');
     if (current.status === 'closed') return snapshotToData(current);
 
@@ -223,9 +227,9 @@ export class WorkUnitLifecycleService implements WorkUnitLifecycle, WorkUnitLife
       data: updated as unknown as Record<string, unknown>,
     };
     if (opts.expectedUpdatedAt === undefined && opts.expectedAssignmentId === undefined) {
-      await this.fileStore.commitSnapshot(event, updated);
+      await this.workUnitStore.commitSnapshot(event, updated);
     } else {
-      await this.fileStore.commitSnapshot(event, updated, {
+      await this.workUnitStore.commitSnapshot(event, updated, {
         expectedUpdatedAt: opts.expectedUpdatedAt,
         expectedAssignmentId: opts.expectedAssignmentId,
       });
@@ -284,7 +288,7 @@ export class WorkUnitLifecycleService implements WorkUnitLifecycle, WorkUnitLife
    * upsertSnapshot，不发 status_changed（状态与证据均未变，无需 rollup 重估）。
    */
   async rebindSourceChannel(fromChannelId: string, toChannelId: string): Promise<number> {
-    const snapshots = await this.fileStore.getIndex();
+    const snapshots = await this.workUnitStore.getIndex();
     let rebound = 0;
     for (const s of snapshots) {
       if (s.type !== 'task' || s.parentId !== null || !s.metadata) continue;
@@ -306,7 +310,7 @@ export class WorkUnitLifecycleService implements WorkUnitLifecycle, WorkUnitLife
         timestamp: now,
         data: updated as unknown as Record<string, unknown>,
       };
-      await this.fileStore.commitSnapshot(event, updated);
+      await this.workUnitStore.commitSnapshot(event, updated);
       rebound++;
     }
     if (rebound > 0) {

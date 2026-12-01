@@ -5,14 +5,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import type { ChannelMessageData, FileStore, WorkUnitEvent } from '@dommaker/studio-shared';
+import type { ChannelMessageData, FileStore } from '@dommaker/studio-shared';
 import { studioPath } from '@dommaker/studio-shared/studio-dir';
+import type { WorkUnitEvent, WorkUnitEventLogPosition, WorkUnitEventLogReader } from '../workunit/index.js';
 
 const DAY_MS = 86_400_000;
 const RETENTION_DAYS = 90;
-const TAIL_CHUNK = 64 * 1024;
 
-interface LogHead { dev: number; ino: number; offset: number }
+type LogHead = WorkUnitEventLogPosition;
 interface HumanRow { createdAt: string; channelId: string }
 interface OverviewProjectionFile {
   version: 3;
@@ -35,28 +35,13 @@ const emptyProjection = (): OverviewProjectionFile => ({
 
 const dayOf = (timestamp: string): string => new Date(timestamp).toISOString().slice(0, 10);
 
-/** 只返回末尾换行后的已提交 offset；未提交半行留待下次 append 后恢复。 */
-async function committedOffset(handle: fs.promises.FileHandle, size: number): Promise<number> {
-  let end = size;
-  while (end > 0) {
-    const start = Math.max(0, end - TAIL_CHUNK);
-    const buffer = Buffer.alloc(end - start);
-    const { bytesRead } = await handle.read(buffer, 0, buffer.length, start);
-    if (bytesRead !== buffer.length) throw new Error('Log truncated while locating committed offset');
-    const newline = buffer.lastIndexOf(0x0a);
-    if (newline >= 0) return start + newline + 1;
-    end = start;
-  }
-  return 0;
-}
-
 export class OverviewProjection {
   readonly lockPath: string;
   private readonly projectionPath: string;
 
-  constructor(private readonly fileStore: FileStore, private readonly wuEventsFile: string) {
-    this.lockPath = `${wuEventsFile}.overview.lock`;
-    const key = createHash('sha256').update(wuEventsFile).digest('hex').slice(0, 24);
+  constructor(private readonly fileStore: FileStore, private readonly wuEventLog: WorkUnitEventLogReader) {
+    const key = createHash('sha256').update(wuEventLog.sourceId).digest('hex').slice(0, 24);
+    this.lockPath = studioPath('logs', 'projections', `overview-${key}.lock`);
     this.projectionPath = studioPath('logs', 'projections', `overview-${key}.json`);
   }
 
@@ -84,34 +69,11 @@ export class OverviewProjection {
   }
 
   private async syncWu(projection: OverviewProjectionFile): Promise<OverviewProjectionFile> {
-    const handle = await fs.promises.open(this.wuEventsFile, 'r').catch((error: NodeJS.ErrnoException) => {
-      if (error.code === 'ENOENT') return null;
-      throw error;
-    });
-    if (!handle) {
-      projection.wu = { head: null, byDay: {} };
-      return projection;
-    }
-    try {
-      const stat = await handle.stat();
-      if (stat.size === 0) {
-        projection.wu = { head: null, byDay: {} };
-        return projection;
-      }
-      const current = { dev: stat.dev, ino: stat.ino, offset: await committedOffset(handle, stat.size) };
-      const previous = projection.wu.head;
-      if (previous && (previous.dev !== current.dev || previous.ino !== current.ino || previous.offset > current.offset)) {
-        projection.wu = { head: null, byDay: {} };
-      } else if (previous?.offset === current.offset) {
-        return projection;
-      }
-      const rows = await this.readWuDelta(handle, projection.wu.head?.offset ?? 0, current.offset);
-      for (const row of rows) (projection.wu.byDay[dayOf(row.timestamp)] ??= []).push(row);
-      projection.wu.head = current;
-      return projection;
-    } finally {
-      await handle.close();
-    }
+    const delta = await this.wuEventLog.readCommitted(projection.wu.head);
+    if (delta.reset) projection.wu = { head: null, byDay: {} };
+    for (const row of delta.events) (projection.wu.byDay[dayOf(row.timestamp)] ??= []).push(row);
+    projection.wu.head = delta.head;
+    return projection;
   }
 
   private async syncHuman(projection: OverviewProjectionFile): Promise<OverviewProjectionFile> {
@@ -194,29 +156,4 @@ export class OverviewProjection {
     projection.lastPruneDay = new Date(now).toISOString().slice(0, 10);
   }
 
-  private async readWuDelta(handle: fs.promises.FileHandle, from: number, to: number): Promise<WorkUnitEvent[]> {
-    if (from > 0) {
-      const probe = Buffer.alloc(1);
-      const { bytesRead } = await handle.read(probe, 0, 1, from - 1);
-      if (bytesRead !== 1 || probe[0] !== 0x0a) throw new Error(`WU projection offset is not a line boundary: ${this.wuEventsFile}`);
-    }
-    const length = to - from;
-    if (length === 0) return [];
-    const buffer = Buffer.alloc(length);
-    let filled = 0;
-    while (filled < length) {
-      const { bytesRead } = await handle.read(buffer, filled, length - filled, from + filled);
-      if (bytesRead === 0) throw new Error(`WU event log truncated during projection: ${this.wuEventsFile}`);
-      filled += bytesRead;
-    }
-    const rows: WorkUnitEvent[] = [];
-    for (const line of buffer.toString('utf8').split('\n')) {
-      if (!line) continue;
-      try {
-        const row = JSON.parse(line) as WorkUnitEvent;
-        if (typeof row.timestamp === 'string' && Number.isFinite(new Date(row.timestamp).getTime())) rows.push(row);
-      } catch { /* 与原 readJsonl 一致：跳过损坏行 */ }
-    }
-    return rows;
-  }
 }

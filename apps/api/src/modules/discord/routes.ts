@@ -9,14 +9,14 @@ import express, { Router, Request, Response } from 'express';
 
 import { logger } from '../../utils/logger.js';
 import { studioPath } from '@dommaker/studio-shared/studio-dir';
-import { WorkUnitService } from '../workunit/index.js';
+import { WorkUnitService, workUnitSnapshotReader, type WorkUnitSnapshot } from '../workunit/index.js';
 import { getStore } from '../../core/store.js';
 import { createLazyService } from '../../utils/services.js';
 import { ReplayGuard, REPLAY_TTL_MS } from '../../core/replay-guard.js';
 import { isAuthorizedInteraction } from './interaction-authorization.js';
 
 const router = express.Router();
-const getWorkUnitService = createLazyService(() => new WorkUnitService(getStore()));
+const getWorkUnitService = createLazyService(() => new WorkUnitService());
 
 // Discord 斜杠命令名（/studio …）；与角色域的 studio 系统角色无关，仅命令注册名
 const STUDIO_COMMAND_NAME = 'studio';
@@ -190,7 +190,7 @@ router.post('/interactions', async (req: Request, res: Response): Promise<void> 
             const path = await import('path');
             const WORKTREES_DIR = process.env.WORKTREES_DIR || studioPath('worktrees');
 
-            const allActive = await getStore().getIndex({ status: 'active' });
+            const allActive = await (await workUnitSnapshotReader()).list({ status: 'active' });
             const runningExecs = allActive
               .filter(s => s.parentId !== null)
               .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
@@ -249,9 +249,9 @@ router.post('/interactions', async (req: Request, res: Response): Promise<void> 
           }
           const eid = String(executionId).trim();
 
-          let allSnapshots: any[];
+          let allSnapshots: WorkUnitSnapshot[];
           try {
-            allSnapshots = await getStore().getIndex();
+            allSnapshots = await (await workUnitSnapshotReader()).list();
           } catch (err: any) {
             // 首个业务写之前的只读失败可安全重试。
             await respond({ type: ResponseType.CHANNEL_MESSAGE_WITH_SOURCE, data: { content: `❌ Failed to stop: ${err.message?.slice(0, 300) || String(err)}` } }, false);
@@ -370,7 +370,7 @@ router.post('/interactions', async (req: Request, res: Response): Promise<void> 
  * 状态机拒绝/落库失败（error 携带真实原因），调用方不再把后两者混报为 not found。
  */
 async function closeWorkUnit(wuId: string, reason: string): Promise<{ closed: boolean; error?: string }> {
-  const snap = (await getStore().getIndex({ id: wuId }))[0];
+  const snap = (await (await workUnitSnapshotReader()).list({ id: wuId }))[0];
   if (!snap) return { closed: false };
   try {
     await getWorkUnitService().close(wuId, { reason, closedBy: 'human-command' });

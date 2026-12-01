@@ -70,7 +70,7 @@ import {
   matchWuToLeg,
   type EvidenceWuInput,
 } from './evidence-summary.js';
-import { parseWuMetadata } from '../workunit/index.js';
+import { parseWuMetadata, workUnitSnapshotReader } from '../workunit/index.js';
 import { parseSpecTasks } from './spec-materialization.js';
 import { postProjectMilestone } from './delivery-notify.js';
 import { createKeyedEnqueue } from './keyed-enqueue.js';
@@ -226,7 +226,7 @@ async function resourceMemo(projectId: string, fileStore?: FileStore): Promise<P
   const reqService = new RequirementService(fs);
   const requirements = await reqService.list();
   reqProjectByStore.set(storeKey(fs), buildReqProjectMap(requirements));
-  const index = await fs.getIndex();
+  const index = await (await workUnitSnapshotReader()).list();
   const wus = new Map<string, EvidenceWuInput>();
   for (const s of selectProjectSnapshots(projectId, requirements, index)) {
     wus.set(s.id, { id: s.id, status: s.status, type: s.type, metadata: s.metadata });

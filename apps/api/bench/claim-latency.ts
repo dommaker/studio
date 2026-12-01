@@ -53,9 +53,11 @@ async function main(): Promise<void> {
   const benchRoot = initBenchEnv();
   const { synthesizeDataset } = await import('./synthesize-dataset.js');
   const { FileStore, eventBus } = await import('@dommaker/studio-shared');
-  const { WorkUnitService } = await import('../src/modules/workunit/workunit.service.js');
+  const { createFileStoreCore } = await import('@dommaker/studio-shared/file-io');
+  const { WorkUnitStore } = await import('../src/modules/workunit/persistence.js');
+  const { WorkUnitService, registerWorkUnitReadPorts } = await import('../src/modules/workunit/index.js');
   const { ChannelMessageService } = await import('../src/modules/channels/channel-message.service.js');
-  const { AgentLoop } = await import('../src/modules/agents/loop/agent-loop.js');
+  const { AgentLoop } = await import('../src/modules/agent-loop/agent-loop.js');
 
   // ── 合成 1x 数据集（模板 ~/.studio 只读）──
   const templateHome = path.join(os.homedir(), '.studio');
@@ -64,16 +66,32 @@ async function main(): Promise<void> {
 
   const dataDir = path.join(benchRoot, 'data');
 
-  // 插桩 FileStore：记录 getIndex 调用时刻（observe 的心跳指纹）
+  // 插桩 WorkUnitStore：记录 getIndex 调用时刻（observe 的心跳指纹）
   const getIndexMarks: Mark[] = [];
-  class InstrumentedStore extends FileStore {
-    override async getIndex(...args: Parameters<FileStore['getIndex']>) {
+  class InstrumentedWorkUnitStore extends WorkUnitStore {
+    override async getIndex(...args: Parameters<WorkUnitStore['getIndex']>) {
       getIndexMarks.push({ at: Date.now(), note: 'getIndex' });
       return super.getIndex(...args);
     }
   }
-  const fileStore = new InstrumentedStore(dataDir);
-  const wuService = new WorkUnitService(fileStore);
+  const core = createFileStoreCore(dataDir);
+  const fileStore = new FileStore(dataDir, undefined, core);
+  const workUnitStore = new InstrumentedWorkUnitStore(core);
+  registerWorkUnitReadPorts({
+    snapshots: {
+      list: filter => workUnitStore.getIndex(filter),
+      listCurrent: () => workUnitStore.listCurrentSnapshots(),
+    },
+    observation: {
+      getVersion: () => workUnitStore.getIndexVersion(),
+      list: () => workUnitStore.getIndex(),
+    },
+    lease: {
+      refresh: (wuId, expectedAssigneeId, expectedClaimedAt, timeoutAt, expectedAssignmentId) =>
+        workUnitStore.refreshWorkUnitLease(wuId, expectedAssigneeId, expectedClaimedAt, timeoutAt, expectedAssignmentId),
+    },
+  });
+  const wuService = new WorkUnitService(workUnitStore);
   const msgService = new ChannelMessageService(fileStore);
 
   const channels = await fileStore.listChannels();
@@ -93,9 +111,9 @@ async function main(): Promise<void> {
   const getIndexTs: number[] = [];
   const listChannelsTs: number[] = [];
   const queryMsgsTs: number[] = [];
-  const someWuIds = (await fileStore.getIndex()).slice(0, 3).map(s => s.id);
+  const someWuIds = (await workUnitStore.getIndex()).slice(0, 3).map(s => s.id);
   for (let i = 0; i < SAMPLES; i++) {
-    getIndexTs.push(await time(() => fileStore.getIndex()));
+    getIndexTs.push(await time(() => workUnitStore.getIndex()));
     listChannelsTs.push(await time(() => fileStore.listChannels()));
     queryMsgsTs.push(await time(() =>
       fileStore.queryAllMessages({ workUnitIds: someWuIds, authorType: 'human', channelIds: [channelId] })));
@@ -160,7 +178,7 @@ async function main(): Promise<void> {
     let claimedAt: string | null = null;
     const deadline = Date.now() + 25_000;
     while (Date.now() < deadline) {
-      const snap = (await fileStore.getIndex({ id: wu.id }))[0];
+      const snap = (await workUnitStore.getIndex({ id: wu.id }))[0];
       if (snap && snap.status !== 'unassigned' && snap.claimedAt) { claimedAt = snap.claimedAt; break; }
       await new Promise(res => setTimeout(res, 50));
     }
@@ -178,7 +196,7 @@ async function main(): Promise<void> {
     console.log(`round ${r}: latency=${pickup[pickup.length - 1].latencyMs}ms eventObserveGap=${pickup[pickup.length - 1].eventObserveGapMs}ms`);
     // 等 B2 守卫关闭 WU（避免占用 myActive 槽位影响下一轮）
     for (let i = 0; i < 100; i++) {
-      const snap = (await fileStore.getIndex({ id: wu.id }))[0];
+      const snap = (await workUnitStore.getIndex({ id: wu.id }))[0];
       if (snap && (snap.status === 'closed' || snap.status === 'done')) break;
       await new Promise(res => setTimeout(res, 200));
     }

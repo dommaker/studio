@@ -17,7 +17,7 @@
 - `monitoring.routes.ts` — Express 路由器，挂载 `/agents`、`/stats`、`/flywheel`、`/overhead`、`/overview`、`/efficiency` 六个 GET 端点
 - `monitoring.service.ts` — `MonitoringService` 监控服务类，封装聚合逻辑，依赖 `KnowledgeMetricsSource` 获取度量数据
 - `metrics.service.ts` — D16 指标聚合服务：`getOverviewMetrics({windowDays})`，60s 内存缓存 + 同 key miss single-flight，`invalidateCache()` 测试用
-- `overview-projection.ts` — PERF-05 按日窗口投影：WU events 以完整行 `dev/ino/offset` 增量恢复；human 每频道 head 同含文件代际，压实换 inode 后即使再增长过旧 offset 也重建，更新/墓碑仅重建对应频道；90 天数据仅在 UTC 日变化时 prune，落 `logs/projections/`
+- `overview-projection.ts` — PERF-05 按日窗口投影：WU events 经 `WorkUnitEventLogReader.readCommitted` 以完整行 `dev/ino/offset` 增量恢复，`sourceId` 派生 projection/lock key，Ops 不接触 events 物理路径；human 每频道 head 同含文件代际，压实换 inode 后即使再增长过旧 offset 也重建，更新/墓碑仅重建对应频道；90 天数据仅在 UTC 日变化时 prune，落 `logs/projections/`
 - `metrics-aggregate.ts` — D16 聚合公共面（`aggregateOverview` 经 `metrics-overview.ts` re-export；`aggregateCacheHitRate` / `aggregateSectionTrim` / `aggregateContextComparison` 留本文件，均经 `metrics.service.ts` re-export）；`metrics-overview.ts` — Overview 采样上下文 + 11 个指标组纯函数与 `aggregateOverview` 编排（2026-10-17 纯平移，既有 metrics.service 测试锁定口径）
 - `metrics.types.ts` — D16 类型契约（`OverviewMetrics` 等指标接口，经 `metrics.service.ts` re-export）；#703 起 `EvidenceMetrics` 增加代码 WU `mergeDivergence/doneWithoutReceipt` 快照计数；#707 起 `EffectMetrics` 从 WU 只读快照聚合 Effect 状态、Receipt outcome、恢复核查与 `duplicatesPrevented` 去重次数；#716 起 `KnowledgePublishingMetrics` 聚合知识提取/蒸馏的 by-state、failed、retry-after、cardFailed、stale-running 与异常薄项，均经 `/monitoring/overview` 只读暴露
 - `current-wu-context.ts` — #318 共享出口：当前 WU 聚合上下文（快照 + pmo 归属链 + channelId）；#770 起 legacy REQ 列表只经 Requirements `RequirementReadPort`，不直接调域 store getter，MonitoringService 与 AgentLoop 两条调用链共用同一端口
@@ -55,14 +55,14 @@
 - 监控数据窗口默认 30 天，由 `KnowledgeMetricsSource` 的 `windowDays` 参数控制。
 - **鉴权（2026-07-24 收紧）**：`/api/v1/monitoring` 挂载级 `requireAuth()+requireAdmin()`（route-registry）。GET 端点此前无挂载中间件、仅靠 Lurk Wall 大门兜底。
 - **fs 直写保留理由（P2-e 登记）**：`gcStaleWorktrees` 的 worktrees 目录扫描/删除是目录级 GC 操作（FileStore 不管的形态）；目录口径 P2-e 起为 `WORKTREES_DIR > studioPath('worktrees')`（契约 §8 双口径收编，fallback 与 bootstrap 注入值同源）。原 `system-health.ts` runGC（worktrees/sessions 目录清理）因无生产接线已于 2026-10 死代码批次整体删除（ADR 2026-09-15 决策 3 的 needs-triage 接线票以删除收口）。
-- **周期循环 scan-sharing（候选 3，2026-09-08）**：monitor `check()` 一轮开头一次 `getIndex()`，快照作 caller-private 传给 6 个 WU 探针（收 `snapshots` 参数、内存 filter，不再各自 getIndex；动作前新鲜度复核 `getIndex({id})` 点读不受影响）——**新 WU 探针一律收快照不自己读**；跨 job 不共享
+- **周期循环 scan-sharing（候选 3，2026-09-08）**：monitor `check()` 一轮开头经 `WorkUnitSnapshotReader.list()` 取一次快照，作 caller-private 传给 6 个 WU 探针（收 `snapshots` 参数、内存 filter，不再各自 list；动作前新鲜度复核 `list({id})` 点读不受影响）——**新 WU 探针一律收快照不自己读**；跨 job 不共享
 - **monitor-round 零同步子进程（#374）**：全部同步 exec 收口 `core/exec-async.ts`（gcStaleWorktrees `git worktree prune`、dailyReflection git log/diff 等；fail-open 语义与超时不变）
 - **decision/spec 豁免超时巡检（#553 裁决）**：checkTotalExecutionTime 跳过 DECISION_SPEC_TYPES——裁剪状态机无 closed、决策/成文单可等关键人多天，语义选「跳过巡检」
-- **WU metadata 窄写口（ARCH-03）**：stale-claim 标记经 `WorkUnitMetadataRepository.markStaleClaim`，保留 `touchUpdatedAt:false`，Ops 不直接持有 FileStore 原子 mutator
+- **WU metadata 窄写口（ARCH-03）**：stale-claim 标记经 `WorkUnitMaintenancePort.markStaleClaim`，保留 `touchUpdatedAt:false`，Ops 不直接持有 FileStore 或 WorkUnit metadata repository
 - **WU 删除走 service.delete 单口（#538）**：monitor-lifecycle 每日 TTL 的筛选逻辑留调用方，删除循环改调 `service.delete(id, { reason })`；#540 起加终态守卫——仅删 done/closed。原 system-health runGC 同口径改造后仍无生产接线，已随 2026-10 死代码批次删除
 - **monitor-reports 知识质量审计构造（harness 1.8.0 / #134①；#559 收口）**：实现现居 `monitor-reflection-collectors.ts`。`new KnowledgeAudit(store, 阈值?)`——日兜底走 `sharedStore` 单例，调用点为类型完整动态导入（无 `as any`）
 - **Idle 心跳 45s**，超时扫描 5min；**isOnline** = loop 存活+心跳新鲜（≤5min）；#345 起 isOnline/每角色最新 error 聚合单源 `summarizeRoleStates`（agents 模块 agent-instance.service），agent-profile list 与 instance-timeout-scan 的 5min 窗口同源（INSTANCE_ALIVE_TIMEOUT_MS）
-- **Ops 看门狗探针语义（2026-09-21，生产假阴性自杀循环事故修复）**：`ops.service getStatus()` 探针打免鉴权 `/health`（app.ts 注册于鉴权中间件之前，不依赖任何业务路由），**收到任何 HTTP 响应（含 401/403/5xx）即判活，只有连接失败/超时才判死**——严禁改回「业务路由 + statusCode===200」判定（防回归测试：`__tests__/ops-health-probe.test.ts`）。已知残留假阴性面（未修，仅记录）：判死后 daemon-busy 豁免检查的 `fileStore.getIndex` 读失败被 catch 静默吞掉 → 有活跃执行 session 也照 exit
+- **Ops 看门狗探针语义（2026-09-21，生产假阴性自杀循环事故修复）**：`ops.service getStatus()` 探针打免鉴权 `/health`（app.ts 注册于鉴权中间件之前，不依赖任何业务路由），**收到任何 HTTP 响应（含 401/403/5xx）即判活，只有连接失败/超时才判死**——严禁改回「业务路由 + statusCode===200」判定（防回归测试：`__tests__/ops-health-probe.test.ts`）。已知残留假阴性面（未修，仅记录）：判死后 daemon-busy 豁免检查的 `WorkUnitSnapshotReader.list` 读失败被 catch 静默吞掉 → 有活跃执行 session 也照 exit
 - **系统探测 /proc 单出口（#344）**：新探测先落 `core/proc-probes.ts`（零子进程）。磁盘 = statfs (blocks−bavail)/blocks；内存 = MemTotal−MemAvailable；僵尸 = /proc/<pid>/stat state=Z。#418 起命令行类探测同出口
 - **worktree GC 唯一入口 = `monitor-system-probes.gcStaleWorktrees`（#409）**：Ops 版 cleanupWorktrees 及其 hourly 挂载已删；#571 起 frontend dist 检查委托 utils/frontend-dist.ts（npm 形态缺 dist = 包损坏 critical abort，auto-build 仅 monorepo dev 形态保留）
 - preflight 其余同步 exec（vite build/cloudflared nohup spawn）为启动一次性路径，#374 方案未列，保留

@@ -9,7 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { synthesizeDataset } from '../synthesize-dataset.js';
-import { parseWorkUnitIndexContent } from '@dommaker/studio-shared';
+import { parseWorkUnitIndexContent } from '../../src/modules/workunit/persistence.js';
 
 /** #524 P1-2 起 index.json 是 append-only JSONL，统一走 fold 读口（兼容旧 JSON 数组 fixture） */
 function readOutIndex(outHome: string): Array<Record<string, any>> {

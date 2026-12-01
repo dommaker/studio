@@ -68,7 +68,7 @@ import type { AgentProfileData } from '@dommaker/studio-shared';
 import { estimateTokens } from '@dommaker/harness';
 // 推导块的 2K 线常量之一（INJECT_TOKEN_BUDGET 走 vi.importActual，本文件把 knowledge-service 整体 mock 了）
 import { INJECTED_TOKEN_BUDGET } from '../../ops/monitoring.service.js';
-import { initStore } from '../../../core/store.js';
+import { getWorkUnitStore, initStore } from '../../../core/store.js';
 
 // 动态 import：保证 process.env.SKILLS_DIR 赋值先于 manifest-loader 模块加载
 const { composeStepPrompt, SECTION_QUOTAS, CONTRACT_TEMPLATES } = await import('../prompt-composer');
@@ -1937,7 +1937,7 @@ describe('#713: 按执行用途组装上下文', () => {
       ...wu, metadata: JSON.stringify(metadata), stepRecords: [step], currentAssignmentId: 'assignment-1',
       createdAt: new Date(), updatedAt: new Date(),
     };
-    await fileStore.commitSnapshot({
+    await getWorkUnitStore().commitSnapshot({
       type: 'created', wuId: wu.id, timestamp: '2026-11-15T00:00:00Z', data: snapshot,
     }, snapshot as any);
 

@@ -16,7 +16,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { parseWorkUnitIndexContent } from '@dommaker/studio-shared';
+import { parseWorkUnitIndexContent } from '../src/modules/workunit/persistence.js';
 
 export interface SynthesizeOptions {
   /** 模板根（只读）：含 data/ 与 logs/ */

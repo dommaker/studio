@@ -17,7 +17,7 @@ import { FileStore } from '@dommaker/studio-shared';
 import { WorkUnitService } from '../workunit-review.js';
 import { WU_LEASE_TTL_MS, type WorkUnitMetadata } from '../workunit.types.js';
 import { scanTimedOutWorkUnits } from '../timeout-release.js';
-import { initStore } from '../../../core/store.js';
+import { getWorkUnitStore, initStore } from '../../../core/store.js';
 
 vi.mock('../wu-messenger.js', () => ({
   postWuSystemMessage: vi.fn().mockResolvedValue(null),
@@ -121,7 +121,7 @@ describe('#178: refreshWorkUnitLease（锁内 fencing + 推前 timeoutAt）', ()
     const claimed = await createClaimed();
     const next = new Date(Date.now() + WU_LEASE_TTL_MS);
 
-    const result = await fileStore.refreshWorkUnitLease(
+    const result = await getWorkUnitStore().refreshWorkUnitLease(
       claimed.id, 'inst-1', claimed.claimedAt!.toISOString(), next,
     );
 
@@ -130,7 +130,7 @@ describe('#178: refreshWorkUnitLease（锁内 fencing + 推前 timeoutAt）', ()
     const beforeFlush = (await wuService.getById(claimed.id))!;
     expect(beforeFlush.timeoutAt!.toISOString()).toBe(claimed.timeoutAt!.toISOString());
 
-    await fileStore.flushWorkUnitLeases();
+    await getWorkUnitStore().flushWorkUnitLeases();
     const after = (await wuService.getById(claimed.id))!;
     expect(after.timeoutAt!.toISOString()).toBe(next.toISOString());
     // 其余字段不动
@@ -142,7 +142,7 @@ describe('#178: refreshWorkUnitLease（锁内 fencing + 推前 timeoutAt）', ()
     const claimed = await createClaimed();
     const before = (await wuService.getById(claimed.id))!;
 
-    const result = await fileStore.refreshWorkUnitLease(
+    const result = await getWorkUnitStore().refreshWorkUnitLease(
       claimed.id, 'inst-1', '2000-01-01T00:00:00.000Z', new Date(Date.now() + 999_000),
     );
 
@@ -155,10 +155,10 @@ describe('#178: refreshWorkUnitLease（锁内 fencing + 推前 timeoutAt）', ()
   it('assigneeId 不匹配 → lost；WU 不存在 → missing', async () => {
     const claimed = await createClaimed();
 
-    await expect(fileStore.refreshWorkUnitLease(
+    await expect(getWorkUnitStore().refreshWorkUnitLease(
       claimed.id, 'inst-2', claimed.claimedAt!.toISOString(), new Date(),
     )).resolves.toBe('lost');
-    await expect(fileStore.refreshWorkUnitLease(
+    await expect(getWorkUnitStore().refreshWorkUnitLease(
       'wu-gone', 'inst-1', claimed.claimedAt!.toISOString(), new Date(),
     )).resolves.toBe('missing');
   });

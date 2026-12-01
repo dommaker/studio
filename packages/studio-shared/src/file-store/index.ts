@@ -6,28 +6,26 @@
  * 数据区布局（data/ 子树与 ~/.studio 根级条目）唯一正本：
  * docs/architecture/data-directory-contract.md（#570）——布局变更须先修订契约。
  *
- * 本文件为组合门面（原 file-store.ts，现为本目录 index）：持有四个域 store 实例并逐方法委托，
- * 对外类名/既有两参构造/方法签名/导出面不变；可选第三参 core 仅供组合根复用共享设施。
+ * 本文件为组合门面（原 file-store.ts，现为本目录 index）：持有 Messages/Entities/Docs
+ * 三个域 store 实例并逐方法委托。可选第三参 core 供组合根复用共享设施，第四参注入
+ * 消息归档所需的 structural WorkUnitArchiveAnchorReader；message-only 场景可缺省为空 anchor。
  * 内部结构（均在本目录）：
  *   file-store-core.ts             FileStoreCore/createFileStoreCore  共享设施上下文（baseDir/base/io）
  *   file-store-base.ts             FileStoreBase                      JSON/锁裸原语（锁内/实时路径专用）
  *   file-store-cached.ts           CachedFileIo                       读穿缓存读写原语（唯一实现）
  *   cache-primitives.ts            （模块级件，无类）                  缓存共享件
- *   file-store-workunit.ts         WorkUnitStore                      WorkUnit 事件溯源
  *   file-store-messages-core.ts    MessagesCoreStore                  消息写路径/压实（#319）/路径件
  *   file-store-messages-query.ts   MessagesQueryStore                 倒扫/分页（#524/B4）/水位线（B5）
  *   file-store-messages-archive.ts MessagesArchiveStore               冷热归档/解冻（#327）
  *   file-store-messages.ts         MessagesStore                      消息子域组合壳（core/query/archive）
  *   file-store-entities.ts         EntityStore                        目录型实体 CRUD（#362）+ 序号条目（A2）
  *   file-store-docs.ts             DocsStore                          扁平目录清单/Markdown/索引
- * channels 编解码在 channels-codec.ts，frontmatter 在 frontmatter.ts；
- * 全部符号在此 re-export，导出面不变。
+ * channels 编解码在 channels-codec.ts，frontmatter 在 frontmatter.ts。
  */
 
 import type fs from 'node:fs';
 import { createFileStoreCore, type FileStoreCore } from './file-store-core';
 import type { FileStoreLockOptions } from './file-store-base';
-import { WorkUnitStore, type WorkUnitReconcileResult } from './file-store-workunit';
 import { MessagesStore, type FileStoreOptions } from './file-store-messages';
 import type { WorkUnitArchiveAnchorReader } from './file-store-messages-archive';
 import { EntityStore } from './file-store-entities';
@@ -40,16 +38,13 @@ import type {
   QueryOpts,
   MessagePageOpts,
   MessagePage,
-  WorkUnitEvent,
-  WorkUnitSnapshot,
-  WorkUnitFilter,
   RequirementData,
   RequirementFilter,
   EvolutionProposalData,
   EvolutionProposalFilter,
 } from './file-store-types';
 
-// ─── re-export（保持原有导出面 100% 不变）───
+// ─── re-export ───
 
 export type {
   AgentProfileData,
@@ -62,28 +57,6 @@ export type {
   MessagePage,
   MessageCompactionOptions,
   MessageArchiveOptions,
-  WorkUnitEventType,
-  WorkUnitEvent,
-  AssignmentStatus,
-  AssignmentProgress,
-  AssignmentEvidence,
-  AssignmentRecord,
-  PresentedContextCursor,
-  StepAcProgress,
-  StepCommandRecord,
-  StepVerificationRecord,
-  StepRecordDetails,
-  StepRecord,
-  EffectStatus,
-  EffectRecord,
-  EffectReceipt,
-  MandatePrincipalType,
-  MandatePrincipal,
-  MandateSource,
-  MandateHistoryEntry,
-  MandateRecord,
-  WorkUnitSnapshot,
-  WorkUnitFilter,
   RequirementStatus,
   RequirementData,
   RequirementFilter,
@@ -96,10 +69,6 @@ export type {
 } from './file-store-types';
 export { formatRequirementId, formatEvolutionId } from './file-store-types';
 export { LockTimeoutError } from './file-store-base';
-export type { WorkUnitReconcileResult } from './file-store-workunit';
-export { parseWorkUnitIndexContent, WorkUnitSnapshotConflictError } from './file-store-workunit';
-export { WorkUnitMetadataRepository } from './workunit-metadata-repository';
-export type { WorkUnitMetadataWritePort } from './workunit-metadata-repository';
 export { parseChannels, stringifyChannels } from '../channels-codec';
 export { parseFrontmatter, serializeFrontmatter } from '../frontmatter';
 export type { FileStoreOptions } from './file-store-messages';
@@ -108,20 +77,22 @@ export type { FileStoreOptions } from './file-store-messages';
 
 export class FileStore {
   private readonly ctx: FileStoreCore;
-  private readonly workunitStore: WorkUnitStore;
   private readonly messagesStore: MessagesStore;
   private readonly entityStore: EntityStore;
   private readonly docsStore: DocsStore;
 
-  constructor(baseDir?: string, opts?: FileStoreOptions, core?: FileStoreCore) {
+  constructor(
+    baseDir?: string,
+    opts?: FileStoreOptions,
+    core?: FileStoreCore,
+    archiveAnchorReader?: WorkUnitArchiveAnchorReader,
+  ) {
     this.ctx = core ?? createFileStoreCore(baseDir);
-    this.workunitStore = new WorkUnitStore(this.ctx, opts);
-    const archiveAnchorReader: WorkUnitArchiveAnchorReader = {
-      listArchiveAnchors: async () => (await this.workunitStore.getIndex()).map(
-        ({ id, status, closedAt, updatedAt }) => ({ id, status, closedAt, updatedAt }),
-      ),
-    };
-    this.messagesStore = new MessagesStore(this.ctx, archiveAnchorReader, opts);
+    this.messagesStore = new MessagesStore(
+      this.ctx,
+      archiveAnchorReader ?? { listArchiveAnchors: async () => [] },
+      opts,
+    );
     this.entityStore = new EntityStore(this.ctx);
     this.docsStore = new DocsStore(this.ctx);
   }
@@ -181,95 +152,6 @@ export class FileStore {
   /** readdir 读穿缓存公开入口（#321）：聚合读层扫外部仓目录用；目录不存在抛 ENOENT */
   readdir(dir: string): Promise<fs.Dirent[]> {
     return this.ctx.io.readdir(dir);
-  }
-
-  // ─── WorkUnit 事件溯源（WorkUnitStore）───
-
-  appendEvent(event: WorkUnitEvent): Promise<void> {
-    return this.workunitStore.appendEvent(event);
-  }
-
-  getIndex(filter?: WorkUnitFilter): Promise<WorkUnitSnapshot[]> {
-    return this.workunitStore.getIndex(filter);
-  }
-
-  /** PERF-03 调度观察用 O(1) 本进程 index 写版本；跨进程 freshness 仍靠 mtime/兜底刷新。 */
-  getIndexVersion(): number {
-    return this.workunitStore.getIndexVersion();
-  }
-
-  rebuildIndex(filter?: WorkUnitFilter): Promise<WorkUnitSnapshot[]> {
-    return this.workunitStore.rebuildIndex(filter);
-  }
-
-  claimWorkUnit(wuId: string, assigneeId: string, opts?: { assigneeRoleId?: string | null; timeoutAt?: string | null; guard?: (snapshot: WorkUnitSnapshot) => void }): Promise<boolean> {
-    return this.workunitStore.claimWorkUnit(wuId, assigneeId, opts);
-  }
-
-  /** 当前 WU 聚合读：直读 current projection，不 fold 历史 index（PERF-05）。 */
-  listCurrentSnapshots(): Promise<WorkUnitSnapshot[]> {
-    return this.workunitStore.listCurrentSnapshots();
-  }
-
-  upsertSnapshot(snapshot: WorkUnitSnapshot): Promise<void> {
-    return this.workunitStore.upsertSnapshot(snapshot);
-  }
-
-  removeSnapshot(id: string): Promise<void> {
-    return this.workunitStore.removeSnapshot(id);
-  }
-
-  commitSnapshot(
-    event: WorkUnitEvent,
-    snapshot: WorkUnitSnapshot,
-    opts?: { expectedUpdatedAt?: string; expectedAssignmentId?: string },
-  ): Promise<void> {
-    return this.workunitStore.commitSnapshot(event, snapshot, opts);
-  }
-
-  commitRemoval(event: WorkUnitEvent, id: string): Promise<void> {
-    return this.workunitStore.commitRemoval(event, id);
-  }
-
-  refreshWorkUnitLease(
-    wuId: string,
-    expectedAssigneeId: string,
-    expectedClaimedAt: string,
-    timeoutAt: Date,
-    expectedAssignmentId?: string,
-  ): Promise<'ok' | 'lost' | 'missing'> {
-    return this.workunitStore.refreshWorkUnitLease(wuId, expectedAssigneeId, expectedClaimedAt, timeoutAt, expectedAssignmentId);
-  }
-
-  flushWorkUnitLeases(): Promise<{ flushed: number; dropped: number }> {
-    return this.workunitStore.flushWorkUnitLeases();
-  }
-
-  updateMetadata(
-    wuId: string,
-    mutator: (current: Record<string, unknown>) => Record<string, unknown>,
-    opts?: { touchUpdatedAt?: boolean },
-  ): Promise<WorkUnitSnapshot | null> {
-    return this.workunitStore.updateMetadata(wuId, mutator, opts);
-  }
-
-  mutateSnapshot(
-    wuId: string,
-    mutator: (current: WorkUnitSnapshot) => WorkUnitSnapshot | null,
-    opts?: { touchUpdatedAt?: boolean },
-  ): Promise<WorkUnitSnapshot | null> {
-    return this.workunitStore.mutateSnapshot(wuId, mutator, opts);
-  }
-
-  createSnapshotGuarded(
-    snapshot: WorkUnitSnapshot,
-    guard: (snapshots: WorkUnitSnapshot[]) => boolean,
-  ): Promise<boolean> {
-    return this.workunitStore.createSnapshotGuarded(snapshot, guard);
-  }
-
-  reconcileIndex(): Promise<WorkUnitReconcileResult> {
-    return this.workunitStore.reconcileIndex();
   }
 
   // ─── 频道消息（MessagesStore）───

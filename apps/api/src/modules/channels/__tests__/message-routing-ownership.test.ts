@@ -20,6 +20,7 @@ import { FileStore } from '@dommaker/studio-shared';
 import { routeMessage } from '../message-routing.js';
 import { getChannelMessageService } from '../channel-message.service.js';
 import { RequirementService } from '../../requirements/requirement.service.js';
+import { workUnitSnapshotReader } from '../../workunit/index.js';
 import { projectService, type ProjectData } from '../../pmo/project.service.js';
 import { initStore, resetStoreForTesting } from '../../../core/store.js';
 
@@ -41,7 +42,7 @@ async function createChannel(): Promise<string> {
 }
 
 async function findWu(id: string) {
-  const snapshots = await fileStore.getIndex();
+  const snapshots = await (await workUnitSnapshotReader()).list();
   return snapshots.find(s => s.id === id) ?? null;
 }
 

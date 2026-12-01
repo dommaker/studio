@@ -19,7 +19,7 @@
  * 注意：标记写走 updateMetadata(touchUpdatedAt:false)——催办标记是簿记不是状态迁移，
  * 推进 updatedAt 会重置计时锚让 tier2 永远迟到（#221 认领陈旧守卫同款纪律）。
  */
-import { eventBus, FileStore, WorkUnitMetadataRepository } from '@dommaker/studio-shared';
+import { eventBus, FileStore } from '@dommaker/studio-shared';
 import { WaitingGate } from './waiting-gate.js';
 import { v4 as uuidv4 } from 'uuid';
 import { NotificationService } from '../notifications/index.js';
@@ -128,7 +128,7 @@ async function escalateOne(
       `${kind.tier1Hint}（#523 人闸催办升级层）`,
       { wuId: wu.id },
     );
-    await markTier(fileStore, wu.id, 'gateReminderTier2At', now);
+    await markTier(wu.id, 'gateReminderTier2At', now);
     result.tier2++;
   }
 
@@ -152,19 +152,18 @@ async function escalateOne(
       timestamp: now.toISOString(),
       data: { title: tier1Title, content: kind.tier1Hint, wuId: wu.id, link } satisfies NotificationCreatedPayload,
     });
-    await markTier(fileStore, wu.id, 'gateReminderTier1At', now);
+    await markTier(wu.id, 'gateReminderTier1At', now);
     result.tier1++;
   }
 }
 
 /** 一次性 tier 标记（ISO 时间戳留痕发送时刻）；不推进 updatedAt（见文件头注意） */
 async function markTier(
-  fileStore: FileStore,
   wuId: string,
   key: 'gateReminderTier1At' | 'gateReminderTier2At',
   now: Date,
 ): Promise<void> {
-  await new WaitingGate(new WorkUnitMetadataRepository(fileStore)).apply(wuId, {
+  await new WaitingGate().apply(wuId, {
     kind: 'mark-reminder', field: key, at: now.toISOString(),
   });
 }

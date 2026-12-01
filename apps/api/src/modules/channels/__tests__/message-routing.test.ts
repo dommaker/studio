@@ -9,6 +9,7 @@ import { eventBus, FileStore, type AgentProfileData, type ChannelMessageData } f
 import { routeMessage } from '../message-routing.js';
 import { detectMention } from '../mention-match.js';
 import { getChannelMessageService } from '../channel-message.service.js';
+import { workUnitSnapshotReader, type WorkUnitSnapshot } from '../../workunit/index.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
 import { initStore } from '../../../core/store.js';
 
@@ -18,14 +19,14 @@ let fileStore: FileStore;
 let workUnitService: WorkUnitService;
 
 /** 从 FileStore 中按 id 查找 WorkUnit snapshot */
-async function findWu(id: string): Promise<import('@dommaker/studio-shared').WorkUnitSnapshot | null> {
-  const snapshots = await fileStore.getIndex();
+async function findWu(id: string): Promise<WorkUnitSnapshot | null> {
+  const snapshots = await (await workUnitSnapshotReader()).list();
   return snapshots.find(s => s.id === id) ?? null;
 }
 
 /** 统计 FileStore 中某个 channelId 的 WorkUnit 数量 */
 async function countWu(channelId: string): Promise<number> {
-  return (await fileStore.getIndex()).filter(s => s.channelId === channelId).length;
+  return (await (await workUnitSnapshotReader()).list()).filter(s => s.channelId === channelId).length;
 }
 
 function createTestAgent(store: FileStore, name: string, status = 'active', overrides?: Partial<AgentProfileData>): Promise<void> {

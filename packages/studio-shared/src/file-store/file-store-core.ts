@@ -2,7 +2,7 @@
  * FileStoreCore — FileStore 组合结构的共享设施上下文（#681 P1-1）
  *
  * 继承链时代各层经 `this` 虚分派共用基座原语；组合化后各域 store
- * （WorkUnitStore / MessagesStore / EntityStore / DocsStore）构造注入本上下文：
+ * （MessagesStore / EntityStore / DocsStore 及 API 域 store）构造注入本上下文：
  * - base：FileStoreBase 裸读写原语 + withLock——锁内路径 / 跨进程实时性路径专用
  *   （ADR 2026-08-24-cache-seam-decision-rules 例外条款：锁内读必须裸读磁盘真值）；
  * - io：CachedFileIo 读穿缓存读写原语——默认读写路径（缓存的唯一实现，

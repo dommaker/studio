@@ -46,7 +46,7 @@
 
 ### 依赖关系
 
-**上游**: `@dommaker/studio-shared`（FileStore appendJsonl/readJsonl、frontmatter 解析、log-path isTestEnv/testTmpRoot）、`studio-dir`（studioPath）。
+**上游**: `@dommaker/studio-shared`（FileStore appendJsonl/readJsonl、frontmatter 解析、log-path isTestEnv/testTmpRoot）、`studio-dir`（studioPath）、`modules/workunit`（#771 起 WU 快照/current 经 `workUnitSnapshotReader().list/listCurrent`）。
 
 **下游**: WU 收尾提取（auto/manual 草稿均带最终 LearningMetadata）、角色记忆适用索引注入（readApplicableIndex）、真实使用扫描（recordUsage）、人审提案审批（review-proposal kind='memory' → maintenance promote/demote）、蒸馏产物落地（distill-landings 调 submitMemoryProposal 带 sourceRefs）、bootstrap 启动恢复 maintenance 与 usage watermark。
 - **契约驱动迁移（2026-10 批次 7/8）结论**：本模块无自有 HTTP 面——专有端点已随 #353 退役，人审走 /review-proposals kind='memory' 通用端点（批次 4 已迁）。

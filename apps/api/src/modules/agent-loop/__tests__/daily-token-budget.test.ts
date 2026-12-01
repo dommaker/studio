@@ -69,6 +69,7 @@ import {
   tokenBudgetGuardEnabled,
 } from '../daily-token-budget';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { initStore } from '../../../core/store.js';
 import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
 import type { WorkUnitData } from '../../workunit/workunit-crud.js';
 
@@ -133,7 +134,7 @@ beforeEach(async () => {
   mockExecSync.mockReturnValue('Claude Code CLI version 1.0.0');
   resetDailyTokenBudgetState();
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'daily-token-budget-'));
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   wuService = new WorkUnitService(fileStore);
   eventsFile = path.join(tmpDir, 'studio-events.jsonl');
   process.env.STUDIO_EVENTS_FILE = eventsFile;

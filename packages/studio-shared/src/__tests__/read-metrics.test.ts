@@ -1,8 +1,8 @@
 /**
- * #323 阶段一：read-metrics sink 与 FileStore 四读口埋点测试（先行 RED）。
+ * #323 阶段一：read-metrics sink 与 FileStore 通用读口埋点测试（先行 RED）。
  *
  * 覆盖（计划 §测试）：
- *  - sink 开启时事件字段完整（readJson hit/miss、readJsonl、readIndexForQuery、readdir 各一例）
+ *  - sink 开启时事件字段完整（readJson hit/miss、readJsonl、readdir 各一例）
  *  - ALS 归因：嵌套 label 覆盖/恢复、无 label → 'unlabeled'、并发轮次不串 label
  *  - sink 关闭（默认 null）时读口行为不变
  * 零开销断言（spy）在 read-metrics-off.test.ts（模块 mock 需独立文件）。
@@ -89,22 +89,6 @@ describe('readJsonl 埋点', () => {
   });
 });
 
-describe('readIndexForQuery 埋点', () => {
-  it('getIndex 走读穿缓存：miss → hit，file 指向 workunits/index.json', async () => {
-    writeJson('workunits/index.json', []);
-
-    await store.getIndex();
-    await store.getIndex();
-
-    const idxEvents = events.filter(e => e.op === 'readIndexForQuery');
-    expect(idxEvents.length).toBeGreaterThanOrEqual(2);
-    expect(idxEvents[0].file).toBe(path.join(tmpDir, 'workunits', 'index.json'));
-    expect(idxEvents[0].cacheHit).toBe(false);
-    expect(idxEvents[0].readParseMs).toBeGreaterThanOrEqual(0);
-    expect(idxEvents[1].cacheHit).toBe(true);
-  });
-});
-
 describe('readdir 埋点', () => {
   it('listProfiles 走 readdirCached：miss → hit', async () => {
     writeJson('agents/p1/profile.json', { id: 'p1', status: 'active' });
@@ -178,7 +162,6 @@ describe('sink 关闭（默认 null）', () => {
     expect(await store.readJson(file)).toEqual({ a: 1 });
     expect(await store.readJson(path.join(tmpDir, 'missing.json'))).toBeNull();
     expect(await store.readJsonl(path.join(tmpDir, 'missing.jsonl'))).toEqual([]);
-    expect(await store.getIndex()).toEqual([]);
     expect(events).toHaveLength(0);
   });
 });

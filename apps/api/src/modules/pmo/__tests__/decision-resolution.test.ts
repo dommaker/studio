@@ -16,11 +16,13 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { FileStore, eventBus } from '@dommaker/studio-shared';
+import { workUnitSnapshotReader } from '../../workunit/index.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
 import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
 import type { WorkUnitData } from '../../workunit/workunit-crud.js';
 import { projectService, PROJECT_STATUS, type ProjectData, type PmoMap } from '../project.service.js';
 import { DecisionResolution } from '../decision-resolution.js';
+import { initStore } from '../../../core/store.js';
 
 let tmpDir: string;
 let fileStore: FileStore;
@@ -90,7 +92,7 @@ async function emitDone(wu: WorkUnitData) {
 
 beforeEach(() => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'decision-resolution-'));
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   wuService = new WorkUnitService(fileStore);
   eventBus.unsubscribeAll?.('workunit.status_changed');
   resolution = new DecisionResolution(fileStore, wuService);
@@ -144,15 +146,15 @@ describe('DecisionResolution（#110 决策落地）', () => {
     await emitDone(wu1);
     await waitFor(async () => (await projectService.get(project.id))!.map!.decisions.length === 1);
     // 非全清：不建 spec 单
-    expect((await fileStore.getIndex()).filter(s => s.type === 'spec').length).toBe(0);
+    expect((await (await workUnitSnapshotReader()).list()).filter(s => s.type === 'spec').length).toBe(0);
     expect((await projectService.get(project.id))!.map!.specSpawnedAt).toBeUndefined();
 
     const wu2 = await createDecisionWu(project, 'fog-2', '先单机部署');
     await emitDone(wu2);
-    const ok = await waitFor(async () => (await fileStore.getIndex()).some(s => s.type === 'spec'));
+    const ok = await waitFor(async () => (await (await workUnitSnapshotReader()).list()).some(s => s.type === 'spec'));
     expect(ok).toBe(true);
 
-    const spec = (await fileStore.getIndex()).find(s => s.type === 'spec')!;
+    const spec = (await (await workUnitSnapshotReader()).list()).find(s => s.type === 'spec')!;
     expect(spec.status).toBe('unassigned');
     expect(spec.scope).toContain(project.pmoNumber);
     const specMeta = metaOf(spec.metadata);
@@ -180,11 +182,11 @@ describe('DecisionResolution（#110 决策落地）', () => {
     const wu = await createDecisionWu(project, 'fog-1', '结论');
 
     await emitDone(wu);
-    await waitFor(async () => (await fileStore.getIndex()).some(s => s.type === 'spec'));
+    await waitFor(async () => (await (await workUnitSnapshotReader()).list()).some(s => s.type === 'spec'));
     await emitDone(wu);
     await new Promise(r => setTimeout(r, 100));
 
-    expect((await fileStore.getIndex()).filter(s => s.type === 'spec').length).toBe(1);
+    expect((await (await workUnitSnapshotReader()).list()).filter(s => s.type === 'spec').length).toBe(1);
   });
 
   it('边界：无 map 的 PMO（非探路型）不受影响', async () => {
@@ -196,7 +198,7 @@ describe('DecisionResolution（#110 决策落地）', () => {
 
     const after = await projectService.get(project.id);
     expect(after!.map).toBeFalsy();
-    expect((await fileStore.getIndex()).filter(s => s.type === 'spec').length).toBe(0);
+    expect((await (await workUnitSnapshotReader()).list()).filter(s => s.type === 'spec').length).toBe(0);
   });
 
   it('边界：metadata 缺 fogId 不炸、不写', async () => {

@@ -26,6 +26,7 @@ vi.mock('../../knowledge/knowledge-service', () => ({
 
 import { AgentLoop } from '../agent-loop';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { initStore } from '../../../core/store.js';
 import { LocalExecutor } from '../executor.js';
 import type { AgentTask, ExecutionResult } from '@dommaker/studio-agent';
 
@@ -110,7 +111,7 @@ describe('AgentLoop agentStep via Executor interface', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-loop-executor-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
     wuService = new WorkUnitService(fileStore);
   });
 

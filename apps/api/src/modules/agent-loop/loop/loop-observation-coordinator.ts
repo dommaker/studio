@@ -1,17 +1,18 @@
 /**
  * PERF-03：AgentLoop 调度专用单观察协调器。
- * 同一 FileStore 下，一个 index version 只读/fold/排序一次；角色只取自己的过滤视图。
+ * 同一 WorkUnitObservationReader 下，一个 index version 只读/fold/排序一次；角色只取自己的过滤视图。
  * claimable 唤醒显式失效，15 秒兜底到期后由首个 observer 刷新，其余共享 single-flight。
  * 本缓存不是跨周期循环的通用“系统状态快照”，不服务 AgentLoop 调度以外的消费者。
  */
-import {
-  isStaleClaimSleep,
-  parseChannels,
-  type FileStore,
-  type WorkUnitSnapshot,
-} from '@dommaker/studio-shared';
+import { isStaleClaimSleep, parseChannels } from '@dommaker/studio-shared';
 import type { AgentProfileData } from '../../agents/index.js';
-import { buildStatusById, hasUnfinishedDeps, snapshotToData } from '../../workunit/index.js';
+import {
+  buildStatusById,
+  hasUnfinishedDeps,
+  snapshotToData,
+  type WorkUnitObservationReader,
+  type WorkUnitSnapshot,
+} from '../../workunit/index.js';
 import { parseExcludeAssignees } from '../agent-loop-guards.js';
 import { isRoleUnfit } from '../claim-fitness.js';
 import type { WorkUnitData } from '../../workunit/index.js';
@@ -58,7 +59,7 @@ export class LoopObservationCoordinator {
   private refreshRequested = false;
   private invalidationVersion = 0;
 
-  constructor(private readonly fileStore: FileStore) {}
+  constructor(private readonly reader: WorkUnitObservationReader) {}
 
   /** claimable 事件只负责放行与失效；归属/可见性仍由角色视图裁决。 */
   invalidate(): void {
@@ -67,7 +68,7 @@ export class LoopObservationCoordinator {
   }
 
   async observe(): Promise<SharedObservation> {
-    const indexVersion = this.fileStore.getIndexVersion();
+    const indexVersion = this.reader.getVersion();
     const invalidationVersion = this.invalidationVersion;
     const current = this.inFlight;
     // 只共享仍属于当前版本的加载。加载中失效后，事件唤醒的调用必须立即改挂新加载，
@@ -120,7 +121,7 @@ export class LoopObservationCoordinator {
   }
 
   private async load(): Promise<SharedObservation> {
-    const allSnapshots = await this.fileStore.getIndex();
+    const allSnapshots = await this.reader.list();
     const channelMembers = new Map<string, readonly string[]>();
     try {
       const channels = await (await (await import('../../../core/channel-config-read-port.js')).channelConfigReadPort()).list();
@@ -146,13 +147,13 @@ export class LoopObservationCoordinator {
   }
 }
 
-const coordinators = new WeakMap<FileStore, LoopObservationCoordinator>();
+const coordinators = new WeakMap<WorkUnitObservationReader, LoopObservationCoordinator>();
 
-export function getLoopObservationCoordinator(fileStore: FileStore): LoopObservationCoordinator {
-  let coordinator = coordinators.get(fileStore);
+export function getLoopObservationCoordinator(reader: WorkUnitObservationReader): LoopObservationCoordinator {
+  let coordinator = coordinators.get(reader);
   if (!coordinator) {
-    coordinator = new LoopObservationCoordinator(fileStore);
-    coordinators.set(fileStore, coordinator);
+    coordinator = new LoopObservationCoordinator(reader);
+    coordinators.set(reader, coordinator);
   }
   return coordinator;
 }

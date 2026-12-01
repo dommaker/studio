@@ -1,6 +1,6 @@
-import { createSettledTracker, type FileStore, type EffectRecord, type WorkUnitSnapshot } from '@dommaker/studio-shared';
+import { createSettledTracker, type FileStore } from '@dommaker/studio-shared';
 import { logger } from '@dommaker/studio-shared/node';
-import { EffectService, parseWuMetadata } from '../workunit/index.js';
+import { EffectService, parseWuMetadata, workUnitSnapshotReader, type EffectRecord, type WorkUnitSnapshot } from '../workunit/index.js';
 import { consumeTranscript, reconcileTranscriptAssignments } from '../transcripts/index.js';
 import { knowledgePorts } from './knowledge-service.js';
 import type { ConversationExtractionCtx } from './knowledge-types.js';
@@ -18,7 +18,7 @@ export class KnowledgeExtractionEffects {
   private readonly retries = new Set<string>();
 
   constructor(private readonly fileStore: FileStore, opts: { retryDelayMs?: number } = {}) {
-    this.effects = new EffectService(fileStore, opts);
+    this.effects = new EffectService(undefined, opts);
   }
 
   async trigger(workUnitId: string, assignmentId: string, learning: ConversationExtractionCtx): Promise<EffectRecord> {
@@ -40,7 +40,7 @@ export class KnowledgeExtractionEffects {
 
   private async perform(effect: EffectRecord): Promise<Record<string, unknown>> {
     const learning = effect.payload?.learning as ConversationExtractionCtx | undefined;
-    const snapshot = (await this.fileStore.getIndex({ id: effect.workUnitId }))[0];
+    const snapshot = (await (await workUnitSnapshotReader()).list({ id: effect.workUnitId }))[0];
     if (snapshot) await reconcileTranscriptAssignments(snapshot);
     const result = await consumeTranscript(effect.workUnitId, KNOWLEDGE_EXTRACTION_CONSUMER, async entries => {
       const messages = entries
@@ -112,7 +112,7 @@ export class KnowledgeExtractionEffects {
     await this.effects.recover(({ effect }) => this.perform(effect), {
       include: (_snapshot, effect) => effect.kind === 'knowledge-extraction',
     });
-    const snapshots = await this.fileStore.getIndex();
+    const snapshots = await (await workUnitSnapshotReader()).list();
     for (const snapshot of snapshots) {
       try {
         await this.ensureDoneEffect(snapshot);

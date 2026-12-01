@@ -2,7 +2,7 @@
  * FileStoreBase — FileStore 的底层原语层（从 file-store.ts 抽出）
  *
  * baseDir 解析、目录创建、JSON/JSONL 原子读写（tmp+rename）、mkdir 文件锁 withLock。
- * #681 P1-1 起为组合结构的共享基座：各域 store（WorkUnitStore/MessagesStore/…）
+ * #681 P1-1 起为组合结构的共享基座：各域 store（MessagesStore/EntityStore/…）
  * 经 FileStoreCore.base 持有本类实例调用裸原语（锁内/跨进程实时路径），
  * 默认读写路径走 FileStoreCore.io（CachedFileIo 读穿缓存）。
  */

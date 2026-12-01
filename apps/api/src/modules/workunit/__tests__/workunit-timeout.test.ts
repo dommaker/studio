@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
+import { initStore } from '../../../core/store.js';
 import { WorkUnitService } from '../workunit-review.js';
 import { WU_LEASE_TTL_MS, type WorkUnitMetadata } from '../workunit.types.js';
 import { parseWuMetadata } from '../wu-metadata.js';
@@ -29,7 +30,7 @@ let channelId: string;
 beforeEach(async () => {
   mockPostWuSystemMessage.mockClear(); // 清调用记录（保留间谍包装的实现）
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'workunit-timeout-test-'));
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   wuService = new WorkUnitService(fileStore);
   channelId = `ch-timeout-${Date.now()}`;
   await fileStore.createChannel({

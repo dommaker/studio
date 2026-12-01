@@ -64,6 +64,7 @@ import { AgentLoop, type StepResult } from '../agent-loop';
 import { isTestLikeWorkUnit, testWuGuardEnabled } from '../agent-loop-guards';
 import { resolveRealUsage, writeWorkunitTokenEvent } from '../agent-loop-events';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { initStore } from '../../../core/store.js';
 import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
 import type { WorkUnitData } from '../../workunit/workunit-crud.js';
 import type { ExecutionResult } from '@dommaker/studio-agent';
@@ -118,7 +119,7 @@ beforeEach(async () => {
   vi.clearAllMocks();
   mockExecSync.mockReturnValue('Claude Code CLI version 1.0.0');
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-burn-guards-'));
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   wuService = new WorkUnitService(fileStore);
   eventsFile = path.join(tmpDir, 'studio-events.jsonl');
   process.env.STUDIO_EVENTS_FILE = eventsFile;

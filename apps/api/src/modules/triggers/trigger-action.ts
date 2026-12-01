@@ -3,7 +3,7 @@
 import { FileStore } from '@dommaker/studio-shared';
 import type { TriggerAction, TriggerExecuteHandler } from './trigger.types.js';
 import { triggerAgentProfileReadPort } from './trigger-agent-profile-port.js';
-import { WorkUnitService } from '../workunit/index.js';
+import { WorkUnitService, workUnitSnapshotReader } from '../workunit/index.js';
 import type { WorkUnitMetadata } from '../workunit/index.js';
 import { getStore } from '../../core/store.js';
 import { logger } from '@dommaker/studio-shared/node';
@@ -79,13 +79,13 @@ function currentFileStore(): FileStore {
 // triggers↔workunit 环序下拿到 undefined（TDZ）。改为首次调用期构造。
 let workUnitService: WorkUnitService | null = null;
 function getWorkUnitService(): WorkUnitService {
-  return (workUnitService ??= new WorkUnitService(currentFileStore()));
+  return (workUnitService ??= new WorkUnitService());
 }
 
 /** 测试用：替换 FileStore/WorkUnitService 实例（同 getChannelMessageService().setFileStore 模式） */
 export function setTriggerActionFileStore(fs: FileStore): void {
   fileStore = fs;
-  workUnitService = new WorkUnitService(fs);
+  workUnitService = new WorkUnitService();
 }
 
 /** #163（T8-E2）：暴露当前 FileStore 实例——inspection-scan 冷却闸消费（一处注入全覆盖） */
@@ -100,7 +100,7 @@ export function getTriggerActionFileStore(): FileStore {
  */
 async function findTriggerWorkUnitInMinute(triggerId: string, now: Date): Promise<boolean> {
   const minuteStart = new Date(now).setSeconds(0, 0);
-  const snapshots = await currentFileStore().getIndex();
+  const snapshots = await (await workUnitSnapshotReader()).list();
   for (const s of snapshots) {
     // 快速预筛：metadata 串不含该 triggerId 直接跳过（避免全量 JSON.parse）
     if (!s.metadata || !s.metadata.includes(`"triggerId":"${triggerId}"`)) continue;
@@ -264,7 +264,7 @@ export async function executeUpdateAction(
       logger.warn(`[TriggerAction] UPDATE workunit: dropping non-whitelisted fields: ${unknownKeys.join(', ')}`);
     }
 
-    const snapshots = await currentFileStore().getIndex();
+    const snapshots = await (await workUnitSnapshotReader()).list();
     const now = new Date().toISOString();
 
     for (const s of snapshots) {

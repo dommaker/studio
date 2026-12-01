@@ -5,7 +5,7 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import { executeCreateAction, setTriggerActionFileStore } from '../trigger-action';
 import { FileStore } from '@dommaker/studio-shared';
-import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { WorkUnitService, workUnitSnapshotReader } from '../../workunit/index.js';
 import type { TriggerAction } from '../trigger.types';
 import { initStore } from '../../../core/store.js';
 
@@ -56,10 +56,10 @@ describe('TriggerAction — CREATE WorkUnit', () => {
     expect(result.status).toBe('pending');
 
     // 人工确认（T4 单层人闸的唯一出口）→ unassigned 进 frontier
-    const wuService = new WorkUnitService(fileStore);
+    const wuService = new WorkUnitService();
     await wuService.transitionStatus(result.id, 'unassigned');
 
-    const snapshots = await fileStore.getIndex();
+    const snapshots = await (await workUnitSnapshotReader()).list();
     const wu = snapshots.find(s => s.id === result.id);
     expect(wu?.status).toBe('unassigned');
   });
@@ -210,7 +210,7 @@ describe('TriggerAction — assigneeRole 点名（系统维护任务钉死角色
     const result = await executeCreateAction(action, 'pinned-trigger');
     expect(result).not.toBeNull();
 
-    const snapshots = await fileStore.getIndex();
+    const snapshots = await (await workUnitSnapshotReader()).list();
     const wu = snapshots.find(s => s.id === result!.id);
     expect(wu?.assigneeId).toBe('studio-profile-id');
   });
@@ -225,7 +225,7 @@ describe('TriggerAction — assigneeRole 点名（系统维护任务钉死角色
     const result = await executeCreateAction(action, 'fallback-trigger');
     expect(result).not.toBeNull();
 
-    const snapshots = await fileStore.getIndex();
+    const snapshots = await (await workUnitSnapshotReader()).list();
     const wu = snapshots.find(s => s.id === result!.id);
     expect(wu?.assigneeId).toBeFalsy();
   });
@@ -238,7 +238,7 @@ describe('TriggerAction — assigneeRole 点名（系统维护任务钉死角色
     };
 
     const result = await executeCreateAction(action, 'plain-trigger');
-    const snapshots = await fileStore.getIndex();
+    const snapshots = await (await workUnitSnapshotReader()).list();
     const wu = snapshots.find(s => s.id === result!.id);
     expect(wu?.assigneeId).toBeFalsy();
   });

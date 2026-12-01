@@ -8,7 +8,7 @@
  * ARCH-05：只组合 ResultRecorderDeps；fencing 归 WuLeaseTracker，原子写归 ExecutionJournal。
  */
 import {
-  mergedWuView, parseWuMetadata, postWuSystemMessage,
+  mergedWuView, parseWuMetadata, postWuSystemMessage, workUnitSnapshotReader,
   type WorkUnitData, type WorkUnitMetadata,
 } from '../../workunit/index.js';
 import type { MessageMeta } from '../../channels/index.js';
@@ -197,7 +197,7 @@ export class ResultRecorder {
 
   /** §6-2 父 complete 守卫：未完结（unassigned/active/blocked/in_review）子 WU 的 id 列表 */
   private async listUnfinishedChildren(wuId: string): Promise<string[]> {
-    const snapshots = await this.deps.fileStore.getIndex();
+    const snapshots = await (await workUnitSnapshotReader()).list();
     return snapshots
       .filter(s => s.parentId === wuId && !['done', 'closed'].includes(s.status))
       .map(s => s.id);

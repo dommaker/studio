@@ -24,7 +24,7 @@ describe('WorkUnit application use cases（ARCH-06）', () => {
 
     const result = await listClaimableWorkUnits(
       { page: 1, limit: 20 },
-      { service: { list: vi.fn().mockResolvedValue({ data: [ready, active], total: 2 }) } as any, fileStore },
+      { service: { list: vi.fn().mockResolvedValue({ data: [ready, active], total: 2 }) } as any, fileStore, workUnitStore: fileStore },
     );
 
     expect(result.data.map(wu => [wu.id, wu.claimable])).toEqual([['ready', true], ['active', false]]);
@@ -34,6 +34,7 @@ describe('WorkUnit application use cases（ARCH-06）', () => {
     await listClaimableWorkUnits({}, {
       service: { list: vi.fn().mockResolvedValue({ data: [active], total: 1 }) } as any,
       fileStore,
+      workUnitStore: fileStore,
     });
     expect(fileStore.getIndex).not.toHaveBeenCalled();
   });

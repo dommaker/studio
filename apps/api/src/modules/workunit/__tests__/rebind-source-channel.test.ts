@@ -13,6 +13,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { FileStore, eventBus } from '@dommaker/studio-shared';
+import { getWorkUnitStore, initStore } from '../../../core/store.js';
 import { WorkUnitService } from '../workunit-review.js';
 import type { WorkUnitMetadata } from '../workunit.types.js';
 
@@ -22,7 +23,7 @@ let wuService: WorkUnitService;
 
 beforeEach(() => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wu-rebind-'));
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   wuService = new WorkUnitService(fileStore);
   eventBus.unsubscribeAll?.('workunit.status_changed');
 });
@@ -111,9 +112,9 @@ describe('rebindSourceChannel', () => {
   it('损坏 metadata 按无匹配处理，不抛错', async () => {
     const wu = await wuService.create({ scope: 'corrupt' });
     // 直接写损坏 metadata 进快照
-    const snapshots = await fileStore.getIndex();
+    const snapshots = await getWorkUnitStore().getIndex();
     const s = snapshots.find(x => x.id === wu.id)!;
-    await fileStore.upsertSnapshot({ ...s, metadata: '{not-json' });
+    await getWorkUnitStore().upsertSnapshot({ ...s, metadata: '{not-json' });
 
     const count = await wuService.rebindSourceChannel('ch-old', 'ch-new');
     expect(count).toBe(0);

@@ -8,7 +8,7 @@
  */
 import { FileStore } from '@dommaker/studio-shared';
 import { NotificationService } from '../notifications/index.js';
-import { MANUAL_GATE_TYPES, parseWuMetadata, parseWuTitle, snapshotToData } from '../workunit/index.js';
+import { MANUAL_GATE_TYPES, parseWuMetadata, parseWuTitle, snapshotToData, workUnitSnapshotReader } from '../workunit/index.js';
 import { getStore } from '../../core/store.js';
 
 
@@ -64,7 +64,7 @@ export class ActionCenterService {
 
   async getActionCenter(userId: string): Promise<ActionCenterPayload> {
     const [actionable, { notifications, unreadCount }] = await Promise.all([
-      this.fileStore.getIndex({ statuses: ['blocked', 'in_review', 'pending'] }),
+      workUnitSnapshotReader().then(reader => reader.list({ statuses: ['blocked', 'in_review', 'pending'] })),
       this.notificationService.getUserNotificationView(userId, { limit: 50 }),
     ]);
     const sortByCreatedAtDesc = <T extends { createdAt: Date }>(rows: T[]): T[] =>

@@ -1,9 +1,9 @@
 /**
  * D16 监控指标聚合（B5）— 任务流健康 / 入口转化 / 人工干预 / 周期 / 角色 / 工程质量 / Token / 告警。
  *
- * 数据源（全部文件型，无数据库）：
- *   - FileStore workunits/index.json（状态机快照 + metadata）
- *   - FileStore workunits/events.jsonl（created/claimed/completed/blocked/updated 事件）
+ * 数据源（全部文件型，无数据库；WU 物理布局不跨域暴露）：
+ *   - WorkUnitSnapshotReader（状态机快照 + metadata）
+ *   - WorkUnitEventLogReader（created/claimed/completed/blocked/updated committed 事件）
  *   - 统一事件文件（D18: ~/.studio/logs/studio-events.jsonl；workunit:tokens、monitor:alert）
  *   - 频道 messages.jsonl（authorType=human，经 FileStore.queryAllMessages）
  *
@@ -15,11 +15,17 @@
  */
 
 import * as path from 'node:path';
-import { FileStore, type WorkUnitSnapshot } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
 import { studioPath } from '@dommaker/studio-shared/studio-dir';
 // #335：窗口读口（尾部倒读 + 窗口外早停），替代 readStudioEvents 全量读
 import { readStudioEventsSince } from '../../utils/studio-events-tail.js';
-import { buildAssigneeProfileResolver } from '../workunit/index.js';
+import {
+  buildAssigneeProfileResolver,
+  workUnitEventLogReader,
+  workUnitSnapshotReader,
+  type WorkUnitEventLogReader,
+  type WorkUnitSnapshot,
+} from '../workunit/index.js';
 import { aggregateOverview, aggregateCacheHitRate, aggregateContextComparison, aggregateSectionTrim, DEFAULT_WINDOW_DAYS } from './metrics-aggregate.js';
 import type { OverviewMetrics, EfficiencyMetrics, KnowledgePublishingRun } from './metrics.types.js';
 import { getStore } from '../../core/store.js';
@@ -59,8 +65,8 @@ export interface OverviewOptions {
   windowDays?: number;
   /** 测试注入：统一事件文件路径（默认 D18 统一文件） */
   eventsFile?: string;
-  /** 测试注入：workunits events.jsonl 路径（默认 FileStore 数据目录下） */
-  wuEventsFile?: string;
+  /** 测试注入：WU committed 事件窄读口（生产经 workUnitEventLogReader） */
+  wuEventLogReader?: WorkUnitEventLogReader;
   /** 测试注入：蒸馏 runs.jsonl 所在目录（默认 studioPath('distill')） */
   distillDataDir?: string;
   /** 测试注入时钟（提供时跳过缓存） */
@@ -82,14 +88,10 @@ export class MetricsService {
     this.cache.clear();
   }
 
-  private defaultWuEventsFile(): string {
-    return studioPath('data', 'workunits', 'events.jsonl');
-  }
-
   async getOverviewMetrics(opts?: OverviewOptions): Promise<OverviewMetrics> {
     const windowDays = opts?.windowDays ?? DEFAULT_WINDOW_DAYS;
     const now = opts?.now ?? Date.now();
-    const cacheKey = `${opts?.eventsFile ?? ''}|${opts?.wuEventsFile ?? ''}|${opts?.distillDataDir ?? ''}|${windowDays}`;
+    const cacheKey = `${opts?.eventsFile ?? ''}|${opts?.wuEventLogReader?.sourceId ?? ''}|${opts?.distillDataDir ?? ''}|${windowDays}`;
     if (opts?.now) return this.loadOverview(opts, windowDays, now);
 
     const hit = this.cache.get(cacheKey);
@@ -108,10 +110,13 @@ export class MetricsService {
   }
 
   private async loadOverview(opts: OverviewOptions | undefined, windowDays: number, now: number): Promise<OverviewMetrics> {
-    const projection = new OverviewProjection(this.fileStore, opts?.wuEventsFile ?? this.defaultWuEventsFile());
+    const windowRowsPromise = (async () => {
+      const reader = opts?.wuEventLogReader ?? await workUnitEventLogReader();
+      return new OverviewProjection(this.fileStore, reader).load(now);
+    })().catch(() => ({ wuEvents: [], humanMessages: [] }));
     const [snapshots, windowRows, events, states, profiles, distillRuns] = await Promise.all([
       this.loadCurrentSnapshots(),
-      projection.load(now).catch(() => ({ wuEvents: [], humanMessages: [] })),
+      windowRowsPromise,
       // #456：failure24h 趋势要求 windowDays=1 时仍读取 48h。
       readStudioEventsSince({ file: opts?.eventsFile, sinceMs: now - Math.max(windowDays, 2) * 86400_000 }).catch(() => [] as Array<Record<string, unknown>>),
       agentStateReadPort().then(states => states.list()).catch(() => [] as Array<{ id: string; roleId: string }>),
@@ -141,11 +146,7 @@ export class MetricsService {
   }
 
   private async loadCurrentSnapshots(): Promise<WorkUnitSnapshot[]> {
-    // 轻量测试 stub 没有 PERF-02 门面时保留 getIndex；生产直读 current projection。
-    if (typeof this.fileStore.listCurrentSnapshots === 'function') {
-      return this.fileStore.listCurrentSnapshots().catch(() => [] as WorkUnitSnapshot[]);
-    }
-    return this.fileStore.getIndex().catch(() => [] as WorkUnitSnapshot[]);
+    return workUnitSnapshotReader().then(reader => reader.listCurrent()).catch(() => [] as WorkUnitSnapshot[]);
   }
 
   /** ops 自有只读投影，避免为读取蒸馏状态引入 ops → distill 运行时装配依赖。 */
@@ -177,7 +178,7 @@ export class MetricsService {
     }
 
     const [snapshots, events, states, profiles] = await Promise.all([
-      this.fileStore.getIndex().catch(() => [] as WorkUnitSnapshot[]),
+      workUnitSnapshotReader().then(reader => reader.list()).catch(() => [] as WorkUnitSnapshot[]),
       // #335：窗口外事件不 parse；下游 aggregate 仍按 inWindow(windowDays) 过滤，口径不变
       readStudioEventsSince({ file: opts?.eventsFile, sinceMs: now - windowDays * 86400_000 }).catch(() => [] as Array<Record<string, unknown>>),
       agentStateReadPort().then(states => states.list()).catch(() => [] as Array<{ id: string; roleId: string }>),

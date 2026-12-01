@@ -45,8 +45,13 @@ vi.mock('@dommaker/studio-shared', async (importOriginal) => {
   };
 });
 
-vi.mock('../../workunit/workunit-review.js', () => ({
+vi.mock('../../workunit/index.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../workunit/index.js')>(),
   WorkUnitService: vi.fn(function () { return { unclaim: mockUnclaim, close: mockClose, updateMetadata: mockUpdateMetadata }; }),
+  workUnitSnapshotReader: async () => ({
+    list: mockFileStore.getIndex,
+    listCurrent: vi.fn().mockResolvedValue([]),
+  }),
 }));
 
 vi.mock('@dommaker/studio-agent', () => ({

@@ -6,10 +6,16 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { FileStore, type WorkUnitSnapshot } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
+import {
+  registerWorkUnitReadPorts,
+  resetWorkUnitReadPorts,
+  type WorkUnitSnapshot,
+} from '../../workunit/index.js';
 import type { ProjectData } from '../../pmo/project.service.js';
 import { loadCurrentWuContexts } from '../current-wu-context.js';
-import { initStore, resetStoreForTesting } from '../../../core/store.js';
+import { getWorkUnitStore, initStore, resetStoreForTesting } from '../../../core/store.js';
+import type { WorkUnitStore } from '../../workunit/persistence.js';
 
 function project(overrides: Partial<ProjectData>): ProjectData {
   return {
@@ -37,19 +43,28 @@ function wuSnapshot(overrides: Partial<WorkUnitSnapshot>): WorkUnitSnapshot {
 describe('loadCurrentWuContexts — 共享 WU 聚合上下文（#318 提取）', () => {
   let tmpDir: string;
   let fileStore: FileStore;
+  let workUnitStore: WorkUnitStore;
 
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wu-ctx-'));
     fileStore = initStore(tmpDir);
+    workUnitStore = getWorkUnitStore();
+    registerWorkUnitReadPorts({
+      snapshots: {
+        list: filter => workUnitStore.getIndex(filter),
+        listCurrent: () => workUnitStore.listCurrentSnapshots(),
+      },
+    });
   });
 
   afterEach(() => {
+    resetWorkUnitReadPorts();
     resetStoreForTesting();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
   it('metadata.pmoId 链 → currentWorkUnit + pmo + channelId 全量', async () => {
-    await fileStore.upsertSnapshot(wuSnapshot({
+    await workUnitStore.upsertSnapshot(wuSnapshot({
       id: 'wu-1', metadata: JSON.stringify({ title: '实现登录页', pmoId: 'proj-1' }),
     }));
 
@@ -64,7 +79,7 @@ describe('loadCurrentWuContexts — 共享 WU 聚合上下文（#318 提取）',
   });
 
   it('无归属（无 pmoId/reqId）→ pmo null，currentWorkUnit 仍在', async () => {
-    await fileStore.upsertSnapshot(wuSnapshot({ id: 'wu-2' }));
+    await workUnitStore.upsertSnapshot(wuSnapshot({ id: 'wu-2' }));
 
     const ctxs = await loadCurrentWuContexts(fileStore, ['wu-2'], async () => PROJECTS);
 

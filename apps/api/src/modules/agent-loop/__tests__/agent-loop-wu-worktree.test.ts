@@ -9,6 +9,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { FileStore, type ChannelMessageData } from '@dommaker/studio-shared';
 import { trustedAgentGitArgs } from '@dommaker/studio-shared/node';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { initStore } from '../../../core/store.js';
 import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
 
 const { mockExecSync, mockExecFile } = vi.hoisted(() => ({
@@ -127,7 +128,7 @@ describe('B3b-i: 每 WU worktree 隔离 + 自动验证', () => {
     mockExecFile.mockImplementation((_cmd: string, _args: string[], _opts: unknown,
       cb: (err: Error | null, stdout: string, stderr: string) => void) => cb(null, '', ''));
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-loop-b3b-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
     wuService = new WorkUnitService(fileStore);
     channelId = `ch-b3b-${Date.now()}`;
     await fileStore.createChannel({

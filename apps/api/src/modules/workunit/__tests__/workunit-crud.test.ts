@@ -13,13 +13,8 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { randomUUID } from 'node:crypto';
-import {
-  FileStore,
-  eventBus,
-  type ChannelMessageData,
-  type WorkUnitEvent,
-  type WorkUnitSnapshot,
-} from '@dommaker/studio-shared';
+import { FileStore, eventBus, type ChannelMessageData } from '@dommaker/studio-shared';
+import type { WorkUnitEvent, WorkUnitSnapshot } from '../persistence-types.js';
 import {
   WorkUnitCrudService,
   snapshotToData,
@@ -27,7 +22,7 @@ import {
 } from '../workunit-crud.js';
 import { WU_LEASE_TTL_MS } from '../workunit.types.js';
 import type { WorkUnitMetadata } from '../workunit.types.js';
-import { initStore } from '../../../core/store.js';
+import { getWorkUnitStore, initStore } from '../../../core/store.js';
 
 let tmpDir: string;
 let fileStore: FileStore;
@@ -61,7 +56,7 @@ function readEvents(): WorkUnitEvent[] {
 }
 
 async function findSnapshot(id: string): Promise<WorkUnitSnapshot | undefined> {
-  const snapshots = await fileStore.getIndex();
+  const snapshots = await getWorkUnitStore().getIndex();
   return snapshots.find(s => s.id === id);
 }
 
@@ -325,7 +320,7 @@ describe('create', () => {
 
     await service.create({ type: 'feature', scope: '特性', channelId: 'ch-no-pipeline' });
 
-    const all = await fileStore.getIndex();
+    const all = await getWorkUnitStore().getIndex();
     expect(all).toHaveLength(1);
     expect(all[0].type).toBe('feature');
   });
@@ -525,7 +520,7 @@ describe('update', () => {
     const wu = await service.create({ scope: '快照一致性', status: 'unassigned' }); // #126：task 默认落 pending，显式置 unassigned
     // 绕过 claim 直接落快照字段（patchSnapshot 一致性规则的隔离验证）
     const snap = (await findSnapshot(wu.id))!;
-    await fileStore.upsertSnapshot({ ...snap, assigneeId: 'inst-1', assigneeRoleId: 'role-coder' });
+    await getWorkUnitStore().upsertSnapshot({ ...snap, assigneeId: 'inst-1', assigneeRoleId: 'role-coder' });
 
     // 未传 assigneeId：快照字段保持
     const untouched = await service.update(wu.id, { scope: '改标题' });
@@ -745,7 +740,7 @@ describe('claim', () => {
     const wu = await service.create({ scope: '损坏元数据', type: 'task', channelId: 'ch-1', status: 'unassigned' }); // #126：task 默认落 pending（不可认领），显式置 unassigned
     // 绕过 create 的 JSON.stringify，直接把损坏 metadata 写进索引
     const snapshot = await findSnapshot(wu.id);
-    await fileStore.upsertSnapshot({ ...snapshot!, metadata: '{broken json' });
+    await getWorkUnitStore().upsertSnapshot({ ...snapshot!, metadata: '{broken json' });
 
     const claimed = await service.claim(wu.id, 'inst-1');
 
@@ -909,7 +904,7 @@ describe('事件负载 claimable 标记（#318 additive）', () => {
   });
 
   it('workunit.created：无依赖不重读全量 index，有依赖仍按实时状态判定', async () => {
-    const reads = vi.spyOn(fileStore, 'getIndex');
+    const reads = vi.spyOn(getWorkUnitStore(), 'getIndex');
     try {
       await service.create({ scope: '无依赖快速发布', status: 'unassigned' });
       expect(reads).not.toHaveBeenCalled();

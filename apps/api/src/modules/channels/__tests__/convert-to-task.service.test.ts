@@ -7,11 +7,12 @@
  */
 import { describe, it, expect, beforeAll, afterAll, vi, beforeEach } from 'vitest';
 import { eventBus, FileStore, type ChannelMessageData } from '@dommaker/studio-shared';
+import { workUnitSnapshotReader } from '../../workunit/index.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { initStore } from '../../../core/store.js';
+import { getWorkUnitStore, initStore } from '../../../core/store.js';
 
 // We'll import convert-to-task service once implemented
 let ConvertToTaskService: typeof import('../convert-to-task.service.js').ConvertToTaskService;
@@ -213,9 +214,9 @@ describe('AC-E1+E2: Convert to Task', () => {
       // （认领方 roleId 须命中指名；service 层经 getState(instanceId) 取 roleId 传入），
       // 认领即改写为 instance.id
       const instanceId = `inst-e1-${Date.now()}`;
-      const claimed = await fileStore.claimWorkUnit(workUnit.id, instanceId, { assigneeRoleId: agentId });
+      const claimed = await getWorkUnitStore().claimWorkUnit(workUnit.id, instanceId, { assigneeRoleId: agentId });
       expect(claimed).toBe(true);
-      const snapshot = (await fileStore.getIndex()).find(s => s.id === workUnit.id);
+      const snapshot = (await (await workUnitSnapshotReader()).list()).find(s => s.id === workUnit.id);
       expect(snapshot?.status).toBe('active');
       expect(snapshot?.assigneeId).toBe(instanceId);
     });
@@ -226,7 +227,7 @@ describe('AC-E1+E2: Convert to Task', () => {
 
       await expect(service.convert(channelId, msgId, { assigneeId: 'active-but-not-member' }))
         .rejects.toThrow(/not a channel member/i);
-      expect((await fileStore.getIndex()).filter(s => s.channelId === channelId)).toEqual([]);
+      expect((await (await workUnitSnapshotReader()).list()).filter(s => s.channelId === channelId)).toEqual([]);
     });
 
     it('without assigneeId → WorkUnit.status = unassigned', async () => {

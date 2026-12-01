@@ -9,18 +9,22 @@
 
 import * as fs from 'fs';
 
-import type { FileStore, WorkUnitSnapshot } from '@dommaker/studio-shared';
+import type { FileStore } from '@dommaker/studio-shared';
 import {
   POOL_STAGNATION_WARN_MS,
   POOL_STAGNATION_CRIT_MS,
   REVIEW_STAGNATION_WARN_MS,
   REVIEW_STAGNATION_CRIT_MS,
   isStaleClaimSleep,
-  WorkUnitMetadataRepository,
 } from '@dommaker/studio-shared';
 import { agentRunner } from '@dommaker/studio-agent';
 import type { MonitorAlert } from './types.js';
-import { WorkUnitService } from '../workunit/index.js';
+import {
+  WorkUnitService,
+  workUnitMaintenancePort,
+  workUnitSnapshotReader,
+  type WorkUnitSnapshot,
+} from '../workunit/index.js';
 import { buildDeadLetterNotice } from '../workunit/index.js';
 import { parseWuMetadata } from '../workunit/index.js';
 import { postWuSystemMessage } from '../workunit/index.js';
@@ -207,7 +211,7 @@ export async function checkStaleClaimGuard(fileStore: FileStore, snapshots: Work
     .slice(0, 20); // 周期上限只压未出声者，防存量清点刷屏
 
   for (const s of pending) {
-    const written = await new WorkUnitMetadataRepository(fileStore).markStaleClaim(s.id, s.updatedAt);
+    const written = await (await workUnitMaintenancePort()).markStaleClaim(s.id, s.updatedAt);
     // 扫描到取锁之间 WU 被外部写复活（updatedAt 已变）→ 本轮不出声；
     // 落盘标记与现 updatedAt 不一致，若再沉睡下轮会正常告警（自愈）。
     if (!written || written.updatedAt !== s.updatedAt) continue;
@@ -303,7 +307,7 @@ export async function checkTotalExecutionTime(fileStore: FileStore, snapshots: W
       // 推向终态（closed）必须双出声（#176，决策 #62 §3）：结构化事件 + 频道说明，
       // #550 起统一走 WorkUnitService.close 状态机单口（幂等：已 closed 直返现状）
       try {
-        const current = (await fileStore.getIndex({ id: exec.id }))[0];
+        const current = (await (await workUnitSnapshotReader()).list({ id: exec.id }))[0];
         if (current) {
           await new WorkUnitService(fileStore).close(exec.id, {
             reason: `执行超过 2.5h（已 ${elapsedMin} 分钟），系统强制关闭`,
@@ -359,7 +363,7 @@ export async function autoAbandonStaleBlocked(fileStore: FileStore, snapshots: W
   for (const exec of stale) {
     logger.warn('[MonitorService] Auto-abandoning stale blocked workUnit', { workUnitId: exec.id });
     try {
-      const current = (await fileStore.getIndex({ id: exec.id }))[0];
+      const current = (await (await workUnitSnapshotReader()).list({ id: exec.id }))[0];
       if (current && current.status === 'blocked') {
         const meta = parseWuMetadata(current.metadata);
         const title = (meta.title ?? current.scope ?? current.id).slice(0, 50);
@@ -410,7 +414,7 @@ export async function expireTriggerPendingWorkUnits(fileStore: FileStore, snapsh
   for (const wu of expired) {
     logger.warn('[MonitorService] Auto-closing expired trigger pending workUnit', { workUnitId: wu.id });
     try {
-      const current = (await fileStore.getIndex({ id: wu.id }))[0];
+      const current = (await (await workUnitSnapshotReader()).list({ id: wu.id }))[0];
       if (current && current.status === 'pending') {
         const svc = new WorkUnitService(fileStore);
         await svc.updateMetadata(wu.id, {

@@ -15,6 +15,8 @@ import {
   getEvolutionProposalStore,
   getRequirementStore,
   getStore,
+  getWorkUnitEventLogReader,
+  getWorkUnitStore,
   initStore,
   resetStoreForTesting,
 } from '../store.js';
@@ -22,6 +24,8 @@ import { RequirementStore } from '../../modules/requirements/persistence.js';
 import { EvolutionProposalStore } from '../../modules/evolution/persistence.js';
 import { AgentStore } from '../../modules/agents/persistence.js';
 import { ChannelConfigStore } from '../../modules/channels/persistence.js';
+import { WorkUnitStore } from '../../modules/workunit/persistence.js';
+import { FileWorkUnitEventLogReader } from '../../modules/workunit/persistence/event-log-reader.js';
 
 const origDataDir = process.env.STUDIO_DATA_DIR;
 
@@ -121,6 +125,26 @@ describe('core/store', () => {
 
     resetStoreForTesting();
     expect(getChannelConfigStore()).not.toBe(second);
+  });
+
+  it('WorkUnitStore 与 event reader 同 core 单实例，env/reset 后一起重建', () => {
+    const first = getWorkUnitStore();
+    const firstEvents = getWorkUnitEventLogReader();
+    expect(first).toBeInstanceOf(WorkUnitStore);
+    expect(firstEvents).toBeInstanceOf(FileWorkUnitEventLogReader);
+    expect(getWorkUnitStore()).toBe(first);
+    expect(getWorkUnitEventLogReader()).toBe(firstEvents);
+
+    process.env.STUDIO_DATA_DIR = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'store-other-'));
+    const second = getWorkUnitStore();
+    const secondEvents = getWorkUnitEventLogReader();
+    expect(second).not.toBe(first);
+    expect(secondEvents).not.toBe(firstEvents);
+    expect(secondEvents.sourceId).not.toBe(firstEvents.sourceId);
+
+    resetStoreForTesting();
+    expect(getWorkUnitStore()).not.toBe(second);
+    expect(getWorkUnitEventLogReader()).not.toBe(secondEvents);
   });
 
   it('resetStoreForTesting 清除钉定，恢复 env 惰性兜底', () => {

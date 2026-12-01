@@ -1,4 +1,6 @@
 import type { FileStore } from '@dommaker/studio-shared';
+import { getWorkUnitStore } from '../../core/store.js';
+import type { WorkUnitStore } from './persistence.js';
 import { treeTokenReportSchema, type TreeTokenReport } from '@dommaker/studio-contract';
 import type { WorkUnitData } from './workunit-crud.js';
 import type { WorkUnitMetadata } from './workunit.types.js';
@@ -31,6 +33,7 @@ export class WorkUnitApplicationError extends Error {
 export interface WorkUnitApplicationDeps {
   service: Pick<WorkUnitQuery, 'getById' | 'list'>;
   fileStore: FileStore;
+  workUnitStore?: Pick<WorkUnitStore, 'getIndex'>;
   read?: WorkUnitReadPort;
   review?: WorkUnitReviewPort;
 }
@@ -63,7 +66,7 @@ export async function listClaimableWorkUnits(
   const result = await deps.service.list(options);
   // 仅当本页含 unassigned 行才读 index 做依赖判定；其余行 claimable 恒 false。
   const statusById = result.data.some(w => w.status === 'unassigned')
-    ? buildStatusById(await deps.fileStore.getIndex())
+    ? buildStatusById(await (deps.workUnitStore ?? getWorkUnitStore()).getIndex())
     : new Map<string, string>();
   return {
     data: result.data.map(w => ({ ...w, claimable: resolveClaimable(w, statusById) })),

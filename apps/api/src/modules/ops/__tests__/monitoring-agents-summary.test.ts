@@ -9,13 +9,19 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { FileStore, type RuntimeStateData, type WorkUnitSnapshot } from '@dommaker/studio-shared';
+import { FileStore, type RuntimeStateData } from '@dommaker/studio-shared';
+import {
+  registerWorkUnitReadPorts,
+  resetWorkUnitReadPorts,
+  type WorkUnitSnapshot,
+} from '../../workunit/index.js';
 import type { ProjectData } from '../../pmo/project.service.js';
 import { MonitoringService } from '../monitoring.service.js';
 import type { RequirementData } from '../../requirements/persistence-types.js';
 import { registerRequirementReadPort, resetRequirementReadPort } from '../../requirements/requirement-read-port.js';
 import { createRequirementReadAdapter } from '../../../bootstrap/persistence-adapters.js';
-import { getRequirementStore, initStore, resetStoreForTesting } from '../../../core/store.js';
+import { getRequirementStore, getWorkUnitStore, initStore, resetStoreForTesting } from '../../../core/store.js';
+import type { WorkUnitStore } from '../../workunit/persistence.js';
 
 function project(overrides: Partial<ProjectData>): ProjectData {
   return {
@@ -57,11 +63,19 @@ function state(overrides: Partial<RuntimeStateData>): RuntimeStateData {
 describe('MonitoringService.getAgentSummary — 2026-07 聚合扩展', () => {
   let tmpDir: string;
   let fileStore: FileStore;
+  let workUnitStore: WorkUnitStore;
   let service: MonitoringService;
 
   beforeEach(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'monitor-agents-'));
     fileStore = initStore(tmpDir);
+    workUnitStore = getWorkUnitStore();
+    registerWorkUnitReadPorts({
+      snapshots: {
+        list: filter => workUnitStore.getIndex(filter),
+        listCurrent: () => workUnitStore.listCurrentSnapshots(),
+      },
+    });
     registerRequirementReadPort(createRequirementReadAdapter(getRequirementStore()));
     service = new MonitoringService(fileStore, undefined, { listProjects: async () => PROJECTS });
     await fileStore.createProfile({
@@ -72,6 +86,7 @@ describe('MonitoringService.getAgentSummary — 2026-07 聚合扩展', () => {
   });
 
   afterEach(() => {
+    resetWorkUnitReadPorts();
     resetRequirementReadPort();
     resetStoreForTesting();
     fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -107,7 +122,7 @@ describe('MonitoringService.getAgentSummary — 2026-07 聚合扩展', () => {
   });
 
   it('① metadata.pmoId 链 → currentWorkUnit + pmo + channelId', async () => {
-    await fileStore.upsertSnapshot(wuSnapshot({
+    await workUnitStore.upsertSnapshot(wuSnapshot({
       id: 'wu-1',
       metadata: JSON.stringify({ title: '实现登录页', pmoId: 'proj-1' }),
     }));
@@ -131,7 +146,7 @@ describe('MonitoringService.getAgentSummary — 2026-07 聚合扩展', () => {
       id: 'REQ-0042', seq: 42, title: '需求四十二', status: 'open',
       createdAt: '2026-07-31T00:00:00Z', createdBy: 'test', projectId: 'proj-2',
     } as RequirementData);
-    await fileStore.upsertSnapshot(wuSnapshot({ id: 'wu-2', reqId: 'REQ-0042' }));
+    await workUnitStore.upsertSnapshot(wuSnapshot({ id: 'wu-2', reqId: 'REQ-0042' }));
     await addInstance('inst-2', 'wu-2');
 
     const agent = (await service.getAgentSummary()).agents.find(a => a.id === 'inst-2')!;
@@ -140,7 +155,7 @@ describe('MonitoringService.getAgentSummary — 2026-07 聚合扩展', () => {
   });
 
   it('② reqId → REQ 别名链（统一编号 PMO，别名视图 projectId = PMO 自身 id）', async () => {
-    await fileStore.upsertSnapshot(wuSnapshot({ id: 'wu-alias', reqId: 'REQ-0077' }));
+    await workUnitStore.upsertSnapshot(wuSnapshot({ id: 'wu-alias', reqId: 'REQ-0077' }));
     await addInstance('inst-alias', 'wu-alias');
 
     const agent = (await service.getAgentSummary()).agents.find(a => a.id === 'inst-alias')!;
@@ -149,7 +164,7 @@ describe('MonitoringService.getAgentSummary — 2026-07 聚合扩展', () => {
   });
 
   it('① metadata.pmoId 链（canonical 创建期归因戳，analysis 派生链形态：reqId=null）', async () => {
-    await fileStore.upsertSnapshot(wuSnapshot({
+    await workUnitStore.upsertSnapshot(wuSnapshot({
       id: 'wu-3',
       metadata: JSON.stringify({ title: '修复样式', pmoId: 'proj-3' }),
     }));
@@ -161,8 +176,8 @@ describe('MonitoringService.getAgentSummary — 2026-07 聚合扩展', () => {
   });
 
   it('metadata.title 缺失/损坏 → title 回落 scope', async () => {
-    await fileStore.upsertSnapshot(wuSnapshot({ id: 'wu-5', scope: '原始 scope 文本', metadata: '{}' }));
-    await fileStore.upsertSnapshot(wuSnapshot({ id: 'wu-6', scope: '损坏 metadata', metadata: '{broken' }));
+    await workUnitStore.upsertSnapshot(wuSnapshot({ id: 'wu-5', scope: '原始 scope 文本', metadata: '{}' }));
+    await workUnitStore.upsertSnapshot(wuSnapshot({ id: 'wu-6', scope: '损坏 metadata', metadata: '{broken' }));
     await addInstance('inst-5', 'wu-5');
     await addInstance('inst-6', 'wu-6');
 
@@ -175,7 +190,7 @@ describe('MonitoringService.getAgentSummary — 2026-07 聚合扩展', () => {
   it('归属链全落空 / 项目不存在 → pmo 为 null；WU 悬空 → currentWorkUnit 为 null', async () => {
     // pmoId 指向不存在的项目，reqId 无记录；pmoProjectId 即使指向存在的项目
     // 也不再命中（2026-08 归因统一：已移出解析链）→ null
-    await fileStore.upsertSnapshot(wuSnapshot({
+    await workUnitStore.upsertSnapshot(wuSnapshot({
       id: 'wu-4',
       reqId: 'REQ-9999',
       metadata: JSON.stringify({ pmoId: 'ghost', pmoProjectId: 'proj-3' }),
@@ -199,7 +214,7 @@ describe('MonitoringService.getAgentSummary — 2026-07 聚合扩展', () => {
   });
 
   it('多 agent 共享数据源：WU/requirement/project 各读一次后内存匹配', async () => {
-    await fileStore.upsertSnapshot(wuSnapshot({
+    await workUnitStore.upsertSnapshot(wuSnapshot({
       id: 'wu-shared',
       metadata: JSON.stringify({ title: '共享任务', pmoId: 'proj-1' }),
     }));

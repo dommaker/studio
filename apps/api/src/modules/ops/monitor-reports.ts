@@ -22,6 +22,7 @@ import {
   collectWeeklyProfileLines,
 } from './monitor-reflection-collectors.js';
 import { logger } from '@dommaker/studio-shared/node';
+import { workUnitSnapshotReader } from '../workunit/index.js';
 
 /**
  * 报告的实例级状态（由 MonitorService 实例持有并传入，保持 per-instance 语义）。
@@ -36,7 +37,7 @@ export async function evaluateTrajectory(fileStore: FileStore): Promise<void> {
   try {
     const validStatuses = new Set(['done', 'closed']);
     const cutoff = Date.now() - 24 * 3600_000;
-    const recent = (await fileStore.getIndex())
+    const recent = (await (await workUnitSnapshotReader()).list())
       .filter(s => validStatuses.has(s.status) && s.completedAt && new Date(s.completedAt).getTime() >= cutoff)
       .sort((a, b) => {
         if (!a.completedAt) return 1;

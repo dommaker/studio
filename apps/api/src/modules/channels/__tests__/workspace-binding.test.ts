@@ -9,6 +9,8 @@ import { FileStore } from '@dommaker/studio-shared';
 import { routeMessage } from '../message-routing.js';
 import { getChannelMessageService } from '../channel-message.service.js';
 import { ConvertToTaskService } from '../convert-to-task.service.js';
+import { workUnitSnapshotReader } from '../../workunit/index.js';
+import { initStore } from '../../../core/store.js';
 
 let tmpDir: string;
 let fileStore: FileStore;
@@ -28,13 +30,13 @@ async function createChannel(): Promise<string> {
 }
 
 async function findWu(id: string) {
-  const snapshots = await fileStore.getIndex();
+  const snapshots = await (await workUnitSnapshotReader()).list();
   return snapshots.find(s => s.id === id) ?? null;
 }
 
 beforeAll(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'f6-binding-test-'));
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   getChannelMessageService().setFileStore(fileStore);
 });
 
@@ -46,7 +48,7 @@ afterAll(async () => {
 beforeEach(async () => {
   fs.rmSync(tmpDir, { recursive: true, force: true });
   fs.mkdirSync(tmpDir, { recursive: true });
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   getChannelMessageService().setFileStore(fileStore);
   channelId = await createChannel();
   // B3a：线程回复触发归属解析时会查 project-discovery —— 指向空 tmp 目录保持隔离

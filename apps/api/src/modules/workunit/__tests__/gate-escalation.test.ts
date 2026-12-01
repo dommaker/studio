@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { FileStore, eventBus } from '@dommaker/studio-shared';
+import { getWorkUnitStore, initStore } from '../../../core/store.js';
 import { NotificationService } from '../../notifications/index.js';
 import { WorkUnitService } from '../workunit-review.js';
 import type { WorkUnitMetadata } from '../workunit.types.js';
@@ -39,7 +40,7 @@ function metaOf(snapshot: { metadata: string | null }): WorkUnitMetadata {
 }
 
 async function findWu(id: string) {
-  const [snapshot] = await fileStore.getIndex({ id });
+  const [snapshot] = await getWorkUnitStore().getIndex({ id });
   return snapshot!;
 }
 
@@ -71,7 +72,7 @@ beforeEach(async () => {
   mockNotifyAlert.mockResolvedValue(undefined);
   fs.rmSync(tmpDir, { recursive: true, force: true });
   fs.mkdirSync(tmpDir, { recursive: true });
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   wuService = new WorkUnitService(fileStore);
   // 通知面清场 + 全用户清单造一个 user-a（createForAllUsers 遍历 data/users/*.json）
   fs.rmSync(notificationsJsonl(), { force: true });

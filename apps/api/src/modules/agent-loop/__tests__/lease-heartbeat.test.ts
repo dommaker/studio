@@ -12,7 +12,9 @@ import os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
 import { WU_LEASE_TTL_MS } from '../../workunit/workunit.types.js';
+import { registerWorkUnitReadPorts, resetWorkUnitReadPorts } from '../../workunit/index.js';
 import { startLeaseHeartbeat } from '../lease-heartbeat.js';
+import { getWorkUnitStore, initStore } from '../../../core/store.js';
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
@@ -24,8 +26,19 @@ const stoppers: Array<() => void> = [];
 
 beforeEach(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lease-heartbeat-'));
-  // #314（D2）：心跳写默认缓冲至 60s 落盘窗口；测试注入 0 = 每跳即落盘（即时持久化契约）
-  fileStore = new FileStore(tmpDir, { leaseFlushIntervalMs: 0 });
+  fileStore = initStore(tmpDir);
+  const workUnitStore = getWorkUnitStore();
+  registerWorkUnitReadPorts({
+    lease: {
+      refresh: async (wuId, expectedAssigneeId, expectedClaimedAt, timeoutAt, expectedAssignmentId) => {
+        const result = await workUnitStore.refreshWorkUnitLease(
+          wuId, expectedAssigneeId, expectedClaimedAt, timeoutAt, expectedAssignmentId,
+        );
+        await workUnitStore.flushWorkUnitLeases();
+        return result;
+      },
+    },
+  });
   wuService = new WorkUnitService(fileStore);
   channelId = `ch-lease-hb-${Date.now()}`;
   await fileStore.createChannel({
@@ -39,6 +52,7 @@ beforeEach(async () => {
 afterEach(() => {
   for (const stop of stoppers) stop();
   stoppers.length = 0;
+  resetWorkUnitReadPorts();
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
@@ -52,7 +66,7 @@ async function createClaimed(assigneeId: string) {
 
 function startHeartbeat(claimed: Awaited<ReturnType<typeof createClaimed>>, onLost: (reason: 'lost' | 'missing') => void) {
   const stop = startLeaseHeartbeat({
-    fileStore, wuId: claimed.id, assigneeId: 'inst-1',
+    wuId: claimed.id, assigneeId: 'inst-1',
     claimedAt: claimed.claimedAt!.toISOString(),
     onLost, intervalMs: 40,
   });

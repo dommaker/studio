@@ -50,6 +50,8 @@ vi.mock('../../knowledge/knowledge-service.js', () => ({
 
 import { skillStore } from '../../skills/skill-store.js';
 import { FileStore, eventBus } from '@dommaker/studio-shared';
+import { workUnitSnapshotReader } from '../../workunit/index.js';
+import { initStore } from '../../../core/store.js';
 import {
   classifyError,
   studioEventsJsonl,
@@ -369,7 +371,7 @@ describe('#523: okr_proposal 建单走 WorkUnitService.create', () => {
 
   beforeEach(() => {
     storeDir = fs.mkdtempSync(path.join(tmpHome, 'okr-wu-'));
-    realStore = new FileStore(storeDir);
+    realStore = initStore(storeDir);
     // 知识总线健康 → 不早退，走到 Circuit 7 OKR 检查
     mockGetStats.mockReturnValue({ total: 50, pattern: 20, failure: 15, trend: 15 });
     // Circuit 7 喂数：1 个 active OKR，KR 达成率 50% < 60% 且趋势未改善 → 触发建单
@@ -416,7 +418,7 @@ describe('#523: okr_proposal 建单走 WorkUnitService.create', () => {
       expect(meta.attainment).toBe(0.5);
 
       // 落库可经 FileStore 读回（create 不支持指定 id → 用 service 生成的 id）
-      const stored = await realStore.getIndex({ id: wu.id });
+      const stored = await (await workUnitSnapshotReader()).list({ id: wu.id });
       expect(stored.length).toBe(1);
       expect(stored[0].type).toBe('okr_proposal');
     } finally {

@@ -45,6 +45,7 @@ import { isValidGitBranch } from '@dommaker/studio-contract';
 import { logger } from '@dommaker/studio-shared/node';
 import { studioPath } from '@dommaker/studio-shared/studio-dir';
 import { execTrustedAgentGitAsync } from '../../core/exec-async.js';
+import { getWorkUnitStore } from '../../core/store.js';
 import { withDeliveryLegLock } from '../../core/delivery-leg-lock.js';
 import { ensurePmoIntegrationWorktree, removePmoIntegrationWorktree } from '@dommaker/studio-agent';
 import type { WorkUnitReview } from './workunit-review.js';
@@ -136,7 +137,7 @@ async function pmoIntegrationCleanupReady(
   target: WorkUnitPmoTarget,
 ): Promise<boolean> {
   const projectRead = await workUnitPort('projectRead');
-  const snapshots = await fileStore.getIndex();
+  const snapshots = await getWorkUnitStore().getIndex();
   for (const snapshot of snapshots) {
     if (snapshot.id === currentWuId || !['task', 'bug', 'feature', 'refactor'].includes(snapshot.type)) continue;
     const metadata = parseWuMetadata(snapshot.metadata);
@@ -903,8 +904,9 @@ export async function recoverWorktreeMerges(
   wuService: WorkUnitReviewMergePort,
   fileStore: FileStore,
 ): Promise<{ attempted: number; failed: number }> {
-  const effects = new EffectService(fileStore);
-  const snapshots = await fileStore.getIndex();
+  const workUnitStore = getWorkUnitStore();
+  const effects = new EffectService(workUnitStore);
+  const snapshots = await workUnitStore.getIndex();
   let failed = 0;
   for (const snapshot of snapshots) {
     const metadata = parseWuMetadata(snapshot.metadata);

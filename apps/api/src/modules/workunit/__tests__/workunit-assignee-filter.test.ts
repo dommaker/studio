@@ -7,6 +7,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
+import { getWorkUnitStore, initStore } from '../../../core/store.js';
 import { WorkUnitService } from '../workunit-review.js';
 
 describe('WorkUnitService.list assigneeId 过滤口径扩展（ADR 2026-09-23-role-form-module 决策 7）', () => {
@@ -23,7 +24,7 @@ describe('WorkUnitService.list assigneeId 过滤口径扩展（ADR 2026-09-23-ro
 
   beforeAll(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wu-assignee-filter-test-'));
-    const fileStore = new FileStore(tmpDir);
+    const fileStore = initStore(tmpDir);
     service = new WorkUnitService(fileStore);
 
     directHitId = (await service.create({ scope: '指名未认领', assigneeId: 'role-coder' })).id;
@@ -31,8 +32,8 @@ describe('WorkUnitService.list assigneeId 过滤口径扩展（ADR 2026-09-23-ro
     otherRoleId = (await service.create({ scope: '别人的任务', assigneeId: 'role-reviewer' })).id;
 
     // 模拟 claim 落认领快照：assigneeId=实例 id，assigneeRoleId=认领方 profile id
-    const snap = (await fileStore.getIndex()).find((s) => s.id === claimedHitId)!;
-    await fileStore.upsertSnapshot({ ...snap, assigneeId: 'inst-1', assigneeRoleId: 'role-coder' });
+    const snap = (await getWorkUnitStore().getIndex()).find((s) => s.id === claimedHitId)!;
+    await getWorkUnitStore().upsertSnapshot({ ...snap, assigneeId: 'inst-1', assigneeRoleId: 'role-coder' });
   });
 
   afterAll(() => {

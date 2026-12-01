@@ -9,6 +9,7 @@ import os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
 import type { ExecutionResult } from '@dommaker/studio-agent';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { initStore } from '../../../core/store.js';
 import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
 
 const { mockExecuteLightweight, mockStopProcessGroup } = vi.hoisted(() => ({
@@ -52,7 +53,7 @@ beforeEach(async () => {
   finishExecution = null;
   inFlight = null;
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-loop-lease-'));
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   wuService = new WorkUnitService(fileStore);
   channelId = `ch-lease-${Date.now()}`;
   await fileStore.createChannel({

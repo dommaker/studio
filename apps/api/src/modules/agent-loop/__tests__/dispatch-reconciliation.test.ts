@@ -15,6 +15,8 @@ import path from 'node:path';
 import os from 'node:os';
 import { FileStore, eventBus } from '@dommaker/studio-shared';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { workUnitSnapshotReader } from '../../workunit/index.js';
+import { getWorkUnitStore, initStore } from '../../../core/store.js';
 import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
 import type { WorkUnitData } from '../../workunit/workunit-crud.js';
 
@@ -58,10 +60,10 @@ async function eventsOfType(type: string) {
 
 /** 回填 updatedAt（review 侧 in_review 时长以 updatedAt 为锚） */
 async function backdateUpdatedAt(wuId: string, iso: string): Promise<void> {
-  const snaps = await fileStore.getIndex();
+  const snaps = await (await workUnitSnapshotReader()).list();
   const s = snaps.find(x => x.id === wuId);
   if (!s) throw new Error(`snapshot not found: ${wuId}`);
-  await fileStore.upsertSnapshot({ ...s, updatedAt: iso });
+  await getWorkUnitStore().upsertSnapshot({ ...s, updatedAt: iso });
 }
 
 async function childrenOf(parentId: string): Promise<WorkUnitData[]> {
@@ -95,7 +97,7 @@ async function createAnalysisWithSentinel(opts: {
     spawnedIds.push(child.id);
   }
   if (!opts.legacyTimestampOnly && spawnedIds.length > 0) {
-    await fileStore.updateMetadata(wu.id, latest => ({ ...latest, analysisTasksSpawned: spawnedIds }));
+    await getWorkUnitStore().updateMetadata(wu.id, latest => ({ ...latest, analysisTasksSpawned: spawnedIds }));
   }
   return wu;
 }
@@ -124,7 +126,7 @@ beforeEach(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dispatch-reconciliation-'));
   eventsFile = path.join(tmpDir, 'studio-events.jsonl');
   process.env.STUDIO_EVENTS_FILE = eventsFile;
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   wuService = new WorkUnitService(fileStore);
   await fileStore.createChannel({
     id: 'ch-test',

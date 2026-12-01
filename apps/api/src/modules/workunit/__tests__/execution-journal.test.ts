@@ -2,18 +2,22 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { FileStore, WorkUnitMetadataRepository, type WorkUnitSnapshot } from '@dommaker/studio-shared';
+import { getWorkUnitStore, initStore } from '../../../core/store.js';
+import type { WorkUnitStore } from '../persistence.js';
 import { ExecutionJournal } from '../execution-journal.js';
 import { TraceLink } from '../trace-link.js';
 import { snapshotToData } from '../workunit-crud.js';
+import { WorkUnitMetadataRepository } from '../persistence/metadata-repository.js';
+import type { WorkUnitSnapshot } from '../persistence-types.js';
 
 let tmpDir: string;
-let store: FileStore;
+let store: WorkUnitStore;
 let repository: WorkUnitMetadataRepository;
 
 beforeEach(() => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'execution-journal-'));
-  store = new FileStore(tmpDir);
+  initStore(tmpDir);
+  store = getWorkUnitStore();
   repository = new WorkUnitMetadataRepository(store);
 });
 
@@ -46,6 +50,13 @@ function recordInput(snapshot: WorkUnitSnapshot) {
 }
 
 describe('ExecutionJournal.recordStepResult', () => {
+  it('缺省经 getWorkUnitStore 创建内部 metadata repository', async () => {
+    const snapshot = await createWu();
+    const result = await new ExecutionJournal().cancelUnresolved(snapshot.id);
+    expect(result?.id).toBe(snapshot.id);
+    expect(result?.assignments).toEqual([]);
+  });
+
   it('在锁内重计步数并合并非本步字段，不丢并发 TraceLink 写入', async () => {
     const snapshot = await createWu({ stepCount: 1, pendingReplies: ['old'], keep: true });
     const journal = new ExecutionJournal(repository);

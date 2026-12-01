@@ -13,11 +13,10 @@
  * 事件订阅只负责即时唤醒；持久 watermark + 启动续扫负责进程重启后的恢复。
  */
 
-import { eventBus, FileStore, type WorkUnitSnapshot } from '@dommaker/studio-shared';
+import { eventBus, FileStore } from '@dommaker/studio-shared';
 import { resolveStudioEventsFile } from '@dommaker/studio-shared';
 import { getErrorMessage } from '../../utils/errors.js';
-import { WorkUnitService, type WorkUnitData } from '../workunit/index.js';
-import { parseWuMetadata } from '../workunit/index.js';
+import { WorkUnitService, parseWuMetadata, workUnitSnapshotReader, type WorkUnitData, type WorkUnitSnapshot } from '../workunit/index.js';
 import { consumeTranscript, reconcileTranscriptAssignments, type TranscriptEntry } from '../transcripts/index.js';
 import { roleMemoryStore } from './role-memory.js';
 import type { AppendDraftInput, LearningMetadata, MemoryDraftEntry } from './role-memory.js';
@@ -195,7 +194,7 @@ export class WuCompletionExtractor {
 
   /** 启动时恢复完成 WU 的未消费 watermark；单个失败不阻断其他任务。 */
   async recoverPending(): Promise<void> {
-    const snapshots = await this.fileStore.listCurrentSnapshots();
+    const snapshots = await (await workUnitSnapshotReader()).listCurrent();
     for (const snapshot of snapshots.filter(item => item.status === 'done')) {
       try {
         const wu = await this.workUnitService.getById(snapshot.id);
@@ -232,7 +231,7 @@ export class WuCompletionExtractor {
     // P2-c 拆环：role-memory→agents 静态边转函数内动态 import。
     const { getSystemExecutor, StudioRoleNotConfiguredError } = await import('../agents/index.js');
     try {
-      const snapshot = (await this.fileStore.getIndex({ id: wu.id }))[0];
+      const snapshot = (await (await workUnitSnapshotReader()).list({ id: wu.id }))[0];
       if (snapshot) await reconcileTranscriptAssignments(snapshot);
       const learning = buildCompletionLearningMetadata(snapshot ?? wu, roleId);
       const result = await consumeTranscript(wu.id, 'role-memory', async entries => {
@@ -332,7 +331,7 @@ let _extractor: WuCompletionExtractor | null = null;
 export function initWuCompletionExtraction(fileStore?: FileStore): WuCompletionExtractor {
   if (!_extractor) {
     const fs = fileStore ?? getStore();
-    _extractor = new WuCompletionExtractor(fs, new WorkUnitService(fs));
+    _extractor = new WuCompletionExtractor(fs, new WorkUnitService());
   }
   _extractor.subscribeToEvents();
   void _extractor.recoverPending().catch(err =>

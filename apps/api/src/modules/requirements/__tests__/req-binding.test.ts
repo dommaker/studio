@@ -17,6 +17,7 @@ import { FileStore } from '@dommaker/studio-shared';
 import { routeMessage } from '../../channels/message-routing.js';
 import { getChannelMessageService } from '../../channels/channel-message.service.js';
 import { ConvertToTaskService } from '../../channels/convert-to-task.service.js';
+import { workUnitSnapshotReader } from '../../workunit/index.js';
 import { RequirementService, type RequirementWithProject } from '../requirement.service.js';
 import { deriveChannelReqPmo } from '../channel-req-pmo.js';
 import { parseReqToken, normalizeReqId, resolveReqIdForDispatch } from '../req-binding.js';
@@ -28,7 +29,7 @@ let reqService: RequirementService;
 const channelId = 'req-binding-ch';
 
 async function findWuByMessage(workUnitId: string | null | undefined) {
-  const snapshots = await fileStore.getIndex();
+  const snapshots = await (await workUnitSnapshotReader()).list();
   return snapshots.find(s => s.id === workUnitId) ?? null;
 }
 

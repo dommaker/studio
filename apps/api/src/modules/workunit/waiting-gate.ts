@@ -1,4 +1,6 @@
-import type { WorkUnitMetadataRepository, WorkUnitSnapshot } from '@dommaker/studio-shared';
+import { getWorkUnitStore } from '../../core/store.js';
+import { WorkUnitMetadataRepository } from './persistence/metadata-repository.js';
+import type { WorkUnitSnapshot } from './persistence-types.js';
 import { PLAN_STEP_LIMIT } from './workunit.types.js';
 
 export type WaitingGateCommand =
@@ -13,7 +15,9 @@ export type WaitingGateCommand =
 
 /** F5 等待人输入状态及人工续期的语义写口。 */
 export class WaitingGate {
-  constructor(private readonly repository: WorkUnitMetadataRepository) {}
+  constructor(
+    private readonly repository: WorkUnitMetadataRepository = new WorkUnitMetadataRepository(getWorkUnitStore()),
+  ) {}
 
   apply(wuId: string, command: WaitingGateCommand): Promise<WorkUnitSnapshot | null> {
     if (command.kind === 'mark-reminder') {

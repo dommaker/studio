@@ -13,6 +13,7 @@ import { registerWorkUnitSinks } from './workunit-sinks.js';
 import { registerProjectReadSink } from './project-read-sinks.js';
 import { registerAgentPersistencePorts } from './agent-sinks.js';
 import { registerChannelPersistencePorts } from './channel-sinks.js';
+import { registerWorkUnitPersistencePorts } from './workunit-persistence-sinks.js';
 
 export function registerModuleSinks(): void {
   registerAuthAuditSink((entry) => getAuditService().log(entry));
@@ -32,6 +33,7 @@ export function registerModuleSinks(): void {
       .then(() => undefined),
   );
   registerProjectReadSink();
+  registerWorkUnitPersistencePorts();
   registerRequirementReadPort(createRequirementReadAdapter(getRequirementStore()));
   registerAgentPersistencePorts();
   registerChannelPersistencePorts();

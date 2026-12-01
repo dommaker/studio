@@ -1,6 +1,6 @@
 /**
  * PERF-07 规模/并发门禁：隔离 STUDIO_HOME 合成五域数据，真实本地 HTTP/SSE +
- * FileStore 写路径 + 真实 AgentLoop（仅外部 Executor 替换为确定性假实现）。
+ * FileStoreCore → WorkUnitStore 写路径 + 真实 AgentLoop（仅外部 Executor 替换为确定性假实现）。
  * 不读真实数据/凭证，不调用远端服务；所有子进程命令均指向临时 no-op 工具。
  */
 import fs from 'node:fs';
@@ -221,6 +221,8 @@ async function runScale(opts: ScaleOptions): Promise<ScaleReport> {
     fs.mkdirSync(dataDir, { recursive: true });
     fs.mkdirSync(logsDir, { recursive: true });
     const { FileStore, eventBus } = await import('../../packages/studio-shared/src/index.js');
+    const { createFileStoreCore } = await import('../../packages/studio-shared/src/file-io.js');
+    const { WorkUnitStore } = await import('../../apps/api/src/modules/workunit/persistence.js');
     const { knowledgeService } = await import('../../apps/api/src/modules/knowledge/knowledge-service.js');
     const { sharedStore } = await import('../../apps/api/src/modules/knowledge/knowledge-singletons.js');
     const { LoopObserver } = await import('../../apps/api/src/modules/agent-loop/loop/loop-observe.js');
@@ -229,7 +231,9 @@ async function runScale(opts: ScaleOptions): Promise<ScaleReport> {
     const { syncTokenLedger } = await import('../../apps/api/src/modules/workunit/token-ledger.js');
     const { setReadMetricsSink } = await import('../../packages/studio-shared/src/read-metrics.js');
 
-    const store = new FileStore(dataDir, { leaseFlushIntervalMs: 0 });
+    const core = createFileStoreCore(dataDir);
+    const store = new FileStore(dataDir, undefined, core);
+    const workUnitStore = new WorkUnitStore(core, { leaseFlushIntervalMs: 0 });
     const channelId = 'perf-channel';
     const now = Date.now();
     const role = (id: string) => ({
@@ -338,28 +342,28 @@ async function runScale(opts: ScaleOptions): Promise<ScaleReport> {
 
     const sampler = new ResourceSampler();
     const lockWaits: number[] = [];
-    const withLock = store.withLock.bind(store);
-    store.withLock = (async (lockDir: string, fn: () => Promise<unknown>, timeoutMs?: number) => {
+    const withLock = core.base.withLock.bind(core.base);
+    core.base.withLock = (async (lockDir: string, fn: () => Promise<unknown>, timeoutMs?: number) => {
       const started = performance.now();
       return withLock(lockDir, async () => { lockWaits.push(performance.now() - started); return fn(); }, timeoutMs);
-    }) as typeof store.withLock;
+    }) as typeof core.base.withLock;
 
     const writeSamples: number[] = [];
     const writeIds = snapshots.filter(row => row.status === 'unassigned').slice(0, expectedDirectSamples);
     if (writeIds.length < expectedDirectSamples) throw new Error(`可写 WU 不足：${writeIds.length}/${expectedDirectSamples}`);
     for (const id of writeIds.map(row => row.id)) {
-      await timed(writeSamples, () => store.updateMetadata(id, current => ({ ...current, count: (current.count as number) + 1 })));
+      await timed(writeSamples, () => workUnitStore.updateMetadata(id, current => ({ ...current, count: (current.count as number) + 1 })));
     }
-    const updated = await store.getIndex({ id: writeIds[0].id });
+    const updated = await workUnitStore.getIndex({ id: writeIds[0].id });
     report.correctness.push({ name: 'updateMetadata side effects', ok: JSON.parse(updated[0].metadata!).count === 1 });
 
     const claimSamples: number[] = [];
     for (const target of writeIds) {
       const start = performance.now();
-      const results = await Promise.all(Array.from({ length: opts.scale.roles }, (_, i) => store.claimWorkUnit(target.id, `inst-${i}`)));
+      const results = await Promise.all(Array.from({ length: opts.scale.roles }, (_, i) => workUnitStore.claimWorkUnit(target.id, `inst-${i}`)));
       claimSamples.push(performance.now() - start);
       const winners = results.filter(Boolean);
-      const claimed = (await store.getIndex({ id: target.id }))[0];
+      const claimed = (await workUnitStore.getIndex({ id: target.id }))[0];
       report.correctness.push({ name: 'claim single winner', ok: winners.length === 1 && claimed.status === 'active' && claimed.assigneeId === `inst-${results.findIndex(Boolean)}` });
     }
     // 汇总同名 correctness：任一失败即失败，避免重复项被 Map 掩盖。
@@ -367,15 +371,15 @@ async function runScale(opts: ScaleOptions): Promise<ScaleReport> {
     report.correctness = report.correctness.filter(row => row.name !== 'claim single winner');
     report.correctness.push({ name: 'claim single winner', ok: claimOk });
 
-    const leaseTarget = (await store.getIndex({ id: writeIds[0].id }))[0];
+    const leaseTarget = (await workUnitStore.getIndex({ id: writeIds[0].id }))[0];
     const leaseSamples: number[] = [];
     const finalLease = new Date(Date.now() + 600_000);
     const leaseRefreshes: string[] = [];
     for (let i = 0; i < expectedDirectSamples; i++) {
-      leaseRefreshes.push(await store.refreshWorkUnitLease(leaseTarget.id, leaseTarget.assigneeId, leaseTarget.claimedAt, finalLease));
-      await timed(leaseSamples, () => store.flushWorkUnitLeases());
+      leaseRefreshes.push(await workUnitStore.refreshWorkUnitLease(leaseTarget.id, leaseTarget.assigneeId, leaseTarget.claimedAt, finalLease));
+      await timed(leaseSamples, () => workUnitStore.flushWorkUnitLeases());
     }
-    const leaseAfter = (await store.getIndex({ id: leaseTarget.id }))[0];
+    const leaseAfter = (await workUnitStore.getIndex({ id: leaseTarget.id }))[0];
     report.correctness.push({ name: 'lease flush persisted', ok: leaseRefreshes.every(result => result === 'ok') && leaseAfter.timeoutAt === finalLease.toISOString(),
       detail: `refresh=${leaseRefreshes.join(',')} actual=${leaseAfter.timeoutAt} expected=${finalLease.toISOString()}` });
 
@@ -406,9 +410,24 @@ async function runScale(opts: ScaleOptions): Promise<ScaleReport> {
     report.latency.push(metric('token ledger write', tokenSamples, 'write', expectedDirectSamples));
 
     // 角色惊群：同一版本观察只读一次；真实共享协调器，不重写业务实现。
+    const { registerWorkUnitReadPorts } = await import('../../apps/api/src/modules/workunit/index.js');
+    registerWorkUnitReadPorts({
+      snapshots: {
+        list: filter => workUnitStore.getIndex(filter),
+        listCurrent: () => workUnitStore.listCurrentSnapshots(),
+      },
+      observation: {
+        getVersion: () => workUnitStore.getIndexVersion(),
+        list: () => workUnitStore.getIndex(),
+      },
+      lease: {
+        refresh: (wuId, expectedAssigneeId, expectedClaimedAt, timeoutAt, expectedAssignmentId) =>
+          workUnitStore.refreshWorkUnitLease(wuId, expectedAssigneeId, expectedClaimedAt, timeoutAt, expectedAssignmentId),
+      },
+    });
     let indexReads = 0;
-    const getIndex = store.getIndex.bind(store);
-    store.getIndex = (async (...args: any[]) => { indexReads++; return (getIndex as any)(...args); }) as typeof store.getIndex;
+    const getIndex = workUnitStore.getIndex.bind(workUnitStore);
+    workUnitStore.getIndex = (async (...args: any[]) => { indexReads++; return (getIndex as any)(...args); }) as typeof workUnitStore.getIndex;
     const observers = Array.from({ length: opts.scale.roles }, (_, i) => new LoopObserver({
       role: role(`role-${i}`), fileStore: store, getInstance: () => null, isAlive: () => true,
     }));
@@ -497,7 +516,7 @@ async function runScale(opts: ScaleOptions): Promise<ScaleReport> {
     log('真实 AgentLoop（假 Executor）');
     const loopRole = role('role-loop');
     const { WorkUnitService, issueMandate } = await import('../../apps/api/src/modules/workunit/index.js');
-    const wu = await store.createSnapshotGuarded({
+    const wu = await workUnitStore.createSnapshotGuarded({
       id: 'wu-agent-loop', parentId: null, type: 'task', scope: 'perf real AgentLoop', assigneeId: null,
       status: 'unassigned', failureType: null, retryCount: 0, timeoutAt: null, channelId: null,
       projectPath: null, metadata: '{}', createdAt: '2020-01-01T00:00:00.000Z',
@@ -505,7 +524,7 @@ async function runScale(opts: ScaleOptions): Promise<ScaleReport> {
       mandate: issueMandate({ workUnitId: 'wu-agent-loop', metadata: {} }),
     }, () => true);
     if (!wu) throw new Error('无法创建 AgentLoop WU');
-    const workUnits = new WorkUnitService(store);
+    const workUnits = new WorkUnitService(workUnitStore);
     const executor = {
       execute: async () => ({
         success: true, worktree: '', outputFiles: [], logFile: '', sessionCount: 1, totalDurationMs: 1,

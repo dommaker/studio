@@ -22,7 +22,7 @@
  * 事件订阅语义与 ReviewDispatcher 一致（eventBus 进程内，best-effort）。
  */
 
-import { type FileStore, WorkUnitMetadataRepository, type SpecTaskSpec } from '@dommaker/studio-shared';
+import { type FileStore, type SpecTaskSpec } from '@dommaker/studio-shared';
 import { WorkUnitService, DerivationLedger, ANALYSIS_TASKS_MAX, requestDocUpdate, type WorkUnitData, type WorkUnitMetadata } from '../workunit/index.js';
 import { parseWuMetadata } from '../workunit/index.js';
 import { ChannelMessageService } from '../channels/index.js';
@@ -73,7 +73,7 @@ export class AnalysisHandoff {
   ) {
     // 绑定同一 fileStore（测试注入临时 store；生产与全局同目录）
     this.messageService = new ChannelMessageService(fileStore);
-    this.derivationLedger = new DerivationLedger(new WorkUnitMetadataRepository(fileStore));
+    this.derivationLedger = new DerivationLedger();
   }
 
   /** 订阅 workunit.status_changed。幂等。 */

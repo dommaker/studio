@@ -75,6 +75,7 @@ vi.mock('@dommaker/harness', async (importOriginal) => {
 });
 
 import { evaluateTrajectory, dailyReflection } from '../monitor-reports.js';
+import { registerWorkUnitReadPorts } from '../../workunit/index.js';
 import { registerChannelConfigReadPort } from '../../../core/channel-config-read-port.js';
 
 function readEventLines(): any[] {
@@ -97,6 +98,12 @@ function makeFileStore(overrides: Record<string, unknown> = {}): any {
     get: vi.fn(async () => null),
     list: store.listChannels,
   } as any);
+  registerWorkUnitReadPorts({
+    snapshots: {
+      list: store.getIndex,
+      listCurrent: store.getIndex,
+    },
+  });
   return store;
 }
 

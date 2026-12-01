@@ -3,7 +3,7 @@
  * 归属选择（#402 逐 WU 并集口径：reqId 绑定优先 → pmoId 戳兜底）+ 三层证据齐缺派生（l1 限代码类 / l2 豁免 review/analysis / l3 全员）。
  */
 import { describe, it, expect } from 'vitest';
-import type { WorkUnitSnapshot } from '@dommaker/studio-shared';
+import type { WorkUnitSnapshot } from '../../workunit/index.js';
 import { parseWuMetaPmoId, partitionSnapshotsByLeg, selectProjectSnapshots, summarizeEvidence } from '../evidence-summary.js';
 
 let seq = 0;

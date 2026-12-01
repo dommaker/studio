@@ -27,7 +27,7 @@
 ### 注意事项
 
 - **worktrees 目录口径（P2-e）**：`progress` 子命令读 `<worktreesDir>/<execId>/.progress.json`，目录解析 `WORKTREES_DIR > studioPath('worktrees')`（契约 §8 双口径收编；progress 文件是 CLI 进程产物，FileStore 不管）。
-- 签名验证必须优先于任何业务逻辑，Discord 会通过无效签名请求检测服务器是否验证；SEC-09 起 Ed25519 通过后要求 timestamp 距当前不超过 300s（过去/未来均拒绝），合法 interaction 必须带 id。非 PING interaction 随后在 ReplayGuard claim 前校验 `DISCORD_ALLOWED_GUILD_IDS` / `CHANNEL_IDS` / `USER_IDS` / `ROLE_IDS`（逗号分隔，任一维度命中即可，角色任一交集；空配置 fail-closed），未授权返回 403 且零业务/台账副作用；PING 仅为 URL 验证豁免来源授权。`discord-interaction:<id>` 在业务日志、WU 写、消息响应前经 core `ReplayGuard` 原子 claim；24h 内已完成重放只回首个缓存响应，processing 无 TTL、重放恒 409，均不重复业务副作用。complete 失败回 503 且不 release；可能部分成功的业务异常缓存错误响应、不自动重试。只有明确零写入路径（progress 只读失败、stop 首个业务写前的 getIndex 失败、未知类型）可 release；确定性校验/业务拒绝按完成记录。业务副作用后、complete 前崩溃会留下 processing，须人工核对实际结果，不能自动恢复执行。
+- 签名验证必须优先于任何业务逻辑，Discord 会通过无效签名请求检测服务器是否验证；SEC-09 起 Ed25519 通过后要求 timestamp 距当前不超过 300s（过去/未来均拒绝），合法 interaction 必须带 id。非 PING interaction 随后在 ReplayGuard claim 前校验 `DISCORD_ALLOWED_GUILD_IDS` / `CHANNEL_IDS` / `USER_IDS` / `ROLE_IDS`（逗号分隔，任一维度命中即可，角色任一交集；空配置 fail-closed），未授权返回 403 且零业务/台账副作用；PING 仅为 URL 验证豁免来源授权。`discord-interaction:<id>` 在业务日志、WU 写、消息响应前经 core `ReplayGuard` 原子 claim；24h 内已完成重放只回首个缓存响应，processing 无 TTL、重放恒 409，均不重复业务副作用。complete 失败回 503 且不 release；可能部分成功的业务异常缓存错误响应、不自动重试。只有明确零写入路径（progress 只读失败、stop 首个业务写前的 WU snapshot list 失败、未知类型）可 release；确定性校验/业务拒绝按完成记录。业务副作用后、complete 前崩溃会留下 processing，须人工核对实际结果，不能自动恢复执行。
 - 必须配置环境变量 `DISCORD_PUBLIC_KEY`，否则交互端点返回 500；私有集成还需配置至少一项来源 allowlist。
 - `triggerRequirement` 依赖 `#研发` 频道存在，否则抛出错误
 - WorkUnit 创建时 `creationMode` 标记为 `'discord'`，用于区分来源

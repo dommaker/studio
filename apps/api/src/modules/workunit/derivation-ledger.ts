@@ -1,10 +1,14 @@
-import type { WorkUnitMetadataRepository, WorkUnitSnapshot } from '@dommaker/studio-shared';
+import { getWorkUnitStore } from '../../core/store.js';
+import { WorkUnitMetadataRepository } from './persistence/metadata-repository.js';
+import type { WorkUnitSnapshot } from './persistence-types.js';
 
 export type ReconciliationAttemptField = 'analysisRespawnAttempts' | 'reviewRedispatchAttempts';
 
 /** PMO 派生哨兵与对账计数的窄写口。 */
 export class DerivationLedger {
-  constructor(private readonly repository: WorkUnitMetadataRepository) {}
+  constructor(
+    private readonly repository: WorkUnitMetadataRepository = new WorkUnitMetadataRepository(getWorkUnitStore()),
+  ) {}
 
   claim(wuId: string, stamp: string): Promise<WorkUnitSnapshot | null> {
     return this.repository.mutate(wuId, latest =>

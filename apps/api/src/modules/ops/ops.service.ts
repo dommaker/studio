@@ -19,6 +19,7 @@ import { resolveStudioEventsFile } from '@dommaker/studio-shared';
 import { ensureFrontendDist } from '../../utils/frontend-dist.js';
 import { logger } from '@dommaker/studio-shared/node';
 import { defaultChannelWritePort } from './default-channel-write-port.js';
+import { workUnitSnapshotReader } from '../workunit/index.js';
 
 const execAsync = promisify(exec);
 
@@ -223,7 +224,7 @@ export class OpsService {
         // Also check executor sessions (agentRunner bypasses daemon)
         if (!daemonBusy) {
           try {
-            const snapshots = await this.fileStore.getIndex({ status: 'active' });
+            const snapshots = await (await workUnitSnapshotReader()).list({ status: 'active' });
             const runningExecs = snapshots.filter(s => s.parentId !== null).length;
             if (runningExecs > 0) {
               daemonBusy = true;

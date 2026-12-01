@@ -19,7 +19,7 @@
  */
 import { eventBus, FileStore, writeStudioEvent } from '@dommaker/studio-shared';
 import { consumeTranscript, reconcileTranscriptAssignments } from '../transcripts/index.js';
-import type { WorkUnitData } from '../workunit/index.js';
+import { workUnitSnapshotReader, type WorkUnitData } from '../workunit/index.js';
 import { getStore } from '../../core/store.js';
 import { logger } from '@dommaker/studio-shared/node';
 
@@ -41,7 +41,7 @@ export function extractUsedSkillNames(text: string): string[] {
 export class SkillUsageScanner {
   private subscribed = false;
 
-  constructor(private readonly fileStore: FileStore = getStore()) {}
+  constructor(_fileStore: FileStore = getStore()) {}
 
   /** 订阅 workunit.status_changed（done 触发）。幂等。 */
   subscribeToEvents(): void {
@@ -60,7 +60,7 @@ export class SkillUsageScanner {
 
   /** 启动时续扫完成 WU；单个失败保留其水位，不阻断其他任务恢复。 */
   async recoverPending(): Promise<void> {
-    const snapshots = await this.fileStore.listCurrentSnapshots();
+    const snapshots = await (await workUnitSnapshotReader()).listCurrent();
     for (const snapshot of snapshots.filter(item => item.status === 'done')) {
       await this.scan({ id: snapshot.id } as WorkUnitData).catch(err =>
         logger.warn('[SkillUsageScan] recovery failed (non-blocking)', { wuId: snapshot.id, error: String(err) }));
@@ -72,7 +72,7 @@ export class SkillUsageScanner {
    * 全部事件写成功后 consumeTranscript 才推进本消费者的独立水位。
    */
   async scan(wu: WorkUnitData): Promise<string[]> {
-    const snapshot = (await this.fileStore.getIndex({ id: wu.id }))[0];
+    const snapshot = (await (await workUnitSnapshotReader()).list({ id: wu.id }))[0];
     if (snapshot) await reconcileTranscriptAssignments(snapshot);
     const result = await consumeTranscript(wu.id, 'skill-usage', async entries => {
       const text = entries.map(e => e.rawOutput ?? '').join('\n');

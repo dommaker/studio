@@ -6,7 +6,7 @@ import path from 'node:path';
 import { FileStore, eventBus, stringifyChannels, type AgentProfileData } from '@dommaker/studio-shared';
 import { ReviewDispatcher } from '../../agent-loop/review-dispatcher.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
-import { parseWuMetadata, EffectService } from '../../workunit/index.js';
+import { parseWuMetadata, EffectService, workUnitSnapshotReader } from '../../workunit/index.js';
 import { buildPmoCandidate, CandidateReviewService, parsePmoCandidateReview } from '../candidate-review.js';
 import type { ProjectData } from '../model.js';
 import { initStore } from '../../../core/store.js';
@@ -109,19 +109,19 @@ describe('PMO 候选整体评审（#720）', () => {
       });
     }
 
-    const status = await candidateService().ensureReview(current, await store.getIndex());
+    const status = await candidateService().ensureReview(current, await (await workUnitSnapshotReader()).list());
 
     expect(status.status).toBe('pending');
     expect(status.candidate.legs.map(leg => leg.headCommit)).toEqual([a.head, b.head]);
     expect(status.candidate.legs[0].evidenceRevision).not.toBe(status.candidate.legs[1].evidenceRevision);
-    const review = (await store.getIndex()).find(wu => parsePmoCandidateReview(wu.metadata)?.candidate.id === status.candidate.id);
+    const review = (await (await workUnitSnapshotReader()).list()).find(wu => parsePmoCandidateReview(wu.metadata)?.candidate.id === status.candidate.id);
     expect(review).toBeDefined();
     expect(review!.parentId).toBe(anchor.id);
     expect(review!.scope).toContain(`diff master...${a.head}`);
     expect(review!.scope).toContain('验证证据');
     expect(JSON.parse(review!.metadata!).excludeAssignees).toEqual(expect.arrayContaining(['implementer-a', 'implementer-b']));
     expect(JSON.parse(review!.metadata!).selfReview).toBeUndefined();
-    const persistedAnchor = (await store.getIndex({ id: anchor.id }))[0];
+    const persistedAnchor = (await (await workUnitSnapshotReader()).list({ id: anchor.id }))[0];
     expect(persistedAnchor.effects?.some(effect => effect.kind === 'pmo-review-dispatch' && effect.status === 'succeeded')).toBe(true);
     expect(persistedAnchor.effectReceipts?.some(receipt => receipt.outcome === 'succeeded'
       && receipt.result?.reviewWorkUnitId === review!.id)).toBe(true);
@@ -145,14 +145,14 @@ describe('PMO 候选整体评审（#720）', () => {
     });
     const reviewService = candidateService();
 
-    const fallback = await reviewService.ensureReview(current, await store.getIndex());
+    const fallback = await reviewService.ensureReview(current, await (await workUnitSnapshotReader()).list());
     expect(fallback.status).toBe('human-required');
-    expect((await store.getIndex()).some(wu => parsePmoCandidateReview(wu.metadata))).toBe(false);
+    expect((await (await workUnitSnapshotReader()).list()).some(wu => parsePmoCandidateReview(wu.metadata))).toBe(false);
 
     const approved = await reviewService.submitHumanReview(current.id, 'operator-1', { verdict: 'pass', summary: '人工验收通过' });
     expect(approved.status).toBe('approved');
     expect(projects.get(current.id)!.candidateReview?.reviewer).toEqual({ id: 'operator-1', kind: 'human' });
-    const persistedAnchor = (await store.getIndex({ id: anchor.id }))[0];
+    const persistedAnchor = (await (await workUnitSnapshotReader()).list({ id: anchor.id }))[0];
     expect(persistedAnchor.effects?.some(effect => effect.kind === 'pmo-review-result' && effect.status === 'succeeded')).toBe(true);
     expect(persistedAnchor.effectReceipts?.some(receipt => receipt.result?.status === 'approved')).toBe(true);
   });
@@ -173,8 +173,8 @@ describe('PMO 候选整体评审（#720）', () => {
       metadata: { pmoId: current.id, workspaceRoot: a.repo, pmoBranch: 'PMO-1' },
     });
     const reviewService = candidateService();
-    const dispatched = await reviewService.ensureReview(current, await store.getIndex());
-    const review = (await store.getIndex()).find(wu => parsePmoCandidateReview(wu.metadata)?.candidate.id === dispatched.candidate.id)!;
+    const dispatched = await reviewService.ensureReview(current, await (await workUnitSnapshotReader()).list());
+    const review = (await (await workUnitSnapshotReader()).list()).find(wu => parsePmoCandidateReview(wu.metadata)?.candidate.id === dispatched.candidate.id)!;
     await service.update(review.id, { assigneeId: 'reviewer' });
     await service.updateMetadata(review.id, { reviewReport: { approved: true, reason: '跨仓接口一致' } });
 
@@ -182,7 +182,7 @@ describe('PMO 候选整体评审（#720）', () => {
     await service.transitionStatus(review.id, 'in_review');
     await service.transitionStatus(review.id, 'done');
 
-    const completed = (await store.getIndex({ id: review.id }))[0];
+    const completed = (await (await workUnitSnapshotReader()).list({ id: review.id }))[0];
     expect(completed.effects?.some(effect => effect.kind === 'pmo-review-result' && effect.status === 'queued'
       && effect.payload?.verdict === 'pass')).toBe(true);
     expect(projects.get(current.id)!.candidateReview?.status).toBe('pending');
@@ -191,7 +191,7 @@ describe('PMO 候选整体评审（#720）', () => {
     await dispatcher.waitForSettled();
     expect(projects.get(current.id)!.candidateReview?.status).toBe('approved');
     expect(projects.get(current.id)!.candidateReview?.reviewer).toEqual({ id: 'reviewer', kind: 'agent' });
-    const recovered = (await store.getIndex({ id: review.id }))[0];
+    const recovered = (await (await workUnitSnapshotReader()).list({ id: review.id }))[0];
     expect(recovered.effectReceipts?.some(receipt => receipt.outcome === 'succeeded' && receipt.result?.status === 'approved')).toBe(true);
   });
 
@@ -219,7 +219,7 @@ describe('PMO 候选整体评审（#720）', () => {
       implementationIds.push(implementation.id);
     }
     const reviewService = candidateService();
-    const first = await reviewService.ensureReview(current, await store.getIndex());
+    const first = await reviewService.ensureReview(current, await (await workUnitSnapshotReader()).list());
 
     const rejected = await reviewService.submitHumanReview(current.id, 'operator-1', {
       verdict: 'reject', summary: '跨仓接口不兼容', issues: [{ message: '统一两个仓库的接口版本' }],
@@ -232,11 +232,11 @@ describe('PMO 候选整体评审（#720）', () => {
       workUnitIds: expect.arrayContaining([anchor.id, ...implementationIds]),
     });
     expect(recordLearningOutcome.mock.calls[0][1].workUnitIds).toHaveLength(3);
-    const repairs = (await store.getIndex()).filter(wu => parseWuMetadata(wu.metadata).pmoCandidateRepair);
+    const repairs = (await (await workUnitSnapshotReader()).list()).filter(wu => parseWuMetadata(wu.metadata).pmoCandidateRepair);
     expect(repairs).toHaveLength(2);
     expect(repairs.map(wu => parseWuMetadata(wu.metadata).workspaceRoot).sort()).toEqual([a.repo, b.repo].sort());
     expect(repairs.every(wu => parseWuMetadata(wu.metadata).ac?.includes('统一两个仓库的接口版本'))).toBe(true);
-    const second = await reviewService.ensureReview(projects.get(current.id)!, await store.getIndex());
+    const second = await reviewService.ensureReview(projects.get(current.id)!, await (await workUnitSnapshotReader()).list());
     expect(second.candidate.id).not.toBe(first.candidate.id);
     expect(second.status).toBe('pending');
     expect(second.reviewWorkUnitId).not.toBe(first.reviewWorkUnitId);
@@ -258,13 +258,13 @@ describe('PMO 候选整体评审（#720）', () => {
       metadata: { pmoId: current.id, workspaceRoot: a.repo, pmoBranch: 'PMO-1' },
     });
     const reviewService = candidateService();
-    const approved = await reviewService.ensureReview(current, await store.getIndex());
+    const approved = await reviewService.ensureReview(current, await (await workUnitSnapshotReader()).list());
     await reviewService.submitHumanReview(current.id, 'operator-1', { verdict: 'pass' });
 
     fs.writeFileSync(path.join(a.repo, 'new.txt'), 'new head');
     git(a.repo, 'add', 'new.txt');
     git(a.repo, 'commit', '-m', 'change candidate head');
-    const afterHead = await reviewService.ensureReview(projects.get(current.id)!, await store.getIndex());
+    const afterHead = await reviewService.ensureReview(projects.get(current.id)!, await (await workUnitSnapshotReader()).list());
     expect(afterHead.candidate.id).not.toBe(approved.candidate.id);
     expect(afterHead.status).toBe('pending');
 
@@ -272,7 +272,7 @@ describe('PMO 候选整体评审（#720）', () => {
     await service.updateMetadata(implementation.id, {
       attestations: { l3: { verdict: 'approved', by: 'operator-1', at: new Date().toISOString(), kind: 'human-confirm' } },
     });
-    const afterEvidence = await reviewService.ensureReview(projects.get(current.id)!, await store.getIndex());
+    const afterEvidence = await reviewService.ensureReview(projects.get(current.id)!, await (await workUnitSnapshotReader()).list());
     expect(afterEvidence.candidate.id).not.toBe(afterHead.candidate.id);
     expect(afterEvidence.status).toBe('pending');
   });
@@ -293,8 +293,8 @@ describe('PMO 候选整体评审（#720）', () => {
       metadata: { pmoId: current.id, workspaceRoot: a.repo, pmoBranch: 'PMO-1' },
     });
     const reviewService = candidateService();
-    const dispatched = await reviewService.ensureReview(current, await store.getIndex());
-    const review = (await store.getIndex()).find(wu => parsePmoCandidateReview(wu.metadata)?.candidate.id === dispatched.candidate.id)!;
+    const dispatched = await reviewService.ensureReview(current, await (await workUnitSnapshotReader()).list());
+    const review = (await (await workUnitSnapshotReader()).list()).find(wu => parsePmoCandidateReview(wu.metadata)?.candidate.id === dispatched.candidate.id)!;
     await service.update(review.id, { assigneeId: 'implementer-a' });
     await service.updateMetadata(review.id, { reviewReport: { approved: true, reason: '自评通过' } });
     await service.transitionStatus(review.id, 'active');
@@ -322,12 +322,12 @@ describe('PMO 候选整体评审（#720）', () => {
       type: 'task', scope: '实现', status: 'done', channelId: 'ch-1', reqId: 'REQ-0001', assigneeId: 'implementer-a',
       metadata: { pmoId: current.id, workspaceRoot: a.repo, pmoBranch: 'PMO-1' },
     });
-    const snapshots = await store.getIndex();
+    const snapshots = await (await workUnitSnapshotReader()).list();
     const candidate = await buildPmoCandidate(current, snapshots, async <T>(_repo: string, callback: (path: string) => Promise<T>) => callback(_repo));
     projects.set(current.id, {
       ...current, candidateReview: { candidate, status: 'pending', updatedAt: new Date().toISOString() },
     });
-    await new EffectService(store).enqueue(anchor.id, {
+    await new EffectService().enqueue(anchor.id, {
       kind: 'pmo-review-dispatch', idempotencyKey: `pmo-review-dispatch:${current.id}:${candidate.id}`,
       trigger: 'automatic', payload: { projectId: current.id, candidate },
     });
@@ -336,9 +336,9 @@ describe('PMO 候选整体评审（#720）', () => {
     await reviewService.recoverEffects();
     await reviewService.recoverEffects();
 
-    const reviews = (await store.getIndex()).filter(wu => parsePmoCandidateReview(wu.metadata)?.candidate.id === candidate.id);
+    const reviews = (await (await workUnitSnapshotReader()).list()).filter(wu => parsePmoCandidateReview(wu.metadata)?.candidate.id === candidate.id);
     expect(reviews).toHaveLength(1);
-    const persistedAnchor = (await store.getIndex({ id: anchor.id }))[0];
+    const persistedAnchor = (await (await workUnitSnapshotReader()).list({ id: anchor.id }))[0];
     expect(persistedAnchor.effectReceipts?.filter(receipt => receipt.outcome === 'succeeded')).toHaveLength(1);
     expect(projects.get(current.id)!.candidateReview?.reviewWorkUnitId).toBe(reviews[0].id);
   });

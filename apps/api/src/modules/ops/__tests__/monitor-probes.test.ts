@@ -6,6 +6,10 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import { FileStore } from '@dommaker/studio-shared';
+import { createFileStoreCore } from '@dommaker/studio-shared/file-io';
+import { registerWorkUnitPorts, registerWorkUnitReadPorts } from '../../workunit/index.js';
+import { WorkUnitStore } from '../../workunit/persistence.js';
+import { WorkUnitMetadataRepository } from '../../workunit/persistence/metadata-repository.js';
 
 const { tmpDir, mockLogger, mockAgentStop, mockReaddir, mockGetStats, mockCloseWithNotice, mockUpdateMetadata, mockReadStudioEventsSince } = vi.hoisted(() => {
   const fs = require('fs');
@@ -53,6 +57,9 @@ vi.mock('@dommaker/studio-agent', () => ({
 
 vi.mock('../../knowledge/knowledge-service.js', () => ({ knowledgeService: {} }));
 vi.mock('../../triage/index.js', () => ({ getTriageService: () => ({ handleAlert: vi.fn(() => Promise.resolve()) }) }));
+vi.mock('../../notifications/index.js', () => ({
+  NotificationService: class { createForAllUsers() { return Promise.resolve([]); } },
+}));
 
 vi.mock('../../mcp/tool-registry.js', () => ({
   toolRegistry: { getStats: mockGetStats },
@@ -101,7 +108,7 @@ import {
 } from '../monitor-probes.js';
 
 function makeFileStore(overrides: Record<string, unknown> = {}): any {
-  return {
+  const store = {
     getIndex: vi.fn(async () => []),
     readJson: vi.fn(async () => null),
     readJsonl: vi.fn(async () => []),
@@ -112,6 +119,11 @@ function makeFileStore(overrides: Record<string, unknown> = {}): any {
     commitRemoval: vi.fn(async () => {}),
     ...overrides,
   };
+  registerWorkUnitReadPorts({
+    snapshots: { list: store.getIndex, listCurrent: store.getIndex },
+    maintenance: { markStaleClaim: async () => null },
+  });
+  return store;
 }
 
 function makeSnapshot(overrides: Record<string, unknown>): Record<string, unknown> {
@@ -289,10 +301,38 @@ describe('checkStaleClaimGuard（#221）', () => {
   const STALE_MS = 72 * 3600_000 + 60_000;
   let guardDir: string;
   let realStore: FileStore;
+  let realWuStore: WorkUnitStore;
 
   beforeEach(() => {
     guardDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stale-claim-guard-'));
     realStore = new FileStore(guardDir);
+    realWuStore = new WorkUnitStore(createFileStoreCore(guardDir));
+    registerWorkUnitReadPorts({
+      snapshots: {
+        list: filter => realWuStore.getIndex(filter),
+        listCurrent: () => realWuStore.listCurrentSnapshots(),
+      },
+      maintenance: {
+        markStaleClaim: (id, expectedUpdatedAt) =>
+          new WorkUnitMetadataRepository(realWuStore).markStaleClaim(id, expectedUpdatedAt),
+      },
+    });
+    registerWorkUnitPorts({
+      projectRead: { resolvePmoId: async () => null } as never,
+      message: {
+        createAgentMessage: async input => {
+          const createdAt = new Date();
+          const message = {
+            id: 'stale-guard-message', channelId: input.channelId, authorType: 'agent',
+            agentName: input.agentName, content: input.content, replyToId: input.replyToId ?? null,
+            meta: JSON.stringify(input.meta ?? {}), workUnitId: input.workUnitId ?? null,
+            createdAt: createdAt.toISOString(),
+          };
+          await realStore.appendMessage(input.channelId, message);
+          return { ...message, createdAt };
+        },
+      },
+    });
   });
 
   afterEach(() => {
@@ -301,7 +341,7 @@ describe('checkStaleClaimGuard（#221）', () => {
 
   async function seedStale(id: string, staleMs = STALE_MS, assigneeId: string | null = null): Promise<string> {
     const updatedAt = new Date(Date.now() - staleMs).toISOString();
-    await realStore.upsertSnapshot(makeSnapshot({
+    await realWuStore.upsertSnapshot(makeSnapshot({
       id, status: 'unassigned', assigneeId, updatedAt, createdAt: updatedAt,
     }) as never);
     return updatedAt;
@@ -310,7 +350,7 @@ describe('checkStaleClaimGuard（#221）', () => {
   it('陈旧 unassigned → 1 条 warning（指纹含 wuId），标记落盘且 updatedAt/状态不动', async () => {
     const staleIso = await seedStale('wu-stale');
 
-    const alerts = await checkStaleClaimGuard(realStore, await realStore.getIndex());
+    const alerts = await checkStaleClaimGuard(realStore, await realWuStore.getIndex());
     expect(alerts).toHaveLength(1);
     expect(alerts[0]).toMatchObject({
       source: 'stale_claim_guard', level: 'warning',
@@ -319,7 +359,7 @@ describe('checkStaleClaimGuard（#221）', () => {
     expect(alerts[0].message).toContain('回复');
     expect(alerts[0].message).toContain('关闭');
 
-    const [snap] = await realStore.getIndex();
+    const [snap] = await realWuStore.getIndex();
     expect(JSON.parse(snap.metadata!).staleGuardBlockedAt).toBe(staleIso);
     expect(snap.updatedAt).toBe(staleIso); // 守卫自身的标记写不能复活僵尸
     expect(snap.status).toBe('unassigned');
@@ -327,36 +367,36 @@ describe('checkStaleClaimGuard（#221）', () => {
 
   it('同 WU 跨轮不重复出声（staleGuardBlockedAt === updatedAt 即跳过）', async () => {
     await seedStale('wu-stale');
-    expect(await checkStaleClaimGuard(realStore, await realStore.getIndex())).toHaveLength(1);
-    expect(await checkStaleClaimGuard(realStore, await realStore.getIndex())).toEqual([]);
-    expect(await checkStaleClaimGuard(realStore, await realStore.getIndex())).toEqual([]);
+    expect(await checkStaleClaimGuard(realStore, await realWuStore.getIndex())).toHaveLength(1);
+    expect(await checkStaleClaimGuard(realStore, await realWuStore.getIndex())).toEqual([]);
+    expect(await checkStaleClaimGuard(realStore, await realWuStore.getIndex())).toEqual([]);
   });
 
   it('updatedAt 刷新后复活（不再告警）；再次沉睡超阈值重新告警', async () => {
     const firstStale = await seedStale('wu-stale');
-    expect(await checkStaleClaimGuard(realStore, await realStore.getIndex())).toHaveLength(1);
+    expect(await checkStaleClaimGuard(realStore, await realWuStore.getIndex())).toHaveLength(1);
 
     // 外部写刷新 updatedAt → 复活，不再告警
-    const snap = (await realStore.getIndex())[0];
-    await realStore.upsertSnapshot({ ...snap, updatedAt: new Date().toISOString() });
-    expect(await checkStaleClaimGuard(realStore, await realStore.getIndex())).toEqual([]);
+    const snap = (await realWuStore.getIndex())[0];
+    await realWuStore.upsertSnapshot({ ...snap, updatedAt: new Date().toISOString() });
+    expect(await checkStaleClaimGuard(realStore, await realWuStore.getIndex())).toEqual([]);
 
     // 再次沉睡超阈值（updatedAt 与落盘标记不一致）→ 重新告警
     const secondStale = new Date(Date.now() - STALE_MS).toISOString();
     expect(secondStale).not.toBe(firstStale);
-    await realStore.upsertSnapshot({ ...snap, updatedAt: secondStale });
-    const alerts = await checkStaleClaimGuard(realStore, await realStore.getIndex());
+    await realWuStore.upsertSnapshot({ ...snap, updatedAt: secondStale });
+    const alerts = await checkStaleClaimGuard(realStore, await realWuStore.getIndex());
     expect(alerts).toHaveLength(1);
     expect(alerts[0].subject).toBe('wu-stale');
   });
 
   it('72h 内的 unassigned 与非 unassigned 状态不出警', async () => {
     await seedStale('wu-fresh', 2 * 3600_000);
-    await realStore.upsertSnapshot(makeSnapshot({
+    await realWuStore.upsertSnapshot(makeSnapshot({
       id: 'wu-active', status: 'active',
       updatedAt: new Date(Date.now() - STALE_MS).toISOString(),
     }) as never);
-    expect(await checkStaleClaimGuard(realStore, await realStore.getIndex())).toEqual([]);
+    expect(await checkStaleClaimGuard(realStore, await realWuStore.getIndex())).toEqual([]);
   });
 
   it('#464：沉睡 WU 带频道 → 频道发「已沉睡」提醒（milestone：atHuman + 行动中心通知）', async () => {
@@ -368,11 +408,11 @@ describe('checkStaleClaimGuard（#221）', () => {
       createdAt: now, updatedAt: now,
     });
     const updatedAt = new Date(Date.now() - STALE_MS).toISOString();
-    await realStore.upsertSnapshot(makeSnapshot({
+    await realWuStore.upsertSnapshot(makeSnapshot({
       id: 'wu-stale-ch', status: 'unassigned', channelId: 'ch-stale', updatedAt, createdAt: updatedAt,
     }) as never);
 
-    const alerts = await checkStaleClaimGuard(realStore, await realStore.getIndex());
+    const alerts = await checkStaleClaimGuard(realStore, await realWuStore.getIndex());
     expect(alerts).toHaveLength(1);
 
     const msgs = await realStore.queryMessages('ch-stale', { workUnitId: 'wu-stale-ch' });
@@ -385,15 +425,15 @@ describe('checkStaleClaimGuard（#221）', () => {
     // 20 条陈旧且已落标记（长期占据 index 前部）
     for (let i = 0; i < 20; i++) {
       const updatedAt = await seedStale(`wu-old-${i}`);
-      const snap = (await realStore.getIndex()).find(s => s.id === `wu-old-${i}`)!;
-      await realStore.upsertSnapshot({
+      const snap = (await realWuStore.getIndex()).find(s => s.id === `wu-old-${i}`)!;
+      await realWuStore.upsertSnapshot({
         ...snap,
         metadata: JSON.stringify({ staleGuardBlockedAt: updatedAt }),
       });
     }
     await seedStale('wu-new');
 
-    const alerts = await checkStaleClaimGuard(realStore, await realStore.getIndex());
+    const alerts = await checkStaleClaimGuard(realStore, await realWuStore.getIndex());
     expect(alerts).toHaveLength(1);
     expect(alerts[0].subject).toBe('wu-new');
   });

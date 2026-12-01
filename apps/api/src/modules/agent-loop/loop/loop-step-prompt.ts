@@ -1,5 +1,5 @@
 import { resolveStudioEventsFile } from '@dommaker/studio-shared';
-import type { WorkUnitData, WorkUnitMetadata } from '../../workunit/index.js';
+import { workUnitSnapshotReader, type WorkUnitData, type WorkUnitMetadata } from '../../workunit/index.js';
 import {
   composeStepPrompt,
   type ComposedStepPrompt,
@@ -37,7 +37,7 @@ export async function composeAgentStepPrompt(
   };
   // #714：游标属于真实 CLI session，而非 Assignment id；新 linked Assignment 只在同号时继承上一棒。
   const snapshot = resumeSessionId
-    ? (await deps.fileStore.getIndex({ id: wu.id }).catch(() => []))[0]
+    ? (await (await workUnitSnapshotReader()).list({ id: wu.id }).catch(() => []))[0]
     : undefined;
   const assignments = snapshot?.assignments ?? [];
   const current = assignments.find(a => a.id === snapshot?.currentAssignmentId);

@@ -7,12 +7,12 @@
  *
  * Migrated from Prisma Skill/SkillProposal to file-based stores (D-005).
  */
-import { FileStore, writeStudioEvent } from '@dommaker/studio-shared';
+import { writeStudioEvent } from '@dommaker/studio-shared';
+import { workUnitSnapshotReader } from '../workunit/index.js';
 import { randomUUID } from 'crypto';
 import { getSystemExecutor } from '../agents/index.js';
 import { skillStore } from './skill-store.js';
 import { getSkillReviewAdapter, submitSkillProposal } from './review-adapter.js';
-import { getStore } from '../../core/store.js';
 import { createLazyService } from '../../utils/services.js';
 import { logger } from '@dommaker/studio-shared/node';
 
@@ -31,15 +31,9 @@ export interface ExtractedSkillProposal {
 }
 
 export class SkillExtractionService {
-  private fileStore: FileStore;
-
-  constructor() {
-    this.fileStore = getStore();
-  }
-
   /** 从 WorkUnit 提取可复用模式 */
   async extractFromWorkUnit(workUnitId: string): Promise<ExtractedSkillProposal | null> {
-    const snapshots = await this.fileStore.getIndex();
+    const snapshots = await (await workUnitSnapshotReader()).list();
     const ge = snapshots.find(s => s.id === workUnitId);
     if (!ge || ge.status !== 'done') return null;
 
@@ -84,7 +78,7 @@ export class SkillExtractionService {
 
   /** 跨项目扫描 Pattern */
   async scanForPatterns(companyId: string): Promise<ExtractedSkillProposal[]> {
-    const snapshots = await this.fileStore.getIndex();
+    const snapshots = await (await workUnitSnapshotReader()).list();
 
     // Parent goals: done/task/parentId=null, filtered by companyId in metadata
     const goals = snapshots

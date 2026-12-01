@@ -7,6 +7,8 @@ import os from 'node:os';
 import { v4 as uuidv4 } from 'uuid';
 import { FileStore, type ChannelMessageData } from '@dommaker/studio-shared';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { workUnitSnapshotReader } from '../../workunit/index.js';
+import { initStore } from '../../../core/store.js';
 import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
 
 const { mockExecuteLightweight } = vi.hoisted(() => ({
@@ -60,7 +62,7 @@ describe('F5: NEED_INPUT 挂起与恢复', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-loop-f5-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
     wuService = new WorkUnitService(fileStore);
     channelId = `ch-f5-${Date.now()}`;
     await fileStore.createChannel({
@@ -178,7 +180,7 @@ describe('F5: NEED_INPUT 挂起与恢复', () => {
     expect(originalMeta.waitingReason).toBe('doc-scope-approval');
     expect(originalMeta.docUpdateRequest?.documents.map(doc => doc.path)).toEqual(['docs/a.md']);
 
-    const children = (await fileStore.getIndex()).filter(s => s.parentId === wu.id);
+    const children = (await (await workUnitSnapshotReader()).list()).filter(s => s.parentId === wu.id);
     expect(children).toHaveLength(1);
     expect(children[0].status).toBe('pending');
     expect(children[0].type).toBe('analysis');

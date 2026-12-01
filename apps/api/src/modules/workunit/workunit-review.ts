@@ -9,10 +9,11 @@
  * waitForReviewPassSettled（#228 测试可观测性）与 ManualVerifyResult。
  */
 
-import { withAttestation, deriveDisplayState, createSettledTracker, WorkUnitSnapshotConflictError, type AttestationEntry, type FileStore, type WorkUnitSnapshot, type WorkUnitEvent } from '@dommaker/studio-shared';
+import { withAttestation, deriveDisplayState, createSettledTracker, type AttestationEntry, type FileStore } from '@dommaker/studio-shared';
+import { WorkUnitSnapshotConflictError, type WorkUnitStore } from './persistence.js';
+import type { WorkUnitSnapshot, WorkUnitEvent, MandatePrincipal } from './persistence-types.js';
 import { mergeWorktreeBranchOnReviewPass, performMergeEffect, cleanupPrototypeWorktreeOnReviewPass } from './merge-on-review-pass.js';
 import { MandateService, type MandateExpansion } from './mandate.js';
-import type { MandatePrincipal } from '@dommaker/studio-shared';
 import { parseWuMetadata } from './wu-metadata.js';
 import { isAcceptedMergeReceipt, type WorkUnitMetadata, type ReviewAttestationSource, type WorkUnitMergeIntent, type WorkUnitMergeReceipt } from './workunit.types.js';
 import { snapshotToData, WorkUnitCrudService, type WorkUnitData, type WorkUnitLifecycleRepository, type WorkUnitRepository } from './workunit-crud.js';
@@ -21,7 +22,7 @@ import { WorkUnitQueryService, type WorkUnitQuery } from './workunit-query.js';
 import { workUnitPort, type WorkUnitAuditActor } from './workunit-ports.js';
 import { logger } from '@dommaker/studio-shared/node';
 import { HostExecutionPolicyError } from '../../core/host-execution-policy.js';
-import { getStore } from '../../core/store.js';
+import { getStore, getWorkUnitStore } from '../../core/store.js';
 import { EffectService, mergeCleanupIdempotencyKey, newMergeEffect } from './effects.js';
 
 /**
@@ -93,6 +94,7 @@ export class WorkUnitReviewService implements WorkUnitReview {
     private readonly query: WorkUnitQuery,
     private readonly repository: WorkUnitRepository,
     private readonly fileStore: FileStore = getStore(),
+    private readonly workUnitStore: WorkUnitStore = getWorkUnitStore(),
   ) {}
 
   private readonly persistSnapshot: WorkUnitLifecyclePersistence['persistSnapshot'] =
@@ -111,7 +113,7 @@ export class WorkUnitReviewService implements WorkUnitReview {
    * （人工直推 done 抢跑评审链，迟到的评审结论无处落账的补票口），同不改状态、不触发合并。
    */
   async reviewPassed(id: string, attestation?: ReviewAttestationSource, options?: { defaultTaskAssigneeId?: string; analysisTasks?: string[]; analysisTaskDetails?: WorkUnitMetadata['analysisTaskDetails'] }): Promise<WorkUnitData> {
-    const current = (await this.fileStore.getIndex({ id }))[0];
+    const current = (await this.workUnitStore.getIndex({ id }))[0];
     if (!current) throw new Error('WorkUnit not found');
     if (current.status !== 'in_review') {
       if (current.status === 'done' && attestation?.kind === 'human-confirm') {
@@ -198,7 +200,7 @@ export class WorkUnitReviewService implements WorkUnitReview {
     } else if (!mergeEffect && !metadata.mergeReceipt) {
       trackReviewPassEffect(mergeWorktreeBranchOnReviewPass(mergePort, updatedData, this.fileStore));
     } else if (mergeEffect) {
-      const effects = new EffectService(this.fileStore);
+      const effects = new EffectService(this.workUnitStore);
       const existingEffect = reviewPassMergeEffects.get(id);
       const effect = existingEffect ?? effects.execute(id, mergeEffect.id,
         context => performMergeEffect(mergePort, this.fileStore, context))
@@ -220,7 +222,7 @@ export class WorkUnitReviewService implements WorkUnitReview {
     if (awaitingUnavailableConfirmation) {
       const settled = await this.settleMerge(id, { receipt: metadata.mergeReceipt!, outcome: 'done' });
       if (settled.status === 'done' && !parseWuMetadata(settled.metadata).mergeCleanedAt) {
-        const effects = new EffectService(this.fileStore);
+        const effects = new EffectService(this.workUnitStore);
         const cleanup = await effects.enqueue(id, {
           kind: 'merge', idempotencyKey: mergeCleanupIdempotencyKey(id), trigger: 'automatic',
         });
@@ -236,7 +238,7 @@ export class WorkUnitReviewService implements WorkUnitReview {
 
   async recordMergeProgress(id: string, intent: WorkUnitMergeIntent): Promise<WorkUnitData> {
     for (let attempt = 0; attempt < 3; attempt++) {
-      const current = (await this.fileStore.getIndex({ id }))[0];
+      const current = (await this.workUnitStore.getIndex({ id }))[0];
       if (!current) throw new Error('WorkUnit not found');
       if (current.status === 'done' || current.status === 'closed') return snapshotToData(current);
       const metadata = parseWuMetadata(current.metadata);
@@ -254,7 +256,7 @@ export class WorkUnitReviewService implements WorkUnitReview {
 
   async settleMerge(id: string, settlement: WorkUnitMergeSettlement): Promise<WorkUnitData> {
     for (let attempt = 0; attempt < 3; attempt++) {
-      const current = (await this.fileStore.getIndex({ id }))[0];
+      const current = (await this.workUnitStore.getIndex({ id }))[0];
       if (!current) throw new Error('WorkUnit not found');
       if (current.status === 'done' || current.status === 'closed') return snapshotToData(current);
 
@@ -370,7 +372,7 @@ export class WorkUnitReviewService implements WorkUnitReview {
     source: 'override' | 'convention';
     failure?: { command: string; tail: string };
   }): Promise<WorkUnitData> {
-    const current = (await this.fileStore.getIndex({ id }))[0];
+    const current = (await this.workUnitStore.getIndex({ id }))[0];
     if (!current) throw new Error('WorkUnit not found');
 
     const now = new Date().toISOString();
@@ -442,7 +444,7 @@ export class WorkUnitReviewService implements WorkUnitReview {
   }
 
   async blockForMergeFailure(id: string, conflictFiles: string[], opts?: { blockReason?: string; mergeConflict?: boolean }): Promise<WorkUnitData> {
-    const current = (await this.fileStore.getIndex({ id }))[0];
+    const current = (await this.workUnitStore.getIndex({ id }))[0];
     if (!current) throw new Error('WorkUnit not found');
     if (current.status === 'done' || current.status === 'closed') return snapshotToData(current);
 
@@ -487,7 +489,7 @@ export class WorkUnitReviewService implements WorkUnitReview {
    * 终态（done/closed）WU 不动——工作已收口，无可释放（terminate 与完成的竞态防护）。
    */
   async blockForManualRelease(id: string, reason: string): Promise<WorkUnitData> {
-    const current = (await this.fileStore.getIndex({ id }))[0];
+    const current = (await this.workUnitStore.getIndex({ id }))[0];
     if (!current) throw new Error('WorkUnit not found');
 
     if (current.status === 'done' || current.status === 'closed') {
@@ -517,7 +519,7 @@ export class WorkUnitReviewService implements WorkUnitReview {
    * unfitRoles 已由调用方（agent-loop recordClaimUnfit）先行落档。
    */
   async blockForAllUnfit(id: string, reason: string): Promise<WorkUnitData | null> {
-    const current = (await this.fileStore.getIndex({ id }))[0];
+    const current = (await this.workUnitStore.getIndex({ id }))[0];
     if (!current) throw new Error('WorkUnit not found');
     if (current.status !== 'unassigned') return null;
 
@@ -536,7 +538,7 @@ export class WorkUnitReviewService implements WorkUnitReview {
    * F6（决策 1）：attestation 入参带来源时写台账（verdict=rejected 留痕；返工后重审 approved 覆盖）。
    */
   async reviewRejected(id: string, reason?: string, attestation?: ReviewAttestationSource): Promise<WorkUnitData> {
-    const current = (await this.fileStore.getIndex({ id }))[0];
+    const current = (await this.workUnitStore.getIndex({ id }))[0];
     if (!current) throw new Error('WorkUnit not found');
     if (current.status !== 'in_review') {
       throw new Error(`Cannot review: current status is ${current.status}, expected in_review`);
@@ -615,13 +617,17 @@ export class WorkUnitService implements WorkUnitRepository, WorkUnitQuery, WorkU
   private readonly review: WorkUnitReview;
   private readonly mandates: MandateService;
 
-  constructor(fileStore?: FileStore, messageService?: ConstructorParameters<typeof WorkUnitCrudService>[1]) {
+  constructor(
+    fileStore?: FileStore,
+    messageService?: ConstructorParameters<typeof WorkUnitCrudService>[1],
+    workUnitStore: WorkUnitStore = getWorkUnitStore(),
+  ) {
     const store = fileStore ?? getStore();
-    this.repository = new WorkUnitCrudService(store, messageService);
-    this.query = new WorkUnitQueryService(store);
-    this.lifecycle = new WorkUnitLifecycleService(store, this.repository);
-    this.review = new WorkUnitReviewService(this.lifecycle, this.query, this.repository, store);
-    this.mandates = new MandateService(store);
+    this.repository = new WorkUnitCrudService(store, messageService, workUnitStore);
+    this.query = new WorkUnitQueryService(store, workUnitStore);
+    this.lifecycle = new WorkUnitLifecycleService(store, this.repository, workUnitStore);
+    this.review = new WorkUnitReviewService(this.lifecycle, this.query, this.repository, store, workUnitStore);
+    this.mandates = new MandateService(workUnitStore);
   }
 
   create(...args: Parameters<WorkUnitRepository['create']>) { return this.repository.create(...args); }

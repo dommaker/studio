@@ -2,16 +2,20 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { FileStore, WorkUnitMetadataRepository, type WorkUnitSnapshot } from '@dommaker/studio-shared';
+import { getWorkUnitStore, initStore } from '../../../core/store.js';
+import type { WorkUnitStore } from '../persistence.js';
+import { WorkUnitMetadataRepository } from '../persistence/metadata-repository.js';
+import type { WorkUnitSnapshot } from '../persistence-types.js';
 import { DerivationLedger } from '../derivation-ledger.js';
 
 let tmpDir: string;
-let store: FileStore;
+let store: WorkUnitStore;
 let ledger: DerivationLedger;
 
 beforeEach(() => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'derivation-ledger-'));
-  store = new FileStore(tmpDir);
+  initStore(tmpDir);
+  store = getWorkUnitStore();
   ledger = new DerivationLedger(new WorkUnitMetadataRepository(store));
 });
 afterEach(() => fs.rmSync(tmpDir, { recursive: true, force: true }));

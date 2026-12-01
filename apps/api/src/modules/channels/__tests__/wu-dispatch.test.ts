@@ -8,6 +8,7 @@ import os from 'node:os';
 import { FileStore, type AgentProfileData } from '@dommaker/studio-shared';
 import { dispatchMentionMessage, dispatchNewTaskMessage, type WuDispatchDeps } from '../wu-dispatch.js';
 import { getChannelMessageService } from '../channel-message.service.js';
+import { workUnitSnapshotReader } from '../../workunit/index.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
 import { getChannelConfigStore, initStore } from '../../../core/store.js';
 
@@ -40,7 +41,7 @@ function makeDeps(reportDroppedRefs?: (message: unknown) => Promise<void>): WuDi
 }
 
 async function findWuById(id: string) {
-  const snapshots = await fileStore.getIndex();
+  const snapshots = await (await workUnitSnapshotReader()).list();
   return snapshots.find(s => s.id === id) ?? null;
 }
 

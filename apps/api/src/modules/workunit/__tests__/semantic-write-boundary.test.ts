@@ -8,6 +8,8 @@ const API_SRC = path.resolve(__dirname, '../../..');
 function productionFiles(dir: string): string[] {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
     const file = path.join(dir, entry.name);
+    const relative = path.relative(API_SRC, file).replaceAll('\\', '/');
+    if (relative.startsWith('modules/workunit/persistence')) return [];
     if (entry.isDirectory()) return entry.name === '__tests__' ? [] : productionFiles(file);
     return entry.name.endsWith('.ts') && !entry.name.endsWith('.test.ts') ? [file] : [];
   });

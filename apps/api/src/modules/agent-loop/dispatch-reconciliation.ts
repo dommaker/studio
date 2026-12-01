@@ -24,8 +24,8 @@
  * 挂 5min 触发器（default-triggers.ts `dispatch-reconciliation`，timeout-scan 同类）；
  * 从 apps/api/src/bootstrap/handlers.ts 注册 handler，便于服务级测试。
  */
-import { FileStore, WorkUnitMetadataRepository } from '@dommaker/studio-shared';
-import { WorkUnitService, DerivationLedger } from '../workunit/index.js';
+import { FileStore } from '@dommaker/studio-shared';
+import { WorkUnitService, DerivationLedger, workUnitSnapshotReader } from '../workunit/index.js';
 import { MANUAL_GATE_TYPES } from '../workunit/index.js';
 import { parseWuMetadata } from '../workunit/index.js';
 import { postWuSystemMessage } from '../workunit/index.js';
@@ -64,8 +64,8 @@ async function emitReconcileAlert(
 }
 
 /** 清尝试数（账实相符/自愈后归零；字段删除而非置 0，保持 metadata 干净） */
-async function clearAttempts(fileStore: FileStore, wuId: string, field: 'analysisRespawnAttempts' | 'reviewRedispatchAttempts'): Promise<void> {
-  await new DerivationLedger(new WorkUnitMetadataRepository(fileStore)).recordReconciliationAttempt(wuId, field, null)
+async function clearAttempts(wuId: string, field: 'analysisRespawnAttempts' | 'reviewRedispatchAttempts'): Promise<void> {
+  await new DerivationLedger().recordReconciliationAttempt(wuId, field, null)
     .catch(err => logger.warn('[Reconciliation] clear attempts failed (non-blocking)', { wuId, field, error: String(err) }));
 }
 
@@ -95,7 +95,7 @@ async function reconcileAnalysisRespawns(
     try {
       const missing = await handoff.listMissingSpawnScopes(wu);
       if (missing.length === 0) {
-        if (attempts > 0) await clearAttempts(fileStore, wu.id, 'analysisRespawnAttempts'); // 已账实相符
+        if (attempts > 0) await clearAttempts(wu.id, 'analysisRespawnAttempts'); // 已账实相符
         continue;
       }
 
@@ -103,7 +103,7 @@ async function reconcileAnalysisRespawns(
       const healed = r.failedScopes.length === 0;
       const nextAttempts = healed ? 0 : attempts + 1;
       if (healed) {
-        await clearAttempts(fileStore, wu.id, 'analysisRespawnAttempts');
+        await clearAttempts(wu.id, 'analysisRespawnAttempts');
         // #523（#516 决议②，#159 决议 5 作废）：自愈补建/认养成功 → 本频道出声「断链已自愈」；
         // 未 healed（部分失败）不出声，只走下方 #62 告警管线
         const parts: string[] = [];
@@ -115,7 +115,7 @@ async function reconcileAnalysisRespawns(
           { fileStore },
         ).catch(err => logger.warn('[Reconciliation] Post healed notice failed (non-blocking)', { wuId: wu.id, error: String(err) }));
       } else {
-        await new DerivationLedger(new WorkUnitMetadataRepository(fileStore)).recordReconciliationAttempt(wu.id, 'analysisRespawnAttempts', nextAttempts);
+        await new DerivationLedger().recordReconciliationAttempt(wu.id, 'analysisRespawnAttempts', nextAttempts);
       }
 
       const payload = {
@@ -147,7 +147,7 @@ async function reconcileAnalysisRespawns(
     } catch (err) {
       // 异常同样算一次失败（与 review 侧对称）：递增尝试数，达上限停跑升 critical
       const nextAttempts = attempts + 1;
-      await new DerivationLedger(new WorkUnitMetadataRepository(fileStore)).recordReconciliationAttempt(wu.id, 'analysisRespawnAttempts', nextAttempts)
+      await new DerivationLedger().recordReconciliationAttempt(wu.id, 'analysisRespawnAttempts', nextAttempts)
         .catch(e => logger.warn('[Reconciliation] persist analysis attempts failed', { wuId: wu.id, error: String(e) }));
       const payload = { wuId: wu.id, attempts: nextAttempts, outcome: 'failed', error: String(err) };
       if (nextAttempts >= MAX_RECONCILE_ATTEMPTS) {
@@ -176,7 +176,7 @@ async function reconcileReviewRedispatches(
   result: ReconciliationResult,
 ): Promise<void> {
   const candidates = await wuService.list({ status: 'in_review', limit: 1000 });
-  const snapshots = await fileStore.getIndex();
+  const snapshots = await (await workUnitSnapshotReader()).list();
   for (const wu of candidates.data) {
     // 同路径 A 口径：review 不再被评审；analysis/decision/spec/plan 验收闸是人工 L3（#471）
     if (wu.type === 'review' || MANUAL_GATE_TYPES.has(wu.type)) continue;
@@ -197,10 +197,10 @@ async function reconcileReviewRedispatches(
       if (!child) {
         // 锁内 guard 拦截 = 并发方已抢建 → 账实相符，不出声
         //（无自愈动作就无可告知；#516 决议②的出声仅限真实补建/重派）
-        if (attempts > 0) await clearAttempts(fileStore, wu.id, 'reviewRedispatchAttempts');
+        if (attempts > 0) await clearAttempts(wu.id, 'reviewRedispatchAttempts');
         continue;
       }
-      if (attempts > 0) await clearAttempts(fileStore, wu.id, 'reviewRedispatchAttempts');
+      if (attempts > 0) await clearAttempts(wu.id, 'reviewRedispatchAttempts');
       result.review.redispatched++;
       // #523（#516 决议②，#159 决议 5 作废）：重派自愈成功 → 本频道出声「断链已自愈」
       //（redispatchReview 已以 silent 压掉标准「已派评审」，此处一条即够，不双发）
@@ -216,7 +216,7 @@ async function reconcileReviewRedispatches(
       );
     } catch (err) {
       const nextAttempts = attempts + 1;
-      await new DerivationLedger(new WorkUnitMetadataRepository(fileStore)).recordReconciliationAttempt(wu.id, 'reviewRedispatchAttempts', nextAttempts)
+      await new DerivationLedger().recordReconciliationAttempt(wu.id, 'reviewRedispatchAttempts', nextAttempts)
         .catch(e => logger.warn('[Reconciliation] persist review attempts failed', { wuId: wu.id, error: String(e) }));
       const payload = { parentId: wu.id, attempts: nextAttempts, outcome: 'failed', error: String(err) };
       if (nextAttempts >= MAX_RECONCILE_ATTEMPTS) {

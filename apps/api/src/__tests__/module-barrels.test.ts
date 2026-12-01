@@ -60,7 +60,19 @@ describe('模块 barrel 完整性', () => {
     const agents = await import('../modules/agents/index.js');
     expect(typeof agents.getSystemExecutor).toBe('function');
     expect(typeof agents.agentProfileReadPort).toBe('function');
-    // canonical 类型可 type-only 导出，但物理 store 不进公共 value 面。
+    // canonical 类型可 type-only 导出，但物理 store/repository/通用写原语不进公共 value 面。
     expect('AgentStore' in agents).toBe(false);
+    for (const name of [
+      'WorkUnitStore',
+      'WorkUnitMetadataRepository',
+      'appendEvent',
+      'commitSnapshot',
+      'commitRemoval',
+      'upsertSnapshot',
+      'mutateSnapshot',
+      'parseWorkUnitIndexContent',
+    ]) {
+      expect(name in workunit, `workunit barrel 不应导出 ${name}`).toBe(false);
+    }
   });
 });

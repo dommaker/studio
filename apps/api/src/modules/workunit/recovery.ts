@@ -1,11 +1,11 @@
-import {
-  type FileStore,
-  type MandateRecord,
-  type StepAcProgress,
-  type StepRecord,
-  type StepVerificationRecord,
-  type WorkUnitSnapshot,
-} from '@dommaker/studio-shared';
+import type { WorkUnitStore } from './persistence.js';
+import type {
+  MandateRecord,
+  StepAcProgress,
+  StepRecord,
+  StepVerificationRecord,
+  WorkUnitSnapshot,
+} from './persistence-types.js';
 import { withDirectoryCapability } from '@dommaker/studio-shared/node';
 import { execTrustedAgentGitAsync } from '../../core/exec-async.js';
 import { verificationFromMetadata, type WorkUnitData } from './workunit-crud.js';
@@ -108,10 +108,10 @@ export function createRecoveryPacket(
 
 /** 新会话恢复入口：重读当前 WU 快照和实时 Git，不信任调用方持有的旧摘要。 */
 export async function loadRecoveryPacket(
-  fileStore: FileStore,
+  workUnitStore: WorkUnitStore,
   wu: WorkUnitData,
 ): Promise<RecoveryPacket | null> {
-  const snapshot = (await fileStore.getIndex({ id: wu.id }))[0];
+  const snapshot = (await workUnitStore.getIndex({ id: wu.id }))[0];
   if (!snapshot) return null;
   const metadata = parseWuMetadata(snapshot.metadata);
   const assignment = (snapshot.assignments ?? []).find(item => item.id === snapshot.currentAssignmentId);

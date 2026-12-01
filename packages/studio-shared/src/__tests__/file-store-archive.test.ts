@@ -11,10 +11,10 @@ import { describe, it, expect, beforeEach, afterEach, afterAll } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { FileStore, type ChannelData, type ChannelMessageData, type WorkUnitSnapshot } from '../file-store';
+import { FileStore, type ChannelData, type ChannelMessageData } from '../file-store';
 import { createFileStoreCore } from '../file-store/file-store-core';
 import { MessagesStore } from '../file-store/file-store-messages';
-import type { WorkUnitArchiveAnchorReader } from '../file-store/file-store-messages-archive';
+import type { WorkUnitArchiveAnchor, WorkUnitArchiveAnchorReader } from '../file-store/file-store-messages-archive';
 
 const NOW = new Date('2026-08-25T00:00:00.000Z');
 
@@ -24,6 +24,23 @@ afterAll(() => {
 });
 const DAY_MS = 86_400_000;
 const daysAgo = (n: number) => new Date(NOW.getTime() - n * DAY_MS).toISOString();
+
+let archiveAnchors: WorkUnitArchiveAnchor[] = [];
+beforeEach(() => {
+  archiveAnchors = [];
+});
+
+function createArchiveStore(baseDir: string): FileStore {
+  const reader: WorkUnitArchiveAnchorReader = {
+    listArchiveAnchors: async () => archiveAnchors,
+  };
+  return new FileStore(
+    baseDir,
+    { messageArchive: { maxAgeDays: 30, now: () => NOW } },
+    undefined,
+    reader,
+  );
+}
 
 function makeChannel(id: string): ChannelData {
   const now = NOW.toISOString();
@@ -49,14 +66,12 @@ function makeMessage(id: string, channelId: string, opts?: { workUnitId?: string
   };
 }
 
-function makeWuSnapshot(id: string, channelId: string, opts: { status: string; closedAt?: string | null; updatedAt?: string }): WorkUnitSnapshot {
+function makeWuAnchor(id: string, _channelId: string, opts: { status: string; closedAt?: string | null; updatedAt?: string }): WorkUnitArchiveAnchor {
   return {
-    id, parentId: null, type: 'task', scope: `scope-${id}`, assigneeId: null,
-    status: opts.status, failureType: null, retryCount: 0, timeoutAt: null,
-    channelId, projectPath: null, metadata: null,
-    createdAt: daysAgo(60), updatedAt: opts.updatedAt ?? NOW.toISOString(),
-    claimedAt: null, completedAt: null,
-    // closedAt 缺省不写字段 = 遗产快照形态
+    id,
+    status: opts.status,
+    updatedAt: opts.updatedAt ?? NOW.toISOString(),
+    // closedAt 缺省不写字段 = 遗产锚点形态
     ...(opts.closedAt !== undefined ? { closedAt: opts.closedAt } : {}),
   };
 }
@@ -74,7 +89,7 @@ describe('频道消息归档 sweep（#327）', () => {
 
   beforeEach(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'filestore-archive-test-'));
-    store = new FileStore(tmpDir, { messageArchive: { maxAgeDays: 30, now: () => NOW } });
+    store = createArchiveStore(tmpDir);
     await store.createChannel(makeChannel(CH));
   });
 
@@ -83,9 +98,9 @@ describe('频道消息归档 sweep（#327）', () => {
   });
 
   it('超龄分区：closedAt/createdAt/悬空回退/活 WU 保留；热+冷 == 归档前全量逐条一致', async () => {
-    await store.upsertSnapshot(makeWuSnapshot('wu-old', CH, { status: 'closed', closedAt: daysAgo(40), updatedAt: daysAgo(40) }));
-    await store.upsertSnapshot(makeWuSnapshot('wu-new', CH, { status: 'closed', closedAt: daysAgo(10), updatedAt: daysAgo(10) }));
-    await store.upsertSnapshot(makeWuSnapshot('wu-active', CH, { status: 'active', updatedAt: daysAgo(100) }));
+    archiveAnchors.push(makeWuAnchor('wu-old', CH, { status: 'closed', closedAt: daysAgo(40), updatedAt: daysAgo(40) }));
+    archiveAnchors.push(makeWuAnchor('wu-new', CH, { status: 'closed', closedAt: daysAgo(10), updatedAt: daysAgo(10) }));
+    archiveAnchors.push(makeWuAnchor('wu-active', CH, { status: 'active', updatedAt: daysAgo(100) }));
 
     const originals = [
       makeMessage('m1', CH, { workUnitId: 'wu-old', createdAt: daysAgo(41) }),   // 超龄（WU closedAt 40d）
@@ -122,8 +137,8 @@ describe('频道消息归档 sweep（#327）', () => {
   });
 
   it('遗产 closed WU 无 closedAt → 回退 updatedAt 计龄', async () => {
-    await store.upsertSnapshot(makeWuSnapshot('wu-legacy-old', CH, { status: 'closed', updatedAt: daysAgo(40) }));
-    await store.upsertSnapshot(makeWuSnapshot('wu-legacy-new', CH, { status: 'closed', updatedAt: daysAgo(5) }));
+    archiveAnchors.push(makeWuAnchor('wu-legacy-old', CH, { status: 'closed', updatedAt: daysAgo(40) }));
+    archiveAnchors.push(makeWuAnchor('wu-legacy-new', CH, { status: 'closed', updatedAt: daysAgo(5) }));
     await store.appendMessage(CH, makeMessage('m1', CH, { workUnitId: 'wu-legacy-old', createdAt: daysAgo(50) }));
     await store.appendMessage(CH, makeMessage('m2', CH, { workUnitId: 'wu-legacy-new', createdAt: daysAgo(50) }));
 
@@ -256,7 +271,7 @@ describe('queryMessagesPage 分页穿透冷热（#327 阶段4）', () => {
 
   beforeEach(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'filestore-page-test-'));
-    store = new FileStore(tmpDir, { messageArchive: { maxAgeDays: 30, now: () => NOW } });
+    store = createArchiveStore(tmpDir);
     await store.createChannel(makeChannel(CH));
   });
 
@@ -349,7 +364,7 @@ describe('queryMessagesPage 分页穿透冷热（#327 阶段4）', () => {
   });
 
   it('跨冷热同毫秒不漏不重：同刻消息分属冷热两侧，同页返回各出现一次', async () => {
-    await store.upsertSnapshot(makeWuSnapshot('wu-old', CH, { status: 'closed', closedAt: daysAgo(40), updatedAt: daysAgo(40) }));
+    archiveAnchors.push(makeWuAnchor('wu-old', CH, { status: 'closed', closedAt: daysAgo(40), updatedAt: daysAgo(40) }));
     const sameTs = daysAgo(5);
     // 同 createdAt：m-cold 按 WU closedAt 规则归档，m-hot 按 createdAt 规则留热
     await store.appendMessage(CH, makeMessage('m-cold', CH, { workUnitId: 'wu-old', createdAt: sameTs }));
@@ -435,7 +450,7 @@ describe('thawWorkUnitMessages reopen 解冻（#327 阶段5）', () => {
 
   beforeEach(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'filestore-thaw-test-'));
-    store = new FileStore(tmpDir, { messageArchive: { maxAgeDays: 30, now: () => NOW } });
+    store = createArchiveStore(tmpDir);
     await store.createChannel(makeChannel(CH));
   });
 
@@ -444,7 +459,7 @@ describe('thawWorkUnitMessages reopen 解冻（#327 阶段5）', () => {
   });
 
   it('该 WU 的归档消息搬回热文件（保留 id/createdAt），冷文件剔除；查询面恢复可见', async () => {
-    await store.upsertSnapshot(makeWuSnapshot('wu-1', CH, { status: 'closed', closedAt: daysAgo(40), updatedAt: daysAgo(40) }));
+    archiveAnchors.push(makeWuAnchor('wu-1', CH, { status: 'closed', closedAt: daysAgo(40), updatedAt: daysAgo(40) }));
     await store.appendMessage(CH, makeMessage('m1', CH, { workUnitId: 'wu-1', createdAt: daysAgo(41) }));
     await store.appendMessage(CH, makeMessage('m2', CH, { workUnitId: 'wu-1', createdAt: daysAgo(40) }));
     await store.appendMessage(CH, makeMessage('m3', CH, { workUnitId: 'wu-other', createdAt: daysAgo(40) })); // 悬空 WU，同批归档
@@ -466,7 +481,7 @@ describe('thawWorkUnitMessages reopen 解冻（#327 阶段5）', () => {
   });
 
   it('重复 thaw（热文件已含同 id）→ 不重复追加', async () => {
-    await store.upsertSnapshot(makeWuSnapshot('wu-1', CH, { status: 'closed', closedAt: daysAgo(40), updatedAt: daysAgo(40) }));
+    archiveAnchors.push(makeWuAnchor('wu-1', CH, { status: 'closed', closedAt: daysAgo(40), updatedAt: daysAgo(40) }));
     await store.appendMessage(CH, makeMessage('m1', CH, { workUnitId: 'wu-1', createdAt: daysAgo(40) }));
     await store.archiveChannelMessages();
 

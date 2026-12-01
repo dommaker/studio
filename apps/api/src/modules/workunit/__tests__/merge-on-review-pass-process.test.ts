@@ -4,12 +4,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
 import { FileStore } from '@dommaker/studio-shared';
+import { initStore } from '../../../core/store.js';
 import { WorkUnitService } from '../workunit-review.js';
 import type { WorkUnitMetadata } from '../workunit.types.js';
 
 const execFileAsync = promisify(execFile);
-const workerPath = path.resolve('apps/api/src/modules/workunit/__tests__/fixtures/merge-recovery-worker.ts');
+const workerPath = fileURLToPath(new URL('./fixtures/merge-recovery-worker.ts', import.meta.url));
 const tsxPath = path.resolve('node_modules/tsx/dist/cli.mjs');
 
 describe('merge delivery-leg process coordination', () => {
@@ -30,7 +32,7 @@ describe('merge delivery-leg process coordination', () => {
     fs.writeFileSync(path.join(repo, 'README.md'), 'base\n');
     await execFileAsync('git', ['add', 'README.md'], { cwd: repo });
     await execFileAsync('git', ['commit', '-m', 'base'], { cwd: repo });
-    fileStore = new FileStore(path.join(tmpDir, 'data'));
+    fileStore = initStore(path.join(tmpDir, 'data'));
     service = new WorkUnitService(fileStore);
   });
 

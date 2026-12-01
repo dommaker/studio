@@ -36,7 +36,7 @@ import {
 } from '../../projects/project-discovery.service.js';
 import { RequirementService } from '../../requirements/requirement.service.js';
 import { projectService } from '../../pmo/project.service.js';
-import { initStore, resetStoreForTesting } from '../../../core/store.js';
+import { getWorkUnitStore, initStore, resetStoreForTesting } from '../../../core/store.js';
 
 let tmpDir: string;
 let discoveryRoot: string;
@@ -52,7 +52,7 @@ function metaOf(snapshot: { metadata: string | null }): WorkUnitMetadata {
 }
 
 async function findWu(id: string) {
-  const snapshots = await fileStore.getIndex();
+  const snapshots = await getWorkUnitStore().getIndex();
   return snapshots.find(s => s.id === id)!;
 }
 

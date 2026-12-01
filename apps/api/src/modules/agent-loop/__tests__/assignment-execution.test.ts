@@ -6,6 +6,8 @@ import { FileStore, readStudioEvents } from '@dommaker/studio-shared';
 import { readTranscript } from '../../transcripts/index.js';
 import type { AgentTask, ExecutionResult } from '@dommaker/studio-agent';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { workUnitSnapshotReader } from '../../workunit/index.js';
+import { initStore } from '../../../core/store.js';
 import { resumeWaitingWorkUnit } from '../../workunit/waiting-input.js';
 import type { Executor } from '../executor.js';
 
@@ -37,7 +39,7 @@ let loop: AgentLoop;
 
 beforeEach(() => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'assignment-execution-'));
-  store = new FileStore(tmpDir);
+  store = initStore(tmpDir);
   service = new WorkUnitService(store);
 });
 
@@ -85,7 +87,7 @@ describe('AgentLoop Assignment 执行轮次', () => {
     const recorded = await service.getById(claimed.id);
     expect(recorded?.execution?.current).toMatchObject({ status: 'running', progressCount: 1 });
     expect(recorded?.execution?.totals.progressCount).toBe(1);
-    const snapshot = (await store.getIndex({ id: claimed.id }))[0];
+    const snapshot = (await (await workUnitSnapshotReader()).list({ id: claimed.id }))[0];
     expect(snapshot.stepRecords).toHaveLength(1);
     expect(snapshot.stepRecords![0]).toMatchObject({
       assignmentId: result.assignmentId,
@@ -118,7 +120,7 @@ describe('AgentLoop Assignment 执行轮次', () => {
     expect(recordOutcome).not.toHaveBeenCalled();
 
     await loop.recordResult({ workUnit: claimed }, result);
-    const snapshot = (await store.getIndex({ id: claimed.id }))[0];
+    const snapshot = (await (await workUnitSnapshotReader()).list({ id: claimed.id }))[0];
     expect(recordOutcome).toHaveBeenCalledTimes(1);
     expect(recordOutcome).toHaveBeenCalledWith(expect.objectContaining({
       executionId: claimed.id,
@@ -254,7 +256,7 @@ describe('AgentLoop Assignment 执行轮次', () => {
     const first = await loop.agentStep({ workUnit: claimed });
     expect(first.context.mode).toBe('full');
     await loop.recordResult({ workUnit: claimed }, first);
-    const waiting = (await store.getIndex({ id: claimed.id }))[0];
+    const waiting = (await (await workUnitSnapshotReader()).list({ id: claimed.id }))[0];
     const waitingAssignment = waiting.assignments?.find(a => a.id === waiting.currentAssignmentId);
     expect(waitingAssignment?.cliSessionId).toBe(first.metadataUpdates?.sessionId);
     expect(waitingAssignment?.presentedContext).toEqual(first.contextCursor);
@@ -269,7 +271,7 @@ describe('AgentLoop Assignment 执行轮次', () => {
     expect(secondTask.parameters?.knowledgeContext ?? '').not.toContain('assignment test');
     expect(secondTask.prompt).toContain('使用方案 A');
     await loop.recordResult({ workUnit: resumed }, second);
-    const current = (await store.getIndex({ id: claimed.id }))[0];
+    const current = (await (await workUnitSnapshotReader()).list({ id: claimed.id }))[0];
     expect(current.assignments?.find(a => a.id === current.currentAssignmentId)?.presentedContext)
       .toEqual(second.contextCursor);
     vi.unstubAllEnvs();
@@ -298,7 +300,7 @@ describe('AgentLoop Assignment 执行轮次', () => {
     expect(retryTask.parameters?.sessionResume).toBeUndefined();
     expect(recovered.assignmentId).not.toBe(first.assignmentId);
     await loop.recordResult({ workUnit: resumable }, recovered);
-    const snapshot = (await store.getIndex({ id: claimed.id }))[0];
+    const snapshot = (await (await workUnitSnapshotReader()).list({ id: claimed.id }))[0];
     const current = snapshot.assignments?.find(a => a.id === snapshot.currentAssignmentId);
     expect(current?.reason).toBe('session-replacement');
     expect(current?.presentedContext).toEqual(recovered.contextCursor);

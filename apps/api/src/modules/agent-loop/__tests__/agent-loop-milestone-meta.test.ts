@@ -12,6 +12,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { initStore } from '../../../core/store.js';
 import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
 
 const { mockExecuteLightweight, mockRunWuVerification, mockPostWuSystemMessage } = vi.hoisted(() => ({
@@ -87,7 +88,7 @@ describe('AgentLoop 里程碑消息委托 wu-messenger（2026-07 §6-3）', () =
     mockPostWuSystemMessage.mockResolvedValue(null);
     mockRunWuVerification.mockResolvedValue({ ran: [], source: 'convention' });
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-loop-ms-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
     wuService = new WorkUnitService(fileStore);
     channelId = `ch-ms-${Date.now()}`;
     await fileStore.createChannel({

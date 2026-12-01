@@ -12,7 +12,6 @@
 
 import path from 'node:path';
 import type { FileStoreCore } from './file-store-core';
-import type { FileStoreWorkUnitOptions } from './file-store-workunit';
 import { foldJsonlById } from '../jsonl-fold';
 import type {
   ChannelMessageData,
@@ -61,7 +60,7 @@ export function mergeActiveRows(rows: ChannelMessageRow[]): ChannelMessageData[]
 }
 
 /** FileStore 构造选项（#319：messageCompaction 供测试注入小阈值；#327：messageArchive 仿同模式） */
-export interface FileStoreOptions extends FileStoreWorkUnitOptions {
+export interface FileStoreOptions {
   messageCompaction?: MessageCompactionOptions;
   messageArchive?: MessageArchiveOptions;
 }

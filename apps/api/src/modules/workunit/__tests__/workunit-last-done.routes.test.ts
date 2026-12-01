@@ -21,6 +21,11 @@ vi.mock('@dommaker/studio-shared', async (importOriginal) => {
   };
 });
 
+vi.mock('../../../core/store.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../../../core/store.js')>(),
+  getWorkUnitStore: () => ({ getIndex: mockGetIndex }),
+}));
+
 import { workunitOpenRoutes, workunitWriteRoutes } from '../workunit.routes.js';
 import { requireAuth, requireNotGuest } from '../../../middleware/auth.js';
 

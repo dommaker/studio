@@ -9,14 +9,15 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import { FileStore, StudioEventBus, type WorkUnitSnapshot } from '@dommaker/studio-shared';
+import { FileStore, StudioEventBus } from '@dommaker/studio-shared';
+import { WorkUnitService, workUnitSnapshotReader, type WorkUnitSnapshot } from '../../workunit/index.js';
+import { getWorkUnitStore, initStore } from '../../../core/store.js';
 import { TriggerScheduler } from '../trigger-scheduler';
 import { setTriggerActionFileStore } from '../trigger-action';
 import {
   evaluateInspectionEvent, checkInspectionCooldown, resolveInspectionScanThreshold,
   INSPECTION_SCAN_TRIGGER_ID, DEFAULT_INSPECTION_SCAN_THRESHOLD,
 } from '../inspection-scan';
-import { WorkUnitService } from '../../workunit/workunit-review.js';
 import { readStudioEvents } from '@dommaker/studio-shared';
 import type { TriggerConfig } from '../trigger.types';
 
@@ -65,7 +66,7 @@ const ADOPTED_OPP = { id: 'opp-1', problem: 'p', suggestion: 's', status: 'adopt
 
 beforeEach(() => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'inspection-scan-test-'));
-  store = new FileStore(tmpDir);
+  store = initStore(tmpDir);
   setTriggerActionFileStore(store);
   eventsFile = path.join(tmpDir, 'studio-events.jsonl');
   process.env.STUDIO_EVENTS_FILE = eventsFile;
@@ -101,47 +102,47 @@ describe('evaluateInspectionEvent（闸判定链）', () => {
   });
 
   it('阈值 <=0 → disabled（累计多少 bug 都不触发）', async () => {
-    for (let i = 0; i < 10; i++) await store.upsertSnapshot(closedBug(`b${i}`, '2026-08-15T11:00:00.000Z'));
+    for (let i = 0; i < 10; i++) await getWorkUnitStore().upsertSnapshot(closedBug(`b${i}`, '2026-08-15T11:00:00.000Z'));
     expect(await evaluateInspectionEvent(bugClosedPayload, store, { INSPECTION_SCAN_THRESHOLD: '0' }))
       .toEqual({ fire: false, reason: 'disabled' });
   });
 
   it('未达阈值 → below-threshold', async () => {
-    await store.upsertSnapshot(closedBug('b1', '2026-08-15T11:00:00.000Z'));
-    await store.upsertSnapshot(closedBug('b2', '2026-08-15T11:01:00.000Z'));
+    await getWorkUnitStore().upsertSnapshot(closedBug('b1', '2026-08-15T11:00:00.000Z'));
+    await getWorkUnitStore().upsertSnapshot(closedBug('b2', '2026-08-15T11:01:00.000Z'));
     expect(await evaluateInspectionEvent(bugClosedPayload, store))
       .toEqual({ fire: false, reason: 'below-threshold' });
   });
 
   it('无历史巡检单 + 累计达阈值 → fire（无历史单放行）', async () => {
-    for (let i = 0; i < 3; i++) await store.upsertSnapshot(closedBug(`b${i}`, '2026-08-15T11:00:00.000Z'));
+    for (let i = 0; i < 3; i++) await getWorkUnitStore().upsertSnapshot(closedBug(`b${i}`, '2026-08-15T11:00:00.000Z'));
     expect(await evaluateInspectionEvent(bugClosedPayload, store)).toEqual({ fire: true });
   });
 
   it('计数只算最近巡检单创建之后关闭的 bug（建单即归零）', async () => {
     // 3 个 bug 在巡检单之前关闭（不计），之后只有 2 个（未达阈值）
-    for (let i = 0; i < 3; i++) await store.upsertSnapshot(closedBug(`old${i}`, '2026-08-15T09:00:00.000Z'));
-    await store.upsertSnapshot(inspectionWu('insp-1', '2026-08-15T10:00:00.000Z', [ADOPTED_OPP]));
-    await store.upsertSnapshot(closedBug('new1', '2026-08-15T11:00:00.000Z'));
-    await store.upsertSnapshot(closedBug('new2', '2026-08-15T11:01:00.000Z'));
+    for (let i = 0; i < 3; i++) await getWorkUnitStore().upsertSnapshot(closedBug(`old${i}`, '2026-08-15T09:00:00.000Z'));
+    await getWorkUnitStore().upsertSnapshot(inspectionWu('insp-1', '2026-08-15T10:00:00.000Z', [ADOPTED_OPP]));
+    await getWorkUnitStore().upsertSnapshot(closedBug('new1', '2026-08-15T11:00:00.000Z'));
+    await getWorkUnitStore().upsertSnapshot(closedBug('new2', '2026-08-15T11:01:00.000Z'));
     expect(await evaluateInspectionEvent(bugClosedPayload, store))
       .toEqual({ fire: false, reason: 'below-threshold' });
     // 再关 1 个 → 达阈值且最近单无待处理条目 → fire
-    await store.upsertSnapshot(closedBug('new3', '2026-08-15T11:02:00.000Z'));
+    await getWorkUnitStore().upsertSnapshot(closedBug('new3', '2026-08-15T11:02:00.000Z'));
     expect(await evaluateInspectionEvent(bugClosedPayload, store)).toEqual({ fire: true });
   });
 
   it('冷却：最近巡检单有待处理条目 → cooldown（含待处理条数）', async () => {
-    await store.upsertSnapshot(inspectionWu('insp-1', '2026-08-15T10:00:00.000Z', [PENDING_OPP, ADOPTED_OPP]));
-    for (let i = 0; i < 5; i++) await store.upsertSnapshot(closedBug(`b${i}`, '2026-08-15T11:00:00.000Z'));
+    await getWorkUnitStore().upsertSnapshot(inspectionWu('insp-1', '2026-08-15T10:00:00.000Z', [PENDING_OPP, ADOPTED_OPP]));
+    for (let i = 0; i < 5; i++) await getWorkUnitStore().upsertSnapshot(closedBug(`b${i}`, '2026-08-15T11:00:00.000Z'));
     expect(await evaluateInspectionEvent(bugClosedPayload, store)).toEqual({
       fire: false, reason: 'cooldown', pendingCount: 1, latestWuId: 'insp-1',
     });
   });
 
   it('阈值可配：INSPECTION_SCAN_THRESHOLD=2 时 2 个 bug 即达线', async () => {
-    await store.upsertSnapshot(closedBug('b1', '2026-08-15T11:00:00.000Z'));
-    await store.upsertSnapshot(closedBug('b2', '2026-08-15T11:01:00.000Z'));
+    await getWorkUnitStore().upsertSnapshot(closedBug('b1', '2026-08-15T11:00:00.000Z'));
+    await getWorkUnitStore().upsertSnapshot(closedBug('b2', '2026-08-15T11:01:00.000Z'));
     expect(await evaluateInspectionEvent(bugClosedPayload, store, { INSPECTION_SCAN_THRESHOLD: '2' }))
       .toEqual({ fire: true });
   });
@@ -151,11 +152,11 @@ describe('checkInspectionCooldown（SCHEDULE 路径共用）', () => {
   it('无历史单 → 放行；有待处理条目 → skip；全部已处置 → 放行', async () => {
     expect((await checkInspectionCooldown(store)).skip).toBe(false);
 
-    await store.upsertSnapshot(inspectionWu('insp-1', '2026-08-15T10:00:00.000Z', [PENDING_OPP]));
+    await getWorkUnitStore().upsertSnapshot(inspectionWu('insp-1', '2026-08-15T10:00:00.000Z', [PENDING_OPP]));
     const hit = await checkInspectionCooldown(store);
     expect(hit).toEqual({ skip: true, pendingCount: 1, latestWuId: 'insp-1' });
 
-    await store.upsertSnapshot(inspectionWu('insp-2', '2026-08-15T12:00:00.000Z', [ADOPTED_OPP]));
+    await getWorkUnitStore().upsertSnapshot(inspectionWu('insp-2', '2026-08-15T12:00:00.000Z', [ADOPTED_OPP]));
     expect((await checkInspectionCooldown(store)).skip).toBe(false);
   });
 });
@@ -181,7 +182,7 @@ describe('scheduler 接线：事件触发先过冷却闸', () => {
   const publishBugClosed = () =>
     bus.publish('workunit.status_changed', { workunit: { id: 'evt-b', type: 'bug', status: 'closed' } });
   const createdInspectionWus = async () =>
-    (await store.getIndex()).filter(s => s.metadata?.includes('"inspection":true'));
+    (await (await workUnitSnapshotReader()).list()).filter(s => s.metadata?.includes('"inspection":true'));
 
   beforeEach(() => {
     bus = new StudioEventBus();
@@ -194,7 +195,7 @@ describe('scheduler 接线：事件触发先过冷却闸', () => {
   });
 
   it('达阈值且无待处理条目 → 建巡检单（analysis + inspection 标记 + pending 人闸）', async () => {
-    for (let i = 0; i < 3; i++) await store.upsertSnapshot(closedBug(`b${i}`, '2026-08-15T11:00:00.000Z'));
+    for (let i = 0; i < 3; i++) await getWorkUnitStore().upsertSnapshot(closedBug(`b${i}`, '2026-08-15T11:00:00.000Z'));
     publishBugClosed();
     await settle();
 
@@ -205,8 +206,8 @@ describe('scheduler 接线：事件触发先过冷却闸', () => {
   });
 
   it('冷却命中 → 跳过建单，落 studio-events 留痕（含待处理条数）', async () => {
-    await store.upsertSnapshot(inspectionWu('insp-1', '2026-08-15T10:00:00.000Z', [PENDING_OPP, PENDING_OPP]));
-    for (let i = 0; i < 3; i++) await store.upsertSnapshot(closedBug(`b${i}`, '2026-08-15T11:00:00.000Z'));
+    await getWorkUnitStore().upsertSnapshot(inspectionWu('insp-1', '2026-08-15T10:00:00.000Z', [PENDING_OPP, PENDING_OPP]));
+    for (let i = 0; i < 3; i++) await getWorkUnitStore().upsertSnapshot(closedBug(`b${i}`, '2026-08-15T11:00:00.000Z'));
     publishBugClosed();
     await settle();
 
@@ -224,7 +225,7 @@ describe('scheduler 接线：事件触发先过冷却闸', () => {
   });
 
   it('未达阈值 → 不建单也不留痕（静默）', async () => {
-    await store.upsertSnapshot(closedBug('b1', '2026-08-15T11:00:00.000Z'));
+    await getWorkUnitStore().upsertSnapshot(closedBug('b1', '2026-08-15T11:00:00.000Z'));
     publishBugClosed();
     await settle();
 
@@ -234,7 +235,7 @@ describe('scheduler 接线：事件触发先过冷却闸', () => {
 
   it('INSPECTION_SCAN_THRESHOLD=0 → 事件触发整体关闭', async () => {
     process.env.INSPECTION_SCAN_THRESHOLD = '0';
-    for (let i = 0; i < 9; i++) await store.upsertSnapshot(closedBug(`b${i}`, '2026-08-15T11:00:00.000Z'));
+    for (let i = 0; i < 9; i++) await getWorkUnitStore().upsertSnapshot(closedBug(`b${i}`, '2026-08-15T11:00:00.000Z'));
     publishBugClosed();
     await settle();
 
@@ -243,7 +244,7 @@ describe('scheduler 接线：事件触发先过冷却闸', () => {
 
   it('触发器 enabled=false → 不过闸不建单', async () => {
     scheduler.registerTrigger({ ...triggerConfig, enabled: false });
-    for (let i = 0; i < 3; i++) await store.upsertSnapshot(closedBug(`b${i}`, '2026-08-15T11:00:00.000Z'));
+    for (let i = 0; i < 3; i++) await getWorkUnitStore().upsertSnapshot(closedBug(`b${i}`, '2026-08-15T11:00:00.000Z'));
     publishBugClosed();
     await settle();
 
@@ -251,11 +252,11 @@ describe('scheduler 接线：事件触发先过冷却闸', () => {
   });
 
   it('createdInspectionWus 辅助：建单 metadata 含 triggerId 留痕', async () => {
-    for (let i = 0; i < 3; i++) await store.upsertSnapshot(closedBug(`b${i}`, '2026-08-15T11:00:00.000Z'));
+    for (let i = 0; i < 3; i++) await getWorkUnitStore().upsertSnapshot(closedBug(`b${i}`, '2026-08-15T11:00:00.000Z'));
     publishBugClosed();
     await settle();
 
-    const wuService = new WorkUnitService(store);
+    const wuService = new WorkUnitService();
     const list = await wuService.list({ type: 'analysis' });
     expect(list.data).toHaveLength(1);
     const meta = JSON.parse(list.data[0].metadata!);

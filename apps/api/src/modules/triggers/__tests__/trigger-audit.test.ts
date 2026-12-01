@@ -18,6 +18,8 @@ import {
   unregisterExecuteHandler,
 } from '../trigger-action';
 import type { TriggerConfig } from '../trigger.types';
+import { workUnitSnapshotReader } from '../../workunit/index.js';
+import { initStore } from '../../../core/store.js';
 
 const { decisionSpy } = vi.hoisted(() => ({ decisionSpy: vi.fn() }));
 vi.mock('../../audit-logs/agent-decision.js', () => ({ recordAgentDecision: decisionSpy }));
@@ -50,7 +52,7 @@ describe('trigger 触发决策埋点（#591）', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trigger-audit-'));
-    fileStore = new FileStore(tmpDir);
+    fileStore = initStore(tmpDir);
     setTriggerActionFileStore(fileStore);
     store = new TriggerStore(tmpDir);
     bus = new StudioEventBus();
@@ -86,7 +88,7 @@ describe('trigger 触发决策埋点（#591）', () => {
     });
     expect(typeof call.requestId).toBe('string');
     // traceId 贯穿到建出 WU 的 metadata（与频道链路同一关联键口径）
-    const wu = (await fileStore.getIndex()).find(s => s.id === call.details.workUnitId);
+    const wu = (await (await workUnitSnapshotReader()).list()).find(s => s.id === call.details.workUnitId);
     expect(wu).toBeDefined();
     expect(JSON.parse(wu!.metadata!).traceId).toBe(call.requestId);
   });

@@ -16,8 +16,10 @@ import * as os from 'node:os';
 import express from 'express';
 import type { Server } from 'node:http';
 import { FileStore } from '@dommaker/studio-shared';
+import { workUnitSnapshotReader } from '../../workunit/index.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
 import type { WorkUnitData } from '../../workunit/workunit-crud.js';
+import * as workUnitReadPorts from '../../workunit/workunit-read-ports.js';
 import { ReviewDispatcher } from '../../agent-loop/review-dispatcher.js';
 import {
   deriveChannelSuggestions,
@@ -25,7 +27,7 @@ import {
   type ChannelSuggestion,
 } from '../suggestions.js';
 import { detectMention } from '../mention-match.js';
-import { initStore } from '../../../core/store.js';
+import { getWorkUnitStore, initStore } from '../../../core/store.js';
 
 // #444 契约测试会真跑 dispatchReviewNow（自评兜底路径发频道系统消息）——
 // 按范式仅对发声出口（wu-messenger）做 importOriginal 间谍包装
@@ -92,8 +94,8 @@ describe('deriveChannelSuggestions（推导骨架）', () => {
       metadata: { title: opts?.title ?? '登录功能' },
     });
     if (opts?.ageMin) {
-      const s = (await fileStore.getIndex()).find(x => x.id === wu.id)!;
-      await fileStore.upsertSnapshot({ ...s, updatedAt: minutesAgo(opts.ageMin) });
+      const s = (await (await workUnitSnapshotReader()).list()).find(x => x.id === wu.id)!;
+      await getWorkUnitStore().upsertSnapshot({ ...s, updatedAt: minutesAgo(opts.ageMin) });
     }
     return wu;
   }
@@ -104,8 +106,8 @@ describe('deriveChannelSuggestions（推导骨架）', () => {
       parentId, status: opts?.status ?? 'unassigned',
     });
     if (opts?.leaseFresh) {
-      const s = (await fileStore.getIndex()).find(x => x.id === child.id)!;
-      await fileStore.upsertSnapshot({
+      const s = (await (await workUnitSnapshotReader()).list()).find(x => x.id === child.id)!;
+      await getWorkUnitStore().upsertSnapshot({
         ...s, assigneeId: 'inst-reviewer', claimedAt: nowIso(), timeoutAt: minutesAhead(5),
       });
     }
@@ -166,8 +168,8 @@ describe('deriveChannelSuggestions（推导骨架）', () => {
     const parent = await createParent();
     // 子单曾被认领但租约已到期（loop 死了）；频道无成员 loop
     const child = await createReviewChild(parent.id, { leaseFresh: true });
-    const s = (await fileStore.getIndex()).find(x => x.id === child.id)!;
-    await fileStore.upsertSnapshot({ ...s, timeoutAt: minutesAgo(1) });
+    const s = (await (await workUnitSnapshotReader()).list()).find(x => x.id === child.id)!;
+    await getWorkUnitStore().upsertSnapshot({ ...s, timeoutAt: minutesAgo(1) });
 
     const r = await deriveChannelSuggestions(CHANNEL_ID, { fileStore });
     expect(r.suggestions).toEqual([]);
@@ -200,7 +202,7 @@ describe('deriveChannelSuggestions（推导骨架）', () => {
   it('merge queued/running 不出补派评审或等待评审建议', async () => {
     const graceMin = SUGGESTION_TIMING.reviewDispatchInFlightGraceMs / 60_000;
     const parent = await createParent({ ageMin: graceMin + 5 });
-    await fileStore.updateMetadata(parent.id, latest => ({
+    await getWorkUnitStore().updateMetadata(parent.id, latest => ({
       ...latest,
       mergeIntent: {
         id: 'merge:1', state: 'running', requestedAt: new Date().toISOString(),
@@ -215,7 +217,7 @@ describe('deriveChannelSuggestions（推导骨架）', () => {
   it('verification unavailable 等人工确认时不建议补派评审', async () => {
     const graceMin = SUGGESTION_TIMING.reviewDispatchInFlightGraceMs / 60_000;
     const parent = await createParent({ ageMin: graceMin + 5 });
-    await fileStore.updateMetadata(parent.id, latest => ({
+    await getWorkUnitStore().updateMetadata(parent.id, latest => ({
       ...latest,
       mergeReceipt: {
         id: 'merge:1', merged: true, mergeCommit: 'abc123', targetBranch: 'main',
@@ -239,7 +241,7 @@ describe('deriveChannelSuggestions（推导骨架）', () => {
   it('断链但 l2 已达成（done 缺 l3 派生 in_review 列）→ 不出动作片（端点必拒，fail-closed）', async () => {
     const graceMin = SUGGESTION_TIMING.reviewDispatchInFlightGraceMs / 60_000;
     const parent = await createParent({ status: 'done', ageMin: graceMin + 5 });
-    await fileStore.updateMetadata(parent.id, latest => ({
+    await getWorkUnitStore().updateMetadata(parent.id, latest => ({
       ...latest,
       attestations: { l2: { verdict: 'approved', by: 'reviewer', at: nowIso(), kind: 'agent-review' } },
     }));
@@ -252,8 +254,8 @@ describe('deriveChannelSuggestions（推导骨架）', () => {
     const graceMin = SUGGESTION_TIMING.reviewDispatchInFlightGraceMs / 60_000;
     const parent = await createParent({ ageMin: graceMin + 5 });
     const child = await createReviewChild(parent.id, { leaseFresh: true });
-    const s = (await fileStore.getIndex()).find(x => x.id === child.id)!;
-    await fileStore.upsertSnapshot({ ...s, timeoutAt: minutesAgo(1) });
+    const s = (await (await workUnitSnapshotReader()).list()).find(x => x.id === child.id)!;
+    await getWorkUnitStore().upsertSnapshot({ ...s, timeoutAt: minutesAgo(1) });
 
     const r = await deriveChannelSuggestions(CHANNEL_ID, { fileStore });
     expect(r.suggestions.find(s => s.kind === 'action')).toBeUndefined();
@@ -350,7 +352,7 @@ describe('deriveChannelSuggestions（推导骨架）', () => {
 
   it('blocked 当前工单（无 waitingForInput、租约不活）→ 出「诊断阻塞」prompt 片，带标题与阻塞原因上下文', async () => {
     const parent = await createParent({ status: 'blocked' });
-    await fileStore.updateMetadata(parent.id, latest => ({
+    await getWorkUnitStore().updateMetadata(parent.id, latest => ({
       ...latest, blockReason: 'verify-failed: 自动验证未通过（3 个用例）',
     }));
 
@@ -389,7 +391,7 @@ describe('deriveChannelSuggestions（推导骨架）', () => {
 
   it('双向：blocked + waitingForInput（人闸挂起）→ 不出诊断片（NeedInputOptions 内嵌回复覆盖）', async () => {
     const parent = await createParent({ status: 'blocked' });
-    await fileStore.updateMetadata(parent.id, latest => ({ ...latest, waitingForInput: true }));
+    await getWorkUnitStore().updateMetadata(parent.id, latest => ({ ...latest, waitingForInput: true }));
 
     const r = await deriveChannelSuggestions(CHANNEL_ID, { fileStore });
     expect(r.suggestions).toEqual([]);
@@ -397,8 +399,8 @@ describe('deriveChannelSuggestions（推导骨架）', () => {
 
   it('双向：blocked + 当前 WU 租约仍活（loop 在处理）→ 不出诊断片', async () => {
     const parent = await createParent({ status: 'blocked' });
-    const s = (await fileStore.getIndex()).find(x => x.id === parent.id)!;
-    await fileStore.upsertSnapshot({ ...s, assigneeId: 'inst-dev', claimedAt: nowIso(), timeoutAt: minutesAhead(5) });
+    const s = (await (await workUnitSnapshotReader()).list()).find(x => x.id === parent.id)!;
+    await getWorkUnitStore().upsertSnapshot({ ...s, assigneeId: 'inst-dev', claimedAt: nowIso(), timeoutAt: minutesAhead(5) });
 
     const r = await deriveChannelSuggestions(CHANNEL_ID, { fileStore });
     expect(r.suggestions).toEqual([]);
@@ -509,8 +511,8 @@ describe('deriveChannelSuggestions（推导骨架）', () => {
 
   /** 直接改快照 updatedAt（模拟 loop 每步簿记 bump，不经状态流转） */
   async function bumpUpdatedAt(wuId: string, iso: string) {
-    const s = (await fileStore.getIndex()).find(x => x.id === wuId)!;
-    await fileStore.upsertSnapshot({ ...s, updatedAt: iso });
+    const s = (await (await workUnitSnapshotReader()).list()).find(x => x.id === wuId)!;
+    await getWorkUnitStore().upsertSnapshot({ ...s, updatedAt: iso });
   }
 
   it('#487：双活跃 WU 交替簿写 → currentWuId 不抖动（领先未超粘性窗口不切换）', async () => {
@@ -538,8 +540,8 @@ describe('deriveChannelSuggestions（推导骨架）', () => {
 
     // b 关闭（终态）——updatedAt 仍最新，但终态现任立即让位
     await bumpUpdatedAt(b.id, nowIso());
-    const s = (await fileStore.getIndex()).find(x => x.id === b.id)!;
-    await fileStore.upsertSnapshot({ ...s, status: 'closed' });
+    const s = (await (await workUnitSnapshotReader()).list()).find(x => x.id === b.id)!;
+    await getWorkUnitStore().upsertSnapshot({ ...s, status: 'closed' });
 
     const r = await deriveChannelSuggestions(CHANNEL_ID, { fileStore });
     expect(r.currentWuId).toBe(a.id);
@@ -552,7 +554,7 @@ describe('deriveChannelSuggestions（推导骨架）', () => {
     expect((await deriveChannelSuggestions(CHANNEL_ID, { fileStore })).currentWuId).toBe(b.id);
 
     // b 静默不动，a 持续活跃至领先超过窗口 → 切换（现任已长时间静默，粘性解除）
-    const bSnap = (await fileStore.getIndex()).find(x => x.id === b.id)!;
+    const bSnap = (await (await workUnitSnapshotReader()).list()).find(x => x.id === b.id)!;
     await bumpUpdatedAt(a.id, new Date(Date.parse(bSnap.updatedAt) + stickyMs + 60_000).toISOString());
 
     const r = await deriveChannelSuggestions(CHANNEL_ID, { fileStore });
@@ -566,14 +568,14 @@ describe('deriveChannelSuggestions（推导骨架）', () => {
 
   // #490：fail-closed 可观测——推导内部读取失败被吞时 degraded=true（仍空 suggestions，
   // 语义不变），正常路径 degraded=false；前端据此区分「真无建议」与「推导失败被吞」
-  it('#490：内部读取失败（getIndex 抛错）→ degraded=true + 空 suggestions（fail-closed 语义不变）', async () => {
-    vi.spyOn(fileStore, 'getIndex').mockRejectedValueOnce(new Error('index corrupted'));
+  it('#490：内部读取失败（snapshot reader 抛错）→ degraded=true + 空 suggestions（fail-closed 语义不变）', async () => {
+    vi.spyOn(await workUnitSnapshotReader(), 'list').mockRejectedValueOnce(new Error('index corrupted'));
     const r = await deriveChannelSuggestions(CHANNEL_ID, { fileStore });
     expect(r).toEqual({ currentWuId: null, suggestions: [], degraded: true });
   });
 
   it('#490：失败恢复后正常推导 → degraded=false（degraded 不是粘性状态）', async () => {
-    vi.spyOn(fileStore, 'getIndex').mockRejectedValueOnce(new Error('index corrupted'));
+    vi.spyOn(await workUnitSnapshotReader(), 'list').mockRejectedValueOnce(new Error('index corrupted'));
     const failed = await deriveChannelSuggestions(CHANNEL_ID, { fileStore });
     expect(failed.degraded).toBe(true);
     const ok = await deriveChannelSuggestions(CHANNEL_ID, { fileStore });
@@ -587,8 +589,8 @@ describe('deriveChannelSuggestions（推导骨架）', () => {
   describe('#447 全状态不变量矩阵（出片 ⟺ 前置条件成立）', () => {
     /** 把某 WU 快照租约改为活（loop 心跳中）/ 死（租约过期无接管） */
     async function setLease(wuId: string, alive: boolean) {
-      const s = (await fileStore.getIndex()).find(x => x.id === wuId)!;
-      await fileStore.upsertSnapshot(alive
+      const s = (await (await workUnitSnapshotReader()).list()).find(x => x.id === wuId)!;
+      await getWorkUnitStore().upsertSnapshot(alive
         ? { ...s, assigneeId: 'inst-dev', claimedAt: nowIso(), timeoutAt: minutesAhead(5) }
         : { ...s, assigneeId: 'inst-dev', claimedAt: minutesAgo(30), timeoutAt: minutesAgo(1) });
     }
@@ -794,12 +796,13 @@ describe('channel routes（#443）：GET /:id/suggestions', () => {
     });
     const channel = (await res.json()).data;
 
-    const spy = vi.spyOn(FileStore.prototype, 'getIndex').mockRejectedValueOnce(new Error('index corrupted'));
+    const spy = vi.spyOn(workUnitReadPorts, 'workUnitSnapshotReader').mockRejectedValueOnce(new Error('index corrupted'));
     try {
       const r = await fetch(`${baseUrl}/${channel.id}/suggestions`);
       expect(r.status).toBe(200);
       const body = await r.json();
       expect(body.data).toEqual({ currentWuId: null, suggestions: [], degraded: true });
+      expect(spy).toHaveBeenCalledTimes(1);
     } finally {
       spy.mockRestore();
     }
@@ -820,8 +823,8 @@ describe('channel routes（#443）：GET /:id/suggestions', () => {
     const child = await wuService.create({
       type: 'review', scope: '审查代码变更', channelId: channel.id, parentId: parent.id, status: 'unassigned',
     });
-    const snap = (await fileStore.getIndex()).find(x => x.id === child.id)!;
-    await fileStore.upsertSnapshot({
+    const snap = (await (await workUnitSnapshotReader()).list()).find(x => x.id === child.id)!;
+    await getWorkUnitStore().upsertSnapshot({
       ...snap, assigneeId: 'inst-reviewer', claimedAt: nowIso(), timeoutAt: minutesAhead(5),
     });
 
@@ -850,8 +853,8 @@ describe('channel routes（#443）：GET /:id/suggestions', () => {
       type: 'task', scope: '实现登录功能', channelId: channel.id, status: 'in_review',
       metadata: { title: '登录功能' },
     });
-    const snap = (await fileStore.getIndex()).find(x => x.id === parent.id)!;
-    await fileStore.upsertSnapshot({ ...snap, updatedAt: minutesAgo(graceMin + 5) });
+    const snap = (await (await workUnitSnapshotReader()).list()).find(x => x.id === parent.id)!;
+    await getWorkUnitStore().upsertSnapshot({ ...snap, updatedAt: minutesAgo(graceMin + 5) });
 
     const r = await fetch(`${baseUrl}/${channel.id}/suggestions`);
     expect(r.status).toBe(200);

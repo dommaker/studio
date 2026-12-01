@@ -8,6 +8,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { v4 as uuidv4 } from 'uuid';
 import { FileStore, type ChannelMessageData } from '@dommaker/studio-shared';
+import { getWorkUnitStore, initStore } from '../../../core/store.js';
 import { WorkUnitService } from '../workunit-review.js';
 import type { WorkUnitMetadata } from '../workunit.types.js';
 import {
@@ -47,7 +48,7 @@ function metaOf(snapshot: { metadata: string | null }): WorkUnitMetadata {
 }
 
 async function findWu(id: string) {
-  const snapshots = await fileStore.getIndex();
+  const snapshots = await getWorkUnitStore().getIndex();
   return snapshots.find(s => s.id === id)!;
 }
 
@@ -87,7 +88,7 @@ beforeEach(async () => {
   fs.mkdirSync(tmpDir, { recursive: true });
   studioEventsFile = path.join(tmpDir, 'studio-events.jsonl');
   process.env.STUDIO_EVENTS_FILE = studioEventsFile; // 事件落盘隔离到 tmpdir
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   wuService = new WorkUnitService(fileStore);
   channelId = `ch-waiting-${Date.now()}`;
   await fileStore.createChannel({
@@ -702,7 +703,7 @@ describe('#585（ADR 2026-09-17-hooks-layer-shrink 衍生）: 需求/AC 守卫�
 describe('B2：opts.traceId 折进锁内 metadata 写（消路由层独立 refresh 的一次全量 index R/W）', () => {
   it('blocked 复活：traceId 与 pendingReplies 同一次 updateMetadata 落盘', async () => {
     const { wu } = await createParkedWorkUnit();
-    const spy = vi.spyOn(fileStore, 'updateMetadata');
+    const spy = vi.spyOn(getWorkUnitStore(), 'updateMetadata');
 
     const resumed = await resumeWaitingWorkUnit(wu.id, '用 OAuth', fileStore, { traceId: 'trace-fold-blocked' });
 
@@ -718,7 +719,7 @@ describe('B2：opts.traceId 折进锁内 metadata 写（消路由层独立 refre
 
   it('active 缓冲：traceId 折进 pendingReplies 追加的同一次锁内写', async () => {
     const wu = await wuService.create({ scope: 't', channelId, type: 'task', status: 'active', assigneeId: 'i-1' });
-    const spy = vi.spyOn(fileStore, 'updateMetadata');
+    const spy = vi.spyOn(getWorkUnitStore(), 'updateMetadata');
 
     const resumed = await resumeWaitingWorkUnit(wu.id, '补充一点', fileStore, { traceId: 'trace-fold-active' });
 

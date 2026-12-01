@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { FileStore, type EffectRecord } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
 import { logger } from '@dommaker/studio-shared/node';
-import { EffectService, workUnitPort } from '../workunit/index.js';
+import { EffectService, workUnitPort, workUnitSnapshotReader, type EffectRecord } from '../workunit/index.js';
 import { ChannelMessageService, shapeMessageData, type MessageMeta, type MessageRecord } from './channel-message.service.js';
 
 export interface ExternalReplyInput {
@@ -34,7 +34,7 @@ export class ExternalReplyService {
   private readonly retryTimers = new Map<string, NodeJS.Timeout>();
 
   constructor(private readonly fileStore: FileStore) {
-    this.effects = new EffectService(fileStore);
+    this.effects = new EffectService();
     this.messages = new ChannelMessageService(fileStore);
   }
 
@@ -114,7 +114,7 @@ export class ExternalReplyService {
   }
 
   async recover() {
-    const before = await this.fileStore.getIndex();
+    const before = await (await workUnitSnapshotReader()).list();
     const result = await this.effects.recover(async ({ workUnit, effect, recovery }) => {
       if (recovery && workUnit.mandate?.revokedAt) {
         const payload = payloadOf(effect);
@@ -127,7 +127,7 @@ export class ExternalReplyService {
       include: (_snapshot, effect) => effect.kind === 'external-reply',
       reconcileRevoked: true,
     });
-    const after = await this.fileStore.getIndex();
+    const after = await (await workUnitSnapshotReader()).list();
     for (const snapshot of after) {
       const previous = before.find(item => item.id === snapshot.id);
       for (const effect of snapshot.effects ?? []) {

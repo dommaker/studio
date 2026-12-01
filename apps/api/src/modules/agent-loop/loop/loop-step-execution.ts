@@ -1,7 +1,7 @@
-import { parseStreamEvents, extractCliSessionId, type StepRecordDetails } from '@dommaker/studio-shared';
+import { parseStreamEvents, extractCliSessionId } from '@dommaker/studio-shared';
 import { estimateTokens } from '@dommaker/harness';
 import type { AgentTask, ExecutionResult } from '@dommaker/studio-agent';
-import type { WorkUnitData, WorkUnitMetadata } from '../../workunit/index.js';
+import { workUnitSnapshotReader, type StepRecordDetails, type WorkUnitData, type WorkUnitMetadata } from '../../workunit/index.js';
 import { writeStudioEvent, resolveStudioEventsFile } from '@dommaker/studio-shared';
 import { getErrorMessage } from '../../../utils/errors.js';
 import { emitExecutionStepEvent, emitExecutionStreamLine, emitExecutionStreamStepStart } from '../execution-step-events.js';
@@ -147,7 +147,7 @@ export async function executeAgentStep(
   };
 
   const assignmentIsCurrent = async (): Promise<boolean> => {
-    const current = (await step.fileStore.getIndex({ id: wu.id }))[0];
+    const current = (await (await workUnitSnapshotReader()).list({ id: wu.id }))[0];
     const assignment = current?.assignments?.find(a => a.id === assignmentId);
     return current?.currentAssignmentId === assignmentId
       && Boolean(assignment && ['queued', 'running'].includes(assignment.status));

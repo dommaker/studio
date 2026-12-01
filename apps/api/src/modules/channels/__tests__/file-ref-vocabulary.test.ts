@@ -18,6 +18,7 @@ import {
   listChannelReqPmoProjects,
   type FileRefVocabularyDeps,
 } from '../file-ref-vocabulary.js';
+import { workUnitSnapshotReader } from '../../workunit/index.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
 import { initStore, resetStoreForTesting } from '../../../core/store.js';
 import type { RequirementStore } from '../../requirements/persistence.js';
@@ -172,8 +173,8 @@ describe('computeCandidateRepos（候选集计算）', () => {
       getProject: async () => null,
       findChoreProject: async () => null,
     };
-    // getIndex 全量快照 + 逐条 metadata JSON.parse 是每请求主税基，以其调用次数作缓存命中探针
-    const indexSpy = vi.spyOn(fileStore, 'getIndex');
+    // WU reader 快照 + 逐条 metadata JSON.parse 是每请求主税基，以其调用次数作缓存命中探针
+    const indexSpy = vi.spyOn(await workUnitSnapshotReader(), 'list');
 
     const first = await computeCandidateRepos(channelId, deps);
     expect(first).toEqual(['/repo/default']);

@@ -15,6 +15,7 @@ import { FileStore, type AgentProfileData } from '@dommaker/studio-shared';
 import { routeMessage } from '../message-routing.js';
 import { getChannelMessageService } from '../channel-message.service.js';
 import { STUDIO_ROLE_DESCRIPTION } from '../../agents/agent-profile.service.js';
+import { workUnitSnapshotReader } from '../../workunit/index.js';
 import { initStore } from '../../../core/store.js';
 
 let channelId: string;
@@ -27,7 +28,7 @@ function profile(id: string, name: string, status = 'active', description: strin
 }
 
 async function findWu(id: string) {
-  const snapshots = await fileStore.getIndex();
+  const snapshots = await (await workUnitSnapshotReader()).list();
   return snapshots.find(s => s.id === id) ?? null;
 }
 

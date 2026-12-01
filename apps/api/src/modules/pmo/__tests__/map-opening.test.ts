@@ -20,11 +20,13 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { FileStore, eventBus } from '@dommaker/studio-shared';
+import { workUnitSnapshotReader } from '../../workunit/index.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
 import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
 import type { WorkUnitData } from '../../workunit/workunit-crud.js';
 import { projectService, PROJECT_STATUS, type ProjectData } from '../project.service.js';
 import { MapOpening } from '../map-opening.js';
+import { initStore } from '../../../core/store.js';
 
 let tmpDir: string;
 let fileStore: FileStore;
@@ -85,7 +87,7 @@ async function emitDone(wu: WorkUnitData) {
 }
 
 async function decisionWus(): Promise<Array<{ id: string; status: string; metadata: WorkUnitMetadata }>> {
-  return (await fileStore.getIndex())
+  return (await (await workUnitSnapshotReader()).list())
     .filter(s => s.type === 'decision')
     .map(s => ({ id: s.id, status: s.status, metadata: metaOf(s.metadata) }));
 }
@@ -98,7 +100,7 @@ async function mapReady(projectId: string, fogCount: number): Promise<boolean> {
 
 beforeEach(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'map-opening-'));
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   wuService = new WorkUnitService(fileStore);
   eventBus.unsubscribeAll?.('workunit.status_changed');
   opening = new MapOpening(fileStore, wuService);

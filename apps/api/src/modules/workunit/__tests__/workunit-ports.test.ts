@@ -1,6 +1,8 @@
 /** ARCH-02：WorkUnit 跨域效果只经端口，注册/复位与未装配失败语义可回归。 */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { FileStore, type WorkUnitSnapshot } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
+import type { WorkUnitStore } from '../persistence.js';
+import type { WorkUnitSnapshot } from '../persistence-types.js';
 import { WorkUnitService } from '../workunit-review.js';
 import {
   registerWorkUnitPorts,
@@ -26,7 +28,7 @@ describe('WorkUnitPorts', () => {
       projectRead: { selectProjectSnapshots } as unknown as WorkUnitPorts['projectRead'],
     });
     const fileStore = { getIndex: vi.fn().mockResolvedValue([snapshot]) } as unknown as FileStore;
-    const service = new WorkUnitService(fileStore);
+    const service = new WorkUnitService(fileStore, undefined, fileStore as unknown as WorkUnitStore);
 
     const result = await service.list({ projectId: 'pmo-1' });
 

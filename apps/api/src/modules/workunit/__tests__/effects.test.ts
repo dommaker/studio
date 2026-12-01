@@ -2,21 +2,25 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { FileStore, type WorkUnitSnapshot } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
+import { getWorkUnitStore, initStore } from '../../../core/store.js';
+import type { WorkUnitStore } from '../persistence.js';
+import type { WorkUnitSnapshot } from '../persistence-types.js';
 import { workUnitSchema } from '@dommaker/studio-contract';
 import { EffectService } from '../effects.js';
 import { toWorkUnitWire } from '../workunit-crud.js';
 import { WorkUnitService } from '../workunit-review.js';
 
 let tmpDir: string;
-let store: FileStore;
+let store: WorkUnitStore;
 let service: WorkUnitService;
 let effects: EffectService;
 
 beforeEach(() => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'workunit-effects-'));
-  store = new FileStore(tmpDir);
-  service = new WorkUnitService(store);
+  const fileStore = initStore(tmpDir);
+  store = getWorkUnitStore();
+  service = new WorkUnitService(fileStore);
   effects = new EffectService(store, { retryDelayMs: 0 });
 });
 
@@ -107,7 +111,7 @@ describe('EffectService', () => {
       data: running as unknown as Record<string, unknown>,
     }, running);
 
-    const restarted = new EffectService(new FileStore(tmpDir), { retryDelayMs: 0 });
+    const restarted = new EffectService(store, { retryDelayMs: 0 });
     let calls = 0;
     const result = await restarted.recover(async ({ recovery }) => {
       calls++;

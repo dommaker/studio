@@ -5,7 +5,9 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { FileStore, type WorkUnitSnapshot } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
+import { getWorkUnitStore, initStore } from '../../../core/store.js';
+import type { WorkUnitSnapshot } from '../persistence-types.js';
 import { WorkUnitService } from '../workunit-review.js';
 
 let tmpDir: string;
@@ -15,7 +17,7 @@ let wuService: WorkUnitService;
 beforeEach(() => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wu-closedat-test-'));
   process.env.STUDIO_EVENTS_FILE = path.join(tmpDir, 'studio-events.jsonl');
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   wuService = new WorkUnitService(fileStore);
 });
 
@@ -25,7 +27,7 @@ afterEach(() => {
 });
 
 async function snapshotOf(id: string): Promise<WorkUnitSnapshot> {
-  return (await fileStore.getIndex()).find(s => s.id === id)!;
+  return (await getWorkUnitStore().getIndex()).find(s => s.id === id)!;
 }
 
 describe('WorkUnit closedAt（#327 归档计龄锚点）', () => {

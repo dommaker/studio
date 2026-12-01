@@ -3,7 +3,9 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { FileStore, WorkUnitMetadataRepository } from '@dommaker/studio-shared';
+import { getWorkUnitStore, initStore } from '../../../core/store.js';
+import type { WorkUnitStore } from '../persistence.js';
+import { WorkUnitMetadataRepository } from '../persistence/metadata-repository.js';
 import { ExecutionJournal } from '../execution-journal.js';
 import { loadRecoveryPacket } from '../recovery.js';
 import { parseWuMetadata } from '../wu-metadata.js';
@@ -12,7 +14,7 @@ import { appendTranscriptStep, transcriptPath } from '../../transcripts/index.js
 
 let tmpDir: string;
 let repo: string;
-let store: FileStore;
+let store: WorkUnitStore;
 let service: WorkUnitService;
 
 beforeEach(() => {
@@ -25,8 +27,9 @@ beforeEach(() => {
   fs.writeFileSync(path.join(repo, 'README.md'), 'initial\n');
   git(['add', 'README.md']);
   git(['commit', '-m', 'initial']);
-  store = new FileStore(path.join(tmpDir, 'data'));
-  service = new WorkUnitService(store);
+  const fileStore = initStore(path.join(tmpDir, 'data'));
+  store = getWorkUnitStore();
+  service = new WorkUnitService(fileStore);
 });
 
 afterEach(() => fs.rmSync(tmpDir, { recursive: true, force: true }));

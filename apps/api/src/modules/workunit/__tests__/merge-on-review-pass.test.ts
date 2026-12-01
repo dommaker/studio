@@ -6,14 +6,15 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { eventBus, FileStore, WorkUnitSnapshotConflictError } from '@dommaker/studio-shared';
+import { eventBus, FileStore } from '@dommaker/studio-shared';
+import { WorkUnitSnapshotConflictError } from '../persistence.js';
 import { trustedAgentGitArgs } from '@dommaker/studio-shared/node';
 import { WorkUnitService, waitForReviewPassSettled } from '../workunit-review.js';
 import type { WorkUnitMetadata } from '../workunit.types.js';
 import type { WorkUnitData } from '../workunit-crud.js';
 import { mergeWorktreeBranchOnReviewPass, recoverWorktreeMerges, cleanupPrototypeWorktreeOnReviewPass } from '../merge-on-review-pass.js';
 import { EffectService } from '../effects.js';
-import { initStore } from '../../../core/store.js';
+import { getWorkUnitStore, initStore } from '../../../core/store.js';
 
 const { mockExecSh, mockExecFile, mockHostExecFile, mockPrepareVerificationSandbox, mockPostWuSystemMessage, mockResolvePmoProjectId, mockResolvePmoBranch, mockSystemExecRun, mockLoadSingleSkill, mockDispatchMonitorAlerts } = vi.hoisted(() => ({
   mockExecSh: vi.fn(),
@@ -233,7 +234,7 @@ describe('B3b-ii: 评审通过后自动合并', () => {
 
   it('queued merge Effect 撤销后恢复零 Git，并保留撤销 Receipt', async () => {
     const wu = await createWu(worktreeMeta());
-    const effects = new EffectService(fileStore, { retryDelayMs: 0 });
+    const effects = new EffectService(getWorkUnitStore(), { retryDelayMs: 0 });
     const queued = await effects.enqueue(wu.id, {
       kind: 'merge', idempotencyKey: `merge:${wu.id}`, trigger: 'automatic',
     });
@@ -1002,9 +1003,9 @@ describe('B3b-ii: 评审通过后自动合并', () => {
     fs.writeFileSync(path.join(REPO, 'package.json'), JSON.stringify({ scripts: { test: 'vitest' } }));
     fs.writeFileSync(path.join(REPO, 'pnpm-lock.yaml'), '');
     const wu = await createWu(worktreeMeta());
-    const commitSnapshot = fileStore.commitSnapshot.bind(fileStore);
+    const commitSnapshot = getWorkUnitStore().commitSnapshot.bind(getWorkUnitStore());
     let failed = false;
-    vi.spyOn(fileStore, 'commitSnapshot').mockImplementation(async (event, snapshot, options) => {
+    vi.spyOn(getWorkUnitStore(), 'commitSnapshot').mockImplementation(async (event, snapshot, options) => {
       const metadata = JSON.parse(snapshot.metadata ?? '{}') as WorkUnitMetadata;
       if (!failed && metadata.mergeReceipt?.merged && metadata.mergeReceipt.verification.status === 'not-run') {
         failed = true;
@@ -1032,8 +1033,8 @@ describe('B3b-ii: 评审通过后自动合并', () => {
       fs.writeFileSync(path.join(REPO, 'package.json'), JSON.stringify({ scripts: { test: 'vitest' } }));
       fs.writeFileSync(path.join(REPO, 'pnpm-lock.yaml'), '');
       const wu = await createWu(worktreeMeta());
-      const commitSnapshot = fileStore.commitSnapshot.bind(fileStore);
-      vi.spyOn(fileStore, 'commitSnapshot').mockImplementation(async (event, snapshot, options) => {
+      const commitSnapshot = getWorkUnitStore().commitSnapshot.bind(getWorkUnitStore());
+      vi.spyOn(getWorkUnitStore(), 'commitSnapshot').mockImplementation(async (event, snapshot, options) => {
         const metadata = JSON.parse(snapshot.metadata ?? '{}') as WorkUnitMetadata;
         if (metadata.mergeReceipt?.merged && metadata.mergeReceipt.verification.status === 'not-run') {
           throw new Error('receipt store unavailable');
@@ -1251,9 +1252,9 @@ describe('B3b-ii: 评审通过后自动合并', () => {
       mergeCommit: HEAD, targetBranch: BASE,
       verification: { status: 'passed' as const, ran: ['pnpm test'] },
     };
-    const original = fileStore.commitSnapshot.bind(fileStore);
+    const original = getWorkUnitStore().commitSnapshot.bind(getWorkUnitStore());
     let calls = 0;
-    vi.spyOn(fileStore, 'commitSnapshot').mockImplementation(async (event, snapshot, opts) => {
+    vi.spyOn(getWorkUnitStore(), 'commitSnapshot').mockImplementation(async (event, snapshot, opts) => {
       calls++;
       if (calls === 1) throw new WorkUnitSnapshotConflictError(wu.id);
       return original(event, snapshot, opts);

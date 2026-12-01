@@ -21,6 +21,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { beforeAll, beforeEach } from 'vitest';
 import { registerWorkUnitPortLoader, resetWorkUnitPorts } from '../src/modules/workunit/workunit-ports';
+import { registerWorkUnitReadPortLoader, resetWorkUnitReadPorts } from '../src/modules/workunit/workunit-read-ports';
 import { registerProjectReadPortLoader } from '../src/modules/requirements/project-read-port';
 import { registerAgentReadPortLoader, resetAgentReadPorts } from '../src/modules/agents/agent-read-ports';
 import { registerAgentStateWritePortLoader, resetAgentStateWritePort } from '../src/modules/agent-loop/agent-state-write-port';
@@ -60,6 +61,11 @@ function registerTestPortLoaders(): void {
   resetTriggerAgentProfileReadPort();
   resetDistillAgentProfilePort();
   resetWorkUnitPorts();
+  resetWorkUnitReadPorts();
+  registerWorkUnitReadPortLoader(async () => {
+    const { registerWorkUnitPersistencePorts } = await import('../src/bootstrap/workunit-persistence-sinks');
+    registerWorkUnitPersistencePorts();
+  });
   registerProjectReadPortLoader(async () => {
     const [{ projectRead }, { registerProjectReadPort }] = await Promise.all([
       import('../src/modules/pmo/project-read'),

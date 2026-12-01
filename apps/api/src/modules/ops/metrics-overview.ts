@@ -1,7 +1,7 @@
-import { deriveDisplayState, POOL_STAGNATION_WARN_MS, type WorkUnitSnapshot, type WorkUnitEvent } from '@dommaker/studio-shared';
+import { deriveDisplayState, POOL_STAGNATION_WARN_MS } from '@dommaker/studio-shared';
 import { parseStudioEventPayload, getStudioEventTime, percentile } from '@dommaker/studio-shared';
 import { isAcceptedMergeReceipt, parseWuMetadata } from '../workunit/index.js';
-import type { AssigneeProfileResolver } from '../workunit/index.js';
+import type { AssigneeProfileResolver, WorkUnitEvent, WorkUnitSnapshot } from '../workunit/index.js';
 import { CODE_TYPES } from '../pmo/index.js';
 import type {
   TaskFlowMetrics,

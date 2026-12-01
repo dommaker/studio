@@ -2,7 +2,8 @@
  * ARCH-02 WorkUnit 跨域端口。接口归调用方，bootstrap/module-sinks 装配实现；
  * 本文件不得 import channels/pmo/requirements/agent-loop/agents/ops/audit-logs。
  */
-import type { FileStore, WorkUnitSnapshot } from '@dommaker/studio-shared';
+import type { FileStore } from '@dommaker/studio-shared';
+import type { WorkUnitSnapshot } from './persistence-types.js';
 import type { WuVerifyOutcome } from '../../core/wu-verification.js';
 import type { WorkUnitData } from './workunit-crud.js';
 import type { WorkUnitMetadata } from './workunit.types.js';

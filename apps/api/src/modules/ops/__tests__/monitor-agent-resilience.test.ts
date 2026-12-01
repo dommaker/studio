@@ -41,6 +41,15 @@ vi.mock('@dommaker/studio-agent', () => ({
   agentRunner: { stop: vi.fn(), execute: vi.fn() },
 }));
 
+vi.mock('../../../core/store.js', async importOriginal => ({
+  ...(await importOriginal<typeof import('../../../core/store.js')>()),
+  getWorkUnitStore: () => ({
+    getIndex: mockGetIndex,
+    commitSnapshot: mockCommitSnapshot,
+    removeSnapshot: vi.fn(() => Promise.resolve()),
+  }),
+}));
+
 vi.mock('@dommaker/harness', () => ({
   // harness 3.0.0：linter/scorer/tracker 面出清 → monitor 走 KnowledgeAudit；
   // validators 单例壳删除 → mock 形态改类（new 可构造）
@@ -68,6 +77,7 @@ vi.mock('../../knowledge/producers/preference-observer.js', () => ({ preferenceO
 vi.mock('../../triage/index.js', () => ({ getTriageService: () => ({ handleAlert: vi.fn() }) }));
 
 import { getMonitorService } from '../monitor.service.js';
+import { registerWorkUnitReadPorts } from '../../workunit/index.js';
 import { agentRunner } from '@dommaker/studio-agent';
 
 /** Create minimal WorkUnitSnapshot for test fixtures */
@@ -99,6 +109,9 @@ describe('MonitorService auto-fail time-critical workUnits', () => {
   beforeEach(() => {
     mockGetIndex.mockReset();
     mockGetIndex.mockResolvedValue([]);
+    registerWorkUnitReadPorts({
+      snapshots: { list: mockGetIndex, listCurrent: mockGetIndex },
+    });
     mockUpsertSnapshot.mockReset();
     mockCommitSnapshot.mockReset();
     vi.mocked(agentRunner.stop).mockReset();

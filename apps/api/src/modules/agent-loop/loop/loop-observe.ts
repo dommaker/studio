@@ -8,27 +8,29 @@
  * PERF-03：WU/channel 全局观察移交共享协调器，本类只保留角色视图与回复水位。
  */
 import type { ChannelMessageData } from '@dommaker/studio-shared';
+import { workUnitObservationReader } from '../../workunit/index.js';
 import type { Observations } from '../agent-loop.types.js';
 import type { ObserverDeps } from './loop-deps.js';
 import { getLoopObservationCoordinator, type LoopObservationCoordinator } from './loop-observation-coordinator.js';
 
 export class LoopObserver {
   private readonly replyScanWatermarks = new Map<string, number>();
-  private readonly coordinator: LoopObservationCoordinator;
+  private readonly coordinator: Promise<LoopObservationCoordinator>;
   private pendingWake = false;
   private wakeIdle: (() => void) | null = null;
 
   constructor(private readonly deps: ObserverDeps) {
-    this.coordinator = getLoopObservationCoordinator(deps.fileStore);
+    this.coordinator = workUnitObservationReader().then(getLoopObservationCoordinator);
   }
 
   /** Observe: collect state from DB (zero token) */
   async observe(): Promise<Observations> {
     const deps = this.deps;
-    // PERF-03：WU/channel 的读取、fold、排序按 FileStore + index version 共享；
+    // PERF-03：WU/channel 的读取、fold、排序按 observation reader + version 共享；
     // 这里只取角色过滤视图，回复水位仍按 observer 独立维护。
-    const shared = await this.coordinator.observe();
-    const { myActive, unassigned } = this.coordinator.viewFor(shared, deps.role, deps.getInstance()?.id);
+    const coordinator = await this.coordinator;
+    const shared = await coordinator.observe();
+    const { myActive, unassigned } = coordinator.viewFor(shared, deps.role, deps.getInstance()?.id);
     const activeWuIds = myActive.map(wu => wu.id);
     // #330 扫描裁剪：只扫活跃 WU 所在频道（通常 1-2 个，原来是全频道无差别全扫）。
     // 任一活跃 WU 无 channelId 时退全扫（该 WU 回复可能落在任意频道）。
@@ -103,7 +105,7 @@ export class LoopObserver {
     if (!wu) return;
     const mine = wu.assigneeId != null && wu.assigneeId === this.deps.getInstance()?.id;
     if (wu.claimable !== true && !mine) return;
-    this.coordinator.invalidate();
+    void this.coordinator.then(coordinator => coordinator.invalidate());
     this.pendingWake = true;
     this.wakeIdle?.();
   }

@@ -107,7 +107,7 @@ async function executeAuditorApproval(
     const scopeSource = detailLines.map(l => l.replace(/^- \[[^\]]*\]\s*/, '')).join('；');
 
     const { WorkUnitService } = await import('../workunit/index.js');
-    const workUnit = await new WorkUnitService(fileStore).create({
+    const workUnit = await new WorkUnitService().create({
       scope: `审计建议：${scopeSource}`.slice(0, 500),
       channelId: channel.id,
       type: 'task',

@@ -1,11 +1,7 @@
-import {
-  FileStore,
-  WorkUnitMetadataRepository,
-  type MandatePrincipal,
-  type MandateRecord,
-  type MandateSource,
-  type WorkUnitSnapshot,
-} from '@dommaker/studio-shared';
+import { getWorkUnitStore } from '../../core/store.js';
+import type { WorkUnitStore } from './persistence.js';
+import { WorkUnitMetadataRepository } from './persistence/metadata-repository.js';
+import type { MandatePrincipal, MandateRecord, MandateSource, WorkUnitSnapshot } from './persistence-types.js';
 import type { WorkUnitMetadata } from './workunit.types.js';
 import { parseWuMetadata } from './wu-metadata.js';
 
@@ -146,12 +142,12 @@ export function assertMandateAllows(
 export class MandateService {
   private readonly repository: WorkUnitMetadataRepository;
 
-  constructor(private readonly fileStore: FileStore) {
-    this.repository = new WorkUnitMetadataRepository(fileStore);
+  constructor(private readonly workUnitStore: WorkUnitStore = getWorkUnitStore()) {
+    this.repository = new WorkUnitMetadataRepository(workUnitStore);
   }
 
   async authorize(id: string, actor: MandatePrincipal, patch: MandateExpansion): Promise<WorkUnitSnapshot> {
-    const existing = (await this.fileStore.getIndex({ id }))[0];
+    const existing = (await this.workUnitStore.getIndex({ id }))[0];
     if (!existing) throw new Error('WorkUnit not found');
     // 旧单没有可证明的请求人；Operator 的显式重新授权才会创建 Mandate。
     if (!existing.mandate && actor.type !== 'Operator') throw new Error('Mandate authorization required');

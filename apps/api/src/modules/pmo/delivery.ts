@@ -22,7 +22,7 @@
  * 单腿（无 deliveries / 合成单腿）：不输出 legs 字段，行为与现状逐字节一致。
  */
 import { createHash } from 'node:crypto';
-import { FileStore, LockTimeoutError, type WorkUnitSnapshot } from '@dommaker/studio-shared';
+import { FileStore, LockTimeoutError } from '@dommaker/studio-shared';
 import { isValidGitBranch } from '@dommaker/studio-contract';
 import { execTrustedAgentGitAsync } from '../../core/exec-async.js';
 import { withDeliveryLegLock } from '../../core/delivery-leg-lock.js';
@@ -31,7 +31,7 @@ import { RequirementService } from '../requirements/index.js';
 import { selectProjectSnapshots, summarizeEvidence, partitionSnapshotsByLeg, matchWuToLeg, CODE_TYPES, type EvidenceSummary, type ExpectedMergeTarget } from './evidence-summary.js';
 import { postProjectMilestone } from './delivery-notify.js';
 // P2-c 拆环：sumTokensForWorkUnits 转调用点动态 import（pmo→agents 静态边清零）
-import { assertMandateAllows, hasUnsettledMergeEffect, parseWuMetadata } from '../workunit/index.js';
+import { assertMandateAllows, hasUnsettledMergeEffect, parseWuMetadata, workUnitSnapshotReader, type WorkUnitSnapshot } from '../workunit/index.js';
 import type { TerminalLearningOutcomeInput } from '../knowledge/index.js';
 import { getErrorMessage } from '../../utils/errors.js';
 import { getStore } from '../../core/store.js';
@@ -271,7 +271,7 @@ async function loadDeliveryStatus(
   const fs = fileStore ?? getStore();
   const listRequirements = deps?.listRequirements
     ?? (async () => new RequirementService(fs).list());
-  const getIndex = deps?.getIndex ?? (async () => fs.getIndex());
+  const getIndex = deps?.getIndex ?? (async () => (await workUnitSnapshotReader()).list());
 
   const snapshots = selectProjectSnapshots(projectId, await listRequirements(), await getIndex());
   // P2-c 拆环：pmo→agents 静态边转动态 import（包装保持 sumTokens 注入签名不变）

@@ -32,10 +32,13 @@ import { RequirementStore } from '../modules/requirements/persistence.js';
 import { EvolutionProposalStore } from '../modules/evolution/persistence.js';
 import { AgentStore } from '../modules/agents/persistence.js';
 import { ChannelConfigStore } from '../modules/channels/persistence.js';
+import { FileWorkUnitEventLogReader, WorkUnitStore } from '../modules/workunit/persistence.js';
 
 interface StoreEntry {
   readonly core: FileStoreCore;
   readonly store: FileStore;
+  readonly workUnitStore: WorkUnitStore;
+  readonly workUnitEventLogReader: FileWorkUnitEventLogReader;
 }
 
 /** 统一内部 persistence 组合；后续域在此扩展，不向消费方暴露总 store。 */
@@ -60,7 +63,18 @@ function resolveDefaultRoot(): string {
 
 function createEntry(root: string): StoreEntry {
   const core = createFileStoreCore(root);
-  return { core, store: new FileStore(root, undefined, core) };
+  const workUnitStore = new WorkUnitStore(core);
+  const archiveAnchorReader = {
+    listArchiveAnchors: async () => (await workUnitStore.getIndex()).map(
+      ({ id, status, closedAt, updatedAt }) => ({ id, status, closedAt, updatedAt }),
+    ),
+  };
+  return {
+    core,
+    workUnitStore,
+    workUnitEventLogReader: new FileWorkUnitEventLogReader(core),
+    store: new FileStore(root, undefined, core, archiveAnchorReader),
+  };
 }
 
 function getEntry(): StoreEntry {
@@ -124,6 +138,16 @@ export function getAgentStore(): AgentStore {
 /** Channels owner 与 bootstrap 专用；跨域消费只能经 ports。 */
 export function getChannelConfigStore(): ChannelConfigStore {
   return getPersistenceComposition().channelConfigStore;
+}
+
+/** WorkUnit owner 与 bootstrap 专用；跨域消费只能经 provider-owned ports。 */
+export function getWorkUnitStore(): WorkUnitStore {
+  return getEntry().workUnitStore;
+}
+
+/** Ops event reader 的 bootstrap 专用组合口；业务消费方经 WorkUnitEventLogReader。 */
+export function getWorkUnitEventLogReader(): FileWorkUnitEventLogReader {
+  return getEntry().workUnitEventLogReader;
 }
 
 /** 测试专用：清除钉定与惰性缓存（业务代码/业务测试不应调用） */

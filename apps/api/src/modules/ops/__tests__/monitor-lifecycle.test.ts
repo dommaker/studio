@@ -23,6 +23,11 @@ const { tmpHome, tmpEvents, eventsFile, mockLogger, mockUnlinkSync } = vi.hoiste
 });
 
 const mockPruneTraceLogs = vi.hoisted(() => vi.fn());
+const mockDeleteWorkUnit = vi.hoisted(() => vi.fn(async () => true));
+
+vi.mock('../../workunit/workunit-review.js', () => ({
+  WorkUnitService: vi.fn(function () { return { delete: mockDeleteWorkUnit }; }),
+}));
 
 vi.mock('os', async (importOriginal) => {
   const actual = await importOriginal<typeof import('os')>();
@@ -59,9 +64,10 @@ vi.mock('../../knowledge/knowledge-service.js', () => ({ knowledgeService: {} })
 vi.mock('../../triage/index.js', () => ({ getTriageService: () => ({ handleAlert: vi.fn(() => Promise.resolve()) }) }));
 
 import { precipitate, dataLifecycle } from '../monitor-lifecycle.js';
+import { registerWorkUnitReadPorts } from '../../workunit/index.js';
 
 function makeFileStore(overrides: Record<string, unknown> = {}): any {
-  return {
+  const store = {
     getIndex: vi.fn(async () => []),
     readJson: vi.fn(async () => null),
     readJsonl: vi.fn(async () => []),
@@ -70,6 +76,10 @@ function makeFileStore(overrides: Record<string, unknown> = {}): any {
     commitRemoval: vi.fn(async () => {}),
     ...overrides,
   };
+  registerWorkUnitReadPorts({
+    snapshots: { list: store.getIndex, listCurrent: store.getIndex },
+  });
+  return store;
 }
 
 beforeEach(() => {
@@ -131,19 +141,14 @@ describe('dataLifecycle (每日 23:55 TTL)', () => {
     expect(state.lastPrecipitateRun).not.toBe(''); // 闸门先于清理执行
     // #538（ADR 2026-09-15 决策 3）：删除循环改调 service.delete(id, { reason })——
     // 墓碑事件行由 service 单点构造（closed + deleted:true + reason），调用方不自拼
-    expect(fileStore.commitRemoval).toHaveBeenCalledTimes(1);
-    expect(fileStore.commitRemoval).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: 'closed',
-        wuId: 'wu-old',
-        data: expect.objectContaining({ deleted: true, reason: expect.stringContaining('90 days') }),
-      }),
-      'wu-old',
-    );
+    expect(mockDeleteWorkUnit).toHaveBeenCalledTimes(1);
+    expect(mockDeleteWorkUnit).toHaveBeenCalledWith('wu-old', {
+      reason: expect.stringContaining('90 days'),
+    });
 
     // 同一天第二次调用直接去重返回
     await dataLifecycle(fileStore, state);
-    expect(fileStore.commitRemoval).toHaveBeenCalledTimes(1);
+    expect(mockDeleteWorkUnit).toHaveBeenCalledTimes(1);
   });
 
   it('满 90 天的非终态单（active/blocked/in_review/pending/unassigned/无 status）不删，仅终态（done/closed）删（#540）', async () => {
@@ -166,8 +171,8 @@ describe('dataLifecycle (每日 23:55 TTL)', () => {
 
     await dataLifecycle(fileStore, state);
 
-    expect(fileStore.commitRemoval).toHaveBeenCalledTimes(2);
-    const deletedIds = fileStore.commitRemoval.mock.calls.map((c: [unknown, string]) => c[1]);
+    expect(mockDeleteWorkUnit).toHaveBeenCalledTimes(2);
+    const deletedIds = mockDeleteWorkUnit.mock.calls.map((c: [string, unknown]) => c[0]);
     expect(deletedIds.sort()).toEqual(['wu-closed', 'wu-done']);
   });
 

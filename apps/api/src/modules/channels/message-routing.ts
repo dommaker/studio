@@ -11,11 +11,11 @@
  * 决策 11: 路由层不认识 skill——`+skill名` token 保留在 scope 原文，
  * 由 agent-loop step 时经 parseSkillHintsFromScope 解析（skill-selector.ts）。
  */
-import { FileStore, WorkUnitMetadataRepository, type MandatePrincipal } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
 import type { ChannelData } from './persistence-types.js';
 import type { ChannelConfigStore } from './persistence.js';
 import { getChannelMessageService, type MessageMeta, type MessageRecord } from './channel-message.service.js';
-import { WorkUnitService, TraceLink, WaitingGate } from '../workunit/index.js';
+import { WorkUnitService, TraceLink, WaitingGate, type MandatePrincipal } from '../workunit/index.js';
 import { resumeWaitingWorkUnit } from '../workunit/index.js';
 import { resolveMergeTarget } from './merge-target.js';
 import { detectMention } from './mention-match.js';
@@ -165,7 +165,7 @@ export async function routeMessage(
   // 刷新为本次请求 traceId（best-effort：失败仅缺本次关联，不阻断消息路由）
   const refreshWuTraceId = async (workUnitId: string) => {
     if (!ctx?.traceId) return;
-    await new TraceLink(new WorkUnitMetadataRepository(resolvedFs)).attach(workUnitId, ctx.traceId).catch(err =>
+    await new TraceLink().attach(workUnitId, ctx.traceId).catch(err =>
       logger.warn('[MessageRouting] Refresh WorkUnit traceId failed (non-blocking)', {
         workUnitId, traceId: ctx.traceId, error: String(err),
       })
@@ -280,7 +280,7 @@ export async function routeMessage(
         return false;
       });
       if (!consumed) {
-        await new WaitingGate(new WorkUnitMetadataRepository(resolvedFs)).apply(mergeTarget.id, {
+        await new WaitingGate().apply(mergeTarget.id, {
           kind: 'buffer-reply', replyText: content, traceId: ctx?.traceId,
         }).catch(err =>
           logger.warn('[MessageRouting] Append pendingReplies for merge target failed (non-blocking)', {

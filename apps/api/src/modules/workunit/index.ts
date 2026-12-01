@@ -40,3 +40,49 @@ export { postWuSystemMessage } from './wu-messenger.js';
 export { registerWorkUnitPorts, resetWorkUnitPorts, workUnitPort } from './workunit-ports.js';
 export type { WorkUnitAgentProfileReadPort, WorkUnitAgentStateReadPort, WorkUnitChannelConfigPort } from './workunit-ports.js';
 export { clearSessionBookkeeping, mergedWuView, parseWuMetadata, parseWuTitle } from './wu-metadata.js';
+export { WorkUnitSnapshotConflictError } from './persistence.js';
+export { markStaleWorkUnitClaim } from './workunit-maintenance.js';
+export type {
+  AssignmentEvidence,
+  AssignmentProgress,
+  AssignmentRecord,
+  AssignmentStatus,
+  EffectReceipt,
+  EffectRecord,
+  EffectStatus,
+  MandateHistoryEntry,
+  MandatePrincipal,
+  MandatePrincipalType,
+  MandateRecord,
+  MandateSource,
+  PresentedContextCursor,
+  StepAcProgress,
+  StepCommandRecord,
+  StepRecord,
+  StepRecordDetails,
+  StepVerificationRecord,
+  WorkUnitEvent,
+  WorkUnitEventType,
+  WorkUnitFilter,
+  WorkUnitSnapshot,
+} from './persistence-types.js';
+export {
+  registerWorkUnitReadPortLoader,
+  registerWorkUnitReadPorts,
+  resetWorkUnitReadPorts,
+  workUnitEventLogReader,
+  workUnitLeasePort,
+  workUnitMaintenancePort,
+  workUnitObservationReader,
+  workUnitSnapshotReader,
+} from './workunit-read-ports.js';
+export type {
+  WorkUnitCommittedEventDelta,
+  WorkUnitEventLogPosition,
+  WorkUnitEventLogReader,
+  WorkUnitLeasePort,
+  WorkUnitMaintenancePort,
+  WorkUnitObservationReader,
+  WorkUnitReadPorts,
+  WorkUnitSnapshotReader,
+} from './workunit-read-ports.js';

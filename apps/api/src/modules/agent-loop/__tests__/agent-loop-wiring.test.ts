@@ -39,6 +39,8 @@ vi.mock('../../knowledge/knowledge-service', () => ({
 // 注意：不 mock ../../triggers/trigger-registry——本文件的全部意义就是用真身
 
 import { AgentLoop } from '../agent-loop';
+import { workUnitObservationReader } from '../../workunit/index.js';
+import { initStore } from '../../../core/store.js';
 
 const mockRole = {
   id: 'role-wiring',
@@ -59,7 +61,7 @@ describe('真接线：workunit.created 经 TriggerScheduler 唤醒 loop', () => 
     vi.clearAllMocks();
     mockExecSync.mockReturnValue('Claude Code CLI version 1.0.0');
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-loop-wiring-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
   });
 
   afterEach(async () => {
@@ -75,7 +77,7 @@ describe('真接线：workunit.created 经 TriggerScheduler 唤醒 loop', () => 
 
   it('loop 进入 idle 后，eventBus 发 workunit.created（claimable=true）→ 2s 内跑新 observe（不等 15s 地板）', async () => {
     agentLoop = new AgentLoop(mockRole, fileStore);
-    const indexSpy = vi.spyOn(fileStore, 'getIndex');
+    const indexSpy = vi.spyOn(await workUnitObservationReader(), 'list');
     await agentLoop.start();
     // 等首轮 observe 完成并进入 idleSleep
     await vi.waitFor(() => {

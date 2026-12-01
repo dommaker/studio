@@ -1,5 +1,8 @@
 import { randomUUID } from 'node:crypto';
-import { parseAttestations, type AssignmentRecord, type PresentedContextCursor, type StepRecord, type StepRecordDetails, type WorkUnitMetadataRepository, type WorkUnitSnapshot } from '@dommaker/studio-shared';
+import { parseAttestations } from '@dommaker/studio-shared';
+import { getWorkUnitStore } from '../../core/store.js';
+import { WorkUnitMetadataRepository } from './persistence/metadata-repository.js';
+import type { AssignmentRecord, PresentedContextCursor, StepRecord, StepRecordDetails, WorkUnitSnapshot } from './persistence-types.js';
 import { cancelUnresolvedAssignments, verificationFromMetadata, type WorkUnitData } from './workunit-crud.js';
 import type { WorkUnitMetadata } from './workunit.types.js';
 import { parseWuMetadata } from './wu-metadata.js';
@@ -87,7 +90,9 @@ function evidenceFromMetadata(metadata: WorkUnitMetadata): AssignmentRecord['evi
 
 /** Agent 执行账本与 Assignment 生命周期的唯一语义写口。 */
 export class ExecutionJournal {
-  constructor(private readonly repository: WorkUnitMetadataRepository) {}
+  constructor(
+    private readonly repository: WorkUnitMetadataRepository = new WorkUnitMetadataRepository(getWorkUnitStore()),
+  ) {}
 
   /** 开始一个执行步：复用未决轮次；失败/恢复后的下一轮建立链接记录。 */
   async beginStep(input: BeginAssignmentInput): Promise<WorkUnitSnapshot | null> {

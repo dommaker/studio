@@ -61,6 +61,8 @@ const mockRegisterAgentPersistencePorts = vi.hoisted(() => vi.fn());
 vi.mock('../agent-sinks.js', () => ({ registerAgentPersistencePorts: mockRegisterAgentPersistencePorts }));
 const mockRegisterChannelPersistencePorts = vi.hoisted(() => vi.fn());
 vi.mock('../channel-sinks.js', () => ({ registerChannelPersistencePorts: mockRegisterChannelPersistencePorts }));
+const mockRegisterWorkUnitPersistencePorts = vi.hoisted(() => vi.fn());
+vi.mock('../workunit-persistence-sinks.js', () => ({ registerWorkUnitPersistencePorts: mockRegisterWorkUnitPersistencePorts }));
 const mockRequirementList = vi.hoisted(() => vi.fn());
 vi.mock('../../core/store.js', () => ({
   getRequirementStore: () => ({ list: mockRequirementList }),
@@ -153,6 +155,9 @@ describe('bootstrap/module-sinks 装配', () => {
   it('ARCH-02/04 与 RequirementReadPort 跨域读口完成装配', async () => {
     expect(mockRegisterProjectReadSink).toHaveBeenCalledTimes(1);
     expect(mockRegisterWorkUnitSinks).toHaveBeenCalledTimes(1);
+    expect(mockRegisterWorkUnitPersistencePorts).toHaveBeenCalledTimes(1);
+    expect(mockRegisterWorkUnitPersistencePorts.mock.invocationCallOrder[0])
+      .toBeLessThan(mockRegisterWorkUnitSinks.mock.invocationCallOrder[0]);
     expect(mockRegisterRequirementReadPort).toHaveBeenCalledTimes(1);
     expect(mockRegisterAgentPersistencePorts).toHaveBeenCalledTimes(1);
     expect(mockRegisterChannelPersistencePorts).toHaveBeenCalledTimes(1);

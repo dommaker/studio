@@ -3,7 +3,7 @@
  *
  * 派生端点 GET /channels/:id/suggestions 的数据源；不落库，每次按当前事实现算。
  * 推导输入 = 自动化的同一批事实：
- *   - 频道 WU 快照（FileStore.getIndex：review 子工单存在性/租约活性、updatedAt）
+ *   - 频道 WU 快照（workUnitSnapshotReader().list：review 子工单存在性/租约活性、updatedAt）
  *   - loop 活跃度：复用既有心跳聚合 summarizeRoleStates（INSTANCE_ALIVE_TIMEOUT_MS 单源，不另设）
  *   - 频道 members（parseChannels）
  * 状态列口径复用 shared 包 deriveDisplayState；「频道当前工单」拣选（原前端 wuSuggestions
@@ -19,9 +19,9 @@
  * 顶层容错：任何一步失败 → 空结果 + warn + degraded=true（#490：失败被吞 ≠ 无建议，
  * 标志透出给前端做可观测区分，fail-closed 语义不变），派生绝不抛出（同 current-pmo 原则）。
  */
-import { parseChannels, deriveDisplayState, FileStore, type WorkUnitSnapshot } from '@dommaker/studio-shared';
+import { parseChannels, deriveDisplayState, FileStore } from '@dommaker/studio-shared';
 // P2-c 拆环：summarizeRoleStates 转函数内动态 import（channels→agents 静态边清零）
-import { MANUAL_GATE_TYPES } from '../workunit/index.js';
+import { MANUAL_GATE_TYPES, workUnitSnapshotReader, type WorkUnitSnapshot } from '../workunit/index.js';
 import { parseWuMetadata } from '../workunit/index.js';
 import { summarizeBlockReason } from '../workunit/index.js';
 import { getChannelConfigStore, getStore } from '../../core/store.js';
@@ -202,8 +202,8 @@ async function deriveChannelSuggestionsInner(
     const channel = await configStore.get(channelId);
     if (!channel) return EMPTY;
 
-    // B2：channelId 过滤下推 getIndex（缓存命中只克隆命中行，不再全量快照后手 filter）
-    const channelWus = await fileStore.getIndex({ channelId });
+    // B2：channelId 过滤下推 WU snapshot reader（不再全量快照后手 filter）
+    const channelWus = await (await workUnitSnapshotReader()).list({ channelId });
     const current = pickCurrentWuSnapshot(channelWus, channelId);
     const memberIds = parseChannels(channel.members);
     if (!current) {

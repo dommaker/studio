@@ -1,10 +1,11 @@
 import fs from 'node:fs';
-import { FileStore } from '@dommaker/studio-shared';
+import { getWorkUnitStore, initStore } from '../../../../core/store.js';
 import { WorkUnitService, waitForReviewPassSettled } from '../../workunit-review.js';
 import { registerWorkUnitPorts } from '../../workunit-ports.js';
 
 const [, , mode, workUnitId] = process.argv;
-const fileStore = new FileStore(process.env.STUDIO_DATA_DIR);
+const fileStore = initStore(process.env.STUDIO_DATA_DIR);
+const workUnitStore = getWorkUnitStore();
 const markerFile = process.env.MERGE_MARKER_FILE;
 
 registerWorkUnitPorts({
@@ -30,8 +31,8 @@ async function main(): Promise<void> {
   }
   if (!workUnitId) throw new Error('workUnitId required');
   if (mode.startsWith('crash-')) {
-    const commitSnapshot = fileStore.commitSnapshot.bind(fileStore);
-    fileStore.commitSnapshot = async (event, snapshot, options) => {
+    const commitSnapshot = workUnitStore.commitSnapshot.bind(workUnitStore);
+    workUnitStore.commitSnapshot = async (event, snapshot, options) => {
       const metadata = JSON.parse(snapshot.metadata ?? '{}');
       if (mode === 'crash-before-git' && metadata.mergeIntent?.state === 'running') process.exit(42);
       if (mode === 'crash-before-cleanup' && snapshot.status === 'done' && metadata.mergeReceipt?.verification?.status === 'passed') {

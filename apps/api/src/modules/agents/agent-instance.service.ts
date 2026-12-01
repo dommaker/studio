@@ -93,7 +93,7 @@ export class AgentInstanceService {
   constructor(fileStore?: FileStore, agentStore: AgentStore = getAgentStore()) {
     this.fileStore = fileStore ?? getStore();
     this.agentStore = agentStore;
-    this.workUnitService = new WorkUnitService(this.fileStore);
+    this.workUnitService = new WorkUnitService();
   }
 
   async create(input: CreateInstanceInput): Promise<RuntimeStateData> {

@@ -12,12 +12,12 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import { FileStore, type WorkUnitSnapshot } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
 import { createFileStoreCore } from '@dommaker/studio-shared/file-io';
 
 import { getAgentTokenUsage, invalidateTokenUsageCache, aggregateTreeTokens, sumTokensForWorkUnits } from '../token-usage.service.js';
 import { AgentStore } from '../persistence.js';
-import { TREE_TOKEN_BUDGET } from '../../workunit/delegation-gate.js';
+import { TREE_TOKEN_BUDGET, type WorkUnitSnapshot } from '../../workunit/index.js';
 import { initStore } from '../../../core/store.js';
 
 let tmpDir: string;
@@ -225,9 +225,8 @@ describe('§10.5 getAgentTokenUsage', () => {
   it('自定义 FileStore 时可注入同 core 的 AgentStore，不读取全局数据根', async () => {
     const otherDir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-usage-other-'));
     try {
-      const core = createFileStoreCore(otherDir);
-      const otherFileStore = new FileStore(otherDir, undefined, core);
-      const agentStore = new AgentStore(core);
+      const otherFileStore = initStore(otherDir);
+      const agentStore = new AgentStore(createFileStoreCore(otherDir));
       await agentStore.createProfile({
         id: PROFILE_B,
         name: 'AgentB',

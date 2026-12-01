@@ -15,6 +15,7 @@ import {
 } from './current-wu-context.js';
 import { getStore } from '../../core/store.js';
 import { agentProfileReadPort, agentStateReadPort } from '../agents/index.js';
+import { workUnitSnapshotReader } from '../workunit/index.js';
 
 
 export type { AgentCurrentWorkUnit, AgentPmoSummary };
@@ -232,8 +233,8 @@ export class MonitoringService {
     const activeAgents = allStates.filter(s => s.status === 'active').length;
     const terminatedAgents = allStates.filter(s => s.status === 'terminated').length;
 
-    // WorkUnit counts from FileStore
-    const snapshots = await this.fileStore.getIndex();
+    // WorkUnit counts from the provider-owned snapshot read port
+    const snapshots = await (await workUnitSnapshotReader()).list();
 
     const totalWorkUnits = snapshots.length;
     const unassigned = countByStatus(snapshots, 'unassigned');

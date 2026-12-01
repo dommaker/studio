@@ -3,7 +3,10 @@
  * pending 人闸、频道说明和同问题去重，不调用模型，也不直接修改文档。
  */
 import { createHash } from 'node:crypto';
-import type { FileStore, WorkUnitSnapshot } from '@dommaker/studio-shared';
+import type { FileStore } from '@dommaker/studio-shared';
+import { getWorkUnitStore } from '../../core/store.js';
+import type { WorkUnitStore } from './persistence.js';
+import type { WorkUnitSnapshot } from './persistence-types.js';
 import { WorkUnitService } from './workunit-review.js';
 import { parseWuMetadata } from './wu-metadata.js';
 import { postWuSystemMessage } from './wu-messenger.js';
@@ -120,11 +123,11 @@ export function renderDocUpdateRequestMessage(request: DocUpdateRequestMetadata,
   ].join('\n');
 }
 
-async function resolveChannelId(input: DocUpdateFinding, fileStore: FileStore): Promise<string> {
+async function resolveChannelId(input: DocUpdateFinding, workUnitStore: WorkUnitStore): Promise<string> {
   const explicit = text(input.channelId);
   if (explicit) return explicit;
   if (input.sourceWorkUnitId) {
-    const source = (await fileStore.getIndex({ id: input.sourceWorkUnitId }))[0];
+    const source = (await workUnitStore.getIndex({ id: input.sourceWorkUnitId }))[0];
     if (source?.channelId) return source.channelId;
   }
   const system = (await (await workUnitPort('channel')).list({ name: '#系统', excludeArchived: true }))
@@ -133,14 +136,15 @@ async function resolveChannelId(input: DocUpdateFinding, fileStore: FileStore): 
 }
 
 export async function requestDocUpdate(input: DocUpdateFinding, fileStore: FileStore): Promise<DocUpdateRequestResult> {
+  const workUnitStore = getWorkUnitStore();
   const normalized = normalizeFinding(input);
-  const channelId = await resolveChannelId(input, fileStore);
+  const channelId = await resolveChannelId(input, workUnitStore);
   const errors = validate(normalized, channelId);
   if (errors.length > 0) return { outcome: 'invalid', errors };
 
   const request: DocUpdateRequestMetadata = { ...normalized, ...requestIdentity(normalized) };
-  const workUnits = new WorkUnitService(fileStore);
-  const before = findDuplicate(await fileStore.getIndex(), request);
+  const workUnits = new WorkUnitService(fileStore, undefined, workUnitStore);
+  const before = findDuplicate(await workUnitStore.getIndex(), request);
   if (before) return { outcome: 'duplicate', workUnitId: before.id };
 
   const scope = buildScope(request);
@@ -165,7 +169,7 @@ export async function requestDocUpdate(input: DocUpdateFinding, fileStore: FileS
   }, snapshots => !findDuplicate(snapshots, request));
 
   if (!created) {
-    const duplicate = findDuplicate(await fileStore.getIndex(), request);
+    const duplicate = findDuplicate(await workUnitStore.getIndex(), request);
     if (duplicate) return { outcome: 'duplicate', workUnitId: duplicate.id };
     throw new Error('文档申请未创建：去重守卫拒绝且找不到已有工单');
   }

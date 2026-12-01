@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { WorkUnitSnapshot } from '@dommaker/studio-shared';
+import { registerWorkUnitReadPorts, type WorkUnitSnapshot } from '../../workunit/index.js';
 
 const {
   mockConsumeTranscript,
@@ -87,12 +87,16 @@ function mockCommitted(entries: Array<Record<string, unknown>>): void {
 }
 
 function makeFileStore(snapshot: WorkUnitSnapshot): FileStoreDouble {
-  return {
+  const double: FileStoreDouble = {
     getIndex: vi.fn().mockResolvedValue([snapshot]),
     getProfile: vi.fn().mockResolvedValue(null),
     getState: vi.fn().mockResolvedValue({ roleId: 'role-a' }),
     listCurrentSnapshots: vi.fn().mockResolvedValue([snapshot]),
   };
+  registerWorkUnitReadPorts({
+    snapshots: { list: double.getIndex, listCurrent: double.listCurrentSnapshots },
+  });
+  return double;
 }
 
 interface FileStoreDouble {

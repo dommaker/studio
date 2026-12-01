@@ -229,7 +229,7 @@ export async function analyzeCircuitHealth(fileStore: FileStore): Promise<Sugges
             // create 完整承接 type/metadata、无 channelId 无 projectPath；id 用 service 生成
             // （create 不支持指定 id，无消费方依赖旧 okr- 前缀格式）
             try {
-              const wuService = new WorkUnitService(fileStore);
+              const wuService = new WorkUnitService();
               await wuService.create({
                 type: 'okr_proposal',
                 scope: `[OKR优化] ${kr.title}: 达成率 ${Math.round(ratio * 100)}% (${latest.value}/${kr.target}${kr.unit || ''})`,

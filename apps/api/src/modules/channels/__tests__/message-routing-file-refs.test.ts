@@ -13,7 +13,7 @@ import os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
 import { routeMessage } from '../message-routing.js';
 import { getChannelMessageService } from '../channel-message.service.js';
-import { WorkUnitService } from '../../workunit/index.js';
+import { WorkUnitService, workUnitSnapshotReader } from '../../workunit/index.js';
 import { initStore } from '../../../core/store.js';
 import { readStudioEvents, parseStudioEventPayload } from '@dommaker/studio-shared';
 import {
@@ -213,7 +213,7 @@ describe('路由层文件引用校验（#281）', () => {
 
 /** 读 WU 落档 metadata（snapshot.metadata 为 JSON 字符串） */
 async function getWuMetadata(workUnitId: string): Promise<Record<string, unknown>> {
-  const index = await fileStore.getIndex();
+  const index = await (await workUnitSnapshotReader()).list();
   const wu = index.find(w => w.id === workUnitId);
   return JSON.parse(wu!.metadata);
 }
@@ -268,7 +268,7 @@ describe('WU metadata.fileRefs 落档 + 归属 rung（#285，决策 #249 §4）'
     expect(metadata.workspaceRoot).toBe('/repo/chore');
     expect(metadata.fileRefs).toEqual([{ repo: '/repo/chore', path: 'src/a.ts' }]);
     // WU legacy workspaceId 已删除，不再取频道默认
-    const index = await fileStore.getIndex();
+    const index = await (await workUnitSnapshotReader()).list();
     expect(index.find(w => w.id === message.workUnitId)).not.toHaveProperty('workspaceId');
   });
 

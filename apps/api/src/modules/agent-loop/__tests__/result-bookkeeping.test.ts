@@ -8,10 +8,12 @@ import {
   prepareRecordBookkeeping,
   type RecordBookkeepingInput,
 } from '../result-bookkeeping';
-import type { WorkUnitMetadataRepository } from '@dommaker/studio-shared';
-import { ExecutionJournal, type StepBookkeeping } from '../../workunit/execution-journal.js';
-import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
-import type { WorkUnitData } from '../../workunit/workunit-crud.js';
+import {
+  ExecutionJournal,
+  type StepBookkeeping,
+  type WorkUnitData,
+  type WorkUnitMetadata,
+} from '../../workunit/index.js';
 import type { StepResult } from '../agent-loop.js';
 
 function makeWu(overrides: Partial<WorkUnitData> = {}): WorkUnitData {
@@ -54,7 +56,7 @@ function applyJournal(
       next = JSON.parse(updated.metadata as string);
       return Promise.resolve(null);
     },
-  } as unknown as WorkUnitMetadataRepository;
+  } as unknown as ConstructorParameters<typeof ExecutionJournal>[0];
   void new ExecutionJournal(repository).recordStepResult({ ...input, bookkeeping });
   return next as WorkUnitMetadata;
 }

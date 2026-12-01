@@ -4,7 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { FileKnowledgeStore, type KnowledgeEntry } from '@dommaker/harness';
 import { FileStore } from '@dommaker/studio-shared';
-import { WorkUnitService } from '../../workunit/index.js';
+import { WorkUnitService, workUnitSnapshotReader } from '../../workunit/index.js';
+import { initStore } from '../../../core/store.js';
 import type { LearningMetadata } from '../learning-metadata.js';
 import { applyTerminalLearningOutcome } from '../learning-outcomes.js';
 
@@ -34,9 +35,9 @@ describe('KnowledgeOutcomeEffects', () => {
 
   beforeEach(() => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'knowledge-outcome-effects-'));
-    fileStore = new FileStore(path.join(dir, 'data'));
+    fileStore = initStore(path.join(dir, 'data'));
     knowledgeStore = new FileKnowledgeStore({ baseDir: path.join(dir, 'knowledge') });
-    workUnits = new WorkUnitService(fileStore);
+    workUnits = new WorkUnitService();
   });
 
   afterEach(() => {
@@ -55,7 +56,7 @@ describe('KnowledgeOutcomeEffects', () => {
 
     expect(duplicate.id).toBe(first.id);
     expect(knowledgeStore.get('entry-1')!.sourceReferences).toHaveLength(2);
-    let snapshot = (await fileStore.getIndex({ id: anchor.id }))[0];
+    let snapshot = (await (await workUnitSnapshotReader()).list({ id: anchor.id }))[0];
     expect(snapshot.effects?.filter(effect => effect.idempotencyKey === knowledgeOutcomeIdempotencyKey(input.eventId))).toHaveLength(1);
     expect(snapshot.effectReceipts?.filter(receipt => receipt.outcome === 'succeeded')).toHaveLength(1);
 
@@ -65,7 +66,7 @@ describe('KnowledgeOutcomeEffects', () => {
     await recovered.waitForSettled();
 
     expect(knowledgeStore.get('entry-1')!.sourceReferences).toHaveLength(2);
-    snapshot = (await fileStore.getIndex({ id: anchor.id }))[0];
+    snapshot = (await (await workUnitSnapshotReader()).list({ id: anchor.id }))[0];
     expect(snapshot.effectReceipts?.filter(receipt => receipt.outcome === 'succeeded')).toHaveLength(1);
   });
 
@@ -84,7 +85,7 @@ describe('KnowledgeOutcomeEffects', () => {
     expect(knowledgeStore.get('entry-1')!.sourceReferences).toEqual(firstSourceReferences);
     expect(knowledgeStore.get('entry-2')!.sourceReferences).toHaveLength(2);
     expect(knowledgeStore.get('entry-2')!.maturity).toBe('verified');
-    const snapshot = (await fileStore.getIndex({ id: anchor.id }))[0];
+    const snapshot = (await (await workUnitSnapshotReader()).list({ id: anchor.id }))[0];
     expect(snapshot.effects?.find(effect => effect.kind === 'knowledge-outcome')?.status).toBe('succeeded');
     expect(snapshot.effectReceipts?.at(-1)?.result).toMatchObject({ matched: 2, updated: 1 });
   });

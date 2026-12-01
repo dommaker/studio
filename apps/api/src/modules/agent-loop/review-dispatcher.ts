@@ -21,9 +21,19 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { eventBus, parseChannels, deriveDisplayState, createSettledTracker, type FileStore, type EffectRecord, type WorkUnitSnapshot } from '@dommaker/studio-shared';
+import { eventBus, parseChannels, deriveDisplayState, createSettledTracker, type FileStore } from '@dommaker/studio-shared';
 import { agentProfileReadPort, agentStateReadPort, type AgentProfileData } from '../agents/index.js';
-import { WorkUnitService, EffectService, snapshotToData, type EffectHandlerContext, type WorkUnitData, type WorkUnitMetadata } from '../workunit/index.js';
+import {
+  WorkUnitService,
+  EffectService,
+  snapshotToData,
+  workUnitSnapshotReader,
+  type EffectHandlerContext,
+  type EffectRecord,
+  type WorkUnitData,
+  type WorkUnitMetadata,
+  type WorkUnitSnapshot,
+} from '../workunit/index.js';
 import { MANUAL_GATE_TYPES } from '../workunit/index.js';
 import { postWuSystemMessage } from '../workunit/index.js';
 import { parseWuMetadata, clearSessionBookkeeping } from '../workunit/index.js';
@@ -61,7 +71,7 @@ export class ReviewDispatcher {
     private workUnitService: WorkUnitService,
     private pmoReview?: { recoverEffects(): Promise<unknown> },
   ) {
-    this.effects = new EffectService(fileStore);
+    this.effects = new EffectService();
   }
 
   private async recoverPmoReviewEffects(): Promise<void> {
@@ -186,7 +196,7 @@ export class ReviewDispatcher {
   ): Promise<Record<string, unknown>> {
     const { effect, recovery } = context;
     const parent = snapshotToData(context.workUnit);
-    const snapshots = await this.fileStore.getIndex();
+    const snapshots = await (await workUnitSnapshotReader()).list();
     const existing = snapshots.find(snapshot => snapshot.parentId === parent.id && snapshot.type === 'review'
       && parseWuMetadata(snapshot.metadata).effectId === effect.id);
     if (existing) {
@@ -205,7 +215,7 @@ export class ReviewDispatcher {
       throw new Error('Review child already in flight — 已有未完结的评审子 WU');
     }
     // createGuarded 拒绝后复读：同 Effect 已建单或旧链路的在途子单都可认养，绝不补建第二个。
-    const latest = await this.fileStore.getIndex();
+    const latest = await (await workUnitSnapshotReader()).list();
     const adopted = latest.find(snapshot => snapshot.parentId === parent.id && snapshot.type === 'review'
       && (parseWuMetadata(snapshot.metadata).effectId === effect.id
         || (snapshot.status !== 'done' && snapshot.status !== 'closed')));
@@ -259,7 +269,7 @@ export class ReviewDispatcher {
 
   /** 进程启动恢复入口：不依赖 EventBus 是否收到过状态事件。 */
   async recoverEffects() {
-    const snapshots = await this.fileStore.getIndex();
+    const snapshots = await (await workUnitSnapshotReader()).list();
     for (const snapshot of snapshots) {
       if (snapshot.status === 'in_review') continue;
       for (const effect of snapshot.effects ?? []) {
@@ -273,7 +283,7 @@ export class ReviewDispatcher {
         && (effect.trigger === 'manual' || (autoReviewEnabled() && snapshot.status === 'in_review')),
     });
     // recover 不执行未到期的意图，但必须重建其进程内唤醒定时器。
-    const latest = await this.fileStore.getIndex();
+    const latest = await (await workUnitSnapshotReader()).list();
     for (const snapshot of latest) {
       const before = snapshots.find(item => item.id === snapshot.id);
       for (const effect of snapshot.effects ?? []) {
@@ -321,7 +331,7 @@ export class ReviewDispatcher {
 
   /** 同父唯一性：已有未完结 review 子 WU（锁外预检——友好报错用；原子保证在锁内 guard） */
   private async hasUnfinishedReviewChild(parentId: string): Promise<boolean> {
-    const snapshots = await this.fileStore.getIndex();
+    const snapshots = await (await workUnitSnapshotReader()).list();
     return !this.hasNoUnfinishedReviewChild(parentId)(snapshots);
   }
 
@@ -646,7 +656,6 @@ let _reviewDispatcher: ReviewDispatcher | null = null;
 
 export function getReviewDispatcher(): ReviewDispatcher {
   if (!_reviewDispatcher) {
-    const { FileStore } = require('@dommaker/studio-shared') as typeof import('@dommaker/studio-shared');
     const { WorkUnitService } = require('../workunit/index.js') as typeof import('../workunit/index.js');
     const fileStore = getStore();
     const workUnitService = new WorkUnitService(fileStore);

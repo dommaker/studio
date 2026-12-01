@@ -4,8 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { FileStore } from '@dommaker/studio-shared';
 import { workUnitSchema } from '@dommaker/studio-contract';
-import { EffectService, postWuSystemMessage, registerWorkUnitPorts, toWorkUnitWire, workUnitPort, WorkUnitService, type WorkUnitData } from '../../workunit/index.js';
-import { initStore } from '../../../core/store.js';
+import { EffectService, postWuSystemMessage, registerWorkUnitPorts, toWorkUnitWire, workUnitPort, workUnitSnapshotReader, WorkUnitService, type WorkUnitData } from '../../workunit/index.js';
+import { getWorkUnitStore, initStore } from '../../../core/store.js';
 
 const operator = { id: 'operator-1', type: 'Operator' } as const;
 
@@ -47,7 +47,7 @@ describe('WU 外部回复 Effect', () => {
       channelId: 'channel-1', workUnitId: wu.id, agentName: 'developer',
       content: '已完成第一步', replyToId: 'anchor-1', meta: { cardType: 'progress' },
     });
-    const projection = await new EffectService(store).getProjection(wu.id);
+    const projection = await new EffectService().getProjection(wu.id);
     expect(projection.effects).toHaveLength(1);
     expect(projection.effects[0]).toMatchObject({
       kind: 'external-reply', status: 'succeeded', attempts: 1,
@@ -85,7 +85,7 @@ describe('WU 外部回复 Effect', () => {
     const messages = await store.queryMessages('channel-1', { workUnitId: wu.id });
     expect(messages).toHaveLength(1);
     expect(messages[0]).toMatchObject({ content: '崩溃前已落盘' });
-    const projection = await new EffectService(store).getProjection(wu.id);
+    const projection = await new EffectService().getProjection(wu.id);
     expect(projection.effects[0]).toMatchObject({
       status: 'succeeded', attempts: 2, payload: { messageId: messages[0].id },
     });
@@ -111,13 +111,13 @@ describe('WU 外部回复 Effect', () => {
     expect(await store.queryMessages('channel-1', { workUnitId: wu.id })).toHaveLength(0);
     await vi.advanceTimersByTimeAsync(30_000);
     await vi.waitFor(async () => {
-      const projection = await new EffectService(store).getProjection(wu.id);
+      const projection = await new EffectService().getProjection(wu.id);
       expect(projection.effects[0]).toMatchObject({ status: 'succeeded', attempts: 2 });
     });
     vi.useRealTimers();
 
     expect(await store.queryMessages('channel-1', { workUnitId: wu.id })).toHaveLength(1);
-    const projection = await new EffectService(store).getProjection(wu.id);
+    const projection = await new EffectService().getProjection(wu.id);
     expect(projection.effects[0]).toMatchObject({ status: 'succeeded', attempts: 2 });
     expect(projection.receipts.map(receipt => receipt.outcome)).toEqual(['retrying', 'succeeded']);
   });
@@ -146,7 +146,7 @@ describe('WU 外部回复 Effect', () => {
 
     expect(appendCalls).toBe(1);
     expect(await store.queryMessages('channel-1', { workUnitId: wu.id })).toHaveLength(1);
-    const projection = await new EffectService(store).getProjection(wu.id);
+    const projection = await new EffectService().getProjection(wu.id);
     expect(projection.effects[0]).toMatchObject({ status: 'succeeded', attempts: 1 });
     expect(projection.receipts).toHaveLength(1);
   });
@@ -168,7 +168,7 @@ describe('WU 外部回复 Effect', () => {
     await recoverExternalReplies(store);
     vi.useRealTimers();
 
-    const projection = await new EffectService(store).getProjection(wu.id);
+    const projection = await new EffectService().getProjection(wu.id);
     expect(projection.effects[0]).toMatchObject({ status: 'failed', attempts: 3 });
     expect(projection.receipts.map(receipt => receipt.outcome)).toEqual(['retrying', 'retrying', 'failed']);
     expect(alerts).toHaveLength(1);
@@ -193,7 +193,7 @@ describe('WU 外部回复 Effect', () => {
     vi.useRealTimers();
 
     expect(recovered.attempted).toBe(0);
-    const projection = await new EffectService(store).getProjection(wu.id);
+    const projection = await new EffectService().getProjection(wu.id);
     expect(projection.effects[0]).toMatchObject({ kind: 'external-reply', status: 'cancelled', attempts: 1 });
     expect(projection.receipts.at(-1)).toMatchObject({ outcome: 'cancelled', recovery: 'revocation' });
     expect(await store.queryMessages('channel-1', { workUnitId: wu.id })).toHaveLength(0);
@@ -209,14 +209,14 @@ describe('WU 外部回复 Effect', () => {
     await expect(postWuSystemMessage(wu, '撤销前已发送', { fileStore: store })).rejects.toThrow('crash after append');
     store.appendMessage = originalAppend;
 
-    const current = (await store.getIndex({ id: wu.id }))[0]!;
+    const current = (await (await workUnitSnapshotReader()).list({ id: wu.id }))[0]!;
     const running = {
       ...current,
       effects: current.effects?.map(effect => ({
         ...effect, status: 'running' as const, nextAttemptAt: undefined,
       })),
     };
-    await store.commitSnapshot({
+    await getWorkUnitStore().commitSnapshot({
       type: 'updated', wuId: wu.id, timestamp: new Date().toISOString(),
       data: running as unknown as Record<string, unknown>,
     }, running);
@@ -226,7 +226,7 @@ describe('WU 外部回复 Effect', () => {
     const recovered = await recoverExternalReplies(store);
 
     expect(recovered).toMatchObject({ attempted: 1, succeeded: 1 });
-    const projection = await new EffectService(store).getProjection(wu.id);
+    const projection = await new EffectService().getProjection(wu.id);
     expect(projection.effects[0]).toMatchObject({ status: 'succeeded', attempts: 2 });
     expect(projection.receipts.at(-1)).toMatchObject({
       outcome: 'succeeded', recovery: 'running-reconciled', result: { duplicatePrevented: true },
@@ -238,14 +238,14 @@ describe('WU 外部回复 Effect', () => {
     const wu = await createWorkUnit();
     store.appendMessage = async () => { throw new Error('unknown whether sent'); };
     await expect(postWuSystemMessage(wu, '结果不确定', { fileStore: store })).rejects.toThrow('unknown whether sent');
-    const current = (await store.getIndex({ id: wu.id }))[0]!;
+    const current = (await (await workUnitSnapshotReader()).list({ id: wu.id }))[0]!;
     const running = {
       ...current,
       effects: current.effects?.map(effect => ({
         ...effect, status: 'running' as const, nextAttemptAt: undefined,
       })),
     };
-    await store.commitSnapshot({
+    await getWorkUnitStore().commitSnapshot({
       type: 'updated', wuId: wu.id, timestamp: new Date().toISOString(),
       data: running as unknown as Record<string, unknown>,
     }, running);
@@ -255,7 +255,7 @@ describe('WU 外部回复 Effect', () => {
     const recovered = await recoverExternalReplies(store);
 
     expect(recovered).toMatchObject({ attempted: 1, succeeded: 0, failed: 0 });
-    const projection = await new EffectService(store).getProjection(wu.id);
+    const projection = await new EffectService().getProjection(wu.id);
     expect(projection.effects[0]).toMatchObject({ status: 'needs_reconciliation', attempts: 2 });
     expect(await store.queryMessages('channel-1', { workUnitId: wu.id })).toHaveLength(0);
   });

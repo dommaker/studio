@@ -11,7 +11,7 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import { FileStore, stringifyChannels } from '@dommaker/studio-shared';
 import { WorkUnitService } from '../workunit-review.js';
-import { initStore } from '../../../core/store.js';
+import { getWorkUnitStore, initStore } from '../../../core/store.js';
 
 describe('#466: WorkUnit create() routing.implement expansion', () => {
   let tmpDir: string;
@@ -34,7 +34,7 @@ describe('#466: WorkUnit create() routing.implement expansion', () => {
   }
 
   async function childrenOf(parentId: string) {
-    const all = await fileStore.getIndex();
+    const all = await getWorkUnitStore().getIndex();
     return all.filter(s => s.parentId === parentId);
   }
 

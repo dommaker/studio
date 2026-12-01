@@ -23,6 +23,7 @@ import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
 import type { WorkUnitData } from '../../workunit/workunit-crud.js';
 import { projectService, PROJECT_STATUS, type ProjectData, type PmoMap } from '../project.service.js';
 import { applyPlanRuling, validateRulingItems, PlanRulingError } from '../plan-ruling.js';
+import { initStore } from '../../../core/store.js';
 
 let tmpDir: string;
 let fileStore: FileStore;
@@ -66,7 +67,7 @@ async function createRulingWu(project?: ProjectData): Promise<WorkUnitData> {
 
 beforeEach(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'plan-ruling-'));
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   wuService = new WorkUnitService(fileStore);
   await fileStore.createChannel({
     id: 'ch-test', name: '#test', type: 'rnd',

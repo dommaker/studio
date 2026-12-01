@@ -1,11 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
-import {
-  FileStore,
-  WorkUnitMetadataRepository,
-  type EffectReceipt,
-  type EffectRecord,
-  type WorkUnitSnapshot,
-} from '@dommaker/studio-shared';
+import { getWorkUnitStore } from '../../core/store.js';
+import type { WorkUnitStore } from './persistence.js';
+import { WorkUnitMetadataRepository } from './persistence/metadata-repository.js';
+import type { EffectReceipt, EffectRecord, WorkUnitSnapshot } from './persistence-types.js';
 import { assertMandateActive } from './mandate.js';
 import { MANUAL_GATE_TYPES } from './workunit.types.js';
 import { parseWuMetadata } from './wu-metadata.js';
@@ -146,15 +143,15 @@ export class EffectService {
   private readonly retryDelayMs: number;
 
   constructor(
-    private readonly fileStore: FileStore,
+    private readonly workUnitStore: WorkUnitStore = getWorkUnitStore(),
     opts: { retryDelayMs?: number } = {},
   ) {
-    this.repository = new WorkUnitMetadataRepository(fileStore);
+    this.repository = new WorkUnitMetadataRepository(workUnitStore);
     this.retryDelayMs = opts.retryDelayMs ?? EFFECT_RETRY_DELAY_MS;
   }
 
   async getProjection(workUnitId: string): Promise<EffectProjection> {
-    const snapshot = (await this.fileStore.getIndex({ id: workUnitId }))[0];
+    const snapshot = (await this.workUnitStore.getIndex({ id: workUnitId }))[0];
     return { effects: snapshot?.effects ?? [], receipts: snapshot?.effectReceipts ?? [] };
   }
 
@@ -355,7 +352,7 @@ export class EffectService {
     } = {},
   ): Promise<EffectRecoveryResult> {
     const result: EffectRecoveryResult = { attempted: 0, succeeded: 0, failed: 0, cancelled: 0 };
-    const snapshots = await this.fileStore.getIndex();
+    const snapshots = await this.workUnitStore.getIndex();
     for (const snapshot of snapshots) {
       for (const effect of snapshot.effects ?? []) {
         if (!['queued', 'running', 'needs_reconciliation'].includes(effect.status)) continue;

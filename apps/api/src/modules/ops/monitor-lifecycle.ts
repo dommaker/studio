@@ -19,6 +19,7 @@ import { pruneTraceLogs } from '@dommaker/harness';
 import { studioPath } from '@dommaker/studio-shared/studio-dir';
 import type { FileStore } from '@dommaker/studio-shared';
 import { logger } from '@dommaker/studio-shared/node';
+import { workUnitSnapshotReader } from '../workunit/index.js';
 
 /**
  * 生命周期的实例级状态（由 MonitorService 实例持有并传入，保持 per-instance 语义）。
@@ -145,7 +146,7 @@ export async function dataLifecycle(fileStore: FileStore, state: LifecycleState)
     // 2. Delete WorkUnit older than 90 days (replaces GoalExecution TTL)
     try {
       const execCutoffMs = Date.now() - 90 * 24 * 3600_000;
-      const allWu = await fileStore.getIndex();
+      const allWu = await (await workUnitSnapshotReader()).list();
       // #540：加终态守卫——仅删 done/closed。原「无状态过滤」是 G31 GoalExecution TTL
       // （执行记录，无生命周期状态）迁到 WorkUnit 时机械沿用的产物，非有意设计；
       // 进行中/阻塞的长周期单不再被强删（僵尸单走探测告警/人审，不走静默删除）。

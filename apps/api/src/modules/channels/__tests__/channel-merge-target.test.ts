@@ -18,7 +18,9 @@ import express from 'express';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { FileStore } from '@dommaker/studio-shared';
+import { workUnitSnapshotReader } from '../../workunit/index.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { initStore } from '../../../core/store.js';
 
 vi.mock('../../middleware/auth.js', () => ({
   requireAuth: () => (_q: unknown, _s: unknown, n: () => void) => n(),
@@ -80,7 +82,7 @@ afterAll(async () => {
 });
 
 beforeEach(() => {
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   workUnitService = new WorkUnitService(fileStore);
 });
 
@@ -159,7 +161,7 @@ describe('#632: POST /:id/messages intent', () => {
     expect(res.status).toBe(201);
     const body = await res.json();
     expect(body.data.workUnitId).toBeTruthy();
-    const snap = (await fileStore.getIndex()).find(s => s.id === body.data.workUnitId);
+    const snap = (await (await workUnitSnapshotReader()).list()).find(s => s.id === body.data.workUnitId);
     expect(snap!.status).toBe('unassigned');
     expect(snap!.assigneeId).toBeNull();
   });
