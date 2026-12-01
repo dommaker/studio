@@ -31,7 +31,8 @@ import { studioPath } from '@dommaker/studio-shared/studio-dir';
 import { RequirementStore } from '../modules/requirements/persistence.js';
 import { EvolutionProposalStore } from '../modules/evolution/persistence.js';
 import { AgentStore } from '../modules/agents/persistence.js';
-import { ChannelConfigStore } from '../modules/channels/persistence.js';
+import { ChannelConfigStore, ChannelMessageStore } from '../modules/channels/persistence.js';
+import type { WorkUnitArchiveAnchorReader } from '../modules/channels/index.js';
 import { FileWorkUnitEventLogReader, WorkUnitStore } from '../modules/workunit/persistence.js';
 
 interface StoreEntry {
@@ -39,6 +40,7 @@ interface StoreEntry {
   readonly store: FileStore;
   readonly workUnitStore: WorkUnitStore;
   readonly workUnitEventLogReader: FileWorkUnitEventLogReader;
+  readonly archiveAnchorReader: WorkUnitArchiveAnchorReader;
 }
 
 /** 统一内部 persistence 组合；后续域在此扩展，不向消费方暴露总 store。 */
@@ -47,6 +49,7 @@ interface PersistenceComposition {
   readonly evolutionProposalStore: EvolutionProposalStore;
   readonly agentStore: AgentStore;
   readonly channelConfigStore: ChannelConfigStore;
+  readonly channelMessageStore: ChannelMessageStore;
 }
 
 /** 按数据根缓存的惰性实例（未钉定时的兜底面） */
@@ -73,6 +76,7 @@ function createEntry(root: string): StoreEntry {
     core,
     workUnitStore,
     workUnitEventLogReader: new FileWorkUnitEventLogReader(core),
+    archiveAnchorReader,
     store: new FileStore(root, undefined, core, archiveAnchorReader),
   };
 }
@@ -106,7 +110,7 @@ export function getStore(): FileStore {
 }
 
 function getPersistenceComposition(): PersistenceComposition {
-  const { core } = getEntry();
+  const { core, archiveAnchorReader } = getEntry();
   let composition = compositions.get(core);
   if (!composition) {
     composition = {
@@ -114,6 +118,7 @@ function getPersistenceComposition(): PersistenceComposition {
       evolutionProposalStore: new EvolutionProposalStore(core),
       agentStore: new AgentStore(core),
       channelConfigStore: new ChannelConfigStore(core),
+      channelMessageStore: new ChannelMessageStore(core, archiveAnchorReader),
     };
     compositions.set(core, composition);
   }
@@ -138,6 +143,11 @@ export function getAgentStore(): AgentStore {
 /** Channels owner 与 bootstrap 专用；跨域消费只能经 ports。 */
 export function getChannelConfigStore(): ChannelConfigStore {
   return getPersistenceComposition().channelConfigStore;
+}
+
+/** Channels Messages owner 与 bootstrap 专用；跨域消费只能经只读 provider。 */
+export function getChannelMessageStore(): ChannelMessageStore {
+  return getPersistenceComposition().channelMessageStore;
 }
 
 /** WorkUnit owner 与 bootstrap 专用；跨域消费只能经 provider-owned ports。 */

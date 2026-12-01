@@ -7,6 +7,7 @@
 import { type FileStore } from '@dommaker/studio-shared';
 import { WorkUnitService } from '../workunit/index.js';
 import { parseWuMetadata } from '../workunit/index.js';
+import { getChannelMessageStore } from '../../core/store.js';
 
 /**
  * #495（方案 a，票内预授权 2026-09-11）：合并窗口内在途状态——终态（done/closed）
@@ -44,11 +45,11 @@ export type MergeTargetResolution =
  */
 export async function resolveMergeTarget(
   channelId: string,
-  fs: FileStore,
+  _fs: FileStore,
   wuService: WorkUnitService,
   now: Date = new Date(),
 ): Promise<MergeTargetResolution> {
-  const { messages: recentHuman } = await fs.readMessagesTail(channelId, {
+  const { messages: recentHuman } = await getChannelMessageStore().readMessagesTail(channelId, {
     limit: 20,
     match: m => m.authorType === 'human',
   });

@@ -21,6 +21,8 @@ import { dispatchMonitorAlerts } from '../modules/ops/index.js';
 import { CODE_WORKTREE_TYPES, resolveVerifyCommands, runWuVerification } from '../core/wu-verification.js';
 import type { FileStore } from '@dommaker/studio-shared';
 import { logger } from '@dommaker/studio-shared/node';
+import { channelMessageReadPort } from '../core/channel-message-read-port.js';
+import { getChannelMessageStore } from '../core/store.js';
 
 function channelMessages(fileStore: FileStore): ChannelMessageService {
   return new ChannelMessageService(fileStore);
@@ -77,13 +79,22 @@ export function registerWorkUnitSinks(): void {
         input.workUnitId,
         { channelId: input.channelId, before: input.before, limit: input.limit },
       ),
+      getMessageById: async input => (await channelMessageReadPort()).getMessageById(input.messageId, input.channelId),
+      findAnchorMessage: async input => {
+        const reader = await channelMessageReadPort();
+        let messages = await reader.queryMessages(input.channelId, { workUnitId: input.workUnitId });
+        if (messages.length === 0) messages = await reader.queryAllMessages({ workUnitId: input.workUnitId });
+        return messages
+          .filter(message => !message.replyToId)
+          .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime())[0] ?? null;
+      },
       linkWorkUnit: input => channelMessages(input.fileStore).linkWorkUnit(
         input.messageId, input.workUnitId, input.channelId,
       ),
       resolveRouting: input => resolveOrNotice(input.fileStore, input.channelId, input.stage, {
         notConfiguredText: input.notConfiguredText,
       }),
-      thawWorkUnitMessages: input => input.fileStore.thawWorkUnitMessages(input.workUnitId),
+      thawWorkUnitMessages: input => getChannelMessageStore().thawWorkUnitMessages(input.workUnitId),
     },
     audit: recordAgentDecision,
     projectRead: {

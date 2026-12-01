@@ -1,4 +1,4 @@
-/** Channels 域频道配置落盘模型；Messages 类型仍由 shared 持有至 Phase 3。 */
+/** Channels 域频道配置与消息落盘模型。 */
 
 export interface ChannelData {
   id: string;
@@ -24,4 +24,69 @@ export interface ChannelConfigFilter {
   name?: string;
   type?: string;
   excludeArchived?: boolean;
+}
+
+export interface ChannelMessageData {
+  id: string;
+  channelId: string;
+  workUnitId: string | null;
+  authorType: string;
+  agentName: string | null;
+  content: string;
+  replyToId: string | null;
+  meta: string;
+  createdAt: string;
+}
+
+/** 带删除标记的消息（JSONL tombstone）。 */
+export interface ChannelMessageRow extends ChannelMessageData {
+  deleted?: boolean;
+}
+
+export interface QueryOpts {
+  workUnitId?: string;
+  authorType?: string;
+  since?: string;
+  before?: string;
+  limit?: number;
+}
+
+export interface MessagePageOpts {
+  before?: string;
+  limit?: number;
+  includeTotal?: boolean;
+}
+
+export interface MessagePage {
+  messages: ChannelMessageData[];
+  total: number;
+  hasMore: boolean;
+}
+
+export interface MessageCompactionOptions {
+  checkInterval?: number;
+  minLines?: number;
+  deadRatio?: number;
+}
+
+export interface MessageArchiveOptions {
+  maxAgeDays?: number;
+  now?: () => Date;
+}
+
+export interface ChannelMessageStoreOptions {
+  messageCompaction?: MessageCompactionOptions;
+  messageArchive?: MessageArchiveOptions;
+}
+
+/** Messages 归档所需的 WorkUnit 最小锚点；由组合根结构投影注入。 */
+export interface WorkUnitArchiveAnchor {
+  readonly id: string;
+  readonly status: string;
+  readonly closedAt?: string | null;
+  readonly updatedAt: string;
+}
+
+export interface WorkUnitArchiveAnchorReader {
+  listArchiveAnchors(): Promise<readonly WorkUnitArchiveAnchor[]>;
 }

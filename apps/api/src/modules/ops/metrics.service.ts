@@ -5,7 +5,7 @@
  *   - WorkUnitSnapshotReader（状态机快照 + metadata）
  *   - WorkUnitEventLogReader（created/claimed/completed/blocked/updated committed 事件）
  *   - 统一事件文件（D18: ~/.studio/logs/studio-events.jsonl；workunit:tokens、monitor:alert）
- *   - 频道 messages.jsonl（authorType=human，经 FileStore.queryAllMessages）
+ *   - 频道 messages（authorType=human，经 Channels 只读 provider 增量投影）
  *
  * 窗口默认 7d（opts.windowDays 可调）；60s 内存缓存防连打。
  * 口径原则：数据不足 → 显式 0 / null + source='insufficient-data'，不编造。

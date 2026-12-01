@@ -10,7 +10,26 @@ export {
   resetChannelConfigReadPort,
 } from './channel-config-read-port.js';
 export type { ChannelConfigReadPort } from './channel-config-read-port.js';
-export type { ChannelConfigFilter, ChannelData } from './persistence-types.js';
+export type {
+  ChannelConfigFilter,
+  ChannelData,
+  ChannelMessageData,
+  ChannelMessageRow,
+  QueryOpts,
+  MessagePageOpts,
+  MessagePage,
+  MessageCompactionOptions,
+  MessageArchiveOptions,
+  WorkUnitArchiveAnchor,
+  WorkUnitArchiveAnchorReader,
+} from './persistence-types.js';
+
+export {
+  channelMessageReadPort,
+  registerChannelMessageReadPort,
+  resetChannelMessageReadPort,
+} from './channel-message-read-port.js';
+export type { ChannelMessageReadPort, ChannelMessageSourceHead } from './channel-message-read-port.js';
 
 export {
   channelAgentProfileWritePort,

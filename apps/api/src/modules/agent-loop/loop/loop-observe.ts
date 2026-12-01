@@ -7,7 +7,7 @@
  * ARCH-05：回复水位与唤醒闩锁由本类独占，实例/存活经窄 getter 读取。
  * PERF-03：WU/channel 全局观察移交共享协调器，本类只保留角色视图与回复水位。
  */
-import type { ChannelMessageData } from '@dommaker/studio-shared';
+import { channelMessageReadPort, type CoreChannelMessageData as ChannelMessageData } from '../../../core/channel-message-read-port.js';
 import { workUnitObservationReader } from '../../workunit/index.js';
 import type { Observations } from '../agent-loop.types.js';
 import type { ObserverDeps } from './loop-deps.js';
@@ -50,14 +50,15 @@ export class LoopObserver {
     if (activeWuIds.length > 0) {
       const boundaryMs = shared.activeBoundaryMs;
       const channelSet = channelFilter ? new Set(channelFilter) : null;
-      const scanChannelIds = (await deps.fileStore.listMessageChannelIds())
+      const messageReader = await channelMessageReadPort();
+      const scanChannelIds = (await messageReader.listMessageChannelIds())
         .filter(id => !channelSet || channelSet.has(id));
       const perChannel = await Promise.all(scanChannelIds.map(async cid => {
         try {
           const wm = this.replyScanWatermarks.get(cid) ?? 0;
-          let delta = await deps.fileStore.readChannelMessagesDelta(cid, wm, { boundarySinceMs: boundaryMs });
+          let delta = await messageReader.readChannelMessagesDelta(cid, wm, { boundarySinceMs: boundaryMs });
           if (!delta.valid && wm !== 0) {
-            delta = await deps.fileStore.readChannelMessagesDelta(cid, 0, { boundarySinceMs: boundaryMs });
+            delta = await messageReader.readChannelMessagesDelta(cid, 0, { boundarySinceMs: boundaryMs });
           }
           if (delta.valid) this.replyScanWatermarks.set(cid, delta.newOffset);
           return delta.messages;

@@ -28,7 +28,7 @@ import {
 } from './file-ref-vocabulary.js';
 import { writeStudioEvent } from '@dommaker/studio-shared';
 import { recordAgentDecision } from '../audit-logs/index.js';
-import { getChannelConfigStore, getStore } from '../../core/store.js';
+import { getChannelConfigStore, getChannelMessageStore, getStore } from '../../core/store.js';
 import { logger } from '@dommaker/studio-shared/node';
 
 /**
@@ -175,7 +175,7 @@ export async function routeMessage(
   // Priority 1: Thread reply — inherit workUnitId from parent
   if (replyToId) {
     // #524 P1-1：父消息必在本频道（replyToId 来自本频道 UI），按频道直查不再全频道扇出
-    const found = await resolvedFs.getMessageById(replyToId, channelId);
+    const found = await getChannelMessageStore().getMessageById(replyToId, channelId);
     // #327：父消息不在热层（已归档 = getMessageById 热只读不可见；与「彻底不存在」不可区分）
     // → 引用降级放行：帖子成立、replyToId 保留（前端引用预览自然缺失）、
     // workUnitId 继承失效落 null、不触发挂起复活——不整帖抛错

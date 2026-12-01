@@ -10,6 +10,7 @@ import { FileStore } from '@dommaker/studio-shared';
 import { NotificationService } from '../notifications/index.js';
 import { MANUAL_GATE_TYPES, parseWuMetadata, parseWuTitle, snapshotToData, workUnitSnapshotReader } from '../workunit/index.js';
 import { getStore } from '../../core/store.js';
+import { channelMessageReadPort } from '../../core/channel-message-read-port.js';
 
 
 export interface ActionCenterStateItem {
@@ -134,11 +135,12 @@ export class ActionCenterService {
   private async resolveWaitingMessageId(wuId: string, channelId: string | null): Promise<string | null> {
     if (!channelId) return null;
     try {
-      const { lastMessageId: version } = await this.fileStore.getChannelVersion(channelId);
+      const messageReader = await channelMessageReadPort();
+      const { lastMessageId: version } = await messageReader.getChannelVersion(channelId);
       const key = `${wuId}:${channelId}`;
       const cached = this.waitingMessageCache.get(key);
       if (cached && cached.version === version) return cached.messageId;
-      const { messages } = await this.fileStore.readMessagesTail(channelId, {
+      const { messages } = await messageReader.readMessagesTail(channelId, {
         limit: 1,
         match: m => m.workUnitId === wuId && m.authorType !== 'human',
       });

@@ -1,6 +1,6 @@
-/** Channel config persistence 生产组合步骤；在 Agent sinks 之后、业务消费前装配。 */
-import { getChannelConfigStore } from '../core/store.js';
-import { registerChannelConfigReadPort } from '../modules/channels/index.js';
+/** Channel persistence 生产组合步骤；在 Agent sinks 之后、业务消费前装配。 */
+import { getChannelConfigStore, getChannelMessageStore } from '../core/store.js';
+import { registerChannelConfigReadPort, registerChannelMessageReadPort } from '../modules/channels/index.js';
 import { registerAgentReadPorts } from '../modules/agents/index.js';
 import { registerRequirementChannelReadPort } from '../modules/requirements/index.js';
 import { registerDefaultChannelWritePort } from '../modules/ops/index.js';
@@ -9,6 +9,7 @@ import {
   createAgentChannelReadAdapter,
   createAgentChannelWriteAdapter,
   createChannelConfigReadAdapter,
+  createChannelMessageReadAdapter,
   createDefaultChannelWriteAdapter,
   createRequirementChannelReadAdapter,
   createWorkUnitChannelConfigAdapter,
@@ -17,6 +18,7 @@ import {
 export function registerChannelPersistencePorts(): void {
   const store = getChannelConfigStore();
   registerChannelConfigReadPort(createChannelConfigReadAdapter(store));
+  registerChannelMessageReadPort(createChannelMessageReadAdapter(getChannelMessageStore()));
   registerAgentReadPorts({
     channel: {
       ...createAgentChannelReadAdapter(store),

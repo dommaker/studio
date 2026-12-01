@@ -6,7 +6,7 @@
 // #686：表驱动 + mountSoftSteps 单循环，加载/挂载失败只 warn（纪律固化在 soft-steps.ts）；
 // 新增冷启动任务 = 表里加一行。
 
-import { getStore } from '../core/store.js';
+import { getChannelMessageStore } from '../core/store.js';
 import { mountSoftSteps, type SoftStep } from './soft-steps.js';
 import { logger } from '@dommaker/studio-shared/node';
 
@@ -67,11 +67,11 @@ const WARMUP_TASKS: readonly SoftStep[] = [
   },
   {
     // #327：频道消息按 WU 生命周期归档——超龄活消息从热文件搬入冷文件
-    // （FileStore.archiveChannelMessages，详见 studio-shared CONTEXT.md）。
+    // （ChannelMessageStore.archiveChannelMessages，详见 channels/CONTEXT.md）。
     // 与 #173/#213 同一挂载机制：启动后跑一次 + 每 24h，独立 interval 句柄。
     name: 'message-archive',
     run: async () => {
-      const archiveStore = getStore();
+      const archiveStore = getChannelMessageStore();
       const runMessageArchive = () => archiveStore.archiveChannelMessages()
         .then(({ archivedMessages }) => {
           if (archivedMessages > 0) {

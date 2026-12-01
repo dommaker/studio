@@ -20,7 +20,7 @@
  * 依赖说明（ARCH-02）：频道发送走 message 端口，PMO 归因走 project-read 端口；
  * 实现由 bootstrap 装配，本模块不再 lazy import 上层模块。
  */
-import { FileStore, type ChannelMessageData } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
 import { NotificationService } from '../notifications/index.js';
 import { workUnitPort, type WorkUnitMessageMeta as MessageMeta, type WorkUnitMessageRecord as MessageRecord } from './workunit-ports.js';
 import { parseWuMetadata, parseWuTitle } from './wu-metadata.js';
@@ -44,15 +44,8 @@ export interface PostWuSystemMessageOptions {
 /** anchor 查找（原 agent-loop.findAnchorMessage，收敛于此、不再导出）：该 WU 频道线程的首条根消息。
  * 工单 27：频道内预过滤——先只扫 WU 所在频道；仅当频道内没有该 WU 的任何消息
  * （历史换频道等边界）才回退跨频道全扫描，返回结果与旧 queryAllMessages 口径一致。 */
-async function findAnchorMessage(workUnitId: string, channelId: string, fileStore: FileStore): Promise<ChannelMessageData | null> {
-  let messages = await fileStore.queryMessages(channelId, { workUnitId });
-  if (messages.length === 0) {
-    messages = await fileStore.queryAllMessages({ workUnitId });
-  }
-  const anchors = messages
-    .filter(m => !m.replyToId)
-    .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
-  return anchors[0] ?? null;
+async function findAnchorMessage(workUnitId: string, channelId: string, fileStore: FileStore): Promise<{ id: string } | null> {
+  return (await workUnitPort('message')).findAnchorMessage({ fileStore, workUnitId, channelId });
 }
 
 /**

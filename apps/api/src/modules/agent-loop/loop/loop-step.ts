@@ -17,6 +17,7 @@ import { resolveStepWorktree } from './loop-step-worktree.js';
 import { issueStepSession, resolveStepSession } from './loop-step-session.js';
 import { composeAgentStepPrompt } from './loop-step-prompt.js';
 import { executeAgentStep } from './loop-step-execution.js';
+import { channelMessageReadPort } from '../../../core/channel-message-read-port.js';
 
 export class StepRunner {
   private currentExecutionId: string | null = null;
@@ -51,7 +52,7 @@ export class StepRunner {
     // §4.2 发言层新鲜度检查：step 开始记录频道版本（recordResult 回帖前比对）。
     // 读取失败按 undefined 处理 —— 跳过检查直接发帖，绝不阻断执行。
     const channelVersion = wu.channelId
-      ? await deps.fileStore.getChannelVersion(wu.channelId).catch(() => undefined)
+      ? await (await channelMessageReadPort()).getChannelVersion(wu.channelId).catch(() => undefined)
       : undefined;
 
     // 本 step metadata 增量（agentStep 落盘、recordResult 原子写）。worktree 解析 / 会话签发 /

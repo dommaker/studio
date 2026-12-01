@@ -3,6 +3,7 @@ import { FileStore } from '@dommaker/studio-shared';
 import { logger } from '@dommaker/studio-shared/node';
 import { EffectService, workUnitPort, workUnitSnapshotReader, type EffectRecord } from '../workunit/index.js';
 import { ChannelMessageService, shapeMessageData, type MessageMeta, type MessageRecord } from './channel-message.service.js';
+import { getChannelMessageStore } from '../../core/store.js';
 
 export interface ExternalReplyInput {
   channelId: string;
@@ -40,7 +41,7 @@ export class ExternalReplyService {
 
   private async deliver(effect: EffectRecord): Promise<{ message: MessageRecord; result: Record<string, unknown> }> {
     const payload = payloadOf(effect);
-    const existing = await this.fileStore.getMessageById(payload.messageId, payload.channelId);
+    const existing = await getChannelMessageStore().getMessageById(payload.messageId, payload.channelId);
     if (existing) {
       return {
         message: shapeMessageData(existing.message),
@@ -108,7 +109,7 @@ export class ExternalReplyService {
       throw new Error(executed?.lastError ?? 'External reply effect did not complete');
     }
     if (delivered) return delivered;
-    const stored = await this.fileStore.getMessageById(messageId, input.channelId);
+    const stored = await getChannelMessageStore().getMessageById(messageId, input.channelId);
     if (!stored) throw new Error(`External reply message missing after Effect success: ${messageId}`);
     return shapeMessageData(stored.message);
   }
@@ -118,7 +119,7 @@ export class ExternalReplyService {
     const result = await this.effects.recover(async ({ workUnit, effect, recovery }) => {
       if (recovery && workUnit.mandate?.revokedAt) {
         const payload = payloadOf(effect);
-        const existing = await this.fileStore.getMessageById(payload.messageId, payload.channelId);
+        const existing = await getChannelMessageStore().getMessageById(payload.messageId, payload.channelId);
         if (!existing) throw new Error('外部回复结果不确定，Mandate 已撤销，需人工核查');
         return { messageId: payload.messageId, duplicatePrevented: true };
       }

@@ -4,7 +4,7 @@
  */
 import type { AgentChannelReadPort, AgentChannelWritePort, AgentDirectoryMaintenancePort, AgentProfileReadPort, AgentStateReadPort } from '../modules/agents/index.js';
 import type { AgentStateWritePort } from '../modules/agent-loop/index.js';
-import type { ChannelAgentProfileWritePort, ChannelConfigReadPort } from '../modules/channels/index.js';
+import type { ChannelAgentProfileWritePort, ChannelConfigReadPort, ChannelMessageReadPort } from '../modules/channels/index.js';
 import type { EvolutionAgentProfilePort } from '../modules/evolution/index.js';
 import type { AgentStateCleanupPort, DefaultChannelWritePort } from '../modules/ops/index.js';
 import type { RequirementChannelReadPort, RequirementReadPort } from '../modules/requirements/index.js';
@@ -121,4 +121,19 @@ export function createTriggerAgentProfileAdapter(agentStore: AgentPersistence): 
 
 export function createDefaultChannelWriteAdapter(store: ChannelPersistence): DefaultChannelWritePort {
   return { createChannel: data => store.create(data) };
+}
+
+export function createChannelMessageReadAdapter(store: ChannelMessageReadPort): ChannelMessageReadPort {
+  return {
+    getChannelVersion: channelId => store.getChannelVersion(channelId),
+    getMessagesSince: (channelId, messageId) => store.getMessagesSince(channelId, messageId),
+    readMessagesTail: (channelId, opts) => store.readMessagesTail(channelId, opts),
+    readChannelMessagesDelta: (channelId, fromOffset, opts) => store.readChannelMessagesDelta(channelId, fromOffset, opts),
+    readSourceHead: channelId => store.readSourceHead(channelId),
+    listMessageChannelIds: () => store.listMessageChannelIds(),
+    queryMessages: (channelId, opts) => store.queryMessages(channelId, opts),
+    queryMessagesPage: (channelId, opts) => store.queryMessagesPage(channelId, opts),
+    queryAllMessages: filter => store.queryAllMessages(filter),
+    getMessageById: (messageId, channelId) => store.getMessageById(messageId, channelId),
+  };
 }

@@ -42,6 +42,15 @@ export interface WorkUnitMessagePort {
   listByWorkUnitId(input: {
     fileStore: FileStore; workUnitId: string; channelId?: string; before?: Date; limit?: number;
   }): Promise<{ data: WorkUnitMessageRecord[]; total: number }>;
+  getMessageById(input: {
+    fileStore: FileStore; messageId: string; channelId?: string;
+  }): Promise<{
+    channelId: string;
+    message: { content: string; workUnitId: string | null };
+  } | null>;
+  findAnchorMessage(input: {
+    fileStore: FileStore; workUnitId: string; channelId: string;
+  }): Promise<{ id: string } | null>;
   linkWorkUnit(input: { fileStore: FileStore; messageId: string; workUnitId: string; channelId: string }): Promise<unknown>;
   resolveRouting(input: {
     fileStore: FileStore; channelId: string; stage: 'implement'; notConfiguredText: string;

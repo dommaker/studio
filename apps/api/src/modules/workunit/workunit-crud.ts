@@ -574,14 +574,16 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
     messageId: string,
     options?: { type?: string; metadata?: WorkUnitMetadata; channelId?: string; authorization?: MandateAuthorization },
   ): Promise<WorkUnitData> {
-    const found = await this.fileStore.getMessageById(messageId, options?.channelId);
+    const found = await (await workUnitPort('message')).getMessageById({
+      fileStore: this.fileStore, messageId, channelId: options?.channelId,
+    });
     if (!found) throw new Error(`Message ${messageId} not found`);
     if (found.message.workUnitId) throw new Error(`Message already linked to WorkUnit ${found.message.workUnitId}`);
 
     const wu = await this.create({
       scope: found.message.content.slice(0, 500),
       type: options?.type ?? 'task',
-      channelId: found.message.channelId,
+      channelId: found.channelId,
       authorization: options?.authorization,
       metadata: {
         ...options?.metadata,

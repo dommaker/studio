@@ -2,11 +2,13 @@
  * PERF-05 overview 按日窗口投影。
  * WU events 与频道 messages 均为真源；这里只保存可重建的窗口数据和完整提交 offset。
  */
-import fs from 'node:fs';
-import path from 'node:path';
-import type { ChannelMessageData, FileStore } from '@dommaker/studio-shared';
+import type { FileStore } from '@dommaker/studio-shared';
 import { studioPath } from '@dommaker/studio-shared/studio-dir';
 import type { WorkUnitEvent, WorkUnitEventLogPosition, WorkUnitEventLogReader } from '../workunit/index.js';
+import {
+  channelMessageReadPort,
+  type CoreChannelMessageData,
+} from '../../core/channel-message-read-port.js';
 
 const DAY_MS = 86_400_000;
 const RETENTION_DAYS = 90;
@@ -74,38 +76,35 @@ export class OverviewProjection {
   }
 
   private async syncHuman(projection: OverviewProjectionFile): Promise<OverviewProjectionFile> {
-    // 轻量测试 stub 没有频道增量端口时，只在首次建立投影；生产 FileStore 走下方增量协议。
-    if (typeof this.fileStore.listMessageChannelIds !== 'function' || typeof this.fileStore.readChannelMessagesDelta !== 'function') {
+    const reader = await channelMessageReadPort();
+    // 轻量测试 stub 没有频道增量端口时，只在首次建立投影；生产 provider 走下方增量协议。
+    if (typeof reader.listMessageChannelIds !== 'function' || typeof reader.readChannelMessagesDelta !== 'function') {
       if (projection.human.initialized) return projection;
-      const rows = await this.fileStore.queryAllMessages({ authorType: 'human' }).catch(() => [] as ChannelMessageData[]);
+      const rows = await reader.queryAllMessages({ authorType: 'human' }).catch(() => [] as CoreChannelMessageData[]);
       for (const row of rows) this.applyHuman(projection, row, row.channelId);
       projection.human.initialized = true;
       return projection;
     }
 
-    const channelIds = await this.fileStore.listMessageChannelIds();
+    const channelIds = await reader.listMessageChannelIds();
     const channelSet = new Set(channelIds);
     for (const channelId of Object.keys(projection.human.idsByChannel)) {
       if (!channelSet.has(channelId)) this.removeChannel(projection, channelId);
     }
     for (const channelId of channelIds) {
-      const messagesFile = path.join(this.fileStore.getDataDir(), 'channels', channelId, 'messages.jsonl');
-      const stat = await fs.promises.stat(messagesFile).catch((error: NodeJS.ErrnoException) => {
-        if (error.code === 'ENOENT') return null;
-        throw error;
-      });
+      const stat = await reader.readSourceHead(channelId);
       const previous = projection.human.channels[channelId];
       const sameGeneration = !!stat && !!previous && previous.dev === stat.dev && previous.ino === stat.ino && previous.offset <= stat.size;
       if (!sameGeneration) this.removeChannel(projection, channelId);
       let from = sameGeneration ? previous.offset : 0;
-      let delta = await this.fileStore.readChannelMessagesDelta(channelId, from, { boundarySinceMs: Number.POSITIVE_INFINITY });
+      let delta = await reader.readChannelMessagesDelta(channelId, from, { boundarySinceMs: Number.POSITIVE_INFINITY });
       const knownHumanIds = new Set(projection.human.idsByChannel[channelId] ?? []);
       const changedExisting = (delta.touchedIds ?? delta.messages.map(row => row.id)).some(id => knownHumanIds.has(id));
       if (!delta.valid || changedExisting || (delta.endOffset > from && delta.messages.length === 0)) {
         this.removeChannel(projection, channelId);
         knownHumanIds.clear();
         from = 0;
-        delta = await this.fileStore.readChannelMessagesDelta(channelId, 0, { boundarySinceMs: Number.POSITIVE_INFINITY });
+        delta = await reader.readChannelMessagesDelta(channelId, 0, { boundarySinceMs: Number.POSITIVE_INFINITY });
         if (!delta.valid) throw new Error(`Unable to rebuild human-message projection for channel ${channelId}`);
       }
       for (const row of delta.messages) {

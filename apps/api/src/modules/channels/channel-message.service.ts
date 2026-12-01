@@ -1,13 +1,14 @@
 // ChannelMessage Service — centralized message creation + event publishing
-import { eventBus, FileStore, type ChannelMessageData } from '@dommaker/studio-shared';
+import { eventBus, FileStore } from '@dommaker/studio-shared';
 import { v4 as uuidv4 } from 'uuid';
 // #665（ADR 2026-08-24 落地）：channel.message_* SSE 负载与 studio-contract 同源——
 // 字段集取自契约 payload 类型；message 在进程内是 MessageRecord（createdAt: Date），
 // wire 上 JSON 序列化为 ISO string 后 = 契约 ChannelMessage（wire parity 见契约 __tests__）。
 import type { ChannelMessage, SseEventPayloadMap } from '@dommaker/studio-contract';
-import { getChannelConfigStore, getStore } from '../../core/store.js';
+import { getChannelConfigStore, getChannelMessageStore } from '../../core/store.js';
 import { createLazyService } from '../../utils/services.js';
-import type { ChannelConfigStore } from './persistence.js';
+import type { ChannelConfigStore, ChannelMessageStore } from './persistence.js';
+import type { ChannelMessageData } from './persistence-types.js';
 
 type SseChannelEventType = 'channel.message_sent' | 'channel.message_updated';
 type SseChannelData<K extends SseChannelEventType> =
@@ -61,7 +62,7 @@ export function toChannelMessageWire(message: MessageRecord): ChannelMessage {
   return { ...message, createdAt: message.createdAt.toISOString() };
 }
 
-/** 将 FileStore 的字符串时间转为 Date，解析 meta JSON */
+/** 将 persistence 的字符串时间转为 Date，解析 meta JSON。 */
 export function shapeMessageData(data: ChannelMessageData): MessageRecord {
   return {
     id: data.id,
@@ -77,18 +78,18 @@ export function shapeMessageData(data: ChannelMessageData): MessageRecord {
 }
 
 export class ChannelMessageService {
-  private fileStore: FileStore;
+  private messageStore: ChannelMessageStore;
   private configStore: ChannelConfigStore;
 
-  constructor(fileStore?: FileStore, configStore?: ChannelConfigStore) {
-    this.fileStore = fileStore ?? getStore();
+  constructor(_fileStore?: FileStore, configStore?: ChannelConfigStore, messageStore?: ChannelMessageStore) {
+    this.messageStore = messageStore ?? getChannelMessageStore();
     this.configStore = configStore ?? getChannelConfigStore();
   }
 
-  /** 测试用：同 core 替换 Messages 与 Channel config persistence。 */
-  setFileStore(fs: FileStore, configStore?: ChannelConfigStore): void {
-    this.fileStore = fs;
+  /** 历史名称保留；测试用同 core 替换 Messages 与 Channel config persistence，不再替换旧 FileStore。 */
+  setFileStore(_fs: FileStore, configStore?: ChannelConfigStore, messageStore?: ChannelMessageStore): void {
     if (configStore) this.configStore = configStore;
+    if (messageStore) this.messageStore = messageStore;
   }
 
   /** B2: 发布 SSE 事件到 events channel（供前端 EventSource 消费） */
@@ -124,7 +125,7 @@ export class ChannelMessageService {
       workUnitId: workUnitId || null,
       createdAt: now,
     };
-    await this.fileStore.appendMessage(channelId, msg);
+    await this.messageStore.appendMessage(channelId, msg);
 
     const shaped = shapeMessageData(msg);
     eventBus.publish('channel.message_sent', { channelId, message: shaped });
@@ -160,7 +161,7 @@ export class ChannelMessageService {
       workUnitId: options?.workUnitId || null,
       createdAt: now,
     };
-    await this.fileStore.appendMessage(channelId, msg);
+    await this.messageStore.appendMessage(channelId, msg);
 
     const shaped = shapeMessageData(msg);
     eventBus.publish('channel.message_sent', { channelId, message: shaped });
@@ -179,7 +180,7 @@ export class ChannelMessageService {
     meta: MessageMeta,
     channelId?: string,
   ): Promise<MessageRecord> {
-    const found = await this.fileStore.getMessageById(messageId, channelId);
+    const found = await this.messageStore.getMessageById(messageId, channelId);
     if (!found) throw new Error(`Message ${messageId} not found`);
 
     const existingMeta = typeof found.message.meta === 'string' ? JSON.parse(found.message.meta) : found.message.meta;
@@ -190,7 +191,7 @@ export class ChannelMessageService {
       ...found.message,
       meta: JSON.stringify(merged),
     };
-    await this.fileStore.appendMessage(found.channelId, updated);
+    await this.messageStore.appendMessage(found.channelId, updated);
 
     const shaped = shapeMessageData(updated);
     // #742：eventBus 与 SSE 同形，只发落库后的全量 shaped message 本体。
@@ -208,7 +209,7 @@ export class ChannelMessageService {
     updates: { content?: string; meta?: MessageMeta },
     channelId?: string,
   ): Promise<MessageRecord> {
-    const found = await this.fileStore.getMessageById(messageId, channelId);
+    const found = await this.messageStore.getMessageById(messageId, channelId);
     if (!found) throw new Error(`Message ${messageId} not found`);
 
     const patched: ChannelMessageData = { ...found.message };
@@ -219,7 +220,7 @@ export class ChannelMessageService {
       patched.meta = JSON.stringify(merged);
     }
     // #317：createdAt 不可变（同 updateMessageMeta）
-    await this.fileStore.appendMessage(found.channelId, patched);
+    await this.messageStore.appendMessage(found.channelId, patched);
 
     const shaped = shapeMessageData(patched);
     // #742：content trim 与 meta merge 后的真值只由全量 message 承载。
@@ -243,11 +244,11 @@ export class ChannelMessageService {
    * 不再全频道扫描反查（6.1ms cold → 亚毫秒）。
    */
   async linkWorkUnit(messageId: string, workUnitId: string, channelId: string): Promise<MessageRecord> {
-    const found = await this.fileStore.getMessageById(messageId, channelId);
+    const found = await this.messageStore.getMessageById(messageId, channelId);
     if (!found) throw new Error(`Message ${messageId} not found`);
 
     const updated: ChannelMessageData = { ...found.message, workUnitId };
-    await this.fileStore.appendMessage(found.channelId, updated);
+    await this.messageStore.appendMessage(found.channelId, updated);
 
     const shaped = shapeMessageData(updated);
     // #742：关联结果只由全量 message.workUnitId 承载。
@@ -288,7 +289,7 @@ export class ChannelMessageService {
     if (options?.channelId) {
       // #529：归属频道直查。channelId = WU 一等列 wu.channelId（写侧讨论消息
       // 全部锚定它：POST /:id/messages、wu-messenger、派单 linkWorkUnit）。
-      matched = await this.fileStore.queryMessages(options.channelId, { workUnitId, before, limit: pageLimit });
+      matched = await this.messageStore.queryMessages(options.channelId, { workUnitId, before, limit: pageLimit });
     } else {
       // fallback（根因）：无 channelId 的 WU（legacy/手工单）——写侧 POST /:id/messages
       // 对这类 WU 落第一个 #研发 频道，讨论消息可能散在任一频道，只能保留扇出。
@@ -297,7 +298,7 @@ export class ChannelMessageService {
       const allChannels = await this.configStore.list();
       // 各频道并行点查（结果随后按 createdAt 归并排序，并发不序不影响语义）
       const perChannel = await Promise.all(
-        allChannels.map(ch => this.fileStore.queryMessages(ch.id, { workUnitId, before, limit: pageLimit })),
+        allChannels.map(ch => this.messageStore.queryMessages(ch.id, { workUnitId, before, limit: pageLimit })),
       );
       for (const msgs of perChannel) {
         matched = matched.concat(msgs);

@@ -1,4 +1,6 @@
-/** Channels 域频道配置持久化；只拥有 config.json，不暴露 Messages 能力。 */
+/** Channels 域频道配置与消息持久化组合叶文件。 */
+
+export { ChannelMessageStore } from './persistence/message-store.js';
 import path from 'node:path';
 import type { FileStoreCore } from '@dommaker/studio-shared/file-io';
 import { DirEntityStore } from '../../core/persistence/dir-entity-store.js';

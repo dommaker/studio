@@ -12,7 +12,7 @@ import { ChannelMessageService, getChannelMessageService, type MessageMeta } fro
 import { buildOwnershipMetadata, postOwnershipQuestion } from './wu-dispatch.js';
 import { resolveReqIdForDispatch, resolveWorkspaceForWU } from '../requirements/index.js';
 import { agentProfileReadPort, getSystemExecutor } from '../agents/index.js';
-import { getChannelConfigStore, getStore } from '../../core/store.js';
+import { getChannelConfigStore, getChannelMessageStore, getStore } from '../../core/store.js';
 import { logger } from '@dommaker/studio-shared/node';
 import type { ChannelConfigStore } from './persistence.js';
 
@@ -52,8 +52,8 @@ export class ConvertToTaskService {
    * Creates WorkUnit via FileStore, links message as thread anchor.
    */
   async convert(channelId: string, messageId: string, input: ConvertInput): Promise<WorkUnitData> {
-    // 1. Fetch original message via FileStore（#524 P1-1：频道已知，按频道直查免全频道扇出）
-    const found = await this.fileStore.getMessageById(messageId, channelId);
+    // 1. 经本域 MessageStore 读原消息（#524 P1-1：频道已知，按频道直查免全频道扇出）
+    const found = await getChannelMessageStore().getMessageById(messageId, channelId);
     if (!found) {
       throw new Error(`Message ${messageId} not found`);
     }

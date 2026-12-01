@@ -79,7 +79,9 @@ export async function patchDiscussionMessage(
   }
 
   const wu = await deps.service.getById(workUnitId);
-  const found = await deps.fileStore.getMessageById(messageId, wu?.channelId ?? undefined);
+  const found = await (await messagePort(deps)).getMessageById({
+    fileStore: deps.fileStore, messageId, channelId: wu?.channelId ?? undefined,
+  });
   if (!found) {
     throw new WorkUnitApplicationError('NOT_FOUND', `Message ${messageId} not found`);
   }
