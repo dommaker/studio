@@ -9,7 +9,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
-import { initStore } from '../../../core/store.js';
+import { getChannelConfigStore, initStore } from '../../../core/store.js';
 import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
 
 const { mockExecuteLightweight } = vi.hoisted(() => ({
@@ -65,7 +65,7 @@ describe('P0 修复 6: agent-loop traceId', () => {
     fileStore = initStore(testDir);
     wuService = new WorkUnitService(fileStore);
     channelId = `ch-trace-${Date.now()}`;
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: channelId, name: '#trace-test', type: 'rnd',
        defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',

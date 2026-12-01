@@ -26,7 +26,7 @@ import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
 import type { WorkUnitData } from '../../workunit/workunit-crud.js';
 import { projectService, PROJECT_STATUS, type ProjectData } from '../project.service.js';
 import { MapOpening } from '../map-opening.js';
-import { initStore } from '../../../core/store.js';
+import { getChannelConfigStore, initStore } from '../../../core/store.js';
 
 let tmpDir: string;
 let fileStore: FileStore;
@@ -106,7 +106,7 @@ beforeEach(async () => {
   opening = new MapOpening(fileStore, wuService);
   opening.subscribeToEvents();
 
-  await fileStore.createChannel({
+  await getChannelConfigStore().create({
     id: 'ch-test',
     name: '#test',
     type: 'rnd',

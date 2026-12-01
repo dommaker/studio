@@ -4,7 +4,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import express from 'express';
 import type { Server } from 'node:http';
-import { initStore } from '../../../core/store.js';
+import { getChannelConfigStore, initStore } from '../../../core/store.js';
 
 let dataDir: string;
 let allowedRoot: string;
@@ -20,7 +20,8 @@ beforeAll(async () => {
   process.env.PMO_GIT_REPO_ROOTS = allowedRoot;
   fs.mkdirSync(path.join(allowedRoot, 'repo'));
   const now = new Date().toISOString();
-  await initStore(dataDir).createChannel({
+  initStore(dataDir);
+  await getChannelConfigStore().create({
     id: 'ch-policy', name: '#policy', type: 'rnd',  defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null, members: '[]', createdAt: now, updatedAt: now,
   });

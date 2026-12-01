@@ -11,9 +11,10 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { FileStore, type ChannelMessageData } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
+import type { ChannelMessageData } from '../../channels/persistence-types.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
-import { initStore } from '../../../core/store.js';
+import { getAgentStore, getChannelConfigStore, getChannelMessageStore, initStore } from '../../../core/store.js';
 import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
 import type { AgentTask } from '@dommaker/studio-agent';
 import { claudeCwdSlug } from '../session-resume.js';
@@ -88,7 +89,7 @@ describe('#94: 会话号 per-WU 化与续用降级', () => {
     fileStore = initStore(testDir);
     wuService = new WorkUnitService(fileStore);
     channelId = `ch-resume-${Date.now()}`;
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: channelId, name: '#resume-test', type: 'rnd',
        defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
@@ -115,7 +116,7 @@ describe('#94: 会话号 per-WU 化与续用降级', () => {
       content: '@resume-agent 实现登录功能', replyToId: null, meta: '{}',
       workUnitId: wu.id, createdAt: new Date().toISOString(),
     };
-    await fileStore.appendMessage(channelId, anchor);
+    await getChannelMessageStore().appendMessage(channelId, anchor);
     return wu;
   }
 
@@ -135,7 +136,7 @@ describe('#94: 会话号 per-WU 化与续用降级', () => {
       startedAt: new Date().toISOString(), terminatedAt: null,
       lastHeartbeat: null, metadata: null, pid: process.pid,
     };
-    await fileStore.createState(instanceId, instance);
+    await getAgentStore().createState(instanceId, instance);
     agentLoop = new AgentLoop(mockRole, fileStore, { instance });
     return instanceId;
   }
@@ -310,7 +311,7 @@ describe('#94: 会话号 per-WU 化与续用降级', () => {
 
     await (agentLoop).agentStep({ workUnit: wu });
 
-    const state = await fileStore.getState(instanceId);
+    const state = await getAgentStore().getState(instanceId);
     expect(state?.sessionId).toBe('sess-stale');
     expect(agentLoop.currentInstance?.sessionId).toBe('sess-stale');
   });

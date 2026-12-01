@@ -6,14 +6,15 @@
  * pmoNumber 为空的项目无法形成合法 #PMO-n token（req-binding PMO_TOKEN_RE），一律过滤。
  * 各来源独立容错：REQ 列表读取失败记日志返回既有结果（可能仅 current 或 []），绝不抛出。
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
 import { deriveChannelPmoCandidates } from '../pmo-candidates.js';
 import type { CurrentPmoProject } from '../current-pmo.js';
-import { initStore, resetStoreForTesting } from '../../../core/store.js';
+import { getRequirementStore, initStore, resetStoreForTesting } from '../../../core/store.js';
+import type { RequirementStore } from '../../requirements/persistence.js';
 
 let tmpDir: string;
 let fileStore: FileStore;
@@ -31,11 +32,11 @@ afterEach(() => {
 });
 
 async function createReq(id: string, seq: number, projectId: string | null) {
-  await fileStore.createRequirement({
+  await getRequirementStore().create({
     id, seq, title: id, status: 'open',
     channelId, createdAt: now(), createdBy: 'mention',
     ...(projectId ? { projectId } : {}),
-  } as Parameters<FileStore['createRequirement']>[0]);
+  } as Parameters<RequirementStore['create']>[0]);
 }
 
 function project(id: string, pmoNumber: string | undefined, title: string): CurrentPmoProject {
@@ -102,12 +103,16 @@ describe('deriveChannelPmoCandidates（#638）', () => {
   });
 
   it('REQ 列表读取失败 → 不抛出（记日志降级，返回 [] 或仅 current）', async () => {
-    const broken = { listRequirements: async () => { throw new Error('store down'); } } as unknown as FileStore;
-    await expect(deriveChannelPmoCandidates(channelId, {
-      fileStore: broken,
-      getProject: async () => null,
-      findChoreProject: noChore,
-    })).resolves.toEqual([]);
+    const spy = vi.spyOn(getRequirementStore(), 'list').mockRejectedValueOnce(new Error('store down'));
+    try {
+      await expect(deriveChannelPmoCandidates(channelId, {
+        fileStore,
+        getProject: async () => null,
+        findChoreProject: noChore,
+      })).resolves.toEqual([]);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('pmoNumber 为空的项目被过滤（无法形成合法 #PMO-n token），含当前 PMO', async () => {

@@ -223,6 +223,7 @@ async function runScale(opts: ScaleOptions): Promise<ScaleReport> {
     const { FileStore, eventBus } = await import('../../packages/studio-shared/src/index.js');
     const { createFileStoreCore } = await import('../../packages/studio-shared/src/file-io.js');
     const { WorkUnitStore } = await import('../../apps/api/src/modules/workunit/persistence.js');
+    const { ChannelConfigStore } = await import('../../apps/api/src/modules/channels/persistence.js');
     const { knowledgeService } = await import('../../apps/api/src/modules/knowledge/knowledge-service.js');
     const { sharedStore } = await import('../../apps/api/src/modules/knowledge/knowledge-singletons.js');
     const { LoopObserver } = await import('../../apps/api/src/modules/agent-loop/loop/loop-observe.js');
@@ -232,15 +233,16 @@ async function runScale(opts: ScaleOptions): Promise<ScaleReport> {
     const { setReadMetricsSink } = await import('../../packages/studio-shared/src/read-metrics.js');
 
     const core = createFileStoreCore(dataDir);
-    const store = new FileStore(dataDir, undefined, core);
+    const store = new FileStore(dataDir, core);
     const workUnitStore = new WorkUnitStore(core, { leaseFlushIntervalMs: 0 });
+    const channelConfigStore = new ChannelConfigStore(core);
     const channelId = 'perf-channel';
     const now = Date.now();
     const role = (id: string) => ({
       id, name: id, description: 'perf role', channels: '[]', status: 'active', provider: 'claude',
       createdAt: new Date(now).toISOString(), updatedAt: new Date(now).toISOString(),
     });
-    await store.createChannel({
+    await channelConfigStore.create({
       id: channelId, name: '#perf', type: 'rnd',  defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: JSON.stringify([...Array.from({ length: opts.scale.roles }, (_, i) => `role-${i}`), 'role-loop']),

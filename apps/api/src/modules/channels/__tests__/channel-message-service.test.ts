@@ -21,7 +21,7 @@ describe('ChannelMessageService', () => {
 
     // Create a dedicated test channel in FileStore
     channelId = `test-channel-${Date.now()}`;
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: channelId,
       name: `#test-service-${Date.now()}`,
       type: 'rnd',
@@ -245,7 +245,7 @@ describe('ChannelMessageService', () => {
 
       expect(updated.createdAt.toISOString()).toBe('2026-08-24T08:00:00.000Z');
       // 落库行同样保留原值（REST 刷新路径读到的是它）
-      const stored = await fileStore.getMessageById(msg.id);
+      const stored = await getChannelMessageStore().getMessageById(msg.id);
       expect(stored!.message.createdAt).toBe('2026-08-24T08:00:00.000Z');
     } finally {
       vi.useRealTimers();
@@ -267,7 +267,7 @@ describe('ChannelMessageService', () => {
       });
 
       expect(updated.createdAt.toISOString()).toBe('2026-08-24T08:00:00.000Z');
-      const stored = await fileStore.getMessageById(msg.id);
+      const stored = await getChannelMessageStore().getMessageById(msg.id);
       expect(stored!.message.createdAt).toBe('2026-08-24T08:00:00.000Z');
     } finally {
       vi.useRealTimers();
@@ -315,7 +315,7 @@ describe('ChannelMessageService', () => {
     expect(p.message.workUnitId).toBe('WU-333');
     expect(p.message.content).toBe('Link me');
     // 落库行同样挂上
-    const stored = await fileStore.getMessageById(msg.id);
+    const stored = await getChannelMessageStore().getMessageById(msg.id);
     expect(stored!.message.workUnitId).toBe('WU-333');
   });
 
@@ -349,7 +349,7 @@ describe('ChannelMessageService', () => {
       const updated = await service.linkWorkUnit(msg.id, 'WU-333', channelId);
 
       expect(updated.createdAt.toISOString()).toBe('2026-08-24T08:00:00.000Z');
-      const stored = await fileStore.getMessageById(msg.id);
+      const stored = await getChannelMessageStore().getMessageById(msg.id);
       expect(stored!.message.createdAt).toBe('2026-08-24T08:00:00.000Z');
     } finally {
       vi.useRealTimers();
@@ -383,7 +383,7 @@ describe('#529 listByWorkUnitId channelId 直查', () => {
     dir529 = path.join(os.tmpdir(), `channel-msg-529-${Date.now()}`);
     fs529 = initStore(dir529);
     svc529 = new ChannelMessageService(fs529);
-    const mk = async (id: string) => fs529.createChannel({
+    const mk = async (id: string) => getChannelConfigStore().create({
       id,
       name: `#${id}`,
       type: 'rnd',
@@ -449,7 +449,7 @@ describe('#576 listByWorkUnitId limit 下推（命中 B5 谓词倒扫快径）',
     fs576 = initStore(dir576);
     svc576 = new ChannelMessageService(fs576);
     ch576 = `ch-576-${Date.now()}`;
-    await fs576.createChannel({
+    await getChannelConfigStore().create({
       id: ch576,
       name: `#${ch576}`,
       type: 'rnd',
@@ -548,7 +548,7 @@ describe('#576 listByWorkUnitId limit 下推（命中 B5 谓词倒扫快径）',
 
   it('3000 行热文件：直查不走 readJsonl 全量读口（倒扫行数上界由 studio-shared 热扫测试断言）', async () => {
     const big = `ch-576-big-${Date.now()}`;
-    await fs576.createChannel({
+    await getChannelConfigStore().create({
       id: big,
       name: `#${big}`,
       type: 'rnd',

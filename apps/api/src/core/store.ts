@@ -5,15 +5,9 @@
  * `new FileStore()`（eslint error 级），消费方一律 getStore()，禁模块级单例、
  * 禁 import 期捕获（模块级 const s = getStore() 会冻结实例——一律函数内调用时获取）。
  *
- * 两个关键设计（均为测试隔离架构所迫，勿"简化"掉）：
- * 1. 构造必须经本模块对 '@dommaker/studio-shared' 的 import 发生——37 个测试
- *    vi.mock('@dommaker/studio-shared') 替换 FileStore 为 mock 类，拦截点就是这个
- *    specifier；若委托包内 getDefaultFileStore() 构造（直达 './file-store' 真实类），
- *    mock 全灭（P2-b 首轮 160 个测试失败的根因）。packages 侧持有器
- *    （studio-shared file-store-default.ts）只服务 packages 消费方。
- * 2. 未 init 时惰性兜底：按「当前 env 解析根」（STUDIO_DATA_DIR ?? STUDIO_HOME/data）
- *    建实例并按根缓存，env 变根 → 新实例——与历史「改 env 后新构造」逐点等价
- *    （vitest setup 钉隔离根 / 38 个动态 env 测试依赖）。
+ * 关键设计：未 init 时按「当前 env 解析根」（STUDIO_DATA_DIR ?? STUDIO_HOME/data）
+ * 惰性建实例并按根缓存，env 变根 → 新实例，维持测试隔离语义。构造必须经本模块
+ * 对 '@dommaker/studio-shared' 的 import 发生，保留既有 vi.mock 拦截点。
  *
  * service 级先例（P2.4，2026-10-16）：modules 下持 store 的服务单例一律
  * `export const getXxxService = createLazyService(() => new XxxService())`
@@ -22,17 +16,21 @@
  * （mcp/tool-store.ts fileStore、agent-loop/agent-loop-events.ts metricsFileStore）。
  *
  * 时序：bootstrap() 在 initConfig() 之后、runDataMigrations() 之前调 initStore() 钉定，
- * 并经 setDefaultFileStore 同步钉定 packages 持有器——生产态 apps/api 与 packages
- * 共享同一实例。
+ * 并经 /file-io 的 setDefaultFileIo 同步钉定通用 IO 持有器。FileStore 不再携带业务方法。
  */
-import { FileStore, setDefaultFileStore, resetDefaultFileStoreForTesting } from '@dommaker/studio-shared';
-import { createFileStoreCore, type FileStoreCore } from '@dommaker/studio-shared/file-io';
+import { FileStore } from '@dommaker/studio-shared';
+import {
+  createFileStoreCore,
+  resetDefaultFileIoForTesting,
+  setDefaultFileIo,
+  type FileStoreCore,
+} from '@dommaker/studio-shared/file-io';
 import { studioPath } from '@dommaker/studio-shared/studio-dir';
 import { RequirementStore } from '../modules/requirements/persistence.js';
 import { EvolutionProposalStore } from '../modules/evolution/persistence.js';
 import { AgentStore } from '../modules/agents/persistence.js';
 import { ChannelConfigStore, ChannelMessageStore } from '../modules/channels/persistence.js';
-import type { WorkUnitArchiveAnchorReader } from '../modules/channels/index.js';
+import type { WorkUnitArchiveAnchorReader } from '../modules/channels/persistence-types.js';
 import { FileWorkUnitEventLogReader, WorkUnitStore } from '../modules/workunit/persistence.js';
 
 interface StoreEntry {
@@ -77,7 +75,7 @@ function createEntry(root: string): StoreEntry {
     workUnitStore,
     workUnitEventLogReader: new FileWorkUnitEventLogReader(core),
     archiveAnchorReader,
-    store: new FileStore(root, undefined, core, archiveAnchorReader),
+    store: new FileStore(root, core),
   };
 }
 
@@ -100,7 +98,7 @@ function getEntry(): StoreEntry {
 export function initStore(root?: string): FileStore {
   const entry = root === undefined ? getEntry() : createEntry(root);
   pinned = entry;
-  setDefaultFileStore(entry.store);
+  setDefaultFileIo(entry.store);
   return entry.store;
 }
 
@@ -165,5 +163,5 @@ export function resetStoreForTesting(): void {
   pinned = undefined;
   storesByRoot.clear();
   compositions = new WeakMap();
-  resetDefaultFileStoreForTesting();
+  resetDefaultFileIoForTesting();
 }

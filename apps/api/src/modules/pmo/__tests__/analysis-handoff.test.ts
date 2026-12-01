@@ -22,17 +22,27 @@ import { AnalysisHandoff } from '../analysis-handoff.js';
 import { projectRepository } from '../project-repository.js';
 import type { DeliveryLeg } from '../model.js';
 import { registerAgentReadPorts } from '../../agents/agent-read-ports.js';
-import { initStore } from '../../../core/store.js';
+import { getChannelConfigStore, getChannelMessageStore, initStore } from '../../../core/store.js';
 
 const { mockDispatch, mockGetChannel, mockGetProfile } = vi.hoisted(() => ({
   mockDispatch: vi.fn(),
   mockGetChannel: vi.fn(),
   mockGetProfile: vi.fn(),
 }));
-vi.mock('../../../core/store.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../../core/store.js')>()),
-  getChannelConfigStore: () => ({ get: mockGetChannel }),
-}));
+vi.mock('../../../core/store.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../core/store.js')>();
+  return {
+    ...actual,
+    getChannelConfigStore: () => {
+      const store = actual.getChannelConfigStore();
+      return {
+        create: store.create.bind(store),
+        get: mockGetChannel,
+        list: store.list.bind(store),
+      };
+    },
+  };
+});
 // #186（#167 决议 2）：无频道确认提示改投 Web「需要处理」收件箱 —— 告警出口 mock
 vi.mock('../../ops/monitor-alerts.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../ops/monitor-alerts.js')>();
@@ -49,7 +59,7 @@ function metaOf(raw: string | null): WorkUnitMetadata {
 }
 
 async function channelMessages() {
-  return fileStore.queryMessages('ch-test', {});
+  return getChannelMessageStore().queryMessages('ch-test', {});
 }
 
 async function createAnalysisWu(metadata: WorkUnitMetadata): Promise<WorkUnitData> {
@@ -99,11 +109,11 @@ beforeEach(async () => {
   handoff = new AnalysisHandoff(fileStore, wuService);
   handoff.subscribeToEvents();
 
-  await fileStore.createChannel({
+  await getChannelConfigStore().create({
     id: 'ch-test',
     name: '#test',
     type: 'rnd',
-     defaultPath: null,
+    defaultPath: null,
     discordChannelId: null,
     discordWebhookUrl: null,
     members: '[]',

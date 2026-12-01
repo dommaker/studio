@@ -1,6 +1,6 @@
 /**
  * AgentProfile CRUD 测试 — AS-025 Phase 2
- * Storage: FileStore（迁移自 Prisma）
+ * Storage: AgentStore（迁移自 Prisma）
  */
 import { describe, it, expect, vi, afterAll, beforeAll, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
@@ -9,7 +9,7 @@ import os from 'node:os';
 import { FileStore, eventBus } from '@dommaker/studio-shared';
 import { AgentProfileService, ensureStudioProfile, listRolePresets, STUDIO_ROLE_DESCRIPTION, STUDIO_ROLE_DEFAULT_PROVIDER, STUDIO_ROLE_LEGACY_DESCRIPTION } from '../agent-profile.service.js';
 import { isSystemRole } from '../../../core/system-role.js';
-import { initStore } from '../../../core/store.js';
+import { getAgentStore, getChannelConfigStore, initStore } from '../../../core/store.js';
 
 // F1: provider 缺省打戳的扫描结果 mock 为固定 'claude'（真机扫描结果随机器漂移，测试要确定）
 // 2026-10-03：角色创建路径换 resolveDefaultProviderAsync（async 变体），mock 出口同步换名
@@ -30,7 +30,7 @@ describe('AgentProfile CRUD', () => {
   beforeAll(() => {
     tmpDir = createTempDir();
     fileStore = initStore(tmpDir);
-    service = new AgentProfileService(fileStore);
+    service = new AgentProfileService(fileStore, getAgentStore());
   });
 
   afterAll(() => {
@@ -205,7 +205,7 @@ describe('AC-A2: listAgents online status + channelId filter', () => {
   beforeAll(() => {
     tmpDir = createTempDir();
     fileStore = initStore(tmpDir);
-    service = new AgentProfileService(fileStore);
+    service = new AgentProfileService(fileStore, getAgentStore());
   });
 
   afterAll(() => {
@@ -232,7 +232,7 @@ describe('AC-A2: listAgents online status + channelId filter', () => {
     const profile = await service.create({ name: 'online-test-2' });
     testProfileIds.push(profile.id);
     const stateId = `ri-${profile.id}`;
-    await fileStore.createState(stateId, {
+    await getAgentStore().createState(stateId, {
       id: stateId, roleId: profile.id, sessionId: null, status: 'active',
       currentWorkUnitId: null, startedAt: now, terminatedAt: null,
       lastHeartbeat: null, metadata: null,
@@ -258,7 +258,7 @@ describe('AC-A2: listAgents online status + channelId filter', () => {
     const profile = await service.create({ name: 'online-test-4' });
     testProfileIds.push(profile.id);
     const stateId = `ri-${profile.id}`;
-    await fileStore.createState(stateId, {
+    await getAgentStore().createState(stateId, {
       id: stateId, roleId: profile.id, sessionId: null, status: 'idle',
       currentWorkUnitId: null, startedAt: now, terminatedAt: null,
       lastHeartbeat: now, metadata: null,
@@ -275,7 +275,7 @@ describe('AC-A2: listAgents online status + channelId filter', () => {
     const profile = await service.create({ name: 'online-test-5' });
     testProfileIds.push(profile.id);
     const stateId = `ri-${profile.id}`;
-    await fileStore.createState(stateId, {
+    await getAgentStore().createState(stateId, {
       id: stateId, roleId: profile.id, sessionId: null, status: 'idle',
       currentWorkUnitId: null, startedAt: old, terminatedAt: null,
       lastHeartbeat: old, metadata: null,
@@ -295,7 +295,7 @@ describe('AC-A2: listAgents online status + channelId filter', () => {
     // Set Channel.members to include agent1 (canonical source)
     const ch1Id = `ch-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const now = new Date().toISOString();
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: ch1Id, name: `#test-ac-a2-${Date.now()}`, type: 'rnd',
        defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
@@ -308,13 +308,13 @@ describe('AC-A2: listAgents online status + channelId filter', () => {
     expect(ids).toContain(agent1.id);
     expect(ids).not.toContain(agent2.id);
 
-    await fileStore.deleteChannel(ch1Id);
+    await getChannelConfigStore().delete(ch1Id);
   });
 
   it('#699: list({ channelId }) returns no agents when Channel.members=[]', async () => {
     const ch2Id = `ch-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     const now = new Date().toISOString();
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: ch2Id, name: `#test-ac-a2-empty-${Date.now()}`, type: 'rnd',
        defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
@@ -328,7 +328,7 @@ describe('AC-A2: listAgents online status + channelId filter', () => {
     expect(result.data).toEqual([]);
     expect(result.total).toBe(0);
 
-    await fileStore.deleteChannel(ch2Id);
+    await getChannelConfigStore().delete(ch2Id);
   });
 });
 
@@ -342,7 +342,7 @@ describe('AC Group 1: studio role', () => {
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-role-test-'));
     fileStore = initStore(tmpDir);
-    service = new AgentProfileService(fileStore);
+    service = new AgentProfileService(fileStore, getAgentStore());
   });
 
   afterEach(() => {
@@ -351,7 +351,7 @@ describe('AC Group 1: studio role', () => {
 
   describe('ensureStudioProfile', () => {
     it('首次调用创建 name=studio 的 profile，provider=缺省值（L2）', async () => {
-      const profile = await ensureStudioProfile(fileStore);
+      const profile = await ensureStudioProfile(getAgentStore());
       expect(profile.name).toBe('studio');
       expect(profile.provider).toBe(STUDIO_ROLE_DEFAULT_PROVIDER);
       expect(profile.status).toBe('active');
@@ -362,87 +362,87 @@ describe('AC Group 1: studio role', () => {
 
     it('存量 studio provider 为空（未配置）时回填缺省 provider（L2）', async () => {
       const now = new Date().toISOString();
-      await fileStore.createProfile({
+      await getAgentStore().createProfile({
         id: 'studio-noprovider', name: 'studio', description: STUDIO_ROLE_DESCRIPTION,
         channels: '[]', provider: null, status: 'active',
         createdAt: now, updatedAt: now,
       });
 
-      const profile = await ensureStudioProfile(fileStore);
+      const profile = await ensureStudioProfile(getAgentStore());
       expect(profile.id).toBe('studio-noprovider');
       expect(profile.provider).toBe(STUDIO_ROLE_DEFAULT_PROVIDER);
       // 落盘确认 + 幂等（第二次调用结果不变）
-      const onDisk = await fileStore.getProfile('studio-noprovider');
+      const onDisk = await getAgentStore().getProfile('studio-noprovider');
       expect(onDisk!.provider).toBe(STUDIO_ROLE_DEFAULT_PROVIDER);
-      const again = await ensureStudioProfile(fileStore);
+      const again = await ensureStudioProfile(getAgentStore());
       expect(again.provider).toBe(STUDIO_ROLE_DEFAULT_PROVIDER);
     });
 
     it('存量 studio provider 为用户显式配置时不覆盖（L2）', async () => {
       const now = new Date().toISOString();
-      await fileStore.createProfile({
+      await getAgentStore().createProfile({
         id: 'studio-custom-provider', name: 'studio', description: STUDIO_ROLE_DESCRIPTION,
         channels: '[]', provider: 'kimi', status: 'active',
         createdAt: now, updatedAt: now,
       });
 
-      const profile = await ensureStudioProfile(fileStore);
+      const profile = await ensureStudioProfile(getAgentStore());
       expect(profile.provider).toBe('kimi');
-      const onDisk = await fileStore.getProfile('studio-custom-provider');
+      const onDisk = await getAgentStore().getProfile('studio-custom-provider');
       expect(onDisk!.provider).toBe('kimi');
     });
 
     it('存量 studio description 与 provider 同时为空时一并回填', async () => {
       const now = new Date().toISOString();
-      await fileStore.createProfile({
+      await getAgentStore().createProfile({
         id: 'studio-legacy-both', name: 'studio', description: null,
         channels: '[]', provider: null, status: 'active',
         createdAt: now, updatedAt: now,
       });
 
-      const profile = await ensureStudioProfile(fileStore);
+      const profile = await ensureStudioProfile(getAgentStore());
       expect(profile.description).toBe(STUDIO_ROLE_DESCRIPTION);
       expect(profile.provider).toBe(STUDIO_ROLE_DEFAULT_PROVIDER);
-      const onDisk = await fileStore.getProfile('studio-legacy-both');
+      const onDisk = await getAgentStore().getProfile('studio-legacy-both');
       expect(onDisk!.description).toBe(STUDIO_ROLE_DESCRIPTION);
       expect(onDisk!.provider).toBe(STUDIO_ROLE_DEFAULT_PROVIDER);
     });
 
     it('存量 studio description 为空（旧默认）时回填定位描述', async () => {
       const now = new Date().toISOString();
-      await fileStore.createProfile({
+      await getAgentStore().createProfile({
         id: 'studio-legacy', name: 'studio', description: null,
         channels: '[]', provider: null, status: 'active',
         createdAt: now, updatedAt: now,
       });
 
-      const profile = await ensureStudioProfile(fileStore);
+      const profile = await ensureStudioProfile(getAgentStore());
       expect(profile.id).toBe('studio-legacy');
       expect(profile.description).toBe(STUDIO_ROLE_DESCRIPTION);
       // 落盘确认 + 幂等（第二次调用结果不变）
-      const onDisk = await fileStore.getProfile('studio-legacy');
+      const onDisk = await getAgentStore().getProfile('studio-legacy');
       expect(onDisk!.description).toBe(STUDIO_ROLE_DESCRIPTION);
-      const again = await ensureStudioProfile(fileStore);
+      const again = await ensureStudioProfile(getAgentStore());
       expect(again.description).toBe(STUDIO_ROLE_DESCRIPTION);
     });
 
     it('存量 studio description 为用户自定义时不覆盖', async () => {
       const now = new Date().toISOString();
-      await fileStore.createProfile({
+      await getAgentStore().createProfile({
         id: 'studio-custom', name: 'studio', description: '用户自定义的系统角色说明',
         channels: '[]', provider: null, status: 'active',
         createdAt: now, updatedAt: now,
       });
 
-      const profile = await ensureStudioProfile(fileStore);
+      const profile = await ensureStudioProfile(getAgentStore());
       expect(profile.description).toBe('用户自定义的系统角色说明');
-      const onDisk = await fileStore.getProfile('studio-custom');
+      const onDisk = await getAgentStore().getProfile('studio-custom');
       expect(onDisk!.description).toBe('用户自定义的系统角色说明');
     });
 
     it('已存在时跳过创建（幂等）', async () => {
-      const first = await ensureStudioProfile(fileStore);
-      const second = await ensureStudioProfile(fileStore);
+      const first = await ensureStudioProfile(getAgentStore());
+      const second = await ensureStudioProfile(getAgentStore());
       expect(second.id).toBe(first.id);
     });
 
@@ -451,7 +451,7 @@ describe('AC Group 1: studio role', () => {
       const handler = () => events.push('created');
       eventBus.subscribe('agent-profile.created', handler);
       try {
-        await ensureStudioProfile(fileStore);
+        await ensureStudioProfile(getAgentStore());
         expect(events).toHaveLength(0);
       } finally {
         eventBus.unsubscribe('agent-profile.created', handler);
@@ -459,7 +459,7 @@ describe('AC Group 1: studio role', () => {
     });
 
     it('ensureStudioProfile 后 list 默认不含 studio（includeSystem=false）', async () => {
-      await ensureStudioProfile(fileStore);
+      await ensureStudioProfile(getAgentStore());
       const result = await service.list();
       expect(result.data.find(p => isSystemRole(p))).toBeUndefined();
     });
@@ -486,13 +486,13 @@ describe('AC Group 1: studio role', () => {
 
   describe('list includeSystem', () => {
     it('list({ includeSystem: true }) 包含 studio 角色', async () => {
-      await ensureStudioProfile(fileStore);
+      await ensureStudioProfile(getAgentStore());
       const result = await service.list({ includeSystem: true });
       expect(result.data.find(p => isSystemRole(p))).toBeDefined();
     });
 
     it('list 默认排除 studio 角色', async () => {
-      await ensureStudioProfile(fileStore);
+      await ensureStudioProfile(getAgentStore());
       const result = await service.list();
       expect(result.data.find(p => isSystemRole(p))).toBeUndefined();
     });
@@ -500,7 +500,7 @@ describe('AC Group 1: studio role', () => {
 
   describe('delete rejects studio', () => {
     it('delete studio 角色拒绝', async () => {
-      const studio = await ensureStudioProfile(fileStore);
+      const studio = await ensureStudioProfile(getAgentStore());
       await expect(service.delete(studio.id)).rejects.toThrow(/studio.*cannot be deleted|cannot delete.*studio/i);
     });
   });
@@ -509,12 +509,12 @@ describe('AC Group 1: studio role', () => {
   // 停用它 = 系统任务死单生产线复活，故保留名保护扩展到停用
   describe('update rejects deactivating studio', () => {
     it('update studio 的 status 置非 active 拒绝', async () => {
-      const studio = await ensureStudioProfile(fileStore);
+      const studio = await ensureStudioProfile(getAgentStore());
       await expect(service.update(studio.id, { status: 'inactive' })).rejects.toThrow(/studio.*cannot be deactivated|deactivat.*studio/i);
     });
 
     it('update studio 的其他字段（provider 杠杆）放行', async () => {
-      const studio = await ensureStudioProfile(fileStore);
+      const studio = await ensureStudioProfile(getAgentStore());
       const updated = await service.update(studio.id, { provider: 'kimi' });
       expect(updated.provider).toBe('kimi');
     });
@@ -523,27 +523,27 @@ describe('AC Group 1: studio role', () => {
   describe('ensureStudioProfile 描述迁移（2026-09-10）', () => {
     it('存量 description 为旧默认文案（不执行任务）时迁移为新文案', async () => {
       const now = new Date().toISOString();
-      await fileStore.createProfile({
+      await getAgentStore().createProfile({
         id: 'studio-legacy-desc', name: 'studio', description: STUDIO_ROLE_LEGACY_DESCRIPTION,
         channels: '[]', provider: 'claude', status: 'active',
         createdAt: now, updatedAt: now,
       });
 
-      const profile = await ensureStudioProfile(fileStore);
+      const profile = await ensureStudioProfile(getAgentStore());
       expect(profile.description).toBe(STUDIO_ROLE_DESCRIPTION);
-      const onDisk = await fileStore.getProfile('studio-legacy-desc');
+      const onDisk = await getAgentStore().getProfile('studio-legacy-desc');
       expect(onDisk!.description).toBe(STUDIO_ROLE_DESCRIPTION);
     });
 
     it('存量 description 为用户自定义时不覆盖', async () => {
       const now = new Date().toISOString();
-      await fileStore.createProfile({
+      await getAgentStore().createProfile({
         id: 'studio-custom-desc', name: 'studio', description: '我自己的备注',
         channels: '[]', provider: 'claude', status: 'active',
         createdAt: now, updatedAt: now,
       });
 
-      const profile = await ensureStudioProfile(fileStore);
+      const profile = await ensureStudioProfile(getAgentStore());
       expect(profile.description).toBe('我自己的备注');
     });
   });
@@ -581,7 +581,7 @@ describe('决策 9: create preset 预填（.agents/roles/*.yaml）', () => {
       'utf-8',
     );
     fileStore = initStore(tmpDir);
-    service = new AgentProfileService(fileStore);
+    service = new AgentProfileService(fileStore, getAgentStore());
     savedRolesDir = process.env.STUDIO_ROLES_DIR;
     process.env.STUDIO_ROLES_DIR = rolesDir;
   });
@@ -679,7 +679,7 @@ describe('#462: role.skills create/update 写入', () => {
       'utf-8',
     );
     fileStore = initStore(tmpDir);
-    service = new AgentProfileService(fileStore);
+    service = new AgentProfileService(fileStore, getAgentStore());
     savedRolesDir = process.env.STUDIO_ROLES_DIR;
     process.env.STUDIO_ROLES_DIR = rolesDir;
   });
@@ -747,7 +747,7 @@ describe('#633: update persona/acceptedTypes', () => {
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'profile-persona-test-'));
     fileStore = initStore(tmpDir);
-    service = new AgentProfileService(fileStore);
+    service = new AgentProfileService(fileStore, getAgentStore());
   });
 
   afterEach(() => {
@@ -874,7 +874,7 @@ describe('#298: update name uniqueness (与 create 同口径)', () => {
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'profile-rename-test-'));
     fileStore = initStore(tmpDir);
-    service = new AgentProfileService(fileStore);
+    service = new AgentProfileService(fileStore, getAgentStore());
   });
 
   afterEach(() => {
@@ -932,7 +932,7 @@ describe('#631: AgentProfile.kind 系统角色显式化', () => {
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'profile-kind-test-'));
     fileStore = initStore(tmpDir);
-    service = new AgentProfileService(fileStore);
+    service = new AgentProfileService(fileStore, getAgentStore());
   });
 
   afterEach(() => {
@@ -942,34 +942,34 @@ describe('#631: AgentProfile.kind 系统角色显式化', () => {
   it('create 写入 kind=user', async () => {
     const profile = await service.create({ name: 'kind-user' });
     expect(profile.kind).toBe('user');
-    const onDisk = await fileStore.getProfile(profile.id);
+    const onDisk = await getAgentStore().getProfile(profile.id);
     expect(onDisk!.kind).toBe('user');
   });
 
   it('ensureStudioProfile 新建写入 kind=system', async () => {
-    const profile = await ensureStudioProfile(fileStore);
+    const profile = await ensureStudioProfile(getAgentStore());
     expect(profile.kind).toBe('system');
-    const onDisk = await fileStore.getProfile(profile.id);
+    const onDisk = await getAgentStore().getProfile(profile.id);
     expect(onDisk!.kind).toBe('system');
   });
 
   it('ensureStudioProfile 回填存量无 kind 记录的 studio 角色', async () => {
     const now = new Date().toISOString();
-    await fileStore.createProfile({
+    await getAgentStore().createProfile({
       id: 'studio-no-kind', name: 'studio', description: STUDIO_ROLE_DESCRIPTION,
       channels: '[]', provider: 'claude', status: 'active',
       createdAt: now, updatedAt: now,
     });
 
-    const profile = await ensureStudioProfile(fileStore);
+    const profile = await ensureStudioProfile(getAgentStore());
     expect(profile.kind).toBe('system');
-    const onDisk = await fileStore.getProfile('studio-no-kind');
+    const onDisk = await getAgentStore().getProfile('studio-no-kind');
     expect(onDisk!.kind).toBe('system');
   });
 
   it('list 默认按 kind 排除系统角色（kind=system 即使 name 不叫 studio）', async () => {
     const now = new Date().toISOString();
-    await fileStore.createProfile({
+    await getAgentStore().createProfile({
       id: 'sys-other', name: 'ops-bot', kind: 'system', description: null,
       channels: '[]', provider: 'claude', status: 'active',
       createdAt: now, updatedAt: now,
@@ -985,7 +985,7 @@ describe('#631: AgentProfile.kind 系统角色显式化', () => {
 
   it('禁停用按 kind 判定：kind=system 的非 studio 名角色同样拒绝停用', async () => {
     const now = new Date().toISOString();
-    await fileStore.createProfile({
+    await getAgentStore().createProfile({
       id: 'sys-guard', name: 'ops-bot', kind: 'system', description: null,
       channels: '[]', provider: 'claude', status: 'active',
       createdAt: now, updatedAt: now,
@@ -995,7 +995,7 @@ describe('#631: AgentProfile.kind 系统角色显式化', () => {
 
   it('禁删按 kind 判定：kind=system 的非 studio 名角色同样拒绝删除', async () => {
     const now = new Date().toISOString();
-    await fileStore.createProfile({
+    await getAgentStore().createProfile({
       id: 'sys-guard-del', name: 'ops-bot', kind: 'system', description: null,
       channels: '[]', provider: 'claude', status: 'active',
       createdAt: now, updatedAt: now,
@@ -1012,7 +1012,7 @@ describe('#634: update 发布 agent-profile.updated（changedFields）', () => {
   beforeEach(() => {
     tmpDir = createTempDir();
     fileStore = initStore(tmpDir);
-    service = new AgentProfileService(fileStore);
+    service = new AgentProfileService(fileStore, getAgentStore());
   });
 
   afterEach(() => {

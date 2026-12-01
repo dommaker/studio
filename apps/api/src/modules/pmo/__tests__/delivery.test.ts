@@ -9,11 +9,11 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
-import { FileStore } from '@dommaker/studio-shared';
 import type { MandateRecord, WorkUnitSnapshot } from '../../workunit/index.js';
 import { trustedAgentGitArgs } from '@dommaker/studio-shared/node';
 import { getDeliveryStatus, deliverProject, markProjectDelivered } from '../delivery.js';
 import type { ProjectData } from '../project.service.js';
+import { getChannelMessageStore, initStore } from '../../../core/store.js';
 
 const { mockExecSh, mockExecFile, mockGetDefaultBranch } = vi.hoisted(() => ({
   mockExecSh: vi.fn(),
@@ -525,12 +525,12 @@ describe('deliverProject（PMO-b 交付守卫）', () => {
       if (cmd.includes('rev-parse HEAD')) return { stdout: 'feedbeef1234567\n', stderr: '' };
       return { stdout: '', stderr: '' };
     });
-    const tmpStore = new FileStore(fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'pmo-deliver-notify-')));
+    const tmpStore = initStore(fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'pmo-deliver-notify-')));
     const deps = makeDeps({ project: project({ deliveryPolicy: 'auto-merge', channelId: 'ch-1' }), snapshots: [readyWu()] });
     const r = await deliverProject('proj-1', 'Alice', tmpStore, deps);
 
     expect(r.delivered).toBe(true);
-    const msgs = await tmpStore.queryMessages('ch-1', {});
+    const msgs = await getChannelMessageStore().queryMessages('ch-1', {});
     expect(msgs).toHaveLength(1);
     expect(msgs[0].content).toContain('PMO-11');
     expect(msgs[0].content).toContain('feedbee'); // 短哈希
@@ -618,7 +618,7 @@ describe('markProjectDelivered（#469 branch-only 人工落档）', () => {
   });
 
   it('branch-only 未交付且证据齐 → 写 deliveredAt/deliveredBy/deliverCommit + 频道播报', async () => {
-    const tmpStore = new FileStore(fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'pmo-mark-delivered-')));
+    const tmpStore = initStore(fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'pmo-mark-delivered-')));
     const deps = makeDeps({
       project: project({ deliveryPolicy: 'branch-only', channelId: 'ch-9' }),
       snapshots: [wu({ metadataObj: fullEvidence })],
@@ -633,7 +633,7 @@ describe('markProjectDelivered（#469 branch-only 人工落档）', () => {
     const patch = deps.updateProject.mock.calls[0][1] as Record<string, unknown>;
     expect(typeof patch.deliveredAt).toBe('string');
 
-    const msgs = await tmpStore.queryMessages('ch-9', {});
+    const msgs = await getChannelMessageStore().queryMessages('ch-9', {});
     expect(msgs).toHaveLength(1);
     expect(msgs[0].content).toContain('PMO-11');
     expect(msgs[0].content).toContain('c0ffee1'); // 短哈希

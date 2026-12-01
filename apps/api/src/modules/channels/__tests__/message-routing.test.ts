@@ -5,13 +5,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { v4 as uuidv4 } from 'uuid';
-import { eventBus, FileStore, type AgentProfileData, type ChannelMessageData } from '@dommaker/studio-shared';
+import { eventBus, FileStore } from '@dommaker/studio-shared';
+import type { AgentProfileData } from '../../agents/persistence-types.js';
+import type { ChannelMessageData } from '../persistence-types.js';
 import { routeMessage } from '../message-routing.js';
 import { detectMention } from '../mention-match.js';
 import { getChannelMessageService } from '../channel-message.service.js';
 import { workUnitSnapshotReader, type WorkUnitSnapshot } from '../../workunit/index.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
-import { initStore } from '../../../core/store.js';
+import { getAgentStore, getChannelConfigStore, getChannelMessageStore, initStore } from '../../../core/store.js';
 
 let channelId: string;
 let tmpDir: string;
@@ -29,9 +31,9 @@ async function countWu(channelId: string): Promise<number> {
   return (await (await workUnitSnapshotReader()).list()).filter(s => s.channelId === channelId).length;
 }
 
-function createTestAgent(store: FileStore, name: string, status = 'active', overrides?: Partial<AgentProfileData>): Promise<void> {
+function createTestAgent(name: string, status = 'active', overrides?: Partial<AgentProfileData>): Promise<void> {
   const now = new Date().toISOString();
-  return store.createProfile({
+  return getAgentStore().createProfile({
     id: `test-${name}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     name,
     description: `test agent ${name}`,
@@ -49,7 +51,7 @@ describe('Message Routing (AC-B1-B4)', () => {
     fileStore = initStore(tmpDir);
     channelId = `test-routing-${Date.now()}`;
     // Create channel config in FileStore for message routing
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: channelId, name: `#test-routing-${Date.now()}`, type: 'rnd',
        defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
@@ -57,7 +59,7 @@ describe('Message Routing (AC-B1-B4)', () => {
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     });
     // 让 singleton service 使用测试 FileStore
-    getChannelMessageService().setFileStore(fileStore);
+    getChannelMessageService().setFileStore(fileStore, getChannelConfigStore(), getChannelMessageStore());
   });
 
   afterAll(async () => {
@@ -71,14 +73,14 @@ describe('Message Routing (AC-B1-B4)', () => {
     fileStore = initStore(tmpDir);
     workUnitService = new WorkUnitService(fileStore);
     // Re-create channel config + re-inject into singleton
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: channelId, name: `#test-routing`, type: 'rnd',
        defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: '[]',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     });
-    getChannelMessageService().setFileStore(fileStore);
+    getChannelMessageService().setFileStore(fileStore, getChannelConfigStore(), getChannelMessageStore());
   });
 
   // ── AC-A1: @mention binds assigneeId ──
@@ -94,8 +96,8 @@ describe('Message Routing (AC-B1-B4)', () => {
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       };
-      await fileStore.createProfile(agentData);
-      await fileStore.updateChannel(channelId, { members: JSON.stringify([agentData.id]) });
+      await getAgentStore().createProfile(agentData);
+      await getChannelConfigStore().update(channelId, { members: JSON.stringify([agentData.id]) });
 
       const result = await routeMessage(channelId, '@AssignAgent do this', undefined, { fs: fileStore });
 
@@ -111,7 +113,7 @@ describe('Message Routing (AC-B1-B4)', () => {
     });
 
     it('sets assigneeId=null when @mention matches inactive Agent', async () => {
-      await createTestAgent(fileStore, 'InactiveAgent', 'inactive');
+      await createTestAgent('InactiveAgent', 'inactive');
 
       const result = await routeMessage(channelId, '@InactiveAgent do this', undefined, { fs: fileStore });
 
@@ -129,8 +131,8 @@ describe('Message Routing (AC-B1-B4)', () => {
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       };
-      await fileStore.createProfile(agentData);
-      await fileStore.updateChannel(channelId, { members: JSON.stringify([agentData.id]) });
+      await getAgentStore().createProfile(agentData);
+      await getChannelConfigStore().update(channelId, { members: JSON.stringify([agentData.id]) });
       // Pre-create a WorkUnit for this agent (simulating busy state)
       await workUnitService.create({ scope: 'existing task', channelId, type: 'task', status: 'active', assigneeId: agentData.id });
 
@@ -145,8 +147,8 @@ describe('Message Routing (AC-B1-B4)', () => {
 
   describe('AC-B1: @mention → WorkUnit', () => {
     it('creates WorkUnit when @mention matches active AgentProfile', async () => {
-      await createTestAgent(fileStore, 'TestAgent', 'active', { id: 'test-agent-1' });
-      await fileStore.updateChannel(channelId, { members: JSON.stringify(['test-agent-1']) });
+      await createTestAgent('TestAgent', 'active', { id: 'test-agent-1' });
+      await getChannelConfigStore().update(channelId, { members: JSON.stringify(['test-agent-1']) });
 
       const result = await routeMessage(channelId, '@TestAgent do this task', undefined, { fs: fileStore });
 
@@ -178,7 +180,7 @@ describe('Message Routing (AC-B1-B4)', () => {
     it('#464：@ 未匹配 → 频道回「未找到角色」说明（转自动认领）', async () => {
       const result = await routeMessage(channelId, '@UnknownAgent help me', undefined, { fs: fileStore });
 
-      const msgs = await fileStore.queryMessages(channelId, { workUnitId: result.workUnitId! });
+      const msgs = await getChannelMessageStore().queryMessages(channelId, { workUnitId: result.workUnitId! });
       const notice = msgs.find(m => m.authorType === 'agent' && m.content.includes('未找到角色'));
       expect(notice).toBeTruthy();
       expect(notice!.content).toContain('UnknownAgent');
@@ -186,13 +188,13 @@ describe('Message Routing (AC-B1-B4)', () => {
     });
 
     it('#464：无归属挂起提问带 atHuman（milestone 响铃）', async () => {
-      await createTestAgent(fileStore, 'ParkedAgent');
+      await createTestAgent('ParkedAgent');
 
       const result = await routeMessage(channelId, '@ParkedAgent do this task', undefined, { fs: fileStore });
 
       const wu = await findWu(result.workUnitId!);
       expect(wu!.status).toBe('blocked'); // parked（无归属挂起）
-      const msgs = await fileStore.queryMessages(channelId, { workUnitId: result.workUnitId! });
+      const msgs = await getChannelMessageStore().queryMessages(channelId, { workUnitId: result.workUnitId! });
       const question = msgs.find(m => m.authorType === 'agent' && m.content.includes('正在等待你的回复'));
       expect(question).toBeTruthy();
       expect(JSON.parse(question!.meta ?? '{}').atHuman).toBe(true);
@@ -206,7 +208,7 @@ describe('Message Routing (AC-B1-B4)', () => {
     });
 
     it('takes first @mention when multiple present', async () => {
-      await createTestAgent(fileStore, 'First');
+      await createTestAgent('First');
 
       const result = await routeMessage(channelId, '@First and @Second both look at this', undefined, { fs: fileStore });
 
@@ -229,7 +231,7 @@ describe('Message Routing (AC-B1-B4)', () => {
     it('associates workUnitId with ChannelMessage', async () => {
       const result = await routeMessage(channelId, '@Agent do this', undefined, { fs: fileStore });
 
-      const found = await fileStore.getMessageById(result.id);
+      const found = await getChannelMessageStore().getMessageById(result.id);
       expect(found).not.toBeNull();
       expect(found!.message.workUnitId).toBe(result.workUnitId);
     });
@@ -246,7 +248,7 @@ describe('Message Routing (AC-B1-B4)', () => {
         id: uuidv4(), channelId, authorType: 'human', agentName: null,
         content: 'original', replyToId: null, meta: '{}', workUnitId: wu.id, createdAt: now,
       };
-      await fileStore.appendMessage(channelId, original);
+      await getChannelMessageStore().appendMessage(channelId, original);
 
       const reply = await routeMessage(channelId, 'follow up', original.id, { fs: fileStore });
 
@@ -260,7 +262,7 @@ describe('Message Routing (AC-B1-B4)', () => {
         id: uuidv4(), channelId, authorType: 'human', agentName: null,
         content: 'plain msg', replyToId: null, meta: '{}', workUnitId: null, createdAt: now,
       };
-      await fileStore.appendMessage(channelId, original);
+      await getChannelMessageStore().appendMessage(channelId, original);
 
       const reply = await routeMessage(channelId, 'reply to plain', original.id, { fs: fileStore });
 
@@ -284,7 +286,7 @@ describe('Message Routing (AC-B1-B4)', () => {
       expect(reply.replyToId).toBe('cold-parent-id');
       expect(reply.workUnitId ?? null).toBeNull();
       // #492：频道给出明确反馈，Studio 系统提示挂在该回复线程
-      const msgs = await fileStore.queryMessages(channelId, {});
+      const msgs = await getChannelMessageStore().queryMessages(channelId, {});
       const notice = msgs.find(m =>
         m.authorType === 'agent' && m.agentName === 'Studio' && m.content.includes('该话题已归档'),
       );
@@ -299,12 +301,12 @@ describe('Message Routing (AC-B1-B4)', () => {
         id: uuidv4(), channelId, authorType: 'human', agentName: null,
         content: 'original', replyToId: null, meta: '{}', workUnitId: null, createdAt: now,
       };
-      await fileStore.appendMessage(channelId, original);
+      await getChannelMessageStore().appendMessage(channelId, original);
 
       const reply = await routeMessage(channelId, 'follow up', original.id, { fs: fileStore });
 
       expect(reply.replyToId).toBe(original.id);
-      const msgs = await fileStore.queryMessages(channelId, {});
+      const msgs = await getChannelMessageStore().queryMessages(channelId, {});
       expect(msgs.find(m => m.content.includes('该话题已归档'))).toBeUndefined();
     });
   });
@@ -319,7 +321,7 @@ describe('Message Routing (AC-B1-B4)', () => {
         id: uuidv4(), channelId, authorType: 'human', agentName: null,
         content: 'original', replyToId: null, meta: '{}', workUnitId: wu.id, createdAt: now,
       };
-      await fileStore.appendMessage(channelId, original);
+      await getChannelMessageStore().appendMessage(channelId, original);
 
       const wuCountBefore = await countWu(channelId);
 
@@ -337,7 +339,7 @@ describe('Message Routing (AC-B1-B4)', () => {
         id: uuidv4(), channelId, authorType: 'human', agentName: null,
         content: 'original', replyToId: null, meta: '{}', workUnitId: wu.id, createdAt: now,
       };
-      await fileStore.appendMessage(channelId, original);
+      await getChannelMessageStore().appendMessage(channelId, original);
 
       const reply = await routeMessage(channelId, '@Agent please fix', original.id, { fs: fileStore });
 
@@ -368,7 +370,7 @@ describe('Message Routing (AC-B1-B4)', () => {
         id: uuidv4(), channelId, authorType: 'human', agentName: null,
         content: 'original', replyToId: null, meta: '{}', workUnitId: wu.id, createdAt: now,
       };
-      await fileStore.appendMessage(channelId, original);
+      await getChannelMessageStore().appendMessage(channelId, original);
 
       const reply = await routeMessage(channelId, 'follow up', original.id, { fs: fileStore });
 
@@ -382,7 +384,7 @@ describe('Message Routing (AC-B1-B4)', () => {
         id: uuidv4(), channelId, authorType: 'human', agentName: null,
         content: 'original', replyToId: null, meta: '{}', workUnitId: wu.id, createdAt: now,
       };
-      await fileStore.appendMessage(channelId, original);
+      await getChannelMessageStore().appendMessage(channelId, original);
 
       const wuCountBefore = await countWu(channelId);
       const reply = await routeMessage(channelId, '@Agent feedback', original.id, { fs: fileStore });
@@ -404,7 +406,7 @@ describe('Message Routing (AC-B1-B4)', () => {
     });
 
     it('intent=new-task → 有归属时显式建未指派 WU（creationMode=channel-new-task，走涌现认领）', async () => {
-      await fileStore.updateChannel(channelId, { defaultPath: tmpDir });
+      await getChannelConfigStore().update(channelId, { defaultPath: tmpDir });
       const result = await routeMessage(channelId, '没有点名的消息', undefined, { fs: fileStore, intent: 'new-task' });
 
       expect(result.workUnitId).toBeTruthy();
@@ -441,7 +443,7 @@ describe('Message Routing (AC-B1-B4)', () => {
         content: '需要输入: 使用 OAuth 还是账号密码？', replyToId: null, meta: '{}',
         workUnitId: wu.id, createdAt: new Date().toISOString(),
       };
-      await fileStore.appendMessage(channelId, anchor);
+      await getChannelMessageStore().appendMessage(channelId, anchor);
       return { wu, anchor };
     }
 
@@ -468,7 +470,7 @@ describe('Message Routing (AC-B1-B4)', () => {
         content: '连续 3 步无进展', replyToId: null, meta: '{}',
         workUnitId: wu.id, createdAt: new Date().toISOString(),
       };
-      await fileStore.appendMessage(channelId, anchor);
+      await getChannelMessageStore().appendMessage(channelId, anchor);
 
       await routeMessage(channelId, '看看情况', anchor.id, { fs: fileStore });
 
@@ -488,7 +490,7 @@ describe('Message Routing (AC-B1-B4)', () => {
         content: '开始执行', replyToId: null, meta: '{}',
         workUnitId: wu.id, createdAt: new Date().toISOString(),
       };
-      await fileStore.appendMessage(channelId, anchor);
+      await getChannelMessageStore().appendMessage(channelId, anchor);
 
       const reply = await routeMessage(channelId, '顺便把文案改一下', anchor.id, { fs: fileStore });
 
@@ -540,8 +542,8 @@ describe('Message Routing (AC-B1-B4)', () => {
 
     it('matches when the named profile IS a channel member', async () => {
       const agent = activeProfile('member-agent-1', 'MemberAgent');
-      await fileStore.createProfile(agent);
-      await fileStore.updateChannel(channelId, { members: JSON.stringify([agent.id]) });
+      await getAgentStore().createProfile(agent);
+      await getChannelConfigStore().update(channelId, { members: JSON.stringify([agent.id]) });
 
       const result = await routeMessage(channelId, '@MemberAgent do this', undefined, { fs: fileStore });
 
@@ -553,9 +555,9 @@ describe('Message Routing (AC-B1-B4)', () => {
 
     it('treats active but NON-member profile as no-match (assigneeId null, WorkUnit still created)', async () => {
       const outsider = activeProfile('outsider-agent-1', 'OutsiderAgent');
-      await fileStore.createProfile(outsider);
+      await getAgentStore().createProfile(outsider);
       // 频道有 members，但不含 OutsiderAgent
-      await fileStore.updateChannel(channelId, { members: JSON.stringify(['some-other-profile']) });
+      await getChannelConfigStore().update(channelId, { members: JSON.stringify(['some-other-profile']) });
 
       const result = await routeMessage(channelId, '@OutsiderAgent do this', undefined, { fs: fileStore });
 
@@ -568,8 +570,8 @@ describe('Message Routing (AC-B1-B4)', () => {
 
     it('#699: does not match any active profile when channel members is empty', async () => {
       const agent = activeProfile('legacy-agent-1', 'LegacyAgent');
-      await fileStore.createProfile(agent);
-      await fileStore.updateChannel(channelId, { members: '[]' });
+      await getAgentStore().createProfile(agent);
+      await getChannelConfigStore().update(channelId, { members: '[]' });
 
       const result = await routeMessage(channelId, '@LegacyAgent do this', undefined, { fs: fileStore });
 
@@ -581,8 +583,8 @@ describe('Message Routing (AC-B1-B4)', () => {
 
     it('matches a CJK-named member and strips the mention from scope', async () => {
       const agent = activeProfile('cjk-agent-1', '开发');
-      await fileStore.createProfile(agent);
-      await fileStore.updateChannel(channelId, { members: JSON.stringify([agent.id]) });
+      await getAgentStore().createProfile(agent);
+      await getChannelConfigStore().update(channelId, { members: JSON.stringify([agent.id]) });
 
       const result = await routeMessage(channelId, '@开发 看一下这个问题', undefined, { fs: fileStore });
 
@@ -608,8 +610,8 @@ describe('Message Routing (AC-B1-B4)', () => {
 
     it('成员名前缀连写可命中（中文名）：@开发你好 → 成员「开发」，scope 保留剩余文本', async () => {
       const dev = activeProfile('dev-agent-1', '开发');
-      await fileStore.createProfile(dev);
-      await fileStore.updateChannel(channelId, { members: JSON.stringify([dev.id]) });
+      await getAgentStore().createProfile(dev);
+      await getChannelConfigStore().update(channelId, { members: JSON.stringify([dev.id]) });
 
       const result = await routeMessage(channelId, '@开发你好', undefined, { fs: fileStore });
 
@@ -620,16 +622,16 @@ describe('Message Routing (AC-B1-B4)', () => {
       expect(meta.matched).toBe(true);
       expect(meta.mentionName).toBe('开发');
       // 命中即无 #464 未匹配提示
-      const msgs = await fileStore.queryMessages(channelId, { workUnitId: result.workUnitId! });
+      const msgs = await getChannelMessageStore().queryMessages(channelId, { workUnitId: result.workUnitId! });
       expect(msgs.find(m => m.content.includes('未找到角色'))).toBeUndefined();
     });
 
     it('多成员互为前缀取最长：成员「开发」「开发组长」，@开发组长看下 → 命中「开发组长」', async () => {
       const dev = activeProfile('dev-agent-1', '开发');
       const lead = activeProfile('lead-agent-1', '开发组长');
-      await fileStore.createProfile(dev);
-      await fileStore.createProfile(lead);
-      await fileStore.updateChannel(channelId, { members: JSON.stringify([dev.id, lead.id]) });
+      await getAgentStore().createProfile(dev);
+      await getAgentStore().createProfile(lead);
+      await getChannelConfigStore().update(channelId, { members: JSON.stringify([dev.id, lead.id]) });
 
       const result = await routeMessage(channelId, '@开发组长看下这个问题', undefined, { fs: fileStore });
 
@@ -641,9 +643,9 @@ describe('Message Routing (AC-B1-B4)', () => {
     it('等长歧义回退现状：两个同名 profile 并列最长 → 未匹配（转自动认领提示）', async () => {
       const a = activeProfile('dup-agent-a', '开发');
       const b = activeProfile('dup-agent-b', '开发');
-      await fileStore.createProfile(a);
-      await fileStore.createProfile(b);
-      await fileStore.updateChannel(channelId, { members: JSON.stringify([a.id, b.id]) });
+      await getAgentStore().createProfile(a);
+      await getAgentStore().createProfile(b);
+      await getChannelConfigStore().update(channelId, { members: JSON.stringify([a.id, b.id]) });
 
       // 精确匹配本身也歧义（find 取第一个）——用连写构造纯前缀歧义场景
       const result = await routeMessage(channelId, '@开发你好', undefined, { fs: fileStore });
@@ -652,15 +654,15 @@ describe('Message Routing (AC-B1-B4)', () => {
       expect(wu!.assigneeId).toBeNull();
       const meta = wu!.metadata ? JSON.parse(wu!.metadata) : {};
       expect(meta.matched).toBe(false);
-      const msgs = await fileStore.queryMessages(channelId, { workUnitId: result.workUnitId! });
+      const msgs = await getChannelMessageStore().queryMessages(channelId, { workUnitId: result.workUnitId! });
       const notice = msgs.find(m => m.authorType === 'agent' && m.content.includes('未找到角色'));
       expect(notice).toBeTruthy();
     });
 
     it('非成员文本不误命中：成员为界——「开发」在册但非本频道成员 → 行为同现状', async () => {
       const outsider = activeProfile('outsider-dev', '开发');
-      await fileStore.createProfile(outsider);
-      await fileStore.updateChannel(channelId, { members: JSON.stringify(['some-other-profile']) });
+      await getAgentStore().createProfile(outsider);
+      await getChannelConfigStore().update(channelId, { members: JSON.stringify(['some-other-profile']) });
 
       const result = await routeMessage(channelId, '@开发团队 看一下', undefined, { fs: fileStore });
 
@@ -677,7 +679,7 @@ describe('Message Routing (AC-B1-B4)', () => {
       expect(wu!.assigneeId).toBeNull();
       const meta = wu!.metadata ? JSON.parse(wu!.metadata) : {};
       expect(meta.matched).toBe(false);
-      const msgs = await fileStore.queryMessages(channelId, { workUnitId: result.workUnitId! });
+      const msgs = await getChannelMessageStore().queryMessages(channelId, { workUnitId: result.workUnitId! });
       const notice = msgs.find(m => m.authorType === 'agent' && m.content.includes('未找到角色'));
       expect(notice).toBeTruthy();
       expect(notice!.content).toContain('开发团队');
@@ -688,7 +690,7 @@ describe('Message Routing (AC-B1-B4)', () => {
 
   describe('#494 派单线程单根（anchorMessageId 显式传递）', () => {
     it('@mention 派单：WU metadata.anchorMessageId = 派发消息 id，派发消息回填 workUnitId', async () => {
-      await createTestAgent(fileStore, 'AnchorAgent');
+      await createTestAgent('AnchorAgent');
 
       const result = await routeMessage(channelId, '@AnchorAgent 处理这个任务', undefined, { fs: fileStore });
 
@@ -696,15 +698,15 @@ describe('Message Routing (AC-B1-B4)', () => {
       expect(wu).not.toBeNull();
       const meta = wu!.metadata ? JSON.parse(wu!.metadata) : {};
       expect(meta.anchorMessageId).toBe(result.id);
-      const stored = await fileStore.getMessageById(result.id);
+      const stored = await getChannelMessageStore().getMessageById(result.id);
       expect(stored!.message.workUnitId).toBe(wu!.id);
     });
 
     it('竞态时序：created 处理器内同步抢跑认领 → 认领播报锚在派发消息下，线程单根', async () => {
-      await createTestAgent(fileStore, 'RaceAgent', 'active', { id: 'profile-race' });
+      await createTestAgent('RaceAgent', 'active', { id: 'profile-race' });
       // B6：claim 锁内校验指名人——认领方 roleId 须命中指名 profile，生产 loop 实例必有
       // state（getState 命中取 roleId），此处为 'instance-race' 补种
-      await fileStore.createState('instance-race', {
+      await getAgentStore().createState('instance-race', {
         id: 'instance-race', roleId: 'profile-race', sessionId: null, status: 'active',
         currentWorkUnitId: null, startedAt: new Date().toISOString(), terminatedAt: null,
         lastHeartbeat: null, metadata: null,
@@ -724,11 +726,11 @@ describe('Message Routing (AC-B1-B4)', () => {
       try {
         // 频道默认工程：跳过 B3a 无归属挂起（blocked 不可认领），聚焦 anchor 竞态本身
         // （#481 前用显式 workspaceId；机器指针退役后改用 defaultPath 提供归属）
-        await fileStore.updateChannel(channelId, { defaultPath: '/tmp/race-repo' });
+        await getChannelConfigStore().update(channelId, { defaultPath: '/tmp/race-repo' });
         const result = await routeMessage(channelId, '@RaceAgent 抢跑认领', undefined, { fs: fileStore });
         await claimed;
 
-        const msgs = await fileStore.queryMessages(channelId, { workUnitId: result.workUnitId! });
+        const msgs = await getChannelMessageStore().queryMessages(channelId, { workUnitId: result.workUnitId! });
         const roots = msgs.filter(m => !m.replyToId);
         expect(roots.map(m => m.id)).toEqual([result.id]);
         const announce = msgs.find(m => m.content.includes('已认领任务'));
@@ -745,7 +747,7 @@ describe('Message Routing (AC-B1-B4)', () => {
       const wu = await findWu(result.workUnitId!);
       const meta = wu!.metadata ? JSON.parse(wu!.metadata) : {};
       expect(meta.anchorMessageId).toBe(result.id);
-      const stored = await fileStore.getMessageById(result.id);
+      const stored = await getChannelMessageStore().getMessageById(result.id);
       expect(stored!.message.workUnitId).toBe(wu!.id);
     });
   });

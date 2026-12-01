@@ -49,8 +49,8 @@ describe('sink 关闭时零测量路径调用', () => {
     await store.readJson(jsonFile);       // hit
     await store.readJsonl(jsonlFile);     // miss
     await store.readJsonl(jsonlFile);     // hit
-    await store.listProfiles();           // readdir miss
-    await store.listProfiles();           // hit
+    await store.readdir(tmpDir);          // readdir miss
+    await store.readdir(tmpDir);          // hit
 
     // 每次读口调用恰好一次 begin 检查（零开销路径的唯一动作）
     expect(beginSpy).toHaveBeenCalledTimes(6);

@@ -16,7 +16,7 @@ import type { ProjectData } from '../../pmo/project.service.js';
 import { initRequirementRollup } from '../rollup.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
 import { logger } from '@dommaker/studio-shared/node';
-import { initStore, resetStoreForTesting } from '../../../core/store.js';
+import { getRequirementStore, initStore, resetStoreForTesting } from '../../../core/store.js';
 
 let tmpDir: string;
 let fileStore: FileStore;
@@ -140,7 +140,7 @@ describe('RequirementService (vision §5.3)', () => {
       });
       const req = await svc.createFromDispatch('帮我改个错别字', 'ch-1', 'mention');
       expect(req.id).toBe('REQ-0099'); // 归集到杂务别名视图
-      expect((await fileStore.listRequirements()).length).toBe(0); // 未新建 legacy REQ
+      expect((await getRequirementStore().list()).length).toBe(0); // 未新建 legacy REQ
     });
 
     it('派生出杂务 PMO 但频道无杂务归集 → 孤儿 REQ（projectId=null）', async () => {

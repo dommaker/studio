@@ -5,7 +5,8 @@
 // - lifecycle events (agent-profile.created/updated/deleted) → mount/unmount
 // CLI health probe is mocked — tests do not require claude installed.
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { FileStore, eventBus, type AgentProfileData } from '@dommaker/studio-shared';
+import { FileStore, eventBus } from '@dommaker/studio-shared';
+import type { AgentProfileData } from '../../agents/persistence-types.js';
 import path from 'node:path';
 import os from 'node:os';
 import fs from 'node:fs';
@@ -89,7 +90,7 @@ vi.mock('../../knowledge/knowledge-service', () => ({
 }));
 
 import { AgentLoopRegistry } from '../agent-loop-registry';
-import { initStore } from '../../../core/store.js';
+import { getAgentStore, initStore } from '../../../core/store.js';
 
 function makeProfile(id: string, overrides: Partial<AgentProfileData> = {}): AgentProfileData {
   return {
@@ -139,7 +140,7 @@ describe('AgentLoopRegistry', () => {
         })
       );
       // Runtime instance created
-      const states = await fileStore.listStates();
+      const states = await getAgentStore().listStates();
       expect(states.find(s => s.roleId === 'p1' && s.status === 'idle')).toBeDefined();
     });
 
@@ -165,7 +166,7 @@ describe('AgentLoopRegistry', () => {
           condition: { type: 'EVENT', event: 'workunit.created' },
         })
       );
-      const states = await fileStore.listStates();
+      const states = await getAgentStore().listStates();
       expect(states.find(s => s.roleId === 'studio-id' && s.status === 'idle')).toBeDefined();
     });
   });
@@ -184,7 +185,7 @@ describe('AgentLoopRegistry', () => {
       expect(bad.error).toBeTruthy();
 
       // F2: failure recorded in runtime state
-      const states = await fileStore.listStates();
+      const states = await getAgentStore().listStates();
       const errState = states.find(s => s.roleId === 'bad');
       expect(errState).toBeDefined();
       expect(errState!.status).toBe('error');
@@ -288,7 +289,7 @@ describe('AgentLoopRegistry', () => {
   describe('#634: provider 变更重挂（active→active）', () => {
     async function mountViaEvent(id: string, provider: string) {
       const profile = makeProfile(id, { provider });
-      await fileStore.createProfile(profile);
+      await getAgentStore().createProfile(profile);
       registry.subscribeToEvents();
       eventBus.publish('agent-profile.created', { profile });
       await vi.waitFor(() => expect(registry.get(id)?.status).toBe('running'));
@@ -308,7 +309,7 @@ describe('AgentLoopRegistry', () => {
       const oldLoop = registry.get('p1')!.loop;
 
       // store 已改新值；payload 故意带旧快照——重挂必须读 store 现值
-      await fileStore.updateProfile('p1', { provider: 'kimi' });
+      await getAgentStore().updateProfile('p1', { provider: 'kimi' });
       publishProviderChange('p1', 'claude');
 
       await vi.waitFor(() => {
@@ -321,7 +322,7 @@ describe('AgentLoopRegistry', () => {
       expect(entry.loop.role.provider).toBe('kimi');
 
       // 旧实例 terminated 落盘、新实例 idle
-      const states = await fileStore.listStates();
+      const states = await getAgentStore().listStates();
       const p1States = states.filter(s => s.roleId === 'p1');
       expect(p1States.some(s => s.status === 'terminated')).toBe(true);
       expect(p1States.some(s => s.status === 'idle')).toBe(true);
@@ -329,7 +330,7 @@ describe('AgentLoopRegistry', () => {
 
     it('重挂内部串行等待：旧 loop stop 先于新 loop start（单活守卫不触发，无 standby 报错）', async () => {
       await mountViaEvent('p1', 'claude');
-      await fileStore.updateProfile('p1', { provider: 'kimi' });
+      await getAgentStore().updateProfile('p1', { provider: 'kimi' });
       publishProviderChange('p1', 'kimi');
 
       await vi.waitFor(() => {
@@ -341,7 +342,7 @@ describe('AgentLoopRegistry', () => {
       expect(unregisterOrder).toBeLessThan(secondRegisterOrder);
 
       // 无单活守卫 standby 失败落盘
-      const states = await fileStore.listStates();
+      const states = await getAgentStore().listStates();
       expect(states.some(s => s.lastError?.includes('standby'))).toBe(false);
       expect(registry.get('p1')!.status).toBe('running');
     });
@@ -366,7 +367,7 @@ describe('AgentLoopRegistry', () => {
       mockExec.mockImplementationOnce((cmd: any, opts: any, cb: any) =>
         (typeof opts === 'function' ? opts : cb)(new Error('ENOENT: kimi not found'), '', ''));
 
-      await fileStore.updateProfile('p1', { provider: 'kimi' });
+      await getAgentStore().updateProfile('p1', { provider: 'kimi' });
       publishProviderChange('p1', 'kimi');
 
       await vi.waitFor(() => expect(registry.get('p1')?.status).toBe('failed'));
@@ -374,7 +375,7 @@ describe('AgentLoopRegistry', () => {
       // 无回退第三次挂载
       expect(mockTriggerScheduler.registerTrigger).toHaveBeenCalledTimes(1);
       // 失败对外可见（F2 error state，含探测失败原因）
-      const states = await fileStore.listStates();
+      const states = await getAgentStore().listStates();
       const errState = states.find(s => s.roleId === 'p1' && s.status === 'error');
       expect(errState?.lastError).toContain('not available');
     });
@@ -383,9 +384,9 @@ describe('AgentLoopRegistry', () => {
       await mountViaEvent('p1', 'claude');
       const firstLoop = registry.get('p1')!.loop;
 
-      await fileStore.updateProfile('p1', { provider: 'kimi' });
+      await getAgentStore().updateProfile('p1', { provider: 'kimi' });
       publishProviderChange('p1', 'kimi');
-      await fileStore.updateProfile('p1', { provider: 'codex' });
+      await getAgentStore().updateProfile('p1', { provider: 'codex' });
       publishProviderChange('p1', 'codex');
 
       await vi.waitFor(() => {
@@ -399,7 +400,7 @@ describe('AgentLoopRegistry', () => {
 
     it('重挂等待期间角色被停用 → 不再重挂', async () => {
       await mountViaEvent('p1', 'claude');
-      await fileStore.updateProfile('p1', { provider: 'kimi', status: 'inactive' });
+      await getAgentStore().updateProfile('p1', { provider: 'kimi', status: 'inactive' });
       publishProviderChange('p1', 'kimi');
 
       // 等重挂流程走完（旧 loop 被停且没有新挂载）

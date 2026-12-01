@@ -27,7 +27,7 @@ E1 约束进化（vision §6 / docs/plans/2026-07-flywheel-repair.md §4）：�
   persistence 类型/filter、`formatEvolutionId` 与 `EvolutionProposalStore`（构造接
   `FileStoreCore`，allocateSeq/create/get/list/update 复用 core `SeqEntryStore`）。
   保持 `<dataDir>/evolution/EP-XXXX.json` + flock/index 恢复、严格 EP 文件枚举、过滤、
-  seq 排序与 id/seq 不可变；store 不进模块 barrel，shared 旧实现仅作迁移期兼容面
+  seq 排序与 id/seq 不可变；store 不进模块 barrel，#773 已删除 shared 旧实现与兼容面
 - `review-adapter.ts` — review-proposal 正本 adapter（kind='evolution'，#623：频道文本
   审核退役、归位正本卡片）：renderCardContent（当前/提案/理由/证据窗口）、onApprove/
   onReject 调 EvolutionService.decide（apply/幂等/APPLY_FAILED 重试语义复用）；

@@ -57,6 +57,8 @@ async function main(): Promise<void> {
   const { WorkUnitStore } = await import('../src/modules/workunit/persistence.js');
   const { WorkUnitService, registerWorkUnitReadPorts } = await import('../src/modules/workunit/index.js');
   const { ChannelMessageService } = await import('../src/modules/channels/channel-message.service.js');
+  const { ChannelConfigStore, ChannelMessageStore } = await import('../src/modules/channels/persistence.js');
+  const { AgentStore } = await import('../src/modules/agents/persistence.js');
   const { AgentLoop } = await import('../src/modules/agent-loop/agent-loop.js');
 
   // ── 合成 1x 数据集（模板 ~/.studio 只读）──
@@ -75,8 +77,11 @@ async function main(): Promise<void> {
     }
   }
   const core = createFileStoreCore(dataDir);
-  const fileStore = new FileStore(dataDir, undefined, core);
+  const fileStore = new FileStore(dataDir, core);
   const workUnitStore = new InstrumentedWorkUnitStore(core);
+  const channelConfigStore = new ChannelConfigStore(core);
+  const channelMessageStore = new ChannelMessageStore(core, { listArchiveAnchors: async () => [] });
+  const agentStore = new AgentStore(core);
   registerWorkUnitReadPorts({
     snapshots: {
       list: filter => workUnitStore.getIndex(filter),
@@ -92,9 +97,9 @@ async function main(): Promise<void> {
     },
   });
   const wuService = new WorkUnitService(workUnitStore);
-  const msgService = new ChannelMessageService(fileStore);
+  const msgService = new ChannelMessageService(fileStore, channelConfigStore, channelMessageStore);
 
-  const channels = await fileStore.listChannels();
+  const channels = await channelConfigStore.list();
   const channelId = channels[0]!.id;
   console.log(`[bench] channel: ${channels[0]!.name} (${channelId})`);
 
@@ -114,9 +119,9 @@ async function main(): Promise<void> {
   const someWuIds = (await workUnitStore.getIndex()).slice(0, 3).map(s => s.id);
   for (let i = 0; i < SAMPLES; i++) {
     getIndexTs.push(await time(() => workUnitStore.getIndex()));
-    listChannelsTs.push(await time(() => fileStore.listChannels()));
+    listChannelsTs.push(await time(() => channelConfigStore.list()));
     queryMsgsTs.push(await time(() =>
-      fileStore.queryAllMessages({ workUnitIds: someWuIds, authorType: 'human', channelIds: [channelId] })));
+      channelMessageStore.queryAllMessages({ workUnitIds: someWuIds, authorType: 'human', channelIds: [channelId] })));
   }
   console.log(`getIndex:            ${summary(getIndexTs)}`);
   console.log(`listChannels:        ${summary(listChannelsTs)}`);
@@ -158,7 +163,7 @@ async function main(): Promise<void> {
   if (!started) throw new Error('AgentLoop start failed');
   console.log('[bench] loop started');
 
-  const states = await fileStore.listStates();
+  const states = await agentStore.listStates();
   const instanceId = states.find(s => s.roleId === role.id && s.status !== 'terminated')!.id;
   console.log(`[bench] instance: ${instanceId}`);
 

@@ -14,10 +14,9 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import express from 'express';
 import type { Server } from 'node:http';
-import { FileStore } from '@dommaker/studio-shared';
 import jwt from 'jsonwebtoken';
 import { studioDir } from '@dommaker/studio-shared/studio-dir';
-import { getStore } from '../../../core/store.js';
+import { getChannelConfigStore, getStore, initStore } from '../../../core/store.js';
 import { issueStreamTicket } from '../../../middleware/stream-ticket.js';
 import { JWT_SECRET } from '../../auth/service.js';
 
@@ -50,9 +49,9 @@ beforeAll(async () => {
   if (!addr || typeof addr === 'string') throw new Error('failed to bind test server');
   baseUrl = `http://127.0.0.1:${addr.port}/api/v1/channels`;
 
-  const fileStore = new FileStore(tmpDir);
+  initStore(tmpDir);
   const now = new Date().toISOString();
-  await fileStore.createChannel({
+  await getChannelConfigStore().create({
     id: CH, name: '#附件', type: 'rnd',
      defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null,

@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { parseChannels, type FileStore } from '@dommaker/studio-shared';
+import type { FileStore } from '@dommaker/studio-shared';
+import { parseChannels } from '../../core/persistence/string-array-codec.js';
 import { isValidGitBranch } from '@dommaker/studio-contract';
 import { logger } from '@dommaker/studio-shared/node';
 import { execTrustedAgentGitAsync } from '../../core/exec-async.js';

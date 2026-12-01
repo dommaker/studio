@@ -8,7 +8,7 @@ import * as os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
 import { checkTriggerAssignees } from '../trigger-assignee-check';
 import type { TriggerConfig } from '../trigger.types';
-import { initStore } from '../../../core/store.js';
+import { getAgentStore, initStore } from '../../../core/store.js';
 
 function makeTrigger(id: string, assigneeRole?: string): TriggerConfig {
   return {
@@ -31,7 +31,7 @@ describe('checkTriggerAssignees — trigger 指名角色可运行性自检', () 
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trigger-assignee-check-'));
     fileStore = initStore(tmpDir);
     const now = new Date().toISOString();
-    await fileStore.createProfile({
+    await getAgentStore().createProfile({
       id: 'p-studio', name: 'studio', description: null,
       channels: '[]', provider: 'claude', status: 'active',
       createdAt: now, updatedAt: now,

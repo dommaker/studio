@@ -3,11 +3,13 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { FileStore, type RuntimeStateData } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
+import type { RuntimeStateData } from '../persistence-types.js';
 
 import { AgentInstanceService, summarizeRoleStates } from '../agent-instance.service';
 import { WorkUnitService, workUnitSnapshotReader } from '../../workunit/index.js';
-import { getWorkUnitStore, initStore } from '../../../core/store.js';
+import { getAgentStore, getWorkUnitStore, initStore } from '../../../core/store.js';
+import type { AgentStore } from '../persistence.js';
 
 function createTempDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'agent-instance-test-'));
@@ -16,12 +18,14 @@ function createTempDir(): string {
 describe('AgentInstanceService', () => {
   let service: AgentInstanceService;
   let fileStore: FileStore;
+  let agentStore: AgentStore;
   let tmpDir: string;
 
   beforeEach(() => {
     tmpDir = createTempDir();
     fileStore = initStore(tmpDir);
-    service = new AgentInstanceService(fileStore);
+    agentStore = getAgentStore();
+    service = new AgentInstanceService(fileStore, agentStore);
   });
 
   afterEach(() => {
@@ -49,8 +53,8 @@ describe('AgentInstanceService', () => {
       expect(result.roleId).toBe('role-1');
       expect(result.id).toBeDefined();
 
-      // 验证持久化到 FileStore
-      const stored = await fileStore.getState(result.id);
+      // 验证持久化到 AgentStore
+      const stored = await agentStore.getState(result.id);
       expect(stored).not.toBeNull();
       expect(stored!.status).toBe('idle');
     });
@@ -64,7 +68,7 @@ describe('AgentInstanceService', () => {
 
   describe('getById()', () => {
     it('gets instance by id', async () => {
-      await fileStore.createState('inst-1', mockState);
+      await agentStore.createState('inst-1', mockState);
 
       const result = await service.getById('inst-1');
 
@@ -81,8 +85,8 @@ describe('AgentInstanceService', () => {
 
   describe('list()', () => {
     it('lists instances filtered by status', async () => {
-      await fileStore.createState('inst-1', { ...mockState, id: 'inst-1', status: 'idle' });
-      await fileStore.createState('inst-2', { ...mockState, id: 'inst-2', status: 'active' });
+      await agentStore.createState('inst-1', { ...mockState, id: 'inst-1', status: 'idle' });
+      await agentStore.createState('inst-2', { ...mockState, id: 'inst-2', status: 'active' });
 
       const result = await service.list({ status: 'idle' });
 
@@ -92,8 +96,8 @@ describe('AgentInstanceService', () => {
     });
 
     it('lists all instances when no filter', async () => {
-      await fileStore.createState('inst-1', { ...mockState, id: 'inst-1' });
-      await fileStore.createState('inst-2', { ...mockState, id: 'inst-2' });
+      await agentStore.createState('inst-1', { ...mockState, id: 'inst-1' });
+      await agentStore.createState('inst-2', { ...mockState, id: 'inst-2' });
 
       const result = await service.list();
 
@@ -103,7 +107,7 @@ describe('AgentInstanceService', () => {
 
     it('supports pagination', async () => {
       for (let i = 0; i < 5; i++) {
-        await fileStore.createState(`inst-${i}`, { ...mockState, id: `inst-${i}`, startedAt: new Date(Date.now() + i).toISOString() });
+        await agentStore.createState(`inst-${i}`, { ...mockState, id: `inst-${i}`, startedAt: new Date(Date.now() + i).toISOString() });
       }
 
       const page1 = await service.list({ page: 1, limit: 2 });
@@ -118,18 +122,18 @@ describe('AgentInstanceService', () => {
 
   describe('update()', () => {
     it('updates instance status from idle to active', async () => {
-      await fileStore.createState('inst-1', mockState);
+      await agentStore.createState('inst-1', mockState);
 
       const result = await service.update('inst-1', { status: 'active' });
 
       expect(result.status).toBe('active');
 
-      const stored = await fileStore.getState('inst-1');
+      const stored = await agentStore.getState('inst-1');
       expect(stored!.status).toBe('active');
     });
 
     it('updates instance currentWorkUnitId', async () => {
-      await fileStore.createState('inst-1', mockState);
+      await agentStore.createState('inst-1', mockState);
 
       const result = await service.update('inst-1', { currentWorkUnitId: 'wu-1' });
 
@@ -137,7 +141,7 @@ describe('AgentInstanceService', () => {
     });
 
     it('returns 400 for invalid status value', async () => {
-      await fileStore.createState('inst-1', mockState);
+      await agentStore.createState('inst-1', mockState);
 
       await expect(service.update('inst-1', { status: 'invalid' })).rejects.toThrow('Invalid status');
     });
@@ -145,7 +149,7 @@ describe('AgentInstanceService', () => {
 
   describe('terminate()', () => {
     it('should set status to terminated', async () => {
-      await fileStore.createState('inst-1', { ...mockState, currentWorkUnitId: null });
+      await agentStore.createState('inst-1', { ...mockState, currentWorkUnitId: null });
 
       const result = await service.terminate('inst-1');
 
@@ -162,7 +166,7 @@ describe('AgentInstanceService', () => {
         timeoutAt: null, channelId: null, projectPath: null, metadata: null,
         createdAt: now, updatedAt: now, claimedAt: now, completedAt: null,
       });
-      await fileStore.createState('inst-1', { ...mockState, currentWorkUnitId: 'wu-1' });
+      await agentStore.createState('inst-1', { ...mockState, currentWorkUnitId: 'wu-1' });
 
       const result = await service.terminate('inst-1');
 
@@ -189,7 +193,7 @@ describe('AgentInstanceService', () => {
 
     it('should terminate successfully even when currentWorkUnitId is dangling (best-effort)', async () => {
       // currentWorkUnitId 指向不存在的 WU —— unclaim/block 失败不阻断实例终止
-      await fileStore.createState('inst-1', { ...mockState, currentWorkUnitId: 'wu-ghost' });
+      await agentStore.createState('inst-1', { ...mockState, currentWorkUnitId: 'wu-ghost' });
 
       const result = await service.terminate('inst-1');
 
@@ -205,11 +209,13 @@ describe('AgentInstanceService', () => {
 
 describe('summarizeRoleStates', () => {
   let fileStore: FileStore;
+  let agentStore: AgentStore;
   let tmpDir: string;
 
   beforeEach(() => {
     tmpDir = createTempDir();
     fileStore = initStore(tmpDir);
+    agentStore = getAgentStore();
   });
 
   afterEach(() => {
@@ -232,36 +238,36 @@ describe('summarizeRoleStates', () => {
   }
 
   it('active with fresh heartbeat → online', async () => {
-    await fileStore.createState('st-1', mkState({ status: 'active', lastHeartbeat: new Date().toISOString() }));
+    await agentStore.createState('st-1', mkState({ status: 'active', lastHeartbeat: new Date().toISOString() }));
 
-    const { onlineRoleIds, latestErrorByRole } = await summarizeRoleStates(fileStore, ['role-1']);
+    const { onlineRoleIds, latestErrorByRole } = await summarizeRoleStates(agentStore, ['role-1']);
 
     expect(onlineRoleIds.has('role-1')).toBe(true);
     expect(latestErrorByRole.size).toBe(0);
   });
 
   it('刚启动未及首次心跳：idle + fresh startedAt → online（宽限）', async () => {
-    await fileStore.createState('st-1', mkState({ lastHeartbeat: null }));
+    await agentStore.createState('st-1', mkState({ lastHeartbeat: null }));
 
-    const { onlineRoleIds } = await summarizeRoleStates(fileStore, ['role-1']);
+    const { onlineRoleIds } = await summarizeRoleStates(agentStore, ['role-1']);
 
     expect(onlineRoleIds.has('role-1')).toBe(true);
   });
 
   it('heartbeat stale → offline', async () => {
     const stale = new Date(Date.now() - 10 * 60 * 1000).toISOString();
-    await fileStore.createState('st-1', mkState({ status: 'active', lastHeartbeat: stale }));
+    await agentStore.createState('st-1', mkState({ status: 'active', lastHeartbeat: stale }));
 
-    const { onlineRoleIds } = await summarizeRoleStates(fileStore, ['role-1']);
+    const { onlineRoleIds } = await summarizeRoleStates(agentStore, ['role-1']);
 
     expect(onlineRoleIds.has('role-1')).toBe(false);
   });
 
   it('terminated/error 状态即便心跳新鲜也不算 online', async () => {
-    await fileStore.createState('st-1', mkState({ id: 'st-1', status: 'terminated' }));
-    await fileStore.createState('st-2', mkState({ id: 'st-2', status: 'error', lastError: 'boom', lastErrorAt: new Date().toISOString() }));
+    await agentStore.createState('st-1', mkState({ id: 'st-1', status: 'terminated' }));
+    await agentStore.createState('st-2', mkState({ id: 'st-2', status: 'error', lastError: 'boom', lastErrorAt: new Date().toISOString() }));
 
-    const { onlineRoleIds } = await summarizeRoleStates(fileStore, ['role-1']);
+    const { onlineRoleIds } = await summarizeRoleStates(agentStore, ['role-1']);
 
     expect(onlineRoleIds.has('role-1')).toBe(false);
   });
@@ -269,27 +275,27 @@ describe('summarizeRoleStates', () => {
   it('同角色多条 error 按 lastErrorAt 取最新', async () => {
     const older = new Date(Date.now() - 60 * 60 * 1000).toISOString();
     const newer = new Date().toISOString();
-    await fileStore.createState('st-1', mkState({ id: 'st-1', status: 'error', lastError: 'older failure', lastErrorAt: older }));
-    await fileStore.createState('st-2', mkState({ id: 'st-2', status: 'error', lastError: 'newer failure', lastErrorAt: newer }));
+    await agentStore.createState('st-1', mkState({ id: 'st-1', status: 'error', lastError: 'older failure', lastErrorAt: older }));
+    await agentStore.createState('st-2', mkState({ id: 'st-2', status: 'error', lastError: 'newer failure', lastErrorAt: newer }));
 
-    const { latestErrorByRole } = await summarizeRoleStates(fileStore, ['role-1']);
+    const { latestErrorByRole } = await summarizeRoleStates(agentStore, ['role-1']);
 
     expect(latestErrorByRole.get('role-1')).toEqual({ lastError: 'newer failure', lastErrorAt: newer });
   });
 
   it('error 状态缺 lastError 不进聚合', async () => {
-    await fileStore.createState('st-1', mkState({ status: 'error', lastError: null, lastErrorAt: null }));
+    await agentStore.createState('st-1', mkState({ status: 'error', lastError: null, lastErrorAt: null }));
 
-    const { latestErrorByRole } = await summarizeRoleStates(fileStore, ['role-1']);
+    const { latestErrorByRole } = await summarizeRoleStates(agentStore, ['role-1']);
 
     expect(latestErrorByRole.size).toBe(0);
   });
 
   it('roleId 不在 agentIds 内的 state 不进任何聚合', async () => {
-    await fileStore.createState('st-1', mkState({ roleId: 'role-other', status: 'active', lastHeartbeat: new Date().toISOString() }));
-    await fileStore.createState('st-2', mkState({ roleId: 'role-other', status: 'error', lastError: 'boom', lastErrorAt: new Date().toISOString() }));
+    await agentStore.createState('st-1', mkState({ roleId: 'role-other', status: 'active', lastHeartbeat: new Date().toISOString() }));
+    await agentStore.createState('st-2', mkState({ roleId: 'role-other', status: 'error', lastError: 'boom', lastErrorAt: new Date().toISOString() }));
 
-    const { onlineRoleIds, latestErrorByRole } = await summarizeRoleStates(fileStore, ['role-1']);
+    const { onlineRoleIds, latestErrorByRole } = await summarizeRoleStates(agentStore, ['role-1']);
 
     expect(onlineRoleIds.size).toBe(0);
     expect(latestErrorByRole.size).toBe(0);

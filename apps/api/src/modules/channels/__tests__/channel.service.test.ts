@@ -21,7 +21,7 @@ vi.mock('../../../middleware/api-cache.js', async (importActual) => {
 
 import { clearCache } from '../../../middleware/api-cache.js';
 import { ChannelService, ChannelError } from '../channel.service.js';
-import { initStore } from '../../../core/store.js';
+import { getAgentStore, getChannelConfigStore, initStore } from '../../../core/store.js';
 
 const clearCacheMock = vi.mocked(clearCache);
 
@@ -37,7 +37,7 @@ beforeEach(() => {
 async function seedChannel(suffix: string, extra?: Partial<{ name: string; members: string }>): Promise<string> {
   const id = `ch-svc-${suffix}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
   const now = new Date().toISOString();
-  await fileStore.createChannel({
+  await getChannelConfigStore().create({
     id, name: extra?.name ?? `#svc-${suffix}`, type: 'rnd',
      defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null,
@@ -134,7 +134,7 @@ describe('写路径内部失效缓存', () => {
     const fallbackId = `ch-svc-del-fb-${Date.now()}`;
     const now = new Date().toISOString();
     for (const [cid, name] of [[id, '#svc-del'], [fallbackId, '#svc-del-fallback']] as const) {
-      await store.createChannel({
+      await getChannelConfigStore().create({
         id: cid, name, type: 'rnd',  defaultPath: null,
         discordChannelId: null, discordWebhookUrl: null, members: '[]', createdAt: now, updatedAt: now,
       });
@@ -153,7 +153,7 @@ describe('写路径内部失效缓存', () => {
     const isolated = new ChannelService(store);
     const id = `ch-svc-del-alone-${Date.now()}`;
     const now = new Date().toISOString();
-    await store.createChannel({
+    await getChannelConfigStore().create({
       id, name: '#svc-del-alone', type: 'rnd',  defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]', createdAt: now, updatedAt: now,
     });
@@ -166,9 +166,9 @@ describe('写路径内部失效缓存', () => {
   it('updateMembers → 合并写回 + 失效', async () => {
     const id = await seedChannel('members');
     // updateMembers 校验 add 的 profile 存在性——先确保 agent-a 存在
-    if (!(await fileStore.getProfile('agent-a'))) {
+    if (!(await getAgentStore().getProfile('agent-a'))) {
       const now = new Date().toISOString();
-      await fileStore.createProfile({ id: 'agent-a', name: 'agent-a', description: null, channels: '[]', status: 'active', createdAt: now, updatedAt: now });
+      await getAgentStore().createProfile({ id: 'agent-a', name: 'agent-a', description: null, channels: '[]', status: 'active', createdAt: now, updatedAt: now });
     }
     const members = await service.updateMembers(id, { add: ['agent-a'] });
     expect(members).toEqual(['agent-a']);

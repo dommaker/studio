@@ -119,11 +119,11 @@ describe('ActionCenterService（#468）', () => {
         type: 'task', scope: '挂起单', channelId: 'ch-d2-1', status: 'blocked',
         metadata: { waitingForInput: true, waitingQuestion: '选哪个方案？' },
       });
-      await fileStore.appendMessage('ch-d2-1', msg('m-old', 'ch-d2-1', wu.id, 'agent', '2026-09-09T08:00:00Z'));
-      await fileStore.appendMessage('ch-d2-1', msg('m-question', 'ch-d2-1', wu.id, 'agent', '2026-09-09T09:00:00Z'));
+      await getChannelMessageStore().appendMessage('ch-d2-1', msg('m-old', 'ch-d2-1', wu.id, 'agent', '2026-09-09T08:00:00Z'));
+      await getChannelMessageStore().appendMessage('ch-d2-1', msg('m-question', 'ch-d2-1', wu.id, 'agent', '2026-09-09T09:00:00Z'));
       // 人类插话更晚但不作锚点；他 WU 的消息也不算
-      await fileStore.appendMessage('ch-d2-1', msg('m-human', 'ch-d2-1', wu.id, 'human', '2026-09-09T10:00:00Z'));
-      await fileStore.appendMessage('ch-d2-1', msg('m-other-wu', 'ch-d2-1', 'wu-other', 'agent', '2026-09-09T11:00:00Z'));
+      await getChannelMessageStore().appendMessage('ch-d2-1', msg('m-human', 'ch-d2-1', wu.id, 'human', '2026-09-09T10:00:00Z'));
+      await getChannelMessageStore().appendMessage('ch-d2-1', msg('m-other-wu', 'ch-d2-1', 'wu-other', 'agent', '2026-09-09T11:00:00Z'));
 
       const { stateItems } = await new ActionCenterService(fileStore).getActionCenter('local');
 
@@ -185,9 +185,9 @@ describe('ActionCenterService（#468）', () => {
         type: 'task', scope: '挂起单', channelId: 'ch-d2-tail', status: 'blocked',
         metadata: { waitingForInput: true, waitingQuestion: '选哪个方案？' },
       });
-      await fileStore.appendMessage('ch-d2-tail', msg('m-tail-q', 'ch-d2-tail', wu.id, 'agent', '2026-09-09T09:00:00Z'));
+      await getChannelMessageStore().appendMessage('ch-d2-tail', msg('m-tail-q', 'ch-d2-tail', wu.id, 'agent', '2026-09-09T09:00:00Z'));
       const tailSpy = vi.spyOn(getChannelMessageStore(), 'readMessagesTail');
-      const querySpy = vi.spyOn(fileStore, 'queryMessages');
+      const querySpy = vi.spyOn(getChannelMessageStore(), 'queryMessages');
 
       const { stateItems } = await new ActionCenterService(fileStore).getActionCenter('local');
 
@@ -204,7 +204,7 @@ describe('ActionCenterService（#468）', () => {
         type: 'task', scope: '挂起单', channelId: 'ch-d2-cache', status: 'blocked',
         metadata: { waitingForInput: true, waitingQuestion: '选哪个方案？' },
       });
-      await fileStore.appendMessage('ch-d2-cache', msg('m-cache-q', 'ch-d2-cache', wu.id, 'agent', '2026-09-09T09:00:00Z'));
+      await getChannelMessageStore().appendMessage('ch-d2-cache', msg('m-cache-q', 'ch-d2-cache', wu.id, 'agent', '2026-09-09T09:00:00Z'));
       const service = new ActionCenterService(fileStore);
       const tailSpy = vi.spyOn(getChannelMessageStore(), 'readMessagesTail');
 
@@ -213,7 +213,7 @@ describe('ActionCenterService（#468）', () => {
       const targetCalls = () => tailSpy.mock.calls.filter(([channelId]) => channelId === 'ch-d2-cache').length;
       expect(targetCalls()).toBe(1);
 
-      await fileStore.appendMessage('ch-d2-cache', msg('m-cache-new', 'ch-d2-cache', null, 'human', '2026-09-09T10:00:00Z'));
+      await getChannelMessageStore().appendMessage('ch-d2-cache', msg('m-cache-new', 'ch-d2-cache', null, 'human', '2026-09-09T10:00:00Z'));
       await service.getActionCenter('local');
       expect(targetCalls()).toBe(2);
     });

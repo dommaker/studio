@@ -13,9 +13,10 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import { FileStore, stringifyChannels } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
+import { stringifyChannels } from '../../../core/persistence/string-array-codec.js';
 import { resolveStageRouting, resolveOrNotice, resetFallbackReminderCooldown, validateRouting } from '../routing.js';
-import { initStore } from '../../../core/store.js';
+import { getAgentStore, getChannelConfigStore, initStore } from '../../../core/store.js';
 
 let tmpDir: string;
 let fileStore: FileStore;
@@ -23,14 +24,14 @@ let fileStore: FileStore;
 const now = '2026-09-09T00:00:00.000Z';
 
 async function seedProfile(id: string, name: string, status = 'active', channels: string[] = []) {
-  await fileStore.createProfile({
+  await getAgentStore().createProfile({
     id, name, description: null,
     channels: stringifyChannels(channels), status, createdAt: now, updatedAt: now,
   });
 }
 
 async function seedChannel(id: string, opts: { members?: string[]; routing?: Record<string, string | null> } = {}) {
-  await fileStore.createChannel({
+  await getChannelConfigStore().create({
     id, name: `#${id}`, type: 'rnd',
      defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null,

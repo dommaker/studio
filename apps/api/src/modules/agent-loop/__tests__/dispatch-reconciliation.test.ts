@@ -16,7 +16,7 @@ import os from 'node:os';
 import { FileStore, eventBus } from '@dommaker/studio-shared';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
 import { workUnitSnapshotReader } from '../../workunit/index.js';
-import { getWorkUnitStore, initStore } from '../../../core/store.js';
+import { getChannelConfigStore, getChannelMessageStore, getWorkUnitStore, initStore } from '../../../core/store.js';
 import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
 import type { WorkUnitData } from '../../workunit/workunit-crud.js';
 
@@ -128,7 +128,7 @@ beforeEach(async () => {
   process.env.STUDIO_EVENTS_FILE = eventsFile;
   fileStore = initStore(tmpDir);
   wuService = new WorkUnitService(fileStore);
-  await fileStore.createChannel({
+  await getChannelConfigStore().create({
     id: 'ch-test',
     name: '#test',
     type: 'rnd',
@@ -283,7 +283,7 @@ describe('#183 analysis 侧：哨兵清单化 + 对账补差集', () => {
 
     const children = await childrenOf(wu.id);
     const childB = children.find(c => c.scope === '任务B')!;
-    const messages = await fileStore.queryMessages('ch-test', { workUnitId: wu.id });
+    const messages = await getChannelMessageStore().queryMessages('ch-test', { workUnitId: wu.id });
     const healed = messages.filter(m => m.authorType === 'agent' && m.content.includes('断链已自愈'));
     expect(healed).toHaveLength(1);
     expect(healed[0].content).toContain(`#${childB.id.slice(0, 8)}`);
@@ -295,7 +295,7 @@ describe('#183 analysis 侧：哨兵清单化 + 对账补差集', () => {
 
     await reconcileDispatchBreaks(fileStore);
 
-    const messages = await fileStore.queryMessages('ch-test', { workUnitId: wu.id });
+    const messages = await getChannelMessageStore().queryMessages('ch-test', { workUnitId: wu.id });
     expect(messages.some(m => m.content.includes('断链已自愈'))).toBe(false);
     const events = await eventsOfType('analysis.respawned');
     expect(events).toHaveLength(1);
@@ -399,7 +399,7 @@ describe('#183 review 侧：in_review 断链对账重跑', () => {
 
     const children = await childrenOf(parent.id);
     expect(children).toHaveLength(1);
-    const messages = await fileStore.queryMessages('ch-test', { workUnitId: parent.id });
+    const messages = await getChannelMessageStore().queryMessages('ch-test', { workUnitId: parent.id });
     const healed = messages.filter(m => m.authorType === 'agent' && m.content.includes('断链已自愈'));
     expect(healed).toHaveLength(1);
     expect(healed[0].content).toContain(`#${children[0].id.slice(0, 8)}`);
@@ -413,7 +413,7 @@ describe('#183 review 侧：in_review 断链对账重跑', () => {
 
     await reconcileDispatchBreaks(fileStore);
 
-    const messages = await fileStore.queryMessages('ch-test', { workUnitId: parent.id });
+    const messages = await getChannelMessageStore().queryMessages('ch-test', { workUnitId: parent.id });
     expect(messages.some(m => m.content.includes('断链已自愈'))).toBe(false);
     expect(mockDispatch).not.toHaveBeenCalled();
     const meta = await readMeta(parent.id);

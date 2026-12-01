@@ -17,7 +17,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { FileStore, eventBus } from '@dommaker/studio-shared';
-import { initStore } from '../../../core/store.js';
+import { getAgentStore, getChannelConfigStore, initStore } from '../../../core/store.js';
 import { FileKnowledgeStore, type KnowledgeEntry } from '@dommaker/harness';
 
 const {
@@ -141,7 +141,7 @@ beforeEach(async () => {
   store = new FileKnowledgeStore({ baseDir: path.join(tmpDir, 'knowledge') });
   registerSkillReviewAdapter({ fileStore, dataDir: path.join(tmpDir, 'skill-review') });
   const now = new Date().toISOString();
-  await fileStore.createChannel({
+  await getChannelConfigStore().create({
     id: 'ch-system', name: '#系统', type: 'system',
      defaultPath: null, discordChannelId: null, discordWebhookUrl: null,
     members: '[]', createdAt: now, updatedAt: now,
@@ -465,7 +465,7 @@ describe('memory 通道（真实 roleMemoryStore + mock 发卡）', () => {
     expect(knowledgeProducts()).toHaveLength(0);
 
     // studio 系统角色 = 唯一 profile
-    const profiles = await fileStore.listProfiles();
+    const profiles = await getAgentStore().listProfiles();
     expect(profiles).toHaveLength(1);
     expect(profiles[0].name).toBe('studio');
     createdRoleIds.push(profiles[0].id);
@@ -509,7 +509,7 @@ describe('memory 通道（真实 roleMemoryStore + mock 发卡）', () => {
 
     expect((await approve(proposal.id)).kind).toBe('skipped');
     for (const id of proposal.materialIds) expect(store.get(id)?.maturity).toBe('active');
-    const profiles = await fileStore.listProfiles();
+    const profiles = await getAgentStore().listProfiles();
     createdRoleIds.push(profiles[0].id);
     expect(await roleMemoryStore.readDraft(profiles[0].id)).toHaveLength(0); // card-failed 是待恢复，不是可审 pending
 

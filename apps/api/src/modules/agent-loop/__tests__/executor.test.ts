@@ -26,7 +26,7 @@ vi.mock('../../knowledge/knowledge-service', () => ({
 
 import { AgentLoop } from '../agent-loop';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
-import { initStore } from '../../../core/store.js';
+import { getAgentStore, initStore } from '../../../core/store.js';
 import { LocalExecutor } from '../executor.js';
 import type { AgentTask, ExecutionResult } from '@dommaker/studio-agent';
 
@@ -133,7 +133,7 @@ describe('AgentLoop agentStep via Executor interface', () => {
       startedAt: new Date().toISOString(), terminatedAt: null,
       lastHeartbeat: null, metadata: null, pid: process.pid,
     };
-    await fileStore.createState(instance.id, instance);
+    await getAgentStore().createState(instance.id, instance);
     const agentLoop = new AgentLoop(mockRole, fileStore, { instance });
 
     // #705 起 agentStep 要求持久化快照（ExecutionJournal.beginStep 读 store 内记录）
@@ -165,7 +165,7 @@ describe('AgentLoop agentStep via Executor interface', () => {
       startedAt: new Date().toISOString(), terminatedAt: null,
       lastHeartbeat: null, metadata: null, pid: process.pid,
     };
-    await fileStore.createState(instance.id, instance);
+    await getAgentStore().createState(instance.id, instance);
     const agentLoop = new AgentLoop(mockRole, fileStore, { instance });
     const created = await wuService.create({
       scope: '复核文档', type: 'analysis', status: 'unassigned', assigneeId: 'instance-exec', channelId: 'ch-1',
@@ -195,7 +195,7 @@ describe('AgentLoop agentStep via Executor interface', () => {
       startedAt: new Date().toISOString(), terminatedAt: null,
       lastHeartbeat: null, metadata: null, pid: process.pid,
     };
-    await fileStore.createState(instance.id, instance);
+    await getAgentStore().createState(instance.id, instance);
     const agentLoop = new AgentLoop(mockRole, fileStore, { instance });
     const created = await wuService.create({
       scope: '文档语义巡检', type: 'analysis', status: 'unassigned', assigneeId: 'instance-exec', channelId: 'ch-1',

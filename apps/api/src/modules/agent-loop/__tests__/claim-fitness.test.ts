@@ -57,7 +57,7 @@ import {
   buildClaimFitnessPrompt, parseFitnessVerdict, parseUnfitRoles, isRoleUnfit,
   judgeClaimFitness, FITNESS_SCOPE_MAX_CHARS,
 } from '../claim-fitness';
-import { getWorkUnitStore, initStore } from '../../../core/store.js';
+import { getAgentStore, getChannelConfigStore, getChannelMessageStore, getWorkUnitStore, initStore } from '../../../core/store.js';
 
 const SELF_ROLE_ID = 'role-self';
 const OTHER_ROLE_ID = 'role-other';
@@ -143,7 +143,7 @@ async function backdateCreatedAt(wuId: string, ms: number): Promise<void> {
 
 async function createChannelWithMembers(memberIds: string[]): Promise<void> {
   const now = new Date().toISOString();
-  await fileStore.createChannel({
+  await getChannelConfigStore().create({
     id: MY_CHANNEL,
     name: 'test-channel',
     type: 'rnd',
@@ -158,7 +158,7 @@ async function createChannelWithMembers(memberIds: string[]): Promise<void> {
 
 async function createProfile(id: string, name: string, status: string): Promise<void> {
   const now = new Date().toISOString();
-  await fileStore.createProfile({
+  await getAgentStore().createProfile({
     id, name, description: null, channels: '[]', status, provider: 'claude',
     createdAt: now, updatedAt: now,
   });
@@ -459,7 +459,7 @@ describe('全员不适任转人工', () => {
     expect(meta.blockReason).toContain('unfit-all');
     expect(meta.unfitRoles!.map(e => e.roleId).sort()).toEqual([OTHER_ROLE_ID, SELF_ROLE_ID].sort());
     // 仿 blocked 转人模式：频道消息「无人能接」
-    const messages = await fileStore.queryAllMessages({ workUnitId: wu.id });
+    const messages = await getChannelMessageStore().queryAllMessages({ workUnitId: wu.id });
     expect(messages.some(m => m.content.includes('无人能接此任务'))).toBe(true);
   });
 
@@ -471,7 +471,7 @@ describe('全员不适任转人工', () => {
     expect(await ensureClaimFit(wu)).toBe(false);
     const after = (await wuService.getById(wu.id))!;
     expect(after.status).toBe('unassigned');
-    const messages = await fileStore.queryAllMessages({ workUnitId: wu.id });
+    const messages = await getChannelMessageStore().queryAllMessages({ workUnitId: wu.id });
     expect(messages.some(m => m.content.includes('无人能接此任务'))).toBe(false);
   });
 

@@ -21,7 +21,7 @@ describe('Discussion Space (ChannelMessage.workUnitId)', () => {
 
     const id = `test-discussion-${Date.now()}`;
     channelId = id;
-    await testFs.createChannel({
+    await getChannelConfigStore().create({
       id,
       name: `#test-discussion-${Date.now()}`,
       type: 'rnd',

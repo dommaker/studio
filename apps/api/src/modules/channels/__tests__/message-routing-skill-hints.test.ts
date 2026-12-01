@@ -11,7 +11,7 @@ import { FileStore } from '@dommaker/studio-shared';
 import { routeMessage } from '../message-routing.js';
 import { getChannelMessageService } from '../channel-message.service.js';
 import { workUnitSnapshotReader, type WorkUnitSnapshot } from '../../workunit/index.js';
-import { initStore } from '../../../core/store.js';
+import { getAgentStore, getChannelConfigStore, getChannelMessageStore, initStore } from '../../../core/store.js';
 
 let channelId: string;
 let tmpDir: string;
@@ -28,13 +28,13 @@ describe('§10.3 → 决策 11: routeMessage 与 +skill 解耦', () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'skill-hints-routing-'));
     fileStore = initStore(tmpDir);
     channelId = `test-hints-${Date.now()}`;
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: channelId, name: '#test-hints', type: 'rnd',
        defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     });
-    getChannelMessageService().setFileStore(fileStore);
+    getChannelMessageService().setFileStore(fileStore, getChannelConfigStore(), getChannelMessageStore());
   });
 
   afterAll(async () => {
@@ -45,17 +45,17 @@ describe('§10.3 → 决策 11: routeMessage 与 +skill 解耦', () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
     fs.mkdirSync(tmpDir, { recursive: true });
     fileStore = initStore(tmpDir);
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: channelId, name: '#test-hints', type: 'rnd',
        defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     });
-    getChannelMessageService().setFileStore(fileStore);
+    getChannelMessageService().setFileStore(fileStore, getChannelConfigStore(), getChannelMessageStore());
   });
 
   it('@mention 路径：+token 保留在 scope 原文，metadata 不再写 skillHints', async () => {
-    await fileStore.createProfile({
+    await getAgentStore().createProfile({
       id: 'hint-agent-1', name: 'HintAgent', description: 'hint test',
       channels: '[]', status: 'active',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),

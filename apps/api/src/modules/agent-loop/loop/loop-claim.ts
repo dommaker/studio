@@ -5,7 +5,7 @@
  * blockIfAllMembersUnfit 全员不适任转 blocked 人工）。
  * ARCH-05：仅依赖 ClaimDeps，不回读 AgentLoop 可变状态。
  */
-import { parseChannels } from '@dommaker/studio-shared';
+import { parseChannels } from '../../../core/persistence/string-array-codec.js';
 import {
   claimWorkUnitAndAnnounce, parseWuMetadata, withBlockedCta,
   type WorkUnitData,

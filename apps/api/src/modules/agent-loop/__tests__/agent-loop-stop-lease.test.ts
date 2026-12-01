@@ -16,7 +16,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { FileStore, eventBus } from '@dommaker/studio-shared';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
-import { getWorkUnitStore, initStore } from '../../../core/store.js';
+import { getChannelConfigStore, getWorkUnitStore, initStore } from '../../../core/store.js';
 import { registerWorkUnitReadPorts, workUnitObservationReader } from '../../workunit/index.js';
 import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
 
@@ -124,7 +124,7 @@ beforeEach(async () => {
   });
   wuService = new WorkUnitService(fileStore);
   channelId = `ch-stop-lease-${Date.now()}`;
-  await fileStore.createChannel({
+  await getChannelConfigStore().create({
     id: channelId, name: '#stop-lease-test', type: 'rnd',
      defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null, members: JSON.stringify([mockRole.id]),

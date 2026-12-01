@@ -5,7 +5,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
-import { FileStore } from '@dommaker/studio-shared';
 import { createFileStoreCore, type FileStoreCore } from '@dommaker/studio-shared/file-io';
 import { ChannelConfigStore } from '../persistence.js';
 import type { ChannelData } from '../persistence-types.js';
@@ -100,27 +99,6 @@ describe('ChannelConfigStore persistence', () => {
     await expect(store.delete('missing')).resolves.toBeUndefined();
     await store.delete('channel-1');
     expect(fs.existsSync(channelDir)).toBe(false);
-  });
-
-  it('shares visibility and precise cache invalidation with legacy FileStore on the same core', async () => {
-    const legacy = new FileStore(tmpDir, undefined, core);
-    await legacy.createChannel(makeChannel('channel-1'));
-    await expect(store.get('channel-1')).resolves.toMatchObject({ id: 'channel-1' });
-    await store.update('channel-1', { name: '#from-new' });
-    await expect(legacy.getChannel('channel-1')).resolves.toMatchObject({ name: '#from-new' });
-
-    await legacy.updateChannel('channel-1', { name: '#from-old' });
-    await expect(store.get('channel-1')).resolves.toMatchObject({ name: '#from-old' });
-    await legacy.appendMessage('channel-1', {
-      id: 'message-1', channelId: 'channel-1', workUnitId: null, authorType: 'human',
-      agentName: null, content: 'hello', replyToId: null, meta: '{}', createdAt: new Date().toISOString(),
-    });
-    await expect(store.get('channel-1')).resolves.toMatchObject({ name: '#from-old' });
-
-    await store.list();
-    await store.delete('channel-1');
-    await expect(legacy.getChannel('channel-1')).resolves.toBeNull();
-    await expect(legacy.listChannels()).resolves.toEqual([]);
   });
 
   it('does not expose Messages persistence methods', () => {

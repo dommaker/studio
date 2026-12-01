@@ -9,9 +9,10 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import { FileStore, stringifyChannels } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
+import { stringifyChannels } from '../../../core/persistence/string-array-codec.js';
 import { WorkUnitService } from '../workunit-review.js';
-import { getWorkUnitStore, initStore } from '../../../core/store.js';
+import { getAgentStore, getChannelConfigStore, getChannelMessageStore, getWorkUnitStore, initStore } from '../../../core/store.js';
 
 describe('#466: WorkUnit create() routing.implement expansion', () => {
   let tmpDir: string;
@@ -23,7 +24,7 @@ describe('#466: WorkUnit create() routing.implement expansion', () => {
 
   async function seedChannel(id: string, opts: { members?: string[]; routing?: Record<string, string | null> } = {}) {
     const now = new Date().toISOString();
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id, name: `#${id}`, type: 'rnd',
        defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
@@ -50,7 +51,7 @@ describe('#466: WorkUnit create() routing.implement expansion', () => {
       { id: reviewerProfileId, name: 'reviewer' },
       { id: 'p-inactive-wu', name: 'inactive-agent' },
     ]) {
-      await fileStore.createProfile({
+      await getAgentStore().createProfile({
         id: p.id, name: p.name, description: null,
         channels: '[]', status: p.id === 'p-inactive-wu' ? 'inactive' : 'active',
         createdAt: now, updatedAt: now,
@@ -134,7 +135,7 @@ describe('#466: WorkUnit create() routing.implement expansion', () => {
     });
     const children = await childrenOf(parent.id);
     expect(children.length).toBe(0);
-    const msgs = await fileStore.queryMessages('ch-inactive', {});
+    const msgs = await getChannelMessageStore().queryMessages('ch-inactive', {});
     expect(msgs.length).toBe(1);
     expect(msgs[0].content).toContain('inactive-agent');
   });
@@ -149,7 +150,7 @@ describe('#466: WorkUnit create() routing.implement expansion', () => {
     });
     const children = await childrenOf(parent.id);
     expect(children.length).toBe(0);
-    const msgs = await fileStore.queryMessages('ch-notmember', {});
+    const msgs = await getChannelMessageStore().queryMessages('ch-notmember', {});
     expect(msgs.length).toBe(1);
     expect(msgs[0].content).toContain('executor');
   });
@@ -164,7 +165,7 @@ describe('#466: WorkUnit create() routing.implement expansion', () => {
     });
     const children = await childrenOf(parent.id);
     expect(children.length).toBe(0);
-    const msgs = await fileStore.queryMessages('ch-unconfigured', {});
+    const msgs = await getChannelMessageStore().queryMessages('ch-unconfigured', {});
     expect(msgs.length).toBe(1);
     expect(msgs[0].content).toContain('未配置');
   });
@@ -185,7 +186,7 @@ describe('#466: WorkUnit create() routing.implement expansion', () => {
     });
     expect(await childrenOf(first.id)).toHaveLength(0);
     expect(await childrenOf(second.id)).toHaveLength(0);
-    const msgs = await fileStore.queryMessages('ch-nc-cooldown', {});
+    const msgs = await getChannelMessageStore().queryMessages('ch-nc-cooldown', {});
     expect(msgs.length).toBe(1);
     expect(msgs[0].content).toContain('未配置');
   });
@@ -198,7 +199,7 @@ describe('#466: WorkUnit create() routing.implement expansion', () => {
       channelId: 'ch-nc-cooldown-b',
       status: 'unassigned',
     });
-    const msgs = await fileStore.queryMessages('ch-nc-cooldown-b', {});
+    const msgs = await getChannelMessageStore().queryMessages('ch-nc-cooldown-b', {});
     expect(msgs.length).toBe(1);
     expect(msgs[0].content).toContain('未配置');
   });
@@ -212,7 +213,7 @@ describe('#466: WorkUnit create() routing.implement expansion', () => {
     });
     expect(parent.status).toBe('pending');
     await service.transitionStatus(parent.id, 'unassigned');
-    const msgs = await fileStore.queryMessages('ch-confirm-noroute', {});
+    const msgs = await getChannelMessageStore().queryMessages('ch-confirm-noroute', {});
     // pending 待确认卡（#464 create 出声）+ 确认后未配置路由提示
     expect(msgs.some(m => m.content.includes('未配置'))).toBe(true);
   });

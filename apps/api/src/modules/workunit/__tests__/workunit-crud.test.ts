@@ -13,7 +13,8 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { randomUUID } from 'node:crypto';
-import { FileStore, eventBus, type ChannelMessageData } from '@dommaker/studio-shared';
+import { FileStore, eventBus } from '@dommaker/studio-shared';
+import type { ChannelMessageData } from '../../channels/persistence-types.js';
 import type { WorkUnitEvent, WorkUnitSnapshot } from '../persistence-types.js';
 import {
   WorkUnitCrudService,
@@ -22,7 +23,7 @@ import {
 } from '../workunit-crud.js';
 import { WU_LEASE_TTL_MS } from '../workunit.types.js';
 import type { WorkUnitMetadata } from '../workunit.types.js';
-import { getWorkUnitStore, initStore } from '../../../core/store.js';
+import { getAgentStore, getChannelConfigStore, getChannelMessageStore, getWorkUnitStore, initStore } from '../../../core/store.js';
 
 let tmpDir: string;
 let fileStore: FileStore;
@@ -276,7 +277,7 @@ describe('create', () => {
 
   it('#464：落 pending（待确认人闸）且带频道 → 频道发「待确认」系统消息（milestone：atHuman + 挂 WU）', async () => {
     const now = new Date().toISOString();
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: 'ch-pending', name: '#pending', type: 'rnd',
        defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
@@ -286,7 +287,7 @@ describe('create', () => {
     const wu = await service.create({ type: 'feature', scope: '待确认出声', channelId: 'ch-pending' });
     expect(wu.status).toBe('pending');
 
-    const msgs = await fileStore.queryMessages('ch-pending', { workUnitId: wu.id });
+    const msgs = await getChannelMessageStore().queryMessages('ch-pending', { workUnitId: wu.id });
     expect(msgs).toHaveLength(1);
     expect(msgs[0].authorType).toBe('agent');
     expect(msgs[0].content).toContain('待确认');
@@ -295,7 +296,7 @@ describe('create', () => {
 
   it('#464：显式 status=unassigned → 不发待确认消息；pending 但无频道 → 不发声不报错', async () => {
     const now = new Date().toISOString();
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: 'ch-unassigned', name: '#unassigned', type: 'rnd',
        defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
@@ -303,7 +304,7 @@ describe('create', () => {
     });
 
     const wu = await service.create({ type: 'task', scope: '直接派工', channelId: 'ch-unassigned', status: 'unassigned' });
-    expect(await fileStore.queryMessages('ch-unassigned', { workUnitId: wu.id })).toHaveLength(0);
+    expect(await getChannelMessageStore().queryMessages('ch-unassigned', { workUnitId: wu.id })).toHaveLength(0);
 
     const noChannel = await service.create({ type: 'task', scope: '无频道 pending' });
     expect(noChannel.status).toBe('pending'); // 不抛错即通过（postWuSystemMessage 无频道守卫）
@@ -311,7 +312,7 @@ describe('create', () => {
 
   it('type=feature + 频道无 defaultPipeline → 不展开子 WU', async () => {
     const now = new Date().toISOString();
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: 'ch-no-pipeline', name: '#no-pipeline', type: 'rnd',
        defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
@@ -377,7 +378,7 @@ describe('createFromMessage', () => {
       content, replyToId: null, meta: '{}',
       createdAt: createdAt ?? new Date().toISOString(),
     };
-    await fileStore.appendMessage('ch-msg', msg);
+    await getChannelMessageStore().appendMessage('ch-msg', msg);
     return msg;
   }
 
@@ -405,7 +406,7 @@ describe('createFromMessage', () => {
     expect(meta.creationMode).toBe('from-message');
     expect(meta.priority).toBe('low');
 
-    const found = await fileStore.getMessageById(msg.id);
+    const found = await getChannelMessageStore().getMessageById(msg.id);
     expect(found!.message.workUnitId).toBe(wu.id);
   });
 
@@ -424,7 +425,7 @@ describe('createFromMessage', () => {
 
     await service.createFromMessage(msg.id);
 
-    const found = await fileStore.getMessageById(msg.id);
+    const found = await getChannelMessageStore().getMessageById(msg.id);
     expect(found!.message.createdAt).toBe(originalCreatedAt);
   });
 
@@ -651,7 +652,7 @@ describe('claim', () => {
 
   it('B6：被指名 profile 的运行实例认领放行（roleId 匹配），assigneeRoleId 快照落盘', async () => {
     const wu = await service.create({ scope: '指名单', status: 'unassigned', assigneeId: 'profile-x' });
-    await fileStore.createState('inst-x', {
+    await getAgentStore().createState('inst-x', {
       id: 'inst-x', roleId: 'profile-x', sessionId: null, status: 'active',
       currentWorkUnitId: null, startedAt: new Date().toISOString(), terminatedAt: null,
       lastHeartbeat: null, metadata: null,
@@ -810,7 +811,7 @@ describe('claim', () => {
   // assigneeRoleId 认领快照：认领方是运行实例时把其实例 roleId 冗余到 WU，
   // 实例回收后展示层仍能解析角色名（替代离线实例档案点查）
   async function seedInstance(agentId: string, roleId: string): Promise<void> {
-    await fileStore.createState(agentId, {
+    await getAgentStore().createState(agentId, {
       id: agentId, roleId, sessionId: null, status: 'idle',
       currentWorkUnitId: null, startedAt: new Date().toISOString(),
       terminatedAt: null, lastHeartbeat: null, metadata: null,
@@ -863,7 +864,7 @@ describe('unclaim', () => {
   });
 
   it('unclaim 连带清 assigneeRoleId 认领快照', async () => {
-    await fileStore.createState('inst-1', {
+    await getAgentStore().createState('inst-1', {
       id: 'inst-1', roleId: 'role-coder', sessionId: null, status: 'idle',
       currentWorkUnitId: null, startedAt: new Date().toISOString(),
       terminatedAt: null, lastHeartbeat: null, metadata: null,

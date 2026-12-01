@@ -44,7 +44,7 @@ function candidate(id: string, kind: RetireCandidateKind, severity: 'error' | 'w
 beforeEach(() => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'evolution-candidate-filter-test-'));
   const core = createFileStoreCore(tmpDir);
-  fileStore = new FileStore(tmpDir, undefined, core);
+  fileStore = new FileStore(tmpDir, core);
   proposalStore = new EvolutionProposalStore(core);
   paths = resolveEvolutionPaths({
     repoRoot: tmpDir,

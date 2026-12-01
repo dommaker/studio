@@ -15,7 +15,7 @@ import os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
 import { WorkUnitService } from '../workunit-review.js';
 import { getChannelMessageService } from '../../channels/channel-message.service.js';
-import { getChannelConfigStore, initStore } from '../../../core/store.js';
+import { getChannelConfigStore, getChannelMessageStore, initStore } from '../../../core/store.js';
 
 describe('Phase 2 Verification Scenarios', () => {
   let service: WorkUnitService;
@@ -32,10 +32,10 @@ describe('Phase 2 Verification Scenarios', () => {
     service = new WorkUnitService(fileStore);
     getChannelMessageService().setFileStore(fileStore, getChannelConfigStore());
 
-    // Create channel in FileStore (for message ops)
+    // Create channel in ChannelConfigStore (for message ops)
     const channelName = `#phase2-verify-${Date.now()}`;
     testChannelId = `phase2-ch-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: testChannelId,
       name: channelName,
       type: 'rnd',
@@ -49,7 +49,7 @@ describe('Phase 2 Verification Scenarios', () => {
   });
 
   afterAll(async () => {
-    await fileStore.deleteChannel(testChannelId).catch(() => {});
+    await getChannelConfigStore().delete(testChannelId).catch(() => {});
     await Promise.all(testIds.map(id => service.delete(id).catch(() => {})));
     if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
   });
@@ -72,7 +72,7 @@ describe('Phase 2 Verification Scenarios', () => {
     await service.transitionStatus(wu.id, 'unassigned');
 
     // Verify message linked
-    const linked = await fileStore.getMessageById(msg.id);
+    const linked = await getChannelMessageStore().getMessageById(msg.id);
     expect(linked).not.toBeNull();
     expect(linked!.message.workUnitId).toBe(wu.id);
 

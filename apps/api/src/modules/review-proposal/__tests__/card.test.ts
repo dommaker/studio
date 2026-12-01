@@ -25,7 +25,7 @@ vi.mock('@dommaker/studio-shared/node', async (importOriginal) => {
 });
 
 import { postReviewProposalCard, registerChannelCardPoster } from '../card.js';
-import { initStore } from '../../../core/store.js';
+import { getChannelConfigStore, initStore } from '../../../core/store.js';
 
 let tmpDir: string;
 let fileStore: FileStore;
@@ -46,7 +46,7 @@ afterEach(() => {
 
 async function seedSystemChannel(): Promise<void> {
   const now = new Date().toISOString();
-  await fileStore.createChannel({
+  await getChannelConfigStore().create({
     id: 'ch-system', name: '#系统', type: 'system',
      defaultPath: null, discordChannelId: null, discordWebhookUrl: null,
     members: '[]', createdAt: now, updatedAt: now,

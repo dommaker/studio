@@ -1,47 +1,28 @@
 /**
  * #681 结构测试：FileStore 组合化（继承链 → 组合）防漂移网。
- * #771 起 WorkUnit 持久化移出 shared，本测试固定剩余公共方法与精确 value exports。
+ * #773 起 FileStore 只保留通用 IO/Docs，本测试固定最终公共方法与精确 value exports。
  */
 import { describe, expect, it } from 'vitest';
 import * as fsModule from '../file-store';
 import { FileStore } from '../file-store';
 import { FileStoreBase } from '../file-store/file-store-base';
 import { CachedFileIo } from '../file-store/file-store-cached';
-import { MessagesStore } from '../file-store/file-store-messages';
-import { MessagesCoreStore } from '../file-store/file-store-messages-core';
-import { MessagesQueryStore } from '../file-store/file-store-messages-query';
-import { MessagesArchiveStore } from '../file-store/file-store-messages-archive';
-import { EntityStore } from '../file-store/file-store-entities';
 import { DocsStore } from '../file-store/file-store-docs';
 
 const BASELINE_PUBLIC_METHODS = [
-  'allocateEvolutionSeq', 'allocateRequirementSeq', 'appendChangelog',
-  'appendJsonl', 'appendJsonlBatch', 'appendMessage', 'archiveChannelMessages', 'buildIndex',
-  'createChannel', 'createEvolutionProposal', 'createProfile', 'createRequirement', 'createState',
-  'deleteChannel', 'deleteDoc', 'deleteProfile', 'deleteState', 'getChannel',
-  'getChannelVersion', 'getDataDir', 'getEvolutionProposal', 'getMessageById',
-  'getMessagesSince', 'getProfile', 'getRequirement', 'getState', 'listChannels',
-  'listDocs', 'listEvolutionProposals', 'listJsonInDir', 'listMessageChannelIds',
-  'listProfiles', 'listRequirements', 'listStates',
-  'queryAllMessages', 'queryMessages', 'queryMessagesPage', 'readChannelMessagesDelta',
-  'readDoc', 'readDocWithMtime', 'readJson', 'readJsonUncached', 'readJsonl', 'readMessagesTail', 'readdir',
-  'softDeleteMessage', 'sweepEmptyAgentDirs', 'thawWorkUnitMessages', 'updateChannel',
-  'updateEvolutionProposal', 'updateProfile', 'updateRequirement',
-  'updateState', 'withLock', 'writeDoc', 'writeJson', 'writeJsonl',
+  'appendChangelog', 'appendJsonl', 'appendJsonlBatch', 'buildIndex',
+  'deleteDoc', 'getDataDir', 'listDocs', 'listJsonInDir',
+  'readDoc', 'readDocWithMtime', 'readJson', 'readJsonUncached', 'readJsonl', 'readdir',
+  'withLock', 'writeDoc', 'writeJson', 'writeJsonl',
 ];
 
 const BASELINE_EXPORTS = [
-  'FileStore', 'LockTimeoutError', 'formatEvolutionId', 'formatRequirementId',
-  'parseChannels', 'parseFrontmatter', 'serializeFrontmatter', 'stringifyChannels',
+  'FileStore', 'LockTimeoutError', 'parseFrontmatter', 'serializeFrontmatter',
 ];
 
 describe('file-store 组合化（#681 P1-1）', () => {
   it('① 组合件类存在且为 function', () => {
-    for (const cls of [
-      FileStoreBase, CachedFileIo,
-      MessagesStore, MessagesCoreStore, MessagesQueryStore, MessagesArchiveStore,
-      EntityStore, DocsStore,
-    ]) {
+    for (const cls of [FileStoreBase, CachedFileIo, DocsStore]) {
       expect(typeof cls).toBe('function');
     }
   });

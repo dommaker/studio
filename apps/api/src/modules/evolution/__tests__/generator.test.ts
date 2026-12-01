@@ -66,7 +66,7 @@ persona: |
 beforeEach(() => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'evolution-generator-test-'));
   const core = createFileStoreCore(tmpDir);
-  fileStore = new FileStore(tmpDir, undefined, core);
+  fileStore = new FileStore(tmpDir, core);
   proposalStore = new EvolutionProposalStore(core);
   fs.mkdirSync(path.join(tmpDir, '.agents', 'roles'), { recursive: true });
   fs.writeFileSync(path.join(tmpDir, '.agents', 'roles', 'developer.yaml'), ROLE_YAML, 'utf-8');

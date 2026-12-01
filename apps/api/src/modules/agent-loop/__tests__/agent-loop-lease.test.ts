@@ -9,7 +9,7 @@ import os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
 import type { ExecutionResult } from '@dommaker/studio-agent';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
-import { initStore } from '../../../core/store.js';
+import { getChannelConfigStore, initStore } from '../../../core/store.js';
 import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
 
 const { mockExecuteLightweight, mockStopProcessGroup } = vi.hoisted(() => ({
@@ -56,7 +56,7 @@ beforeEach(async () => {
   fileStore = initStore(tmpDir);
   wuService = new WorkUnitService(fileStore);
   channelId = `ch-lease-${Date.now()}`;
-  await fileStore.createChannel({
+  await getChannelConfigStore().create({
     id: channelId, name: '#lease-test', type: 'rnd',  defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null, members: '[]',
     createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),

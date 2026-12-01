@@ -72,7 +72,7 @@ beforeEach(async () => {
   );
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'evolution-review-adapter-'));
   const core = createFileStoreCore(tmpDir);
-  fileStore = new FileStore(tmpDir, undefined, core);
+  fileStore = new FileStore(tmpDir, core);
   const channelStore = new ChannelConfigStore(core);
   registerChannelConfigReadPort({
     get: id => channelStore.get(id),
@@ -88,7 +88,7 @@ beforeEach(async () => {
   // 构造即注册 kind='evolution' adapter（绑定本实例的 proposalStore/fileStore/decide）
   service = new EvolutionService({ fileStore, proposalStore, paths, postCard: false });
   const now = new Date().toISOString();
-  await fileStore.createChannel({
+  await channelStore.create({
     id: 'ch-sys', name: '#系统', type: 'system',
      defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null,

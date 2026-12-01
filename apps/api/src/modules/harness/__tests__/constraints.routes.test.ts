@@ -108,10 +108,13 @@ beforeAll(async () => {
   const { constraintsRoutes } = await import('../constraints.routes.js');
   // 子项 8：propose-upgrade 需要 constraint adapter 已注册（生产 = EvolutionService 构造注册）
   const { FileStore } = await import('@dommaker/studio-shared');
+  const { createFileStoreCore } = await import('@dommaker/studio-shared/file-io');
+  const { ChannelConfigStore } = await import('../../channels/persistence.js');
   const { registerConstraintReviewAdapter } = await import('../../evolution/constraint-adapter.js');
-  const fileStore = new FileStore(tmpHome);
+  const core = createFileStoreCore(tmpHome);
+  const fileStore = new FileStore(tmpHome, core);
   const now = new Date().toISOString();
-  await fileStore.createChannel({
+  await new ChannelConfigStore(core).create({
     id: 'ch-sys', name: '#系统', type: 'system',
      defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null,

@@ -27,7 +27,7 @@ const { tmpHome, origHomedir } = vi.hoisted(() => {
   return { tmpHome: tmp, origHomedir: orig };
 });
 
-import { FileStore } from '@dommaker/studio-shared';
+import { getChannelConfigStore, getChannelMessageStore, initStore } from '../../../core/store.js';
 import { skillStore } from '../../skills/skill-store.js';
 import { getChannelMessageService } from '../../channels/index.js';
 import { registerChannelCardPoster } from '../../review-proposal/card.js';
@@ -41,7 +41,9 @@ let testEventsDir: string;
 let prevStudioEventsFile: string | undefined;
 
 describe('AuditorService B3-005', () => {
-  const fileStore = new FileStore();
+  initStore();
+  const channelStore = getChannelConfigStore();
+  const messageStore = getChannelMessageStore();
 
   beforeAll(async () => {
     // Phase 5 SCC 第一刀 #3：发卡经装配注入的 ChannelCardPoster——本文件走真发卡链路，
@@ -52,9 +54,9 @@ describe('AuditorService B3-005', () => {
     // Use generated test company ID (Prisma removed, Spec 4 AC-6a)
     testCompanyId = `test-company-${Date.now()}`;
 
-    // Create system channel in FileStore (for channelMessageService)
+    // Create system channel in ChannelConfigStore (for channelMessageService)
     const channelId = `system-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    await fileStore.createChannel({
+    await channelStore.create({
       id: channelId,
       name: '#系统',
       type: 'system',
@@ -67,10 +69,10 @@ describe('AuditorService B3-005', () => {
     });
 
     // Clean up stale #系统 channels from previous test runs
-    const staleSystemChannels = await fileStore.listChannels({ name: '#系统' });
+    const staleSystemChannels = await channelStore.list({ name: '#系统' });
     for (const stale of staleSystemChannels) {
       if (stale.id !== channelId) {
-        await fileStore.deleteChannel(stale.id).catch(() => {});
+        await channelStore.delete(stale.id).catch(() => {});
       }
     }
 
@@ -409,7 +411,7 @@ describe('AuditorService B3-005', () => {
       await (agent as any).pushConfirmationCards(suggestions);
 
       // Verify card was created in FileStore
-      const allMsgs = await fileStore.queryAllMessages({ agentNames: ['Auditor'] });
+      const allMsgs = await messageStore.queryAllMessages({ agentNames: ['Auditor'] });
       const card = allMsgs.find(m =>
         m.channelId === testChannelId &&
         m.content.includes('审计建议 — 待人工确认'),

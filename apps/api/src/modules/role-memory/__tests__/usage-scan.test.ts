@@ -124,20 +124,20 @@ describe('extractUsedMemoryTopics（#718）', () => {
 
 describe('RoleMemoryUsageScanner（#718）', () => {
   let snapshot: WorkUnitSnapshot;
-  let fileStore: FileStoreDouble;
+  let agentStoreDouble: FileStoreDouble;
   let scanner: RoleMemoryUsageScanner;
 
   beforeEach(() => {
     vi.clearAllMocks();
     state.statusChangedHandler = null;
     snapshot = finalSnapshot();
-    fileStore = makeFileStore(snapshot);
+    agentStoreDouble = makeFileStore(snapshot);
     registerAgentReadPorts({
-      profile: { get: id => fileStore.getProfile(id), list: async () => [] },
-      state: { get: id => fileStore.getState(id), list: async () => [] },
+      profile: { get: id => agentStoreDouble.getProfile(id), list: async () => [] },
+      state: { get: id => agentStoreDouble.getState(id), list: async () => [] },
       directoryMaintenance: { sweepEmptyAgentDirs: async () => ({ removed: 0 }) },
     });
-    scanner = new RoleMemoryUsageScanner(fileStore as never, memoryStore as never);
+    scanner = new RoleMemoryUsageScanner(agentStoreDouble as never, memoryStore as never);
     mockCommitted([]);
     mockReadTopic.mockImplementation(async (_roleId, slug) => slug === 'missing' ? null : { slug });
     mockRecordUsage.mockResolvedValue(undefined);
@@ -170,13 +170,13 @@ describe('RoleMemoryUsageScanner（#718）', () => {
         { id: 'step-final', assignmentId: 'assignment-final', at: '2026-01-01T00:00:00.000Z', verification: { status: 'passed' } },
       ],
     } as WorkUnitSnapshot);
-    fileStore = makeFileStore(snapshot);
+    agentStoreDouble = makeFileStore(snapshot);
     registerAgentReadPorts({
-      profile: { get: id => fileStore.getProfile(id), list: async () => [] },
-      state: { get: id => fileStore.getState(id), list: async () => [] },
+      profile: { get: id => agentStoreDouble.getProfile(id), list: async () => [] },
+      state: { get: id => agentStoreDouble.getState(id), list: async () => [] },
       directoryMaintenance: { sweepEmptyAgentDirs: async () => ({ removed: 0 }) },
     });
-    scanner = new RoleMemoryUsageScanner(fileStore as never, memoryStore as never);
+    scanner = new RoleMemoryUsageScanner(agentStoreDouble as never, memoryStore as never);
     mockCommitted([{
       workUnitId: 'wu-1', assignmentId: 'assignment-old', step: 1,
       rawOutput: 'Read topics/code-review.md',
@@ -229,7 +229,7 @@ describe('RoleMemoryUsageScanner（#718）', () => {
   it('启动 recoverPending 只续扫 done WU，并隔离单个失败', async () => {
     const active = finalSnapshot({ id: 'wu-active', status: 'active' });
     const failed = finalSnapshot({ id: 'wu-failed' });
-    fileStore.listCurrentSnapshots.mockResolvedValue([snapshot, active, failed]);
+    agentStoreDouble.listCurrentSnapshots.mockResolvedValue([snapshot, active, failed]);
     const scan = vi.spyOn(scanner, 'scan')
       .mockResolvedValueOnce(['code-review'])
       .mockRejectedValueOnce(new Error('recover failed'));

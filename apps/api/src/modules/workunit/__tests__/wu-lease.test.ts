@@ -17,7 +17,7 @@ import { FileStore } from '@dommaker/studio-shared';
 import { WorkUnitService } from '../workunit-review.js';
 import { WU_LEASE_TTL_MS, type WorkUnitMetadata } from '../workunit.types.js';
 import { scanTimedOutWorkUnits } from '../timeout-release.js';
-import { getWorkUnitStore, initStore } from '../../../core/store.js';
+import { getAgentStore, getChannelConfigStore, getWorkUnitStore, initStore } from '../../../core/store.js';
 
 vi.mock('../wu-messenger.js', () => ({
   postWuSystemMessage: vi.fn().mockResolvedValue(null),
@@ -34,7 +34,7 @@ beforeEach(async () => {
   fileStore = initStore(tmpDir);
   wuService = new WorkUnitService(fileStore);
   channelId = `ch-lease-${Date.now()}`;
-  await fileStore.createChannel({
+  await getChannelConfigStore().create({
     id: channelId, name: '#lease-test', type: 'rnd',
      defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null, members: '[]',
@@ -173,7 +173,7 @@ describe('#178: timeout-release 释放即杀原 holder 进程组', () => {
   }
 
   async function registerHolder(instanceId: string, pid: number, startedAt?: string) {
-    await fileStore.createState(instanceId, {
+    await getAgentStore().createState(instanceId, {
       id: instanceId, roleId: 'role-1', sessionId: null, status: 'active',
       currentWorkUnitId: null, startedAt: startedAt ?? new Date().toISOString(),
       terminatedAt: null, lastHeartbeat: null, metadata: null, pid,

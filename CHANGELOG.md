@@ -11,6 +11,11 @@
 - OKR 详情公开 contract 移除 Prisma 时代的 `Company` / `Execution` / `_count` 外壳；迁移映射：`Execution → linkedProjects`、`_count.Execution → projectCount`、`Execution[].startTime → linkedProjects[].startedAt`、`Execution[].endTime → linkedProjects[].completedAt`，`Company` 无替代字段。
 
 ### Removed
+- **BREAKING CHANGE（`@dommaker/studio-shared`，#773）**：业务类型与 store 归 API 私有域，无兼容 re-export；仓外消费者须保留旧版或自行维护旧类型，不应改 import 私有 API。本变更不自行 bump、publish 或 deploy。
+  - 删除类型：`AgentProfileData`、`RuntimeStateData`、`ChannelData`、`ChannelMessageData/Row`、`QueryOpts`、`MessagePage(Opts)`、`MessageCompactionOptions`、`MessageArchiveOptions`、`RequirementData/Status/Filter`、`EvolutionProposalData/Status/Filter`、`EvolutionTargetType`、`EvolutionMetricSnapshot`、`EvolutionObservation`、`FileStoreOptions`。
+  - 删除 runtime exports：`parseChannels`、`stringifyChannels`、`formatRequirementId`、`formatEvolutionId`、`getDefaultFileStore`、`setDefaultFileStore`、`resetDefaultFileStoreForTesting`。
+  - 删除 39 个业务方法：Messages 13 个（append/softDelete/getChannelVersion/getMessagesSince/readMessagesTail/readChannelMessagesDelta/listMessageChannelIds/queryMessages/queryMessagesPage/queryAllMessages/getMessageById/archive/thaw）；Profile 5 个、State 5 个 + `sweepEmptyAgentDirs`、Channel 5 个、Requirement 5 个、Evolution 5 个 CRUD/序号方法。
+  - 保留 facade values：`FileStore`、`LockTimeoutError`、`parseFrontmatter`、`serializeFrontmatter`；FileStore 保留 `getDataDir`、JSON/JSONL 读写、`readdir`、`withLock`、`listJsonInDir`、Docs 读写/索引/changelog。`/file-io` 保留通用 IO/core/cache/default holder，`/types` 保留 Resolution/Knowledge/harness 类型且运行时零导出。
 - 移除遗留的 `SkillLoader.init()`；调用方按 `loader.init(prisma) → loader.refresh()` 迁移，同步强制从磁盘刷新。
 - 移除请求已不存在 API 的 `studio task`、`studio agent`、旧 `knowledge list/show/search` 与 `approve/reject`，以及空 `studio db` 和误导性的 `studio dev`。
 - 前端 `channel.message_updated` 只消费强制全量 `message`，移除无生产发射方的增量 patch fallback；服务端 eventBus 与 SSE 同步移除顶层重复 `content` / `meta` / `workUnitId`（#742/#752）。迁移映射：`data.content → data.message.content`、`data.meta → data.message.meta`、`data.workUnitId → data.message.workUnitId`；`message.meta` 是合并后真值，无需 REST 补拉。

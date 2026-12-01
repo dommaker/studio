@@ -7,7 +7,8 @@
  * - runLoop 空闲分支（updateIdleState）刷新 lastHeartbeat，且按 45s 节流
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { FileStore, type AgentProfileData, type RuntimeStateData } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
+import type { AgentProfileData, RuntimeStateData } from '../../agents/persistence-types.js';
 import path from 'node:path';
 import os from 'node:os';
 import fs from 'node:fs';
@@ -80,7 +81,7 @@ vi.mock('../../knowledge/knowledge-service', () => {
 
 import { AgentLoop } from '../agent-loop';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
-import { initStore } from '../../../core/store.js';
+import { getAgentStore, initStore } from '../../../core/store.js';
 
 // #219：workspace-store 在 import 期冻结 WORKSPACES_DIR = studioPath('workspaces')，
 // STUDIO_HOME 已被 setup 钉到每文件隔离根 —— 测试写记录必须落在同一根下，
@@ -199,7 +200,7 @@ describe('AgentLoop 执行 cwd 解析（#481）+ idle heartbeat', () => {
         currentWorkUnitId: null, startedAt: now, terminatedAt: null,
         lastHeartbeat: null, metadata: null, pid: process.pid,
       };
-      await fileStore.createState(instanceId, state);
+      await getAgentStore().createState(instanceId, state);
       const loop = new AgentLoop(makeRole(), fileStore, { instance: state });
       return { loop, instanceId };
     }
@@ -209,7 +210,7 @@ describe('AgentLoop 执行 cwd 解析（#481）+ idle heartbeat', () => {
 
       await loop.updateIdleState();
 
-      const state = await fileStore.getState(instanceId);
+      const state = await getAgentStore().getState(instanceId);
       expect(state!.status).toBe('idle');
       expect(state!.lastHeartbeat).toBeTruthy();
     });
@@ -218,10 +219,10 @@ describe('AgentLoop 执行 cwd 解析（#481）+ idle heartbeat', () => {
       const { loop, instanceId } = await setupLoopWithInstance();
 
       await loop.updateIdleState();
-      const hb1 = (await fileStore.getState(instanceId))!.lastHeartbeat;
+      const hb1 = (await getAgentStore().getState(instanceId))!.lastHeartbeat;
 
       await loop.updateIdleState();
-      const state = await fileStore.getState(instanceId);
+      const state = await getAgentStore().getState(instanceId);
       // status 仍更新，但心跳被节流（同一时间戳）
       expect(state!.status).toBe('idle');
       expect(state!.lastHeartbeat).toBe(hb1);
@@ -233,12 +234,12 @@ describe('AgentLoop 执行 cwd 解析（#481）+ idle heartbeat', () => {
 
       await loop.updateIdleState();
       // 把已存心跳回拨到 60s 前，并模拟上次心跳发生在 46s 前（超过 45s 节流窗口）
-      await fileStore.updateState(instanceId, { lastHeartbeat: new Date(Date.now() - 60_000).toISOString() });
+      await getAgentStore().updateState(instanceId, { lastHeartbeat: new Date(Date.now() - 60_000).toISOString() });
       vi.setSystemTime(Date.now() + 46_000);
 
       await loop.updateIdleState();
 
-      const hb = (await fileStore.getState(instanceId))!.lastHeartbeat!;
+      const hb = (await getAgentStore().getState(instanceId))!.lastHeartbeat!;
       expect(new Date(hb).getTime()).toBeGreaterThan(Date.now() - 10_000);
     });
   });

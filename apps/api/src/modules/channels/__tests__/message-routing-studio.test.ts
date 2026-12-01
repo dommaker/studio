@@ -11,12 +11,13 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { FileStore, type AgentProfileData } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
+import type { AgentProfileData } from '../../agents/persistence-types.js';
 import { routeMessage } from '../message-routing.js';
 import { getChannelMessageService } from '../channel-message.service.js';
 import { STUDIO_ROLE_DESCRIPTION } from '../../agents/agent-profile.service.js';
 import { workUnitSnapshotReader } from '../../workunit/index.js';
-import { initStore } from '../../../core/store.js';
+import { getAgentStore, getChannelConfigStore, getChannelMessageStore, initStore } from '../../../core/store.js';
 
 let channelId: string;
 let tmpDir: string;
@@ -34,7 +35,7 @@ async function findWu(id: string) {
 
 /** 频道内由 Studio 系统消息（authorType=agent, agentName=Studio）发出的内容 */
 async function studioSystemMessages(): Promise<string[]> {
-  const msgs = await fileStore.queryMessages(channelId);
+  const msgs = await getChannelMessageStore().queryMessages(channelId);
   return msgs.filter(m => m.authorType === 'agent' && m.agentName === 'Studio').map(m => m.content);
 }
 
@@ -53,18 +54,18 @@ describe('#632: @studio → 未匹配 mention（未指派 + 频道说明）', ()
     fileStore = initStore(tmpDir);
     channelId = `ch-studio-${Date.now()}`;
     const now = new Date().toISOString();
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: channelId, name: `#studio-routing`, type: 'rnd',
        defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: '[]',
       createdAt: now, updatedAt: now,
     });
-    getChannelMessageService().setFileStore(fileStore);
+    getChannelMessageService().setFileStore(fileStore, getChannelConfigStore(), getChannelMessageStore());
   });
 
   it('@studio → 未指派 + 频道说明（系统角色不执行任务，转自动认领）', async () => {
-    await fileStore.createProfile(profile('studio-1', 'studio', 'active', STUDIO_ROLE_DESCRIPTION));
+    await getAgentStore().createProfile(profile('studio-1', 'studio', 'active', STUDIO_ROLE_DESCRIPTION));
 
     const result = await routeMessage(channelId, '@studio 帮我看下', undefined, { fs: fileStore });
 
@@ -79,7 +80,7 @@ describe('#632: @studio → 未匹配 mention（未指派 + 频道说明）', ()
   });
 
   it('@studio 不会把 WU 派给 studio profile 本身（即便它存在且 active）', async () => {
-    await fileStore.createProfile(profile('studio-1', 'studio'));
+    await getAgentStore().createProfile(profile('studio-1', 'studio'));
 
     const result = await routeMessage(channelId, '@studio 任务', undefined, { fs: fileStore });
 
@@ -88,8 +89,8 @@ describe('#632: @studio → 未匹配 mention（未指派 + 频道说明）', ()
   });
 
   it('@pm 正常直达（不受 @studio 退役影响）', async () => {
-    await fileStore.createProfile(profile('pm-1', 'pm'));
-    await fileStore.updateChannel(channelId, { members: JSON.stringify(['pm-1']) });
+    await getAgentStore().createProfile(profile('pm-1', 'pm'));
+    await getChannelConfigStore().update(channelId, { members: JSON.stringify(['pm-1']) });
 
     const result = await routeMessage(channelId, '@pm 拆解这个需求', undefined, { fs: fileStore });
 

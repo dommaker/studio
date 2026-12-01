@@ -6,7 +6,7 @@ import os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
 import { MonitoringService } from '../monitoring.service.js';
 import { registerWorkUnitReadPorts } from '../../workunit/index.js';
-import { getWorkUnitStore, initStore } from '../../../core/store.js';
+import { getAgentStore, getWorkUnitStore, initStore } from '../../../core/store.js';
 
 function createTempDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'monitor-test-'));
@@ -32,7 +32,7 @@ beforeAll(async () => {
   testProfileId = 'test-monitor-profile';
 
   // Create AgentProfile
-  await fileStore.createProfile({
+  await getAgentStore().createProfile({
     id: testProfileId,
     name: `test-monitor-${Date.now()}`,
     description: 'test',
@@ -44,7 +44,7 @@ beforeAll(async () => {
 
   // Create test RuntimeInstance
   testInstanceId = 'test-monitor-instance';
-  await fileStore.createState(testInstanceId, {
+  await getAgentStore().createState(testInstanceId, {
     id: testInstanceId,
     roleId: testProfileId,
     sessionId: null,

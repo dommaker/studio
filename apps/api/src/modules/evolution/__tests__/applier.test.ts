@@ -21,7 +21,7 @@ import os from 'node:os';
 import yaml from 'js-yaml';
 import { disableConstraint, retireConstraint, restoreConfig } from '@dommaker/harness';
 import type { EvolutionProposalData, EvolutionObservation } from '../persistence-types.js';
-import { initStore, resetStoreForTesting } from '../../../core/store.js';
+import { getAgentStore, initStore, resetStoreForTesting } from '../../../core/store.js';
 import { applyProposal, rollbackProposal, replacePersonaBlock } from '../applier';
 import { resolveEvolutionPaths, type EvolutionPaths } from '../signals';
 
@@ -440,10 +440,20 @@ describe('applier: role-preset → .agents/roles/<name>.yaml', () => {
   });
 
   it('默认只改未来 profile 的 preset；显式点名并审批后才更新既有 AgentProfile', async () => {
-    const fileStore = initStore(path.join(tmpDir, 'data'));
+    initStore(path.join(tmpDir, 'data'));
+    const agentStore = getAgentStore();
+    const agentProfiles = {
+      getPersona: async (id: string) => {
+        const profile = await agentStore.getProfile(id);
+        return profile ? { persona: profile.persona } : null;
+      },
+      setPersona: async (id: string, persona: string | undefined) => {
+        await agentStore.updateProfile(id, { persona });
+      },
+    };
     try {
       const now = new Date().toISOString();
-      await fileStore.createProfile({
+      await agentStore.createProfile({
         id: 'profile-1', name: 'developer', description: null, channels: '[]',
         status: 'active', provider: null, persona: '既有档案', createdAt: now, updatedAt: now,
       });
@@ -451,11 +461,11 @@ describe('applier: role-preset → .agents/roles/<name>.yaml', () => {
         targetType: 'role-preset', targetId: 'developer', action: 'amend', proposedText: '新 persona',
       });
 
-      await applyProposal(base, paths, { fileStore });
-      expect((await fileStore.getProfile('profile-1'))?.persona).toBe('既有档案');
+      await applyProposal(base, paths, { agentProfiles });
+      expect((await agentStore.getProfile('profile-1'))?.persona).toBe('既有档案');
 
-      const result = await applyProposal({ ...base, targetProfileIds: ['profile-1'] }, paths, { fileStore });
-      expect((await fileStore.getProfile('profile-1'))?.persona).toBe('新 persona');
+      const result = await applyProposal({ ...base, targetProfileIds: ['profile-1'] }, paths, { agentProfiles });
+      expect((await agentStore.getProfile('profile-1'))?.persona).toBe('新 persona');
       expect(result.profileSnapshots).toEqual([{ id: 'profile-1', persona: '既有档案' }]);
     } finally {
       resetStoreForTesting();

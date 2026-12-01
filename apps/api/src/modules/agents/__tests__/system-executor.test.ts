@@ -7,8 +7,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { FileStore } from '@dommaker/studio-shared';
 import { getAgentStore, initStore } from '../../../core/store.js';
+import type { AgentStore } from '../persistence.js';
 
 // Mock @dommaker/studio-shared/node 的 execSh + provider helpers
 const { mockExecSh, mockPrepareAgentSandbox } = vi.hoisted(() => ({
@@ -45,15 +45,16 @@ function createTempDir(): string {
 
 describe('SystemExecutor', () => {
   let tmpDir: string;
-  let fileStore: FileStore;
+  let agentStore: AgentStore;
   let eventsFile: string;
   let executor: SystemExecutor;
 
   beforeEach(() => {
     tmpDir = createTempDir();
-    fileStore = initStore(tmpDir);
+    initStore(tmpDir);
+    agentStore = getAgentStore();
     eventsFile = path.join(tmpDir, 'studio-events.jsonl');
-    executor = new SystemExecutor(getAgentStore(), eventsFile);
+    executor = new SystemExecutor(agentStore, eventsFile);
 
     // Default provider mock：claude provider
     mockResolveProvider.mockReturnValue({
@@ -79,11 +80,11 @@ describe('SystemExecutor', () => {
 
   describe('AC-1.7 run()', () => {
     it('返回 SystemExecutorResult（output + usage + durationMs）', async () => {
-      await ensureStudioProfile(fileStore);
+      await ensureStudioProfile(agentStore);
       // 更新 studio 角色 provider=claude
-      const profiles = await fileStore.listProfiles();
+      const profiles = await agentStore.listProfiles();
       const studio = profiles.find(p => isSystemRole(p))!;
-      await fileStore.updateProfile(studio.id, { provider: 'claude' });
+      await agentStore.updateProfile(studio.id, { provider: 'claude' });
 
       mockExecSh.mockResolvedValue({
         stdout: JSON.stringify({ result: 'hello', usage: { input_tokens: 100, output_tokens: 50 } }),
@@ -97,10 +98,10 @@ describe('SystemExecutor', () => {
     });
 
     it('CLI 输出非 JSON 时 usage=undefined，output 返回原始 stdout', async () => {
-      await ensureStudioProfile(fileStore);
-      const profiles = await fileStore.listProfiles();
+      await ensureStudioProfile(agentStore);
+      const profiles = await agentStore.listProfiles();
       const studio = profiles.find(p => isSystemRole(p))!;
-      await fileStore.updateProfile(studio.id, { provider: 'claude' });
+      await agentStore.updateProfile(studio.id, { provider: 'claude' });
 
       mockExecSh.mockResolvedValue({ stdout: 'plain text output', stderr: '' });
 
@@ -110,10 +111,10 @@ describe('SystemExecutor', () => {
     });
 
     it('stream-json 数组输出时从末位 result 事件提取 usage（#364）', async () => {
-      await ensureStudioProfile(fileStore);
-      const profiles = await fileStore.listProfiles();
+      await ensureStudioProfile(agentStore);
+      const profiles = await agentStore.listProfiles();
       const studio = profiles.find(p => isSystemRole(p))!;
-      await fileStore.updateProfile(studio.id, { provider: 'claude' });
+      await agentStore.updateProfile(studio.id, { provider: 'claude' });
 
       mockExecSh.mockResolvedValue({
         stdout: JSON.stringify([
@@ -130,10 +131,10 @@ describe('SystemExecutor', () => {
 
   describe('AC-1.8 runJson<T>()', () => {
     it('解析 JSON 输出返回 T', async () => {
-      await ensureStudioProfile(fileStore);
-      const profiles = await fileStore.listProfiles();
+      await ensureStudioProfile(agentStore);
+      const profiles = await agentStore.listProfiles();
       const studio = profiles.find(p => isSystemRole(p))!;
-      await fileStore.updateProfile(studio.id, { provider: 'claude' });
+      await agentStore.updateProfile(studio.id, { provider: 'claude' });
 
       const mockResult = { duplicates: [{ keep: 'id1', merge: ['id2'], reason: 'same' }] };
       mockExecSh.mockResolvedValue({ stdout: JSON.stringify(mockResult), stderr: '' });
@@ -144,10 +145,10 @@ describe('SystemExecutor', () => {
     });
 
     it('claude --output-format json --verbose 输出为 stream-json 数组时，取末位 result 事件的 .result 解析', async () => {
-      await ensureStudioProfile(fileStore);
-      const profiles = await fileStore.listProfiles();
+      await ensureStudioProfile(agentStore);
+      const profiles = await agentStore.listProfiles();
       const studio = profiles.find(p => isSystemRole(p))!;
-      await fileStore.updateProfile(studio.id, { provider: 'claude' });
+      await agentStore.updateProfile(studio.id, { provider: 'claude' });
 
       // 真实捕获形态（/tmp/e2e-351/claude-probe.json）：单行 JSON 数组，
       // 模型产出藏在末位 type=result 事件的 .result 字符串里
@@ -166,10 +167,10 @@ describe('SystemExecutor', () => {
     });
 
     it('单 result envelope 形态（claude 无 --verbose）同样解包 .result', async () => {
-      await ensureStudioProfile(fileStore);
-      const profiles = await fileStore.listProfiles();
+      await ensureStudioProfile(agentStore);
+      const profiles = await agentStore.listProfiles();
       const studio = profiles.find(p => isSystemRole(p))!;
-      await fileStore.updateProfile(studio.id, { provider: 'claude' });
+      await agentStore.updateProfile(studio.id, { provider: 'claude' });
 
       // 真实捕获形态（/tmp/e2e-351/claude-probe4.json）：{type:"result", result:"<json>", usage:{…}}
       const modelJson = JSON.stringify({ products: [] });
@@ -183,10 +184,10 @@ describe('SystemExecutor', () => {
     });
 
     it('stream-json 数组中无 result 事件时抛 SystemExecutorJsonParseError', async () => {
-      await ensureStudioProfile(fileStore);
-      const profiles = await fileStore.listProfiles();
+      await ensureStudioProfile(agentStore);
+      const profiles = await agentStore.listProfiles();
       const studio = profiles.find(p => isSystemRole(p))!;
-      await fileStore.updateProfile(studio.id, { provider: 'claude' });
+      await agentStore.updateProfile(studio.id, { provider: 'claude' });
 
       mockExecSh.mockResolvedValue({
         stdout: JSON.stringify([{ type: 'system', subtype: 'init', session_id: 'x' }]),
@@ -197,10 +198,10 @@ describe('SystemExecutor', () => {
     });
 
     it('JSON parse 失败抛 SystemExecutorJsonParseError（含 rawOutput）', async () => {
-      await ensureStudioProfile(fileStore);
-      const profiles = await fileStore.listProfiles();
+      await ensureStudioProfile(agentStore);
+      const profiles = await agentStore.listProfiles();
       const studio = profiles.find(p => isSystemRole(p))!;
-      await fileStore.updateProfile(studio.id, { provider: 'claude' });
+      await agentStore.updateProfile(studio.id, { provider: 'claude' });
 
       mockExecSh.mockResolvedValue({ stdout: 'not json {', stderr: '' });
 
@@ -215,11 +216,11 @@ describe('SystemExecutor', () => {
 
   describe('AC-1.7 provider=null 抛 StudioRoleNotConfiguredError', () => {
     it('studio 角色 provider=null 时抛 StudioRoleNotConfiguredError', async () => {
-      await ensureStudioProfile(fileStore);
+      await ensureStudioProfile(agentStore);
       // L2 后 seed 自带缺省 provider，显式清空以覆盖未配置路径
-      const profiles = await fileStore.listProfiles();
+      const profiles = await agentStore.listProfiles();
       const studio = profiles.find(p => isSystemRole(p))!;
-      await fileStore.updateProfile(studio.id, { provider: null });
+      await agentStore.updateProfile(studio.id, { provider: null });
       await expect(executor.run('test')).rejects.toBeInstanceOf(StudioRoleNotConfiguredError);
       expect(mockExecSh).not.toHaveBeenCalled();
     });
@@ -227,10 +228,10 @@ describe('SystemExecutor', () => {
 
   describe('AC-1.10 写 system:tokens 事件', () => {
     it('run 完成后写 system:tokens 事件到 studio-events.jsonl', async () => {
-      await ensureStudioProfile(fileStore);
-      const profiles = await fileStore.listProfiles();
+      await ensureStudioProfile(agentStore);
+      const profiles = await agentStore.listProfiles();
       const studio = profiles.find(p => isSystemRole(p))!;
-      await fileStore.updateProfile(studio.id, { provider: 'claude' });
+      await agentStore.updateProfile(studio.id, { provider: 'claude' });
 
       mockExecSh.mockResolvedValue({
         stdout: JSON.stringify({ result: 'ok', usage: { input_tokens: 200, output_tokens: 100 } }),
@@ -256,10 +257,10 @@ describe('SystemExecutor', () => {
     });
 
     it('usage 缺失时 inputTokens/outputTokens 记 null 不编造', async () => {
-      await ensureStudioProfile(fileStore);
-      const profiles = await fileStore.listProfiles();
+      await ensureStudioProfile(agentStore);
+      const profiles = await agentStore.listProfiles();
       const studio = profiles.find(p => isSystemRole(p))!;
-      await fileStore.updateProfile(studio.id, { provider: 'claude' });
+      await agentStore.updateProfile(studio.id, { provider: 'claude' });
 
       mockExecSh.mockResolvedValue({ stdout: 'no json', stderr: '' });
 
@@ -275,10 +276,10 @@ describe('SystemExecutor', () => {
 
   describe('#370 写入打点与告警', () => {
     async function withStudioClaude(): Promise<void> {
-      await ensureStudioProfile(fileStore);
-      const profiles = await fileStore.listProfiles();
+      await ensureStudioProfile(agentStore);
+      const profiles = await agentStore.listProfiles();
       const studio = profiles.find(p => isSystemRole(p))!;
-      await fileStore.updateProfile(studio.id, { provider: 'claude' });
+      await agentStore.updateProfile(studio.id, { provider: 'claude' });
     }
 
     it('写入成功后产生一行含 eventSource/provider/durationMs 的日志（显式与缺省 source）', async () => {
@@ -358,10 +359,10 @@ describe('SystemExecutor', () => {
 
   describe('AC-1.9 SystemExecutorOptions', () => {
     it('传 cwd 时作为 execSh 的 cwd', async () => {
-      await ensureStudioProfile(fileStore);
-      const profiles = await fileStore.listProfiles();
+      await ensureStudioProfile(agentStore);
+      const profiles = await agentStore.listProfiles();
       const studio = profiles.find(p => isSystemRole(p))!;
-      await fileStore.updateProfile(studio.id, { provider: 'claude' });
+      await agentStore.updateProfile(studio.id, { provider: 'claude' });
 
       mockExecSh.mockResolvedValue({ stdout: '{}', stderr: '' });
 
@@ -374,10 +375,10 @@ describe('SystemExecutor', () => {
     });
 
     it('SEC-05：SystemExecutor 不继承控制面秘密，且关闭 execSh 隐式环境继承', async () => {
-      await ensureStudioProfile(fileStore);
-      const profiles = await fileStore.listProfiles();
+      await ensureStudioProfile(agentStore);
+      const profiles = await agentStore.listProfiles();
       const studio = profiles.find(p => isSystemRole(p))!;
-      await fileStore.updateProfile(studio.id, { provider: 'claude' });
+      await agentStore.updateProfile(studio.id, { provider: 'claude' });
       mockExecSh.mockResolvedValue({ stdout: '{}', stderr: '' });
       const saved = { ...process.env };
       process.env.JWT_SECRET = 'fake-jwt-secret-sec05';
@@ -401,10 +402,10 @@ describe('SystemExecutor', () => {
     });
 
     it('env 注入 IS_SANDBOX=1（root guard 放行；host 已设则尊重 host）', async () => {
-      await ensureStudioProfile(fileStore);
-      const profiles = await fileStore.listProfiles();
+      await ensureStudioProfile(agentStore);
+      const profiles = await agentStore.listProfiles();
       const studio = profiles.find(p => isSystemRole(p))!;
-      await fileStore.updateProfile(studio.id, { provider: 'claude' });
+      await agentStore.updateProfile(studio.id, { provider: 'claude' });
 
       mockExecSh.mockResolvedValue({ stdout: '{}', stderr: '' });
       const prev = process.env.IS_SANDBOX;
@@ -424,10 +425,10 @@ describe('SystemExecutor', () => {
     });
 
     it('传 systemPrompt 时合并到 stdin（systemPrompt + prompt）', async () => {
-      await ensureStudioProfile(fileStore);
-      const profiles = await fileStore.listProfiles();
+      await ensureStudioProfile(agentStore);
+      const profiles = await agentStore.listProfiles();
       const studio = profiles.find(p => isSystemRole(p))!;
-      await fileStore.updateProfile(studio.id, { provider: 'claude' });
+      await agentStore.updateProfile(studio.id, { provider: 'claude' });
 
       mockExecSh.mockResolvedValue({ stdout: '{}', stderr: '' });
 
@@ -439,10 +440,10 @@ describe('SystemExecutor', () => {
     });
 
     it('默认 timeoutMs=30000', async () => {
-      await ensureStudioProfile(fileStore);
-      const profiles = await fileStore.listProfiles();
+      await ensureStudioProfile(agentStore);
+      const profiles = await agentStore.listProfiles();
       const studio = profiles.find(p => isSystemRole(p))!;
-      await fileStore.updateProfile(studio.id, { provider: 'claude' });
+      await agentStore.updateProfile(studio.id, { provider: 'claude' });
 
       mockExecSh.mockResolvedValue({ stdout: '{}', stderr: '' });
 
@@ -456,10 +457,10 @@ describe('SystemExecutor', () => {
 
     // #369：按 eventSource 注册表解析默认超时
     it('eventSource 命中注册表时用表内默认超时（重 prompt 源 120s）', async () => {
-      await ensureStudioProfile(fileStore);
-      const profiles = await fileStore.listProfiles();
+      await ensureStudioProfile(agentStore);
+      const profiles = await agentStore.listProfiles();
       const studio = profiles.find(p => isSystemRole(p))!;
-      await fileStore.updateProfile(studio.id, { provider: 'claude' });
+      await agentStore.updateProfile(studio.id, { provider: 'claude' });
 
       mockExecSh.mockResolvedValue({ stdout: '{}', stderr: '' });
 
@@ -472,10 +473,10 @@ describe('SystemExecutor', () => {
     });
 
     it('eventSource 未命中注册表时走 30s 默认', async () => {
-      await ensureStudioProfile(fileStore);
-      const profiles = await fileStore.listProfiles();
+      await ensureStudioProfile(agentStore);
+      const profiles = await agentStore.listProfiles();
       const studio = profiles.find(p => isSystemRole(p))!;
-      await fileStore.updateProfile(studio.id, { provider: 'claude' });
+      await agentStore.updateProfile(studio.id, { provider: 'claude' });
 
       mockExecSh.mockResolvedValue({ stdout: '{}', stderr: '' });
 
@@ -488,10 +489,10 @@ describe('SystemExecutor', () => {
     });
 
     it('显式 timeoutMs 优先于注册表', async () => {
-      await ensureStudioProfile(fileStore);
-      const profiles = await fileStore.listProfiles();
+      await ensureStudioProfile(agentStore);
+      const profiles = await agentStore.listProfiles();
       const studio = profiles.find(p => isSystemRole(p))!;
-      await fileStore.updateProfile(studio.id, { provider: 'claude' });
+      await agentStore.updateProfile(studio.id, { provider: 'claude' });
 
       mockExecSh.mockResolvedValue({ stdout: '{}', stderr: '' });
 
@@ -505,10 +506,10 @@ describe('SystemExecutor', () => {
 
     // #581：超时整树回收——恒开 killProcessGroup（#171 机制，runner-lightweight 先例）
     it('execSh 恒开 killProcessGroup（超时杀整进程组，不留孙进程孤儿）', async () => {
-      await ensureStudioProfile(fileStore);
-      const profiles = await fileStore.listProfiles();
+      await ensureStudioProfile(agentStore);
+      const profiles = await agentStore.listProfiles();
       const studio = profiles.find(p => isSystemRole(p))!;
-      await fileStore.updateProfile(studio.id, { provider: 'claude' });
+      await agentStore.updateProfile(studio.id, { provider: 'claude' });
 
       mockExecSh.mockResolvedValue({ stdout: '{}', stderr: '' });
 

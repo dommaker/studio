@@ -7,8 +7,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { v4 as uuidv4 } from 'uuid';
-import { FileStore, type ChannelMessageData } from '@dommaker/studio-shared';
-import { getWorkUnitStore, initStore } from '../../../core/store.js';
+import { FileStore } from '@dommaker/studio-shared';
+import type { ChannelMessageData } from '../../channels/persistence-types.js';
+import { getChannelConfigStore, getChannelMessageStore, getWorkUnitStore, initStore } from '../../../core/store.js';
 import { WorkUnitService } from '../workunit-review.js';
 import type { WorkUnitMetadata } from '../workunit.types.js';
 import {
@@ -78,7 +79,7 @@ async function createParkedWorkUnit(overrides?: Partial<WorkUnitMetadata>, waiti
     content: '@agent 实现登录功能', replyToId: null, meta: '{}',
     workUnitId: wu.id, createdAt: new Date().toISOString(),
   };
-  await fileStore.appendMessage(channelId, anchor);
+  await getChannelMessageStore().appendMessage(channelId, anchor);
   return { wu, anchor };
 }
 
@@ -91,7 +92,7 @@ beforeEach(async () => {
   fileStore = initStore(tmpDir);
   wuService = new WorkUnitService(fileStore);
   channelId = `ch-waiting-${Date.now()}`;
-  await fileStore.createChannel({
+  await getChannelConfigStore().create({
     id: channelId, name: '#waiting-test', type: 'rnd',
      defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null, members: '[]',
@@ -231,7 +232,7 @@ describe('#176（决策 #57 D2）：「关闭」显式关闭指令', () => {
     // 关闭指令不进入 pendingReplies（不复活、无下一步可注入）
     expect(metaOf(after).pendingReplies ?? []).toEqual([]);
     // 频道出声
-    const messages = await fileStore.queryMessages(channelId, { workUnitId: wu.id });
+    const messages = await getChannelMessageStore().queryMessages(channelId, { workUnitId: wu.id });
     expect(messages.some(m => m.content.includes('已按你的要求关闭'))).toBe(true);
     // 结构化事件出声（含原因与关闭来源）
     const closedEvents = readStudioEvents()
@@ -265,7 +266,7 @@ describe('#176（决策 #57 D2）：「关闭」显式关闭指令', () => {
 
     expect(handled).toBe(true); // 指令已被消费（拒绝也是一种处理）
     expect((await findWu(wu.id)).status).toBe('blocked');
-    const messages = await fileStore.queryMessages(channelId, { workUnitId: wu.id });
+    const messages = await getChannelMessageStore().queryMessages(channelId, { workUnitId: wu.id });
     expect(messages.some(m => m.content.includes('不支持'))).toBe(true);
   });
 });
@@ -278,7 +279,7 @@ describe('scanWaitingForInputReminders', () => {
     const count = await scanWaitingForInputReminders(fileStore);
 
     expect(count).toBe(1);
-    const messages = await fileStore.queryMessages(channelId, { workUnitId: wu.id });
+    const messages = await getChannelMessageStore().queryMessages(channelId, { workUnitId: wu.id });
     const reminders = messages.filter(m => m.content.includes('正在等待你的回复'));
     expect(reminders).toHaveLength(1);
     expect(reminders[0].content).toContain('登录功能');
@@ -341,12 +342,12 @@ describe('scanWaitingForInputReminders', () => {
       content: '@agent 卡住的任务', replyToId: null, meta: '{}',
       workUnitId: wu.id, createdAt: new Date().toISOString(),
     };
-    await fileStore.appendMessage(channelId, anchor);
+    await getChannelMessageStore().appendMessage(channelId, anchor);
 
     const count = await scanWaitingForInputReminders(fileStore);
 
     expect(count).toBe(1);
-    const messages = await fileStore.queryMessages(channelId, { workUnitId: wu.id });
+    const messages = await getChannelMessageStore().queryMessages(channelId, { workUnitId: wu.id });
     const reminders = messages.filter(m => m.content.includes('回复本线程即可继续执行'));
     expect(reminders).toHaveLength(1);
     expect(reminders[0].content).toContain('卡住的任务');
@@ -432,7 +433,7 @@ describe('#185（决策 #87 D2）：Web 按钮通道（纯授权复活 + 关闭�
 
     expect(outcome).toBe('closed');
     expect((await findWu(wu.id)).status).toBe('closed');
-    const messages = await fileStore.queryMessages(channelId, { workUnitId: wu.id });
+    const messages = await getChannelMessageStore().queryMessages(channelId, { workUnitId: wu.id });
     expect(messages.some(m => m.content.includes('已按你的要求关闭'))).toBe(true);
     const closedEvents = readStudioEvents()
       .filter(e => e.type === 'workunit:closed')
@@ -456,7 +457,7 @@ describe('#185（决策 #87 D2）：Web 按钮通道（纯授权复活 + 关闭�
 
     expect(outcome).toBe('rejected-no-closed-state');
     expect((await findWu(wu.id)).status).toBe('blocked');
-    const messages = await fileStore.queryMessages(channelId, { workUnitId: wu.id });
+    const messages = await getChannelMessageStore().queryMessages(channelId, { workUnitId: wu.id });
     expect(messages.some(m => m.content.includes('不支持'))).toBe(true);
   });
 

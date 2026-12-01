@@ -4,7 +4,8 @@
  * claimable 唤醒显式失效，15 秒兜底到期后由首个 observer 刷新，其余共享 single-flight。
  * 本缓存不是跨周期循环的通用“系统状态快照”，不服务 AgentLoop 调度以外的消费者。
  */
-import { isStaleClaimSleep, parseChannels } from '@dommaker/studio-shared';
+import { isStaleClaimSleep } from '@dommaker/studio-shared';
+import { parseChannels } from '../../../core/persistence/string-array-codec.js';
 import type { AgentProfileData } from '../../agents/index.js';
 import {
   buildStatusById,

@@ -7,13 +7,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { v4 as uuidv4 } from 'uuid';
-import { FileStore, type ChannelMessageData } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
+import type { ChannelMessageData } from '../persistence-types.js';
 import { routeMessage } from '../message-routing.js';
 import { getMergeWindowMs, resolveMergeTarget } from '../merge-target.js';
 import { getChannelMessageService } from '../channel-message.service.js';
 import { workUnitSnapshotReader } from '../../workunit/index.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
-import { getWorkUnitStore, initStore } from '../../../core/store.js';
+import { getChannelConfigStore, getChannelMessageStore, getWorkUnitStore, initStore } from '../../../core/store.js';
 
 let channelId: string;
 let tmpDir: string;
@@ -47,7 +48,7 @@ async function seedInFlightWuWithMessage(
     content: `关于「${scope}」的消息`, replyToId: null, meta: '{}', workUnitId: wu.id,
     createdAt: new Date(Date.now() - (opts.minutesAgo ?? 0) * 60_000).toISOString(),
   };
-  await fileStore.appendMessage(channelId, human);
+  await getChannelMessageStore().appendMessage(channelId, human);
   return wu;
 }
 
@@ -68,14 +69,14 @@ describe('#632: 合并窗口解耦 + 歧义守卫 + 显式意图', () => {
     fileStore = initStore(tmpDir);
     workUnitService = new WorkUnitService(fileStore);
     // #632：无需任何频道配置——合并窗口对所有无 @ 无 replyTo 消息生效
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: channelId, name: `#test-merge`, type: 'rnd',
        defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: '[]',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     });
-    getChannelMessageService().setFileStore(fileStore);
+    getChannelMessageService().setFileStore(fileStore, getChannelConfigStore(), getChannelMessageStore());
   });
 
   afterEach(() => {
@@ -174,7 +175,7 @@ describe('#632: 合并窗口解耦 + 歧义守卫 + 显式意图', () => {
 
   it('intent=new-task：有归属时即便有唯一合并目标也建未指派 WU（creationMode=channel-new-task，涌现认领）', async () => {
     const wu = await seedInFlightWuWithMessage('在途任务', { status: 'unassigned' });
-    await fileStore.updateChannel(channelId, { defaultPath: tmpDir });
+    await getChannelConfigStore().update(channelId, { defaultPath: tmpDir });
 
     const result = await routeMessage(channelId, '这是一件新事', undefined, { fs: fileStore, intent: 'new-task' });
 

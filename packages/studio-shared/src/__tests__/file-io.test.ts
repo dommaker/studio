@@ -11,7 +11,7 @@ import {
   LockTimeoutError,
   statMtimeMs,
 } from '@dommaker/studio-shared/file-io';
-import { LockTimeoutError as LegacyLockTimeoutError } from '@dommaker/studio-shared';
+import { LockTimeoutError as RootLockTimeoutError } from '@dommaker/studio-shared';
 import * as sharedRoot from '@dommaker/studio-shared';
 import * as sharedWeb from '@dommaker/studio-shared/web';
 import * as sharedNode from '@dommaker/studio-shared/node';
@@ -47,7 +47,7 @@ describe('@dommaker/studio-shared/file-io', () => {
     expect(await io.readDoc(path.join(root, 'docs'), 'spec')).toEqual({ meta: { title: 'Spec' }, body: 'Body' });
     await expect(io.readDoc(path.join(root, 'docs'), '../escape')).rejects.toThrow();
     await expect(io.withLock(path.join(root, 'lock'), async () => 'ok')).resolves.toBe('ok');
-    expect(LockTimeoutError).toBe(LegacyLockTimeoutError);
+    expect(LockTimeoutError).toBe(RootLockTimeoutError);
     expect('getProfile' in io).toBe(false);
     expect('appendMessage' in io).toBe(false);
   });
@@ -63,7 +63,7 @@ describe('@dommaker/studio-shared/file-io', () => {
     expect(readSpy).toHaveBeenCalledWith(probePath);
   });
 
-  it('公开 stat 与精确缓存失效原语，保持同 core 的旧新 store 互见', async () => {
+  it('公开 stat 与精确缓存失效原语，保持同 core 的 FileStore 与 FileIo 互见', async () => {
     const root = mkTmpDir();
     const core = createFileStoreCore(root);
     const io = createFileIoFromCore(core);

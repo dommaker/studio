@@ -64,11 +64,11 @@ vi.mock('../../workunit/wu-messenger.js', () => ({
 }));
 
 import { FileStore } from '@dommaker/studio-shared';
-import type { AgentProfileData } from '@dommaker/studio-shared';
+import type { AgentProfileData } from '../../agents/persistence-types.js';
 import { estimateTokens } from '@dommaker/harness';
 // 推导块的 2K 线常量之一（INJECT_TOKEN_BUDGET 走 vi.importActual，本文件把 knowledge-service 整体 mock 了）
 import { INJECTED_TOKEN_BUDGET } from '../../ops/monitoring.service.js';
-import { getWorkUnitStore, initStore } from '../../../core/store.js';
+import { getAgentStore, getChannelConfigStore, getWorkUnitStore, initStore } from '../../../core/store.js';
 
 // 动态 import：保证 process.env.SKILLS_DIR 赋值先于 manifest-loader 模块加载
 const { composeStepPrompt, SECTION_QUOTAS, CONTRACT_TEMPLATES } = await import('../prompt-composer');
@@ -324,7 +324,7 @@ describe('#91: composeStepPrompt 分段软定额 + 池内余量共享 + trim 埋
   it('roster 段超有效预算截断并落事件', async () => {
     const now = new Date().toISOString();
     const memberIds = Array.from({ length: 20 }, (_, i) => `p-${i}`);
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: 'ch-1', name: '#test', type: 'rnd',
        defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
@@ -332,7 +332,7 @@ describe('#91: composeStepPrompt 分段软定额 + 池内余量共享 + trim 埋
       createdAt: now, updatedAt: now,
     } as any);
     for (const id of memberIds) {
-      await fileStore.createProfile({
+      await getAgentStore().createProfile({
         id, name: id, description: '员'.repeat(500),
         channels: '[]', status: 'active', provider: 'claude',
         createdAt: now, updatedAt: now,
@@ -616,7 +616,7 @@ describe('#91: composeStepPrompt 分段软定额 + 池内余量共享 + trim 埋
       'buildPersonaSection(role.persona=中文自述句×10)', SECTION_QUOTAS.persona);
 
     const now = new Date().toISOString();
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: 'ch-derive', name: '#derive', type: 'rnd',
        defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
@@ -624,7 +624,7 @@ describe('#91: composeStepPrompt 分段软定额 + 池内余量共享 + trim 埋
       createdAt: now, updatedAt: now,
     } as any);
     for (let i = 0; i < ROSTER_DESCS.length; i++) {
-      await fileStore.createProfile({
+      await getAgentStore().createProfile({
         id: `dm-${i}`, name: `成员-${i}`, description: ROSTER_DESCS[i],
         channels: '[]', status: 'active', provider: 'claude',
         createdAt: now, updatedAt: now,
@@ -1331,14 +1331,14 @@ describe('#119: 契约段生成器（按 WU type）+ 段序稳定性重排', () 
   it('AC 段序：稳定前缀 persona → roster → skills → map → memory → knowledge，map 不进 prompt 尾部', async () => {
     // 备齐全部稳定前缀段：persona / roster / skills / map / memory
     const now = new Date().toISOString();
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: 'ch-1', name: '#test', type: 'rnd',
        defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: JSON.stringify(['p-1']),
       createdAt: now, updatedAt: now,
     } as any);
-    await fileStore.createProfile({
+    await getAgentStore().createProfile({
       id: 'p-1', name: 'p-1', description: '协作成员',
       channels: '[]', status: 'active', provider: 'claude',
       createdAt: now, updatedAt: now,

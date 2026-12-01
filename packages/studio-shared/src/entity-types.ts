@@ -1,23 +1,7 @@
 /**
- * 纯类型入口（#685）：实体类型正本，供契约包/前端 import type 同源。
- *
- * 只含 type re-export，零运行时 import——消费方一律 import type，
- * 编译期整体擦除，不带入任何 Node 依赖。
+ * 纯类型入口：只保留 Resolution/Knowledge/harness 通用类型。
+ * 业务 persistence 类型归 API 各域，不在此提供兼容 re-export。
  */
-
-export type {
-  AgentProfileData,
-  RuntimeStateData,
-  ChannelData,
-  ChannelMessageData,
-  RequirementData,
-  RequirementStatus,
-  EvolutionProposalData,
-  EvolutionProposalStatus,
-  EvolutionTargetType,
-  EvolutionMetricSnapshot,
-  EvolutionObservation,
-} from './file-store/file-store-types';
 
 export type { Resolution, CreateResolutionInput } from './types/resolution';
 

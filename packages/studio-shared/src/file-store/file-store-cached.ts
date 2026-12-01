@@ -8,8 +8,8 @@
  *
  * 承载：readJson/readJsonl（mtime 校验读穿缓存 + 命中克隆）、writeJson/appendJsonl/
  * writeJsonl（委托 base 原子写 + 写后失效）、readdirCached/readdir（目录读穿缓存，
- * #321；自 file-store-messages-core.ts 迁入——它本是通用件，被 entities/seq/docs/
- * messages 等域共用）。WorkUnit 索引读口 readIndexForQuery 已随 WU 持久化移至 API。
+ * #321）。FileStore facade 与 API 各域 store 经同一 FileStoreCore 复用本类；
+ * WorkUnit 索引读口 readIndexForQuery 已随 WU 持久化移至 API。
  *
  * 缓存共享件（jsonCache/jsonlCache/dirCache/statMtimeMs/cacheSet/cloneCached/
  * invalidateFileKey）在 cache-primitives.ts 定义并 import 共用（口径注释见该文件）。

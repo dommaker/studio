@@ -7,7 +7,7 @@ import { executeCreateAction, setTriggerActionFileStore } from '../trigger-actio
 import { FileStore } from '@dommaker/studio-shared';
 import { WorkUnitService, workUnitSnapshotReader } from '../../workunit/index.js';
 import type { TriggerAction } from '../trigger.types';
-import { initStore } from '../../../core/store.js';
+import { getAgentStore, getChannelConfigStore, initStore } from '../../../core/store.js';
 
 describe('TriggerAction — CREATE WorkUnit', () => {
   let tmpDir: string;
@@ -80,10 +80,10 @@ describe('TriggerAction — CREATE WorkUnit', () => {
   });
 
   it('sets channelId when provided', async () => {
-    // Create a channel first in FileStore
+    // Create a channel first in ChannelConfigStore
     const channelId = `trigger-test-ch-${Date.now()}`;
     const now = new Date().toISOString();
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: channelId, name: '#trigger-test-channel', type: 'rnd',
        defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
@@ -189,7 +189,7 @@ describe('TriggerAction — assigneeRole 点名（系统维护任务钉死角色
     fileStore = initStore(tmpDir);
     setTriggerActionFileStore(fileStore);
     const now = new Date().toISOString();
-    await fileStore.createProfile({
+    await getAgentStore().createProfile({
       id: 'studio-profile-id', name: 'studio', description: '系统任务执行身份',
       channels: '[]', status: 'active', provider: 'claude',
       createdAt: now, updatedAt: now,

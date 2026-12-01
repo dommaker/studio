@@ -20,7 +20,7 @@ import type { AddressInfo } from 'node:net';
 import { FileStore } from '@dommaker/studio-shared';
 import { workUnitSnapshotReader } from '../../workunit/index.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
-import { initStore } from '../../../core/store.js';
+import { getChannelConfigStore, getChannelMessageStore, initStore } from '../../../core/store.js';
 
 vi.mock('../../middleware/auth.js', () => ({
   requireAuth: () => (_q: unknown, _s: unknown, n: () => void) => n(),
@@ -37,7 +37,7 @@ let seq = 0;
 async function seedChannel(): Promise<string> {
   const id = `ch-mt-${Date.now()}-${++seq}`;
   const now = new Date().toISOString();
-  await fileStore.createChannel({
+  await getChannelConfigStore().create({
     id, name: `#${id}`, type: 'rnd',
      defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null,
@@ -50,7 +50,7 @@ async function seedInFlight(channelId: string, scope: string): Promise<string> {
   const wu = await workUnitService.create({
     scope, channelId, type: 'task', status: 'active', assigneeId: 'instance-1',
   });
-  await fileStore.appendMessage(channelId, {
+  await getChannelMessageStore().appendMessage(channelId, {
     id: `m-${wu.id}`, channelId, authorType: 'human', agentName: null,
     content: '在聊这个', replyToId: null, meta: '{}', workUnitId: wu.id,
     createdAt: new Date().toISOString(),
@@ -150,7 +150,7 @@ describe('#632: GET /:id/merge-target 发送前归属预览', () => {
 describe('#632: POST /:id/messages intent', () => {
   it('intent=new-task → 有归属时建未指派 WU 并关联消息', async () => {
     const channelId = await seedChannel();
-    await fileStore.updateChannel(channelId, { defaultPath: tmpDir });
+    await getChannelConfigStore().update(channelId, { defaultPath: tmpDir });
     await seedInFlight(channelId, '在途任务');
 
     const res = await fetch(`${baseUrl}/${channelId}/messages`, {

@@ -21,7 +21,7 @@ import { initPmoProgressRollup, syncProjectProgress, syncProjectProgressByReqId,
 import { projectService, PROJECT_STATUS, type ProjectData } from '../project.service.js';
 import { RequirementService } from '../../requirements/requirement.service.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
-import { initStore, resetStoreForTesting } from '../../../core/store.js';
+import { getChannelMessageStore, initStore, resetStoreForTesting } from '../../../core/store.js';
 
 /** 三层证据齐全的 metadata（l1 自动验证 / l2 agent 评审 / l3 人工确认 + #768 清理哨兵） */
 const att = (kind: string) => ({ verdict: 'approved', by: 'x', at: '2026-07-29T00:30:00Z', kind });
@@ -605,7 +605,7 @@ describe('#469 完成/验收感知出声（completed/in_review 翻转 → 频道
     const after = await projectService.get(project.id);
     expect(after!.status).toBe(PROJECT_STATUS.COMPLETED);
 
-    const msgs = await fileStore.queryMessages('ch-469', {});
+    const msgs = await getChannelMessageStore().queryMessages('ch-469', {});
     expect(msgs).toHaveLength(1);
     expect(msgs[0].content).toContain(after!.pmoNumber);
     expect(msgs[0].content).toContain('completed');
@@ -629,7 +629,7 @@ describe('#469 完成/验收感知出声（completed/in_review 翻转 → 频道
     await syncProjectProgress(project.id, fileStore);
 
     expect((await projectService.get(project.id))!.status).toBe(PROJECT_STATUS.IN_REVIEW);
-    const msgs = await fileStore.queryMessages('ch-469b', {});
+    const msgs = await getChannelMessageStore().queryMessages('ch-469b', {});
     expect(msgs).toHaveLength(1);
     expect(msgs[0].content).toContain('in_review');
   });

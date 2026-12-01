@@ -50,7 +50,7 @@ import {
   normalizeDraftInput,
   MEMORY_EXTRACTION_SYSTEM_PROMPT,
 } from '../completion-extraction.js';
-import { initStore } from '../../../core/store.js';
+import { getAgentStore, initStore } from '../../../core/store.js';
 
 // 仅在直接依赖测试消除 barrel 冷启动；生产加载顺序与 AC 的 3s 窗口均不变。
 beforeAll(async () => {
@@ -134,7 +134,7 @@ afterEach(() => {
 
 async function createProfile(roleId: string): Promise<void> {
   createdRoleIds.push(roleId);
-  await fileStore.createProfile({
+  await getAgentStore().createProfile({
     id: roleId,
     name: `role-${roleId}`,
     description: null,

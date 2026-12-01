@@ -23,7 +23,7 @@ import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
 import type { WorkUnitData } from '../../workunit/workunit-crud.js';
 import { projectService, PROJECT_STATUS, type ProjectData, type PmoMap } from '../project.service.js';
 import { applyPlanRuling, validateRulingItems, PlanRulingError } from '../plan-ruling.js';
-import { initStore } from '../../../core/store.js';
+import { getChannelConfigStore, getChannelMessageStore, initStore } from '../../../core/store.js';
 
 let tmpDir: string;
 let fileStore: FileStore;
@@ -69,7 +69,7 @@ beforeEach(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'plan-ruling-'));
   fileStore = initStore(tmpDir);
   wuService = new WorkUnitService(fileStore);
-  await fileStore.createChannel({
+  await getChannelConfigStore().create({
     id: 'ch-test', name: '#test', type: 'rnd',
      defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null, members: '[]',
@@ -118,7 +118,7 @@ describe('#467 applyPlanRuling：一次性裁决落账 + 同会话复活', () =>
     expect(replies[0]).toContain('采纳「部署形态？」：单机部署');
 
     // 频道里程碑留痕（Web 按钮动作双出声）
-    const messages = await fileStore.queryMessages('ch-test', { workUnitId: wu.id });
+    const messages = await getChannelMessageStore().queryMessages('ch-test', { workUnitId: wu.id });
     expect(messages.some(m => m.content.includes('裁决轮已确认') && m.content.includes('采纳 2'))).toBe(true);
   });
 

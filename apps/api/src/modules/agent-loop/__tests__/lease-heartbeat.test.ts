@@ -14,7 +14,7 @@ import { WorkUnitService } from '../../workunit/workunit-review.js';
 import { WU_LEASE_TTL_MS } from '../../workunit/workunit.types.js';
 import { registerWorkUnitReadPorts, resetWorkUnitReadPorts } from '../../workunit/index.js';
 import { startLeaseHeartbeat } from '../lease-heartbeat.js';
-import { getWorkUnitStore, initStore } from '../../../core/store.js';
+import { getChannelConfigStore, getWorkUnitStore, initStore } from '../../../core/store.js';
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
@@ -41,7 +41,7 @@ beforeEach(async () => {
   });
   wuService = new WorkUnitService(fileStore);
   channelId = `ch-lease-hb-${Date.now()}`;
-  await fileStore.createChannel({
+  await getChannelConfigStore().create({
     id: channelId, name: '#lease-hb-test', type: 'rnd',
      defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null, members: '[]',

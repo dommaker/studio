@@ -5,10 +5,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { v4 as uuidv4 } from 'uuid';
-import { FileStore, type ChannelMessageData } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
+import type { ChannelMessageData } from '../../channels/persistence-types.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
 import { workUnitSnapshotReader } from '../../workunit/index.js';
-import { initStore } from '../../../core/store.js';
+import { getChannelConfigStore, getChannelMessageStore, initStore } from '../../../core/store.js';
 import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
 
 const { mockExecuteLightweight } = vi.hoisted(() => ({
@@ -65,7 +66,7 @@ describe('F5: NEED_INPUT 挂起与恢复', () => {
     fileStore = initStore(testDir);
     wuService = new WorkUnitService(fileStore);
     channelId = `ch-f5-${Date.now()}`;
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: channelId, name: '#f5-test', type: 'rnd',
        defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
@@ -90,7 +91,7 @@ describe('F5: NEED_INPUT 挂起与恢复', () => {
       content: '@f5-agent 实现登录功能', replyToId: null, meta: '{}',
       workUnitId: wu.id, createdAt: new Date().toISOString(),
     };
-    await fileStore.appendMessage(channelId, anchor);
+    await getChannelMessageStore().appendMessage(channelId, anchor);
     return { wu, anchor };
   }
 
@@ -112,7 +113,7 @@ describe('F5: NEED_INPUT 挂起与恢复', () => {
     expect(meta.waitingReminded).toBe(false);
 
     // 问题作为 agent 消息发进频道（挂在同一线程，带 workUnitId 供回复继承）
-    const messages = await fileStore.queryMessages(channelId, { workUnitId: wu.id });
+    const messages = await getChannelMessageStore().queryMessages(channelId, { workUnitId: wu.id });
     const question = messages.find(m => m.authorType === 'agent' && m.content.includes('需要输入'));
     expect(question).toBeDefined();
     expect(question!.content).toContain('使用 OAuth 还是账号密码？');
@@ -144,7 +145,7 @@ describe('F5: NEED_INPUT 挂起与恢复', () => {
       { action: 'need_input', summary: '选哪个方案？', options: [{ label: 'A', value: 'a' }, { label: 'B' }] },
     );
 
-    const messages = await fileStore.queryMessages(channelId, { workUnitId: wu.id });
+    const messages = await getChannelMessageStore().queryMessages(channelId, { workUnitId: wu.id });
     const question = messages.find(m => m.authorType === 'agent' && m.content.includes('需要输入'));
     expect(question).toBeDefined();
     const meta = JSON.parse(question!.meta as string);

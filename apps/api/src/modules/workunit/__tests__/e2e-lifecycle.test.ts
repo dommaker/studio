@@ -76,10 +76,10 @@ describe('WorkUnit E2E Lifecycle (3.28c-6)', () => {
     setTriggerActionFileStore(fileStore);
     getChannelMessageService().setFileStore(fileStore, getChannelConfigStore());
 
-    // 1. Create test Channel in FileStore (for message ops)
+    // 1. Create test Channel in ChannelConfigStore (for message ops)
     const channelName = `#e2e-lifecycle-${Date.now()}`;
     testChannelId = `e2e-ch-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: testChannelId,
       name: channelName,
       type: 'rnd',

@@ -35,7 +35,7 @@ import { approveProposal, rejectProposal, getProposalStatus } from '../../review
 import { registerChannelCardPoster } from '../../review-proposal/card.js';
 import { registerAuditorReviewAdapter, submitAuditorSuggestionProposal, findAuditorCardMessageId } from '../review-adapter.js';
 import type { Suggestion } from '../auditor-rules.js';
-import { getChannelMessageStore, initStore } from '../../../core/store.js';
+import { getChannelConfigStore, getChannelMessageStore, initStore } from '../../../core/store.js';
 import type { ChannelMessageData } from '../../channels/persistence-types.js';
 import { registerChannelPersistencePorts } from '../../../bootstrap/channel-sinks.js';
 import { workUnitSnapshotReader } from '../../workunit/index.js';
@@ -61,7 +61,7 @@ function wireCardPostingToRealStore(): void {
 
 async function createSystemChannel(): Promise<void> {
   channelId = `ch-sys-${Date.now()}`;
-  await fileStore.createChannel({
+  await getChannelConfigStore().create({
     id: channelId, name: '#系统', type: 'system',
     defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null,
@@ -133,7 +133,7 @@ describe('approve — onApprove 建未指派 task 工单（自旧 card-decision 
     wireCardPostingToRealStore();
     const { proposalId } = await submitAuditorSuggestionProposal(SUGGESTIONS);
     const cardMessageId = mockCreateCardMessage.mock.calls[0] ?
-      (await fileStore.queryMessages(channelId)).find(m => {
+      (await getChannelMessageStore().queryMessages(channelId)).find(m => {
         const meta = typeof m.meta === 'string' ? JSON.parse(m.meta) : m.meta;
         return meta?.cardData?.proposalId === proposalId;
       })!.id : '';

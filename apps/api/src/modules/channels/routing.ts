@@ -16,7 +16,8 @@
  * 消费方：publish 建 plan 单（plan 档）、analysis-handoff TASK 拆派工与
  * workunit feature 展开（implement 档）、review-dispatcher 建评审单（review 档）。
  */
-import { parseChannels, type FileStore } from '@dommaker/studio-shared';
+import type { FileStore } from '@dommaker/studio-shared';
+import { parseChannels } from '../../core/persistence/string-array-codec.js';
 import { agentProfileReadPort } from '../agents/index.js';
 import { getChannelConfigStore } from '../../core/store.js';
 import type { ChannelConfigStore } from './persistence.js';

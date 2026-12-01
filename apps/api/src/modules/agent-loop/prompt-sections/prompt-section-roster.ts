@@ -3,7 +3,8 @@
  */
 
 import { estimateTokens } from '@dommaker/harness';
-import { parseChannels, type FileStore } from '@dommaker/studio-shared';
+import type { FileStore } from '@dommaker/studio-shared';
+import { parseChannels } from '../../../core/persistence/string-array-codec.js';
 import { agentProfileReadPort, type AgentProfileData } from '../../agents/index.js';
 import { resolveMaxDepth, MAX_DELEGATIONS_PER_PARENT } from '../../workunit/index.js';
 import type { WorkUnitData } from '../../workunit/index.js';

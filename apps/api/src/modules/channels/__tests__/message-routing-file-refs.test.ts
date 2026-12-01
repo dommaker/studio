@@ -14,7 +14,7 @@ import { FileStore } from '@dommaker/studio-shared';
 import { routeMessage } from '../message-routing.js';
 import { getChannelMessageService } from '../channel-message.service.js';
 import { WorkUnitService, workUnitSnapshotReader } from '../../workunit/index.js';
-import { initStore } from '../../../core/store.js';
+import { getAgentStore, getChannelConfigStore, getChannelMessageStore, initStore } from '../../../core/store.js';
 import { readStudioEvents, parseStudioEventPayload } from '@dommaker/studio-shared';
 import {
   invalidateFileRefVocabularyCache,
@@ -56,13 +56,13 @@ beforeEach(async () => {
   fs.rmSync(tmpDir, { recursive: true, force: true });
   fs.mkdirSync(tmpDir, { recursive: true });
   fileStore = initStore(tmpDir);
-  await fileStore.createChannel({
+  await getChannelConfigStore().create({
     id: channelId, name: '#test-fileref-routing', type: 'rnd',
     defaultPath: '/repo/default',
     discordChannelId: null, discordWebhookUrl: null,
     members: '[]', createdAt: now(), updatedAt: now(),
   });
-  getChannelMessageService().setFileStore(fileStore);
+  getChannelMessageService().setFileStore(fileStore, getChannelConfigStore(), getChannelMessageStore());
   invalidateFileRefVocabularyCache();
 });
 
@@ -77,7 +77,7 @@ describe('路由层文件引用校验（#281）', () => {
     });
 
     expect(parseMeta(message.meta).files).toEqual(files);
-    const all = await fileStore.queryMessages(channelId);
+    const all = await getChannelMessageStore().queryMessages(channelId);
     expect(all.filter(m => m.authorType === 'agent')).toHaveLength(0);
     expect(await readStudioEvents({ file: eventsFile })).toHaveLength(0);
   });
@@ -96,7 +96,7 @@ describe('路由层文件引用校验（#281）', () => {
     expect(parseMeta(message.meta).files).toEqual([{ repo: '/repo/default', path: 'src/a.ts' }]);
 
     // 频道系统播报（Studio 系统消息，挂在原消息线程）
-    const all = await fileStore.queryMessages(channelId);
+    const all = await getChannelMessageStore().queryMessages(channelId);
     const broadcast = all.find(m => m.authorType === 'agent' && m.agentName === 'Studio');
     expect(broadcast).toBeTruthy();
     expect(broadcast!.content).toContain('src/gone.ts');
@@ -129,7 +129,7 @@ describe('路由层文件引用校验（#281）', () => {
 
     // 异常路径仍按无引用处理（meta.files 不写入），但可见性与正常剔除路径同等
     expect(parseMeta(message.meta).files).toBeUndefined();
-    const all = await fileStore.queryMessages(channelId);
+    const all = await getChannelMessageStore().queryMessages(channelId);
     const broadcast = all.find(m => m.authorType === 'agent' && m.agentName === 'Studio');
     expect(broadcast).toBeTruthy();
     expect(broadcast!.content).toContain('校验失败');
@@ -158,7 +158,7 @@ describe('路由层文件引用校验（#281）', () => {
   });
 
   it('@mention 建 WU 路径：剔除的引用不进 WU 线程消息 meta，有效引用保留', async () => {
-    await fileStore.createProfile({
+    await getAgentStore().createProfile({
       id: 'agent-dev', name: 'dev', description: null, channels: '[]', status: 'active',
       createdAt: now(), updatedAt: now(),
     });
@@ -219,7 +219,7 @@ async function getWuMetadata(workUnitId: string): Promise<Record<string, unknown
 }
 
 async function createDevProfile() {
-  await fileStore.createProfile({
+  await getAgentStore().createProfile({
     id: 'agent-dev', name: 'dev', description: null, channels: '[]', status: 'active',
     createdAt: now(), updatedAt: now(),
   });

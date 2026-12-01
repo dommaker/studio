@@ -49,10 +49,10 @@ describe('createFileStoreCore', () => {
     expect(await ctx.base.readJson(file)).toEqual({ ok: 1 });
   });
 
-  it('旧 FileStore 可注入既有 core，通用读取复用同一 CachedFileIo', async () => {
+  it('FileStore 可注入既有 core，通用读取复用同一 CachedFileIo', async () => {
     const ctx = createFileStoreCore(tmpDir);
     const readSpy = vi.spyOn(ctx.io, 'readJson');
-    const store = new FileStore(tmpDir, undefined, ctx);
+    const store = new FileStore(tmpDir, ctx);
 
     await store.readJson(path.join(tmpDir, 'probe.json'));
 

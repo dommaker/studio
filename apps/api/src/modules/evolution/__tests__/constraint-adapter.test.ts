@@ -16,7 +16,7 @@ import os from 'node:os';
 import yaml from 'js-yaml';
 import { execFileSync } from 'node:child_process';
 import { packProposal, type KnowledgeEntry } from '@dommaker/harness';
-import { initStore } from '../../../core/store.js';
+import { getChannelConfigStore, initStore } from '../../../core/store.js';
 import { FileStore } from '@dommaker/studio-shared';
 import { approveProposal, rejectProposal, getProposalStatus } from '../../review-proposal/service.js';
 import { clearReviewProposalAdapters } from '../../review-proposal/registry.js';
@@ -110,7 +110,7 @@ beforeEach(async () => {
   execFileSync('git', ['config', 'user.name', 'test'], { cwd: repoRoot });
   fileStore = initStore(tmpDir);
   const now = new Date().toISOString();
-  await fileStore.createChannel({
+  await getChannelConfigStore().create({
     id: 'ch-sys', name: '#系统', type: 'system',
      defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null,

@@ -7,8 +7,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { v4 as uuidv4 } from 'uuid';
-import { FileStore, eventBus, type ChannelMessageData } from '@dommaker/studio-shared';
-import { getWorkUnitStore, initStore } from '../../../core/store.js';
+import { FileStore, eventBus } from '@dommaker/studio-shared';
+import type { ChannelMessageData } from '../../channels/persistence-types.js';
+import { getChannelConfigStore, getChannelMessageStore, getWorkUnitStore, initStore } from '../../../core/store.js';
 import { WorkUnitService } from '../workunit-review.js';
 import type { WorkUnitData } from '../workunit-crud.js';
 import { buildDeadLetterNotice } from '../blocked-cta.js';
@@ -28,7 +29,7 @@ beforeEach(async () => {
   fileStore = initStore(tmpDir);
   wuService = new WorkUnitService(fileStore);
   channelId = `ch-close-${Date.now()}`;
-  await fileStore.createChannel({
+  await getChannelConfigStore().create({
     id: channelId, name: '#close-test', type: 'rnd',
      defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null, members: '[]',
@@ -59,7 +60,7 @@ async function createBlockedWu() {
     content: '@agent 死信任务', replyToId: null, meta: '{}',
     workUnitId: wu.id, createdAt: new Date().toISOString(),
   };
-  await fileStore.appendMessage(channelId, anchor);
+  await getChannelMessageStore().appendMessage(channelId, anchor);
   return { wu, anchor };
 }
 
@@ -103,7 +104,7 @@ describe('WorkUnitService.close（#550 系统侧关闭唯一入口）', () => {
     });
     expect(typeof events[0].payload.blockedAt).toBe('string');
     // 3) 频道出声：死信模板（已关闭 + 后续出路），挂在 anchor 线程
-    const messages = await fileStore.queryMessages(channelId, { workUnitId: wu.id });
+    const messages = await getChannelMessageStore().queryMessages(channelId, { workUnitId: wu.id });
     const notice = messages.find(m => m.content.includes('已自动关闭'));
     expect(notice).toBeDefined();
     expect(notice!.content).toContain('如需继续请重新派发');
@@ -152,14 +153,14 @@ describe('WorkUnitService.close（#550 系统侧关闭唯一入口）', () => {
     const { wu } = await createBlockedWu();
     await wuService.close(wu.id, { reason: '首次关闭', closedBy: 'auto-abandon-stale-blocked' });
     statusEvents.length = 0;
-    const messagesBefore = (await fileStore.queryMessages(channelId, { workUnitId: wu.id })).length;
+    const messagesBefore = (await getChannelMessageStore().queryMessages(channelId, { workUnitId: wu.id })).length;
 
     const again = await wuService.close(wu.id, { reason: '重复关闭', closedBy: 'auto-abandon-stale-blocked' });
 
     expect(again.status).toBe('closed');
     expect(readStudioEvents().filter(e => e.type === 'workunit:closed')).toHaveLength(1);
     expect(statusEvents.find(e => e.id === wu.id)).toBeUndefined();
-    expect((await fileStore.queryMessages(channelId, { workUnitId: wu.id })).length).toBe(messagesBefore);
+    expect((await getChannelMessageStore().queryMessages(channelId, { workUnitId: wu.id })).length).toBe(messagesBefore);
   });
 
   it('不存在的 WU → 抛 WorkUnit not found', async () => {

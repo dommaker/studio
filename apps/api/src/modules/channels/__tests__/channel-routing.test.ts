@@ -8,15 +8,14 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import { FileStore } from '@dommaker/studio-shared';
+import { getChannelConfigStore, initStore } from '../../../core/store.js';
 
 describe('#466: ChannelData.routing field', () => {
   let tmpDir: string;
-  let fileStore: FileStore;
 
   beforeAll(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-routing-test-'));
-    fileStore = new FileStore(tmpDir);
+    initStore(tmpDir);
   });
 
   afterAll(() => {
@@ -26,43 +25,43 @@ describe('#466: ChannelData.routing field', () => {
   it('createChannel with routing persists field', async () => {
     const now = new Date().toISOString();
     const id = `ch-routing-${Date.now()}`;
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id, name: `#test-routing-${Date.now()}`, type: 'rnd',
        defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: '[]', routing: { plan: 'p-1', implement: 'p-2', review: null },
       createdAt: now, updatedAt: now,
     });
-    const stored = await fileStore.getChannel(id);
+    const stored = await getChannelConfigStore().get(id);
     expect(stored?.routing).toEqual({ plan: 'p-1', implement: 'p-2', review: null });
   });
 
   it('createChannel without routing -> field undefined', async () => {
     const now = new Date().toISOString();
     const id = `ch-norouting-${Date.now()}`;
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id, name: `#test-norouting-${Date.now()}`, type: 'rnd',
        defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: '[]',
       createdAt: now, updatedAt: now,
     });
-    const stored = await fileStore.getChannel(id);
+    const stored = await getChannelConfigStore().get(id);
     expect(stored?.routing).toBeUndefined();
   });
 
   it('updateChannel with routing updates field', async () => {
     const now = new Date().toISOString();
     const id = `ch-updrouting-${Date.now()}`;
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id, name: `#test-updrouting-${Date.now()}`, type: 'rnd',
        defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: '[]', routing: { plan: 'p-1' },
       createdAt: now, updatedAt: now,
     });
-    await fileStore.updateChannel(id, { routing: { plan: null, review: 'p-3' } });
-    const stored = await fileStore.getChannel(id);
+    await getChannelConfigStore().update(id, { routing: { plan: null, review: 'p-3' } });
+    const stored = await getChannelConfigStore().get(id);
     expect(stored?.routing).toEqual({ plan: null, review: 'p-3' });
   });
 });

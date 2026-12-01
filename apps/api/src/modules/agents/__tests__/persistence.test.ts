@@ -5,7 +5,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
-import { FileStore } from '@dommaker/studio-shared';
 import { createFileStoreCore, type FileStoreCore } from '@dommaker/studio-shared/file-io';
 import { AgentStore } from '../persistence.js';
 import type { AgentProfileData, RuntimeStateData } from '../persistence-types.js';
@@ -162,24 +161,4 @@ describe('AgentStore persistence', () => {
     expect(fs.existsSync(path.join(agentsDir, 'loose.txt'))).toBe(true);
   });
 
-  it('shares visibility and precise cache invalidation with the legacy FileStore on the same core', async () => {
-    const legacy = new FileStore(tmpDir, undefined, core);
-    await legacy.createProfile(makeProfile('agent-1'));
-    await expect(store.getProfile('agent-1')).resolves.toMatchObject({ id: 'agent-1' });
-    await store.updateProfile('agent-1', { description: 'from-new' });
-    await expect(legacy.getProfile('agent-1')).resolves.toMatchObject({ description: 'from-new' });
-
-    await legacy.updateProfile('agent-1', { description: 'from-old' });
-    await expect(store.getProfile('agent-1')).resolves.toMatchObject({ description: 'from-old' });
-
-    await store.createState('agent-1', makeState('instance-1'));
-    await expect(legacy.getState('agent-1')).resolves.toMatchObject({ id: 'instance-1' });
-    await legacy.updateState('agent-1', { status: 'active' });
-    await expect(store.getState('agent-1')).resolves.toMatchObject({ status: 'active' });
-
-    await store.listProfiles();
-    await store.deleteProfile('agent-1');
-    await expect(legacy.getProfile('agent-1')).resolves.toBeNull();
-    await expect(legacy.listProfiles()).resolves.toEqual([]);
-  });
 });

@@ -16,6 +16,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { FileStore } from '@dommaker/studio-shared';
+import { createFileStoreCore } from '@dommaker/studio-shared/file-io';
+import { ChannelMessageStore } from '../src/modules/channels/persistence.js';
 import { setReadMetricsSink, runWithLoopLabel, type ReadMetricEvent } from '@dommaker/studio-shared/read-metrics';
 import { FileKnowledgeStore } from '@dommaker/harness';
 import { MonitoringService } from '../src/modules/ops/monitoring.service.js';
@@ -78,7 +80,11 @@ export function synthChannel(base: string, channelId: string, hotLines: number, 
   }
 }
 
-async function benchMessagesPage(label: string, store: FileStore, channelId: string, warmCalls: number, opts?: { before?: string }): Promise<void> {
+function createMessageStore(baseDir: string): ChannelMessageStore {
+  return new ChannelMessageStore(createFileStoreCore(baseDir), { listArchiveAnchors: async () => [] });
+}
+
+async function benchMessagesPage(label: string, store: ChannelMessageStore, channelId: string, warmCalls: number, opts?: { before?: string }): Promise<void> {
   const walls: number[] = [];
   events.length = 0;
   for (let i = 0; i < warmCalls + 1; i++) {
@@ -115,14 +121,14 @@ async function main(): Promise<void> {
 
   // ── Part A1：真实 1x（只读 ~/.studio/data）──
   console.log('\n== A1 queryMessagesPage 真实 1x（sys 频道：热 492 行/272KB + 冷 1 月 79 行） ==');
-  await benchMessagesPage('A1-real', new FileStore(REAL_DATA), SYS_CHANNEL, 30);
+  await benchMessagesPage('A1-real', createMessageStore(REAL_DATA), SYS_CHANNEL, 30);
 
   // ── Part A2：合成规模扫描 ──
   for (const [hot, coldM, coldL] of [[5000, 0, 0], [5000, 12, 1000], [20000, 0, 0], [20000, 12, 1000], [50000, 0, 0]] as const) {
     const base = path.join(tmp, `h${hot}-c${coldM}x${coldL}`);
     synthChannel(base, 'ch', hot, coldM, coldL);
     console.log(`\n== A2 queryMessagesPage 合成：热 ${hot} 行 + 冷 ${coldM} 月×${coldL} 行 ==`);
-    await benchMessagesPage(`A2-h${hot}-c${coldM}`, new FileStore(base), 'ch', 25);
+    await benchMessagesPage(`A2-h${hot}-c${coldM}`, createMessageStore(base), 'ch', 25);
   }
 
   // ── Part A3：深冷页（锚在最老冷月，iterateColdMessages 全月扫）──
@@ -131,7 +137,7 @@ async function main(): Promise<void> {
     synthChannel(base, 'ch', 1000, 12, 1000);
     const oldestId = 'm-ch-1000'; // 最老冷月（2024-01）首行 id
     console.log('\n== A3 深冷页：热 1000 + 冷 12 月×1000，锚在最老冷月（遍历全 12 月） ==');
-    await benchMessagesPage('A3-deepcold', new FileStore(base), 'ch', 15, { before: oldestId });
+    await benchMessagesPage('A3-deepcold', createMessageStore(base), 'ch', 15, { before: oldestId });
   }
 
   // ── Part B：monitoring 聚合（只读真实数据）──

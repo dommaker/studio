@@ -90,11 +90,11 @@ describe('readJsonl 埋点', () => {
 });
 
 describe('readdir 埋点', () => {
-  it('listProfiles 走 readdirCached：miss → hit', async () => {
+  it('readdir 走缓存：miss → hit', async () => {
     writeJson('agents/p1/profile.json', { id: 'p1', status: 'active' });
 
-    await store.listProfiles();
-    await store.listProfiles();
+    await store.readdir(path.join(tmpDir, 'agents'));
+    await store.readdir(path.join(tmpDir, 'agents'));
 
     const dirEvents = events.filter(e => e.op === 'readdir');
     expect(dirEvents.length).toBeGreaterThanOrEqual(2);

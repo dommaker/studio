@@ -7,6 +7,7 @@ import * as path from 'path';
 import * as os from 'os';
 import { FileStore } from '@dommaker/studio-shared';
 import { createFileStoreCore } from '@dommaker/studio-shared/file-io';
+import { ChannelConfigStore, ChannelMessageStore } from '../../channels/persistence.js';
 import { registerWorkUnitPorts, registerWorkUnitReadPorts } from '../../workunit/index.js';
 import { WorkUnitStore } from '../../workunit/persistence.js';
 import { WorkUnitMetadataRepository } from '../../workunit/persistence/metadata-repository.js';
@@ -302,11 +303,16 @@ describe('checkStaleClaimGuard（#221）', () => {
   let guardDir: string;
   let realStore: FileStore;
   let realWuStore: WorkUnitStore;
+  let realChannelStore: ChannelConfigStore;
+  let realMessageStore: ChannelMessageStore;
 
   beforeEach(() => {
     guardDir = fs.mkdtempSync(path.join(os.tmpdir(), 'stale-claim-guard-'));
-    realStore = new FileStore(guardDir);
-    realWuStore = new WorkUnitStore(createFileStoreCore(guardDir));
+    const core = createFileStoreCore(guardDir);
+    realStore = new FileStore(guardDir, core);
+    realWuStore = new WorkUnitStore(core);
+    realChannelStore = new ChannelConfigStore(core);
+    realMessageStore = new ChannelMessageStore(core, { listArchiveAnchors: async () => [] });
     registerWorkUnitReadPorts({
       snapshots: {
         list: filter => realWuStore.getIndex(filter),
@@ -328,7 +334,7 @@ describe('checkStaleClaimGuard（#221）', () => {
             meta: JSON.stringify(input.meta ?? {}), workUnitId: input.workUnitId ?? null,
             createdAt: createdAt.toISOString(),
           };
-          await realStore.appendMessage(input.channelId, message);
+          await realMessageStore.appendMessage(input.channelId, message);
           return { ...message, createdAt };
         },
       },
@@ -401,7 +407,7 @@ describe('checkStaleClaimGuard（#221）', () => {
 
   it('#464：沉睡 WU 带频道 → 频道发「已沉睡」提醒（milestone：atHuman + 行动中心通知）', async () => {
     const now = new Date().toISOString();
-    await realStore.createChannel({
+    await realChannelStore.create({
       id: 'ch-stale', name: '#stale', type: 'rnd',
        defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
@@ -415,7 +421,7 @@ describe('checkStaleClaimGuard（#221）', () => {
     const alerts = await checkStaleClaimGuard(realStore, await realWuStore.getIndex());
     expect(alerts).toHaveLength(1);
 
-    const msgs = await realStore.queryMessages('ch-stale', { workUnitId: 'wu-stale-ch' });
+    const msgs = await realMessageStore.queryMessages('ch-stale', { workUnitId: 'wu-stale-ch' });
     expect(msgs).toHaveLength(1);
     expect(msgs[0].content).toContain('沉睡');
     expect(JSON.parse(msgs[0].meta ?? '{}').atHuman).toBe(true);

@@ -58,8 +58,8 @@ vi.mock('../../workunit/wu-messenger.js', () => ({
 }));
 
 import { FileStore } from '@dommaker/studio-shared';
-import type { AgentProfileData } from '@dommaker/studio-shared';
-import { initStore } from '../../../core/store.js';
+import type { AgentProfileData } from '../../agents/persistence-types.js';
+import { getAgentStore, getChannelConfigStore, initStore } from '../../../core/store.js';
 
 // 动态 import：保证 process.env.SKILLS_DIR 赋值先于 manifest-loader 模块加载
 const { composeStepPrompt } = await import('../prompt-composer');
@@ -107,19 +107,19 @@ describe('#671: composeStepPrompt 全段产出快照（拆分前后逐字节等�
     fileStore = initStore(testDir);
 
     const now = '2026-10-08T00:00:00.000Z';
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: 'ch-1', name: '#test', type: 'rnd',
        defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: JSON.stringify(['p-1', 'p-2']),
       createdAt: now, updatedAt: now,
     } as any);
-    await fileStore.createProfile({
+    await getAgentStore().createProfile({
       id: 'p-1', name: 'reviewer', description: '评审担当',
       channels: '[]', status: 'active', provider: 'claude',
       createdAt: now, updatedAt: now,
     } as any);
-    await fileStore.createProfile({
+    await getAgentStore().createProfile({
       id: 'p-2', name: 'dev-helper', description: '开发助手',
       channels: '[]', status: 'active', provider: 'kimi',
       createdAt: now, updatedAt: now,

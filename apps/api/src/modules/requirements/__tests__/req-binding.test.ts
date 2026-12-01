@@ -21,7 +21,8 @@ import { workUnitSnapshotReader } from '../../workunit/index.js';
 import { RequirementService, type RequirementWithProject } from '../requirement.service.js';
 import { deriveChannelReqPmo } from '../channel-req-pmo.js';
 import { parseReqToken, normalizeReqId, resolveReqIdForDispatch } from '../req-binding.js';
-import { initStore, resetStoreForTesting } from '../../../core/store.js';
+import { getChannelConfigStore, getChannelMessageStore, getRequirementStore, initStore, resetStoreForTesting } from '../../../core/store.js';
+import type { RequirementData } from '../persistence-types.js';
 
 let tmpDir: string;
 let fileStore: FileStore;
@@ -43,13 +44,13 @@ beforeEach(async () => {
     listAliasProjects: async () => [],
     getProjectByPmoNumber: async () => null,
   });
-  await fileStore.createChannel({
+  await getChannelConfigStore().create({
     id: channelId, name: '#req-binding', type: 'rnd',
      defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null, members: '[]',
     createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
   });
-  getChannelMessageService().setFileStore(fileStore);
+  getChannelMessageService().setFileStore(fileStore, getChannelConfigStore(), getChannelMessageStore());
   // B3a：线程回复触发归属解析时会查 project-discovery —— 指向空 tmp 目录保持隔离
   process.env.STUDIO_PROJECTS_ROOT = tmpDir;
 });
@@ -287,10 +288,10 @@ describe('#636 无 token 派单挂频道当前 PMO（A′ 裁决）', () => {
   };
 
   async function seedAttachedReq(id: string, seq: number, projectId: string) {
-    await fileStore.createRequirement({
+    await getRequirementStore().create({
       id, seq, title: id, status: 'in-progress',
       channelId, createdAt: new Date().toISOString(), createdBy: 'mention', projectId,
-    } as Parameters<FileStore['createRequirement']>[0]);
+    } as RequirementData & { projectId: string });
   }
 
   /** 真实派生查询（tmp FileStore + getProject 中性桩），非全桩替身 */

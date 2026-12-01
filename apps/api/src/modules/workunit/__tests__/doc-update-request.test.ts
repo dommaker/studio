@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
-import { getWorkUnitStore, initStore } from '../../../core/store.js';
+import { getChannelConfigStore, getChannelMessageStore, getWorkUnitStore, initStore } from '../../../core/store.js';
 import { WorkUnitService } from '../index.js';
 import { requestDocUpdate, type DocUpdateFinding } from '../doc-update-request.js';
 
@@ -18,7 +18,7 @@ beforeEach(async () => {
   workUnits = new WorkUnitService(fileStore);
   channelId = 'ch-docs';
   const now = new Date().toISOString();
-  await fileStore.createChannel({
+  await getChannelConfigStore().create({
     id: channelId, name: '#docs', type: 'rnd', defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null, members: '[]',
     createdAt: now, updatedAt: now,
@@ -68,7 +68,7 @@ describe('requestDocUpdate', () => {
     expect(metadata.workspaceRoot).toBe('/repo/studio');
     expect(metadata.ac).toEqual(expect.arrayContaining([expect.stringContaining('只能修改')]));
 
-    const messages = await fileStore.queryMessages(channelId, { workUnitId: wu!.id });
+    const messages = await getChannelMessageStore().queryMessages(channelId, { workUnitId: wu!.id });
     expect(messages).toHaveLength(1);
     const content = messages[0].content;
     expect(content).toContain('文档更新申请');
@@ -89,7 +89,7 @@ describe('requestDocUpdate', () => {
 
     expect(result).toEqual({ outcome: 'invalid', errors: ['文档 1缺少可核对证据'] });
     expect(await getWorkUnitStore().getIndex()).toHaveLength(0);
-    expect(await fileStore.queryMessages(channelId)).toHaveLength(0);
+    expect(await getChannelMessageStore().queryMessages(channelId)).toHaveLength(0);
   });
 
   it('弱信号只申请复核，不断言必须修改', async () => {
@@ -103,7 +103,7 @@ describe('requestDocUpdate', () => {
     const wu = await workUnits.getById(result.workUnitId!);
     expect(wu!.type).toBe('analysis');
     expect(JSON.parse(wu!.metadata!).ac).toEqual(expect.arrayContaining([expect.stringContaining('只能复核')]));
-    const messages = await fileStore.queryMessages(channelId, { workUnitId: result.workUnitId! });
+    const messages = await getChannelMessageStore().queryMessages(channelId, { workUnitId: result.workUnitId! });
     expect(messages[0].content).toContain('文档复核申请');
     expect(messages[0].content).not.toContain('文档更新申请');
   });
@@ -117,7 +117,7 @@ describe('requestDocUpdate', () => {
     const third = await requestDocUpdate(finding(), fileStore);
     expect(third).toEqual({ outcome: 'duplicate', workUnitId: first.workUnitId! });
     expect(await getWorkUnitStore().getIndex()).toHaveLength(1);
-    expect(await fileStore.queryMessages(channelId)).toHaveLength(1);
+    expect(await getChannelMessageStore().queryMessages(channelId)).toHaveLength(1);
   });
 
   it('文档更新完成后的同指纹复检不重复建单', async () => {
@@ -132,7 +132,7 @@ describe('requestDocUpdate', () => {
       outcome: 'duplicate', workUnitId: first.workUnitId!,
     });
     expect(await getWorkUnitStore().getIndex()).toHaveLength(1);
-    expect(await fileStore.queryMessages(channelId)).toHaveLength(1);
+    expect(await getChannelMessageStore().queryMessages(channelId)).toHaveLength(1);
   });
 
   it('拒绝后的同指纹复检不重建；证据变化才允许新申请', async () => {

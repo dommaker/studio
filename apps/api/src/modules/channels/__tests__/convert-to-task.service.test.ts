@@ -6,13 +6,14 @@
  * - E2: POST /channels/:id/messages/:messageId/convert-to-task/suggest
  */
 import { describe, it, expect, beforeAll, afterAll, vi, beforeEach } from 'vitest';
-import { eventBus, FileStore, type ChannelMessageData } from '@dommaker/studio-shared';
+import { eventBus, FileStore } from '@dommaker/studio-shared';
+import type { ChannelMessageData } from '../persistence-types.js';
 import { workUnitSnapshotReader } from '../../workunit/index.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { getWorkUnitStore, initStore } from '../../../core/store.js';
+import { getAgentStore, getChannelConfigStore, getChannelMessageStore, getWorkUnitStore, initStore } from '../../../core/store.js';
 
 // We'll import convert-to-task service once implemented
 let ConvertToTaskService: typeof import('../convert-to-task.service.js').ConvertToTaskService;
@@ -54,7 +55,7 @@ describe('AC-E1+E2: Convert to Task', () => {
   async function createFsMessage(content: string, opts?: { workUnitId?: string; createdAt?: string; files?: Array<{ repo: string; path: string }> }): Promise<{ channelId: string; msgId: string }> {
     const chId = `test-ch-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     testChannelIds.push(chId);
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: chId, name: `#e1-test`, type: 'rnd',
        defaultPath: tmpDir,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
@@ -67,7 +68,7 @@ describe('AC-E1+E2: Convert to Task', () => {
       content, replyToId: null, meta: JSON.stringify(opts?.files ? { files: opts.files } : {}),
       workUnitId: opts?.workUnitId ?? null, createdAt: opts?.createdAt ?? now,
     };
-    await fileStore.appendMessage(chId, msg);
+    await getChannelMessageStore().appendMessage(chId, msg);
     return { channelId: chId, msgId: msg.id };
   }
 
@@ -89,14 +90,14 @@ describe('AC-E1+E2: Convert to Task', () => {
       expect(workUnit.status).toBe('unassigned');
 
       // Message should now be linked
-      const found = await fileStore.getMessageById(msgId);
+      const found = await getChannelMessageStore().getMessageById(msgId);
       expect(found).not.toBeNull();
       expect(found!.message.workUnitId).toBe(workUnit.id);
     });
 
     it('#700：转任务与频道建单共用频道默认工程归属，并锚定原消息', async () => {
       const { channelId, msgId } = await createFsMessage('Fix the login bug');
-      await fileStore.updateChannel(channelId, { defaultPath: '/data/convert-repo' });
+      await getChannelConfigStore().update(channelId, { defaultPath: '/data/convert-repo' });
       const service = new ConvertToTaskService(fileStore);
 
       const workUnit = await service.convert(channelId, msgId, { title: 'Fix login bug' });
@@ -114,7 +115,7 @@ describe('AC-E1+E2: Convert to Task', () => {
       const { channelId, msgId } = await createFsMessage('Fix the login bug', {
         files: [{ repo: '/data/file-ref-repo', path: 'src/login.ts' }],
       });
-      await fileStore.updateChannel(channelId, { defaultPath: null });
+      await getChannelConfigStore().update(channelId, { defaultPath: null });
       const service = new ConvertToTaskService(fileStore);
 
       const workUnit = await service.convert(channelId, msgId, {});
@@ -132,7 +133,7 @@ describe('AC-E1+E2: Convert to Task', () => {
       const workUnit = await service.convert(channelId, msgId, {});
       testWorkUnitIds.push(workUnit.id);
 
-      const found = await fileStore.getMessageById(msgId);
+      const found = await getChannelMessageStore().getMessageById(msgId);
       expect(found!.message.createdAt).toBe('2026-08-01T00:00:00.000Z');
     });
 
@@ -189,7 +190,7 @@ describe('AC-E1+E2: Convert to Task', () => {
       const workUnit = await service.convert(channelId, msgId, { title: 'Anchor task' });
       testWorkUnitIds.push(workUnit.id);
 
-      const found = await fileStore.getMessageById(msgId);
+      const found = await getChannelMessageStore().getMessageById(msgId);
       expect(found).not.toBeNull();
       expect(found!.message.workUnitId).toBe(workUnit.id);
       expect(found!.message.replyToId).toBeNull();
@@ -199,8 +200,8 @@ describe('AC-E1+E2: Convert to Task', () => {
       const { channelId, msgId } = await createFsMessage('assign me');
       const agentId = `agent-e1-${Date.now()}`;
       const now = new Date().toISOString();
-      await fileStore.createProfile({ id: agentId, name: `e1-agent`, description: null, channels: '[]', status: 'active', createdAt: now, updatedAt: now });
-      await fileStore.updateChannel(channelId, { members: JSON.stringify([agentId]) });
+      await getAgentStore().createProfile({ id: agentId, name: `e1-agent`, description: null, channels: '[]', status: 'active', createdAt: now, updatedAt: now });
+      await getChannelConfigStore().update(channelId, { members: JSON.stringify([agentId]) });
       const service = new ConvertToTaskService(fileStore);
       const workUnit = await service.convert(channelId, msgId, { assigneeId: agentId });
       testWorkUnitIds.push(workUnit.id);
@@ -262,7 +263,7 @@ describe('AC-E1+E2: Convert to Task', () => {
     it('#699: 空频道给 LLM 的 Agent 候选为空', async () => {
       const { channelId } = await createFsMessage('Suggest an assignee');
       const now = new Date().toISOString();
-      await fileStore.createProfile({ id: 'active-outsider', name: 'Outsider', description: null, channels: '[]', status: 'active', createdAt: now, updatedAt: now });
+      await getAgentStore().createProfile({ id: 'active-outsider', name: 'Outsider', description: null, channels: '[]', status: 'active', createdAt: now, updatedAt: now });
       const service = new ConvertToTaskService(fileStore);
       const llmSpy = vi.spyOn(service, 'callLLM').mockResolvedValue({});
 

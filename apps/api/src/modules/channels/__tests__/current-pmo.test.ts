@@ -16,7 +16,8 @@ import express from 'express';
 import type { Server } from 'node:http';
 import { FileStore } from '@dommaker/studio-shared';
 import { deriveChannelCurrentPmo, type CurrentPmoDeps } from '../current-pmo.js';
-import { initStore, resetStoreForTesting } from '../../../core/store.js';
+import { getChannelConfigStore, getRequirementStore, initStore, resetStoreForTesting } from '../../../core/store.js';
+import type { RequirementStore } from '../../requirements/persistence.js';
 
 // 数据根前置：vi.hoisted 先于一切 import 求值——project.service 的 PROJECTS_DIR、
 // channel.routes / auth 中间件的模块级 FileStore 都在 import 时固化数据根。
@@ -45,7 +46,7 @@ describe('deriveChannelCurrentPmo（派生逻辑）', () => {
   beforeEach(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'current-pmo-unit-'));
     fileStore = initStore(tmpDir);
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: channelId, name: '#研发', type: 'rnd',
        defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
@@ -59,11 +60,11 @@ describe('deriveChannelCurrentPmo（派生逻辑）', () => {
   });
 
   async function createReq(id: string, seq: number, projectId: string | null) {
-    await fileStore.createRequirement({
+    await getRequirementStore().create({
       id, seq, title: id, status: 'open',
       channelId, createdAt: now(), createdBy: 'mention',
       ...(projectId ? { projectId } : {}),
-    } as Parameters<FileStore['createRequirement']>[0]);
+    } as Parameters<RequirementStore['create']>[0]);
   }
 
   it('最近（seq 最大）挂接 REQ 所属 PMO 胜出；gitRepos 聚合 gitRepo + deliveries 多腿去重', async () => {
@@ -141,7 +142,6 @@ describe('deriveChannelCurrentPmo（派生逻辑）', () => {
 
 describe('channel routes（#272）：创建默认工程 + current-pmo 端点', () => {
   const tmpDir = envRoot;
-  let fileStore: FileStore;
   let server: Server;
   let baseUrl: string;
 
@@ -149,7 +149,7 @@ describe('channel routes（#272）：创建默认工程 + current-pmo 端点', (
   const pickedRepo = path.join(tmpDir, 'repos', 'picked');
 
   beforeAll(async () => {
-    fileStore = new FileStore(tmpDir);
+    initStore(tmpDir);
     // defaultPath 写入前经执行根策略校验（存在 + 在 PMO_GIT_REPO_ROOTS 内）
     process.env.PMO_GIT_REPO_ROOTS = tmpDir;
     fs.mkdirSync(pickedRepo, { recursive: true });
@@ -214,10 +214,10 @@ describe('channel routes（#272）：创建默认工程 + current-pmo 端点', (
       body: JSON.stringify({ name: 'ch-current-pmo', type: 'rnd' }),
     });
     const channel = (await res.json()).data;
-    await fileStore.createRequirement({
+    await getRequirementStore().create({
       id: 'REQ-0701', seq: 701, title: 'r', status: 'open',
       channelId: channel.id, createdAt: now(), createdBy: 'mention', projectId: 'proj-route',
-    } as Parameters<FileStore['createRequirement']>[0]);
+    } as Parameters<RequirementStore['create']>[0]);
 
     const pmoRes = await fetch(`${baseUrl}/${channel.id}/current-pmo`);
     expect(pmoRes.status).toBe(200);

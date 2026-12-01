@@ -3,7 +3,8 @@ import { monitorEventLoopDelay, type IntervalHistogram } from 'node:perf_hooks';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { FileStore, type AgentProfileData } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
+import type { AgentProfileData } from '../../../agents/persistence-types.js';
 import {
   registerWorkUnitReadPorts,
   resetWorkUnitReadPorts,

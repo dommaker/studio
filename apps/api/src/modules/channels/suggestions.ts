@@ -19,7 +19,8 @@
  * 顶层容错：任何一步失败 → 空结果 + warn + degraded=true（#490：失败被吞 ≠ 无建议，
  * 标志透出给前端做可观测区分，fail-closed 语义不变），派生绝不抛出（同 current-pmo 原则）。
  */
-import { parseChannels, deriveDisplayState, FileStore } from '@dommaker/studio-shared';
+import { deriveDisplayState, FileStore } from '@dommaker/studio-shared';
+import { parseChannels } from '../../core/persistence/string-array-codec.js';
 // P2-c 拆环：summarizeRoleStates 转函数内动态 import（channels→agents 静态边清零）
 import { MANUAL_GATE_TYPES, workUnitSnapshotReader, type WorkUnitSnapshot } from '../workunit/index.js';
 import { parseWuMetadata } from '../workunit/index.js';

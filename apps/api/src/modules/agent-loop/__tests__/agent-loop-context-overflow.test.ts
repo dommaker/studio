@@ -10,7 +10,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
-import { initStore } from '../../../core/store.js';
+import { getChannelConfigStore, initStore } from '../../../core/store.js';
 import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
 import type { AgentTask } from '@dommaker/studio-agent';
 
@@ -83,7 +83,7 @@ describe('#96: CLI 上下文溢出纯反应式策略', () => {
     fileStore = initStore(testDir);
     wuService = new WorkUnitService(fileStore);
     channelId = `ch-overflow-${Date.now()}`;
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: channelId, name: '#overflow-test', type: 'rnd',
        defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',

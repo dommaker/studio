@@ -8,7 +8,7 @@ import os from 'node:os';
 import { FileStore, eventBus } from '@dommaker/studio-shared';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
 import { workUnitObservationReader, workUnitSnapshotReader } from '../../workunit/index.js';
-import { getChannelMessageStore, getWorkUnitStore, initStore } from '../../../core/store.js';
+import { getChannelConfigStore, getChannelMessageStore, getWorkUnitStore, initStore } from '../../../core/store.js';
 
 const { mockExecSync } = vi.hoisted(() => ({
   mockExecSync: vi.fn().mockReturnValue('Claude Code CLI version 1.0.0'),
@@ -82,7 +82,7 @@ describe('#330: observe 扫描裁剪 + 事件驱动唤醒', () => {
     fileStore = initStore(testDir);
     wuService = new WorkUnitService(fileStore);
     channelId = `ch-wakeup-${Date.now()}`;
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: channelId, name: '#wakeup-test', type: 'rnd',
        defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
@@ -137,7 +137,7 @@ describe('#330: observe 扫描裁剪 + 事件驱动唤醒', () => {
     await createBlockedWu(instanceId, channelId);
     // 与活跃 WU 无关的另一频道（目录存在 = 在枚举面内，但应被频道过滤排除）
     const now = new Date().toISOString();
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: 'ch-other', name: '#other', type: 'rnd',
        defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
@@ -269,8 +269,8 @@ describe('#493: 新回复同毫秒边界 + 唤醒闩锁', () => {
     });
     const sameMs = wu.updatedAt.toISOString();
     const olderMs = new Date(wu.updatedAt.getTime() - 1).toISOString();
-    await fileStore.appendMessage(channelId, humanMsg('m-same-ms', wu.id, sameMs));
-    await fileStore.appendMessage(channelId, humanMsg('m-older', wu.id, olderMs));
+    await getChannelMessageStore().appendMessage(channelId, humanMsg('m-same-ms', wu.id, sameMs));
+    await getChannelMessageStore().appendMessage(channelId, humanMsg('m-older', wu.id, olderMs));
 
     const obs = await seam.observe();
 
@@ -550,7 +550,7 @@ describe('B5: observe 回复检测增量水位线', () => {
     expect(obs.newReplies).toEqual([]);
 
     // 追加新回复（createdAt > wu.updatedAt）→ 增量窗口检出
-    await fileStore.appendMessage(channelId, humanMsg('m-new', wu.id, new Date(wu.updatedAt.getTime() + 1000).toISOString()));
+    await getChannelMessageStore().appendMessage(channelId, humanMsg('m-new', wu.id, new Date(wu.updatedAt.getTime() + 1000).toISOString()));
     obs = await seam.observe();
     expect(obs.newReplies.map(m => m.id)).toEqual(['m-new']);
 
@@ -559,7 +559,7 @@ describe('B5: observe 回复检测增量水位线', () => {
     expect(obs.newReplies.map(m => m.id)).toEqual(['m-new']);
 
     // 过期回复（createdAt < wu.updatedAt）中途落盘 → 不检出
-    await fileStore.appendMessage(channelId, humanMsg('m-stale', wu.id, new Date(wu.updatedAt.getTime() - 1000).toISOString()));
+    await getChannelMessageStore().appendMessage(channelId, humanMsg('m-stale', wu.id, new Date(wu.updatedAt.getTime() - 1000).toISOString()));
     obs = await seam.observe();
     expect(obs.newReplies.map(m => m.id)).toEqual(['m-new']);
   });
@@ -569,8 +569,8 @@ describe('B5: observe 回复检测增量水位线', () => {
     const wu = await createBlockedWu('等回复');
     const seam = seamOf(loop);
 
-    await fileStore.appendMessage(channelId, humanMsg('m-consumed', wu.id, new Date(wu.updatedAt.getTime() - 1000).toISOString()));
-    await fileStore.appendMessage(channelId, humanMsg('m-1', wu.id, new Date(wu.updatedAt.getTime() + 1000).toISOString()));
+    await getChannelMessageStore().appendMessage(channelId, humanMsg('m-consumed', wu.id, new Date(wu.updatedAt.getTime() - 1000).toISOString()));
+    await getChannelMessageStore().appendMessage(channelId, humanMsg('m-1', wu.id, new Date(wu.updatedAt.getTime() + 1000).toISOString()));
     const obs1 = await seam.observe();
     expect(obs1.newReplies.map(m => m.id)).toEqual(['m-1']);
 
@@ -598,7 +598,7 @@ describe('B5: observe 回复检测增量水位线', () => {
     for (let i = 0; i < 20; i++) await createBlockedWu(`新单-${i}`);
     // wuOld 的未消费回复：createdAt ∈ (wuOld.updatedAt, 其他 WU 的 updatedAt)
     // ——边界锚若漏算 slice 外的 wuOld，水位会越过这条回复造成永久漏检
-    await fileStore.appendMessage(channelId, humanMsg('m-old-wu', wuOld.id, new Date(Date.now() - 1_800_000).toISOString()));
+    await getChannelMessageStore().appendMessage(channelId, humanMsg('m-old-wu', wuOld.id, new Date(Date.now() - 1_800_000).toISOString()));
 
     // 第一轮：wuOld 不在 myActive → 不投递（与全扫一致）；但水位不得越过 m-old-wu
     const obs1 = await seam.observe();

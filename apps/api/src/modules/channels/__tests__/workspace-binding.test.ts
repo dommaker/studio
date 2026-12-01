@@ -10,7 +10,7 @@ import { routeMessage } from '../message-routing.js';
 import { getChannelMessageService } from '../channel-message.service.js';
 import { ConvertToTaskService } from '../convert-to-task.service.js';
 import { workUnitSnapshotReader } from '../../workunit/index.js';
-import { initStore } from '../../../core/store.js';
+import { getChannelConfigStore, getChannelMessageStore, initStore } from '../../../core/store.js';
 
 let tmpDir: string;
 let fileStore: FileStore;
@@ -19,7 +19,7 @@ let channelId: string;
 async function createChannel(): Promise<string> {
   const id = `ch-f6-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
   const now = new Date().toISOString();
-  await fileStore.createChannel({
+  await getChannelConfigStore().create({
     id, name: `#f6-${id.slice(-8)}`, type: 'rnd',
     defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null,
@@ -37,7 +37,7 @@ async function findWu(id: string) {
 beforeAll(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'f6-binding-test-'));
   fileStore = initStore(tmpDir);
-  getChannelMessageService().setFileStore(fileStore);
+  getChannelMessageService().setFileStore(fileStore, getChannelConfigStore(), getChannelMessageStore());
 });
 
 afterAll(async () => {
@@ -49,7 +49,7 @@ beforeEach(async () => {
   fs.rmSync(tmpDir, { recursive: true, force: true });
   fs.mkdirSync(tmpDir, { recursive: true });
   fileStore = initStore(tmpDir);
-  getChannelMessageService().setFileStore(fileStore);
+  getChannelMessageService().setFileStore(fileStore, getChannelConfigStore(), getChannelMessageStore());
   channelId = await createChannel();
   // B3a：线程回复触发归属解析时会查 project-discovery —— 指向空 tmp 目录保持隔离
   process.env.STUDIO_PROJECTS_ROOT = tmpDir;
@@ -74,7 +74,7 @@ describe('F6: convert-to-task workspace binding（B4：机器指针停落）', (
   async function createSourceMessage(): Promise<string> {
     const now = new Date().toISOString();
     const msgId = `msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    await fileStore.appendMessage(channelId, {
+    await getChannelMessageStore().appendMessage(channelId, {
       id: msgId, channelId, authorType: 'human', agentName: null,
       content: 'source message', replyToId: null, meta: '{}', workUnitId: null, createdAt: now,
     });

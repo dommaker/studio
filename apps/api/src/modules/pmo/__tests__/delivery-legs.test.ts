@@ -14,10 +14,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
-import { FileStore } from '@dommaker/studio-shared';
 import type { WorkUnitSnapshot } from '../../workunit/index.js';
 import { getDeliveryStatus, deliverProject, markProjectDelivered } from '../delivery.js';
 import type { ProjectData } from '../project.service.js';
+import { getChannelMessageStore, initStore } from '../../../core/store.js';
 
 const { mockExecSh, mockExecFile, mockGetDefaultBranch } = vi.hoisted(() => ({
   mockExecSh: vi.fn(),
@@ -246,12 +246,12 @@ describe('deliverProject 多腿 auto-merge（#113 T7）', () => {
       if (cmd.includes('rev-parse HEAD')) return { stdout: cmd.includes('/repo/a') ? 'aaaaaaa1\n' : 'bbbbbbb2\n', stderr: '' };
       return { stdout: '', stderr: '' };
     });
-    const tmpStore = new FileStore(fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'pmo-legs-notify-')));
+    const tmpStore = initStore(fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'pmo-legs-notify-')));
     const deps = makeDeps({ project: { ...autoProject(), channelId: 'ch-legs' }, snapshots: [readyA(), readyB()] });
     const r = await deliverProject('proj-1', 'Alice', tmpStore, deps);
 
     expect(r.delivered).toBe(true);
-    const msgs = await tmpStore.queryMessages('ch-legs', {});
+    const msgs = await getChannelMessageStore().queryMessages('ch-legs', {});
     expect(msgs).toHaveLength(1);
     expect(msgs[0].content).toContain('PMO-11');
     expect(msgs[0].content).toContain('2 条交付腿');
@@ -388,7 +388,7 @@ describe('#721 branch-only 逐腿人工交付', () => {
 
   it('逐腿记录 commit 与操作人；首腿后保持部分交付，全部必需腿落档后才写项目级回执', async () => {
     let current = project({ deliveryPolicy: 'branch-only', deliveries: TWO_LEGS });
-    const tmpStore = new FileStore(fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'pmo-branch-only-legs-')));
+    const tmpStore = initStore(fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'pmo-branch-only-legs-')));
     const deps = makeDeps({ project: current, snapshots: [readyA(), readyB()] });
     deps.getProject = async () => current;
     deps.updateProject = vi.fn(async (_id: string, patch: Record<string, unknown>) => {
@@ -423,7 +423,7 @@ describe('#721 branch-only 逐腿人工交付', () => {
 
   it('不同腿并发落档不丢失回执，项目完全交付只播报一次', async () => {
     let current = project({ deliveryPolicy: 'branch-only', channelId: 'ch-concurrent', deliveries: TWO_LEGS });
-    const tmpStore = new FileStore(fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'pmo-branch-only-concurrent-')));
+    const tmpStore = initStore(fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'pmo-branch-only-concurrent-')));
     const deps = makeDeps({ project: current, snapshots: [readyA(), readyB()] });
     deps.getProject = async () => current;
     const lockTails = new Map<string, Promise<void>>();
@@ -456,7 +456,7 @@ describe('#721 branch-only 逐腿人工交付', () => {
       expect.objectContaining({ branch: 'PMO-11-b', status: 'delivered', deliverCommit: 'external-b' }),
     ]);
     expect(current.deliveredAt).toBeTruthy();
-    expect(await tmpStore.queryMessages('ch-concurrent', {})).toHaveLength(1);
+    expect(await getChannelMessageStore().queryMessages('ch-concurrent', {})).toHaveLength(1);
   });
 });
 

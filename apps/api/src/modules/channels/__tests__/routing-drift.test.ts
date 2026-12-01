@@ -9,9 +9,10 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import { FileStore, stringifyChannels } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
+import { stringifyChannels } from '../../../core/persistence/string-array-codec.js';
 import { AgentProfileService } from '../../agents/agent-profile.service.js';
-import { initStore, resetStoreForTesting } from '../../../core/store.js';
+import { getAgentStore, getChannelConfigStore, initStore, resetStoreForTesting } from '../../../core/store.js';
 import {
   buildMemberRemovalWarning,
   shouldEmitFallbackReminder,
@@ -26,7 +27,7 @@ let service: AgentProfileService;
 const now = '2026-09-11T00:00:00.000Z';
 
 async function seedProfile(id: string, name: string) {
-  await fileStore.createProfile({
+  await getAgentStore().createProfile({
     id, name, description: null,
     channels: '[]', status: 'active', createdAt: now, updatedAt: now,
   });
@@ -36,7 +37,7 @@ async function seedChannel(id: string, opts: {
   members?: string[];
   routing?: Record<string, string | null>;
 } = {}) {
-  await fileStore.createChannel({
+  await getChannelConfigStore().create({
     id, name: `#${id}`, type: 'rnd',
      defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null,
@@ -68,16 +69,16 @@ describe('#497 AC1: 删除 profile 收敛各频道 routing', () => {
 
     await service.delete('p-1');
 
-    const a = await fileStore.getChannel('ch-a');
+    const a = await getChannelConfigStore().get('ch-a');
     expect(a!.routing).toEqual({ plan: null, implement: 'p-2' });
     expect(JSON.parse(a!.members)).toEqual(['p-2']);
 
-    const b = await fileStore.getChannel('ch-b');
+    const b = await getChannelConfigStore().get('ch-b');
     expect(b!.routing).toEqual({ review: null });
     expect(JSON.parse(b!.members)).toEqual([]);
 
     // 不引用 p-1 的频道完全不动
-    const c = await fileStore.getChannel('ch-c');
+    const c = await getChannelConfigStore().get('ch-c');
     expect(c!.routing).toEqual({ plan: 'p-2' });
     expect(JSON.parse(c!.members)).toEqual(['p-2']);
   });
@@ -89,7 +90,7 @@ describe('#497 AC1: 删除 profile 收敛各频道 routing', () => {
 
     await service.delete('p-free');
 
-    const x = await fileStore.getChannel('ch-x');
+    const x = await getChannelConfigStore().get('ch-x');
     expect(x!.routing).toEqual({ plan: 'p-kept' });
     expect(JSON.parse(x!.members)).toEqual(['p-kept']);
   });
@@ -100,7 +101,7 @@ describe('#497 AC1: 删除 profile 收敛各频道 routing', () => {
 
     await service.delete('p-m');
 
-    const ch = await fileStore.getChannel('ch-m');
+    const ch = await getChannelConfigStore().get('ch-m');
     expect(JSON.parse(ch!.members)).toEqual([]);
     expect(ch!.routing).toBeUndefined();
   });
@@ -109,7 +110,7 @@ describe('#497 AC1: 删除 profile 收敛各频道 routing', () => {
 describe('#497 AC2: members 移出被指名角色 → warning', () => {
   it('移出角色被 routing 档指名 → warning 含阶段标签', async () => {
     await seedChannel('ch-w', { routing: { plan: 'p-1', review: 'p-1' } });
-    const ch = await fileStore.getChannel('ch-w');
+    const ch = await getChannelConfigStore().get('ch-w');
     const warning = buildMemberRemovalWarning(ch!, ['p-1']);
     expect(warning).toBeTruthy();
     expect(warning).toContain('规划');
@@ -118,19 +119,19 @@ describe('#497 AC2: members 移出被指名角色 → warning', () => {
 
   it('移出角色未被任何指名引用 → 无 warning', async () => {
     await seedChannel('ch-w3', { routing: { plan: 'p-1' } });
-    const ch = await fileStore.getChannel('ch-w3');
+    const ch = await getChannelConfigStore().get('ch-w3');
     expect(buildMemberRemovalWarning(ch!, ['p-other'])).toBeUndefined();
   });
 
   it('routing 档值为 null（已清除）→ 不算指名，无 warning', async () => {
     await seedChannel('ch-w4', { routing: { plan: null } });
-    const ch = await fileStore.getChannel('ch-w4');
+    const ch = await getChannelConfigStore().get('ch-w4');
     expect(buildMemberRemovalWarning(ch!, ['p-1'])).toBeUndefined();
   });
 
   it('remove 为空 → 无 warning', async () => {
     await seedChannel('ch-w5', { routing: { plan: 'p-1' } });
-    const ch = await fileStore.getChannel('ch-w5');
+    const ch = await getChannelConfigStore().get('ch-w5');
     expect(buildMemberRemovalWarning(ch!, [])).toBeUndefined();
   });
 });

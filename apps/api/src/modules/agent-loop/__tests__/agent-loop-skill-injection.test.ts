@@ -90,7 +90,7 @@ vi.mock('../../knowledge/knowledge-service', () => {
 
 import { FileStore } from '@dommaker/studio-shared';
 import { estimateTokens } from '@dommaker/harness';
-import { initStore } from '../../../core/store.js';
+import { getAgentStore, getChannelConfigStore, initStore } from '../../../core/store.js';
 
 // 动态 import：保证 process.env.SKILLS_DIR 赋值先于 manifest-loader 模块加载
 const { AgentLoop } = await import('../agent-loop');
@@ -279,14 +279,14 @@ describe('§10 P0 + 决策 7/11/13: agentStep skill/persona 注入', () => {
 
   it('决策 13 + #91/#119：注入顺序 persona > roster > skills > knowledge（#119 段序稳定性重排）', async () => {
     const now = new Date().toISOString();
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: 'ch-1', name: '#test-order', type: 'rnd',
        defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: JSON.stringify(['p-other']),
       createdAt: now, updatedAt: now,
     });
-    await fileStore.createProfile({
+    await getAgentStore().createProfile({
       id: 'p-other', name: 'other-agent', description: '其他成员',
       channels: '[]', status: 'active', createdAt: now, updatedAt: now,
     });

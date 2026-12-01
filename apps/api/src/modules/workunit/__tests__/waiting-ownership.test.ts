@@ -26,7 +26,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { v4 as uuidv4 } from 'uuid';
-import { FileStore, type ChannelMessageData } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
+import type { ChannelMessageData } from '../../channels/persistence-types.js';
 import { WorkUnitService } from '../workunit-review.js';
 import type { WorkUnitMetadata } from '../workunit.types.js';
 import { resumeWaitingWorkUnit } from '../waiting-input.js';
@@ -36,7 +37,7 @@ import {
 } from '../../projects/project-discovery.service.js';
 import { RequirementService } from '../../requirements/requirement.service.js';
 import { projectService } from '../../pmo/project.service.js';
-import { getWorkUnitStore, initStore, resetStoreForTesting } from '../../../core/store.js';
+import { getAgentStore, getChannelConfigStore, getChannelMessageStore, getWorkUnitStore, initStore, resetStoreForTesting } from '../../../core/store.js';
 
 let tmpDir: string;
 let discoveryRoot: string;
@@ -98,7 +99,7 @@ async function createOwnershipParkedWu(reqId?: string) {
     content: '@Agent 改一下登录页', replyToId: null, meta: '{}',
     workUnitId: wu.id, createdAt: new Date().toISOString(),
   };
-  await fileStore.appendMessage(channelId, anchor);
+  await getChannelMessageStore().appendMessage(channelId, anchor);
   return { wu, anchor };
 }
 
@@ -118,7 +119,7 @@ beforeEach(async () => {
   wuService = new WorkUnitService(fileStore);
   reqService = new RequirementService(fileStore);
   channelId = `ch-waiting-b3a-${Date.now()}`;
-  await fileStore.createChannel({
+  await getChannelConfigStore().create({
     id: channelId, name: '#waiting-b3a', type: 'rnd',
      defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null, members: '[]',
@@ -219,7 +220,7 @@ describe('B3a: 回复解析绑定工程（唯一命中）', () => {
     // 指名 profile 的 loop 在 unassigned 过滤中看到后认领（agent-loop.ts runLoop 同款路径：
     // 过滤按 role.id 匹配 assigneeId，claim 传入 instance.id）
     // B6：claim 锁内校验指名人——认领方 roleId 须命中指名，生产 loop 实例必有 state，此处补种
-    await fileStore.createState(MENTIONED_INSTANCE_ID, {
+    await getAgentStore().createState(MENTIONED_INSTANCE_ID, {
       id: MENTIONED_INSTANCE_ID, roleId: MENTIONED_PROFILE_ID, sessionId: null, status: 'active',
       currentWorkUnitId: null, startedAt: new Date().toISOString(), terminatedAt: null,
       lastHeartbeat: null, metadata: null,
@@ -246,7 +247,7 @@ describe('B3a: 回复解析未命中 → 继续等待并列候选', () => {
     expect(after.status).toBe('blocked');
     expect(metaOf(after).waitingForInput).toBe(true);
 
-    const messages = await fileStore.queryMessages(channelId, { workUnitId: wu.id });
+    const messages = await getChannelMessageStore().queryMessages(channelId, { workUnitId: wu.id });
     const notice = messages.find(m => m.agentName === 'Studio');
     expect(notice).toBeTruthy();
     expect(notice!.content).toContain('匹配到多个工程');
@@ -264,7 +265,7 @@ describe('B3a: 回复解析未命中 → 继续等待并列候选', () => {
     expect(resumed).toBe(false);
     expect((await findWu(wu.id)).status).toBe('blocked');
 
-    const messages = await fileStore.queryMessages(channelId, { workUnitId: wu.id });
+    const messages = await getChannelMessageStore().queryMessages(channelId, { workUnitId: wu.id });
     const notice = messages.find(m => m.agentName === 'Studio');
     expect(notice).toBeTruthy();
     expect(notice!.content).toContain('没有找到匹配');
@@ -400,7 +401,7 @@ describe('#265: 分层匹配解挂（命中即停）', () => {
     const after = await findWu(wu.id);
     expect(after.status).toBe('blocked');
     expect(metaOf(after).workspaceRoot).toBeUndefined(); // 未误绑
-    const messages = await fileStore.queryMessages(channelId, { workUnitId: wu.id });
+    const messages = await getChannelMessageStore().queryMessages(channelId, { workUnitId: wu.id });
     const notice = messages.find(m => m.agentName === 'Studio');
     expect(notice).toBeTruthy();
     expect(notice!.content).toContain('匹配到多个工程');
@@ -490,7 +491,7 @@ describe('#265: 3 轮未解终止转人工', () => {
     expect(meta.waitingForInput).toBe(true);
     expect(meta.ownershipAttempts).toBe(3);
 
-    const messages = await fileStore.queryMessages(channelId, { workUnitId: wu.id });
+    const messages = await getChannelMessageStore().queryMessages(channelId, { workUnitId: wu.id });
     const notices = messages.filter(m => m.agentName === 'Studio');
     // 前 2 轮候选提示 + 第 3 轮转人工播报，不多发
     expect(notices).toHaveLength(3);
@@ -499,7 +500,7 @@ describe('#265: 3 轮未解终止转人工', () => {
 
     // 第 4 轮未解回复：停止追问后不再发任何消息
     expect(await resumeWaitingWorkUnit(wu.id, 'zzz-4', fileStore)).toBe(false);
-    const later = await fileStore.queryMessages(channelId, { workUnitId: wu.id });
+    const later = await getChannelMessageStore().queryMessages(channelId, { workUnitId: wu.id });
     expect(later.filter(m => m.agentName === 'Studio')).toHaveLength(3);
     expect((await findWu(wu.id)).status).toBe('blocked');
   });
@@ -536,7 +537,7 @@ describe('#267（决策 #250 D3）: 结构化选项卡 meta.options 发射', () 
 
     expect(await resumeWaitingWorkUnit(wu.id, 'beta', fileStore)).toBe(false);
 
-    const messages = await fileStore.queryMessages(channelId, { workUnitId: wu.id });
+    const messages = await getChannelMessageStore().queryMessages(channelId, { workUnitId: wu.id });
     const notice = messages.find(m => m.agentName === 'Studio')!;
     const meta = noticeMeta(notice);
     expect(meta.options).toEqual([
@@ -551,7 +552,7 @@ describe('#267（决策 #250 D3）: 结构化选项卡 meta.options 发射', () 
 
     expect(await resumeWaitingWorkUnit(wu.id, 'zzz-no-match', fileStore)).toBe(false);
 
-    const messages = await fileStore.queryMessages(channelId, { workUnitId: wu.id });
+    const messages = await getChannelMessageStore().queryMessages(channelId, { workUnitId: wu.id });
     const notice = messages.find(m => m.agentName === 'Studio')!;
     const meta = noticeMeta(notice);
     expect(meta.options).toEqual([{ label: 'gamma', description: dirGamma, value: dirGamma }]);
@@ -564,7 +565,7 @@ describe('#267（决策 #250 D3）: 结构化选项卡 meta.options 发射', () 
 
     expect(await resumeWaitingWorkUnit(wu.id, 'beta', fileStore)).toBe(false);
     expect(metaOf(await findWu(wu.id)).ownershipAttempts).toBe(1);
-    const messages = await fileStore.queryMessages(channelId, { workUnitId: wu.id });
+    const messages = await getChannelMessageStore().queryMessages(channelId, { workUnitId: wu.id });
     const options = noticeMeta(messages.find(m => m.agentName === 'Studio')!).options as { value: string }[];
 
     // 前端点选 = 把 option.value 作为内嵌回复发送（同一 resumeWaitingWorkUnit 通道）

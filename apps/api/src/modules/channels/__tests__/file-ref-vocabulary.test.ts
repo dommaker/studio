@@ -20,7 +20,7 @@ import {
 } from '../file-ref-vocabulary.js';
 import { workUnitSnapshotReader } from '../../workunit/index.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
-import { initStore, resetStoreForTesting } from '../../../core/store.js';
+import { getChannelConfigStore, getRequirementStore, initStore, resetStoreForTesting } from '../../../core/store.js';
 import type { RequirementStore } from '../../requirements/persistence.js';
 
 let tmpDir: string;
@@ -30,7 +30,7 @@ const channelId = `test-fileref-${Date.now()}`;
 const now = () => new Date().toISOString();
 
 async function createChannel(defaultPath: string | null = null) {
-  await fileStore.createChannel({
+  await getChannelConfigStore().create({
     id: channelId, name: '#test-fileref', type: 'rnd',
     defaultPath,
     discordChannelId: null, discordWebhookUrl: null,
@@ -39,11 +39,11 @@ async function createChannel(defaultPath: string | null = null) {
 }
 
 async function createRequirement(id: string, projectId: string | null) {
-  await fileStore.createRequirement({
+  await getRequirementStore().create({
     id, seq: parseInt(id.slice(4), 10), title: id, status: 'open',
     channelId, createdAt: now(), createdBy: 'mention',
     ...(projectId ? { projectId } : {}),
-  } as Parameters<FileStore['createRequirement']>[0]);
+  } as Parameters<RequirementStore['create']>[0]);
 }
 
 async function createWuWithRoot(workspaceRoot: string) {
@@ -120,7 +120,7 @@ describe('computeCandidateRepos（候选集计算）', () => {
 
   it('#272（决策 #251 Q2\'）：频道 defaultPath（默认工程=本地 repo）进入候选集', async () => {
     await createChannel('/repo/default');
-    await fileStore.updateChannel(channelId, { defaultPath: '/repo/local-default' });
+    await getChannelConfigStore().update(channelId, { defaultPath: '/repo/local-default' });
     const deps: FileRefVocabularyDeps = {
       fileStore,
       getProject: async () => null,
@@ -145,13 +145,13 @@ describe('computeCandidateRepos（候选集计算）', () => {
       findChoreProject: async () => null,
     };
 
-    expect(await fileStore.getChannel(channelId)).toMatchObject({ defaultPath: '/repo/local-default' });
+    expect(await getChannelConfigStore().get(channelId)).toMatchObject({ defaultPath: '/repo/local-default' });
     expect(await computeCandidateRepos(channelId, deps)).toEqual(['/repo/local-default']);
   });
 
   it('#272：defaultPath 与 REQ 挂接 PMO 同仓时归一去重；空串 defaultPath 忽略', async () => {
     await createChannel();
-    await fileStore.updateChannel(channelId, { defaultPath: '/repo/a/' });
+    await getChannelConfigStore().update(channelId, { defaultPath: '/repo/a/' });
     await createRequirement('REQ-0001', 'p1');
     const deps: FileRefVocabularyDeps = {
       fileStore,

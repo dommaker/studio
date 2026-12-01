@@ -13,7 +13,8 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import express from 'express';
 import type { Server } from 'node:http';
-import { FileStore, type ChannelMessageData } from '@dommaker/studio-shared';
+import type { ChannelMessageData } from '../persistence-types.js';
+import { getChannelConfigStore, getChannelMessageStore, initStore } from '../../../core/store.js';
 
 /** GET /:id/messages 响应体（{ data: { messages, total, hasMore } }；messages 内 meta 已 JSON.parse、createdAt 经 JSON 序列化回字符串） */
 interface MessagesPageResponse {
@@ -25,7 +26,6 @@ interface MessagesPageResponse {
 }
 
 let tmpDir: string;
-let fileStore: FileStore;
 let server: Server;
 let baseUrl: string;
 
@@ -35,7 +35,7 @@ const MSG_COUNT = 10;
 beforeAll(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-limit-'));
   process.env.STUDIO_DATA_DIR = tmpDir;
-  fileStore = new FileStore(tmpDir);
+  initStore(tmpDir);
 
   const { channelReadRoutes, channelWriteRoutes, channelAttachmentRoutes } = await import('../channel.routes.js');
   const { requireAuth, requireNotGuest } = await import('../../../middleware/auth.js');
@@ -51,7 +51,7 @@ beforeAll(async () => {
   baseUrl = `http://127.0.0.1:${addr.port}/api/v1/channels`;
 
   const now = new Date().toISOString();
-  await fileStore.createChannel({
+  await getChannelConfigStore().create({
     id: CH, name: '#分页', type: 'rnd',
      defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null,
@@ -59,7 +59,7 @@ beforeAll(async () => {
   });
   // 10 条消息，createdAt 逐条递增 1s
   for (let i = 0; i < MSG_COUNT; i++) {
-    await fileStore.appendMessage(CH, {
+    await getChannelMessageStore().appendMessage(CH, {
       id: `msg-${String(i).padStart(2, '0')}`,
       channelId: CH,
       workUnitId: null,
@@ -105,7 +105,7 @@ describe('GET /channels/:id/messages 分页 limit（C2）', () => {
   // 防有人把 shapeMessageData 改回 string 造成二次错配（人审卡全灭事故的回归点）
   it('契约：data 内 meta 为 object（非 string），卡片 meta 完整解析', async () => {
     const cardMeta = { cardType: 'knowledge_proposal', status: 'ready', cardData: { entries: [{ id: 'k-1' }] } };
-    await fileStore.appendMessage(CH, {
+    await getChannelMessageStore().appendMessage(CH, {
       id: 'msg-card',
       channelId: CH,
       workUnitId: null,

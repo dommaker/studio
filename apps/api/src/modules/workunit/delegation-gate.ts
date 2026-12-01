@@ -16,7 +16,8 @@
  */
 import * as os from 'os';
 import * as path from 'path';
-import { FileStore, parseChannels } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
+import { parseChannels } from '../../core/persistence/string-array-codec.js';
 import { getWorkUnitStore } from '../../core/store.js';
 import { workUnitPort, type WorkUnitAgentProfile } from './workunit-ports.js';
 import type { WorkUnitMetadata } from './workunit.types.js';

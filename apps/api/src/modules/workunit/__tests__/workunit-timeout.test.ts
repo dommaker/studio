@@ -7,7 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
-import { initStore } from '../../../core/store.js';
+import { getChannelConfigStore, getChannelMessageStore, initStore } from '../../../core/store.js';
 import { WorkUnitService } from '../workunit-review.js';
 import { WU_LEASE_TTL_MS, type WorkUnitMetadata } from '../workunit.types.js';
 import { parseWuMetadata } from '../wu-metadata.js';
@@ -33,7 +33,7 @@ beforeEach(async () => {
   fileStore = initStore(tmpDir);
   wuService = new WorkUnitService(fileStore);
   channelId = `ch-timeout-${Date.now()}`;
-  await fileStore.createChannel({
+  await getChannelConfigStore().create({
     id: channelId, name: '#timeout-test', type: 'rnd',
      defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null, members: '[]',
@@ -114,7 +114,7 @@ describe('P0: scanTimedOutWorkUnits（workunit-timeout-scan handler）', () => {
     expect(meta.timeoutReleaseCount).toBe(1);
     expect(typeof meta.timeoutReleasedAt).toBe('string');
 
-    const messages = await fileStore.queryMessages(channelId, { workUnitId: wu.id });
+    const messages = await getChannelMessageStore().queryMessages(channelId, { workUnitId: wu.id });
     expect(messages).toHaveLength(1);
     expect(messages[0].authorType).toBe('agent');
     expect(messages[0].agentName).toBe('Studio');
@@ -166,7 +166,7 @@ describe('P0: scanTimedOutWorkUnits（workunit-timeout-scan handler）', () => {
 
     // decision/plan 单不发超时系统消息
     for (const id of [decision.id, plan.id]) {
-      const msgs = await fileStore.queryMessages(channelId, { workUnitId: id });
+      const msgs = await getChannelMessageStore().queryMessages(channelId, { workUnitId: id });
       expect(msgs).toHaveLength(0);
     }
   });
@@ -193,7 +193,7 @@ describe('P0: scanTimedOutWorkUnits（workunit-timeout-scan handler）', () => {
     const handled = await scanTimedOutWorkUnits(fileStore);
     expect(handled).toBe(0);
 
-    const messages = await fileStore.queryMessages(channelId, {});
+    const messages = await getChannelMessageStore().queryMessages(channelId, {});
     expect(messages).toHaveLength(0);
   });
 
@@ -208,7 +208,7 @@ describe('P0: scanTimedOutWorkUnits（workunit-timeout-scan handler）', () => {
     const meta: WorkUnitMetadata = JSON.parse(after.metadata!);
     expect(meta.timeoutReleaseCount).toBe(MAX_TIMEOUT_RELEASES);
 
-    const messages = await fileStore.queryMessages(channelId, { workUnitId: wu.id });
+    const messages = await getChannelMessageStore().queryMessages(channelId, { workUnitId: wu.id });
     expect(messages).toHaveLength(1);
     expect(messages[0].agentName).toBe('Studio');
     expect(messages[0].content).toContain('blocked');

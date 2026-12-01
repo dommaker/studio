@@ -27,7 +27,7 @@ import {
   type ChannelSuggestion,
 } from '../suggestions.js';
 import { detectMention } from '../mention-match.js';
-import { getWorkUnitStore, initStore } from '../../../core/store.js';
+import { getAgentStore, getChannelConfigStore, getChannelMessageStore, getWorkUnitStore, initStore } from '../../../core/store.js';
 
 // #444 契约测试会真跑 dispatchReviewNow（自评兜底路径发频道系统消息）——
 // 按范式仅对发声出口（wu-messenger）做 importOriginal 间谍包装
@@ -66,7 +66,7 @@ describe('deriveChannelSuggestions（推导骨架）', () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'suggestions-unit-'));
     fileStore = initStore(tmpDir);
     wuService = new WorkUnitService(fileStore);
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: CHANNEL_ID, name: '#研发', type: 'rnd',
        defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
@@ -75,12 +75,12 @@ describe('deriveChannelSuggestions（推导骨架）', () => {
   });
 
   async function setMembers(ids: string[]) {
-    await fileStore.updateChannel(CHANNEL_ID, { members: JSON.stringify(ids) });
+    await getChannelConfigStore().update(CHANNEL_ID, { members: JSON.stringify(ids) });
   }
 
   /** 造一枚在线 loop 实例态（roleId = 频道成员 profile id，心跳新鲜） */
   async function onlineLoop(roleId: string) {
-    await fileStore.createState(`inst-${roleId}`, {
+    await getAgentStore().createState(`inst-${roleId}`, {
       id: `inst-${roleId}`, roleId, sessionId: null, status: 'active',
       currentWorkUnitId: null, startedAt: nowIso(), terminatedAt: null,
       lastHeartbeat: nowIso(), metadata: null,
@@ -336,7 +336,7 @@ describe('deriveChannelSuggestions（推导骨架）', () => {
       && call[1] === '『守夜人』已认领任务，开始执行'
       && (call[2] as { agentName?: string }).agentName === '守夜人'
     );
-    const persisted = (await fileStore.queryMessages(CHANNEL_ID)).some(message =>
+    const persisted = (await getChannelMessageStore().queryMessages(CHANNEL_ID)).some(message =>
       message.workUnitId === parent.id
       && message.agentName === '守夜人'
       && message.content === '『守夜人』已认领任务，开始执行'
@@ -445,7 +445,7 @@ describe('deriveChannelSuggestions（推导骨架）', () => {
     const parent = await createParent();
     await setMembers(['profile-reviewer']);
     // 有成员但 loop 心跳过期（离线）
-    await fileStore.createState('inst-profile-reviewer', {
+    await getAgentStore().createState('inst-profile-reviewer', {
       id: 'inst-profile-reviewer', roleId: 'profile-reviewer', sessionId: null, status: 'active',
       currentWorkUnitId: null, startedAt: minutesAgo(30), terminatedAt: null,
       lastHeartbeat: minutesAgo(30), metadata: null,

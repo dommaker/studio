@@ -6,9 +6,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { v4 as uuidv4 } from 'uuid';
-import { FileStore, type ChannelMessageData } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
+import type { ChannelMessageData } from '../../channels/persistence-types.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
-import { initStore } from '../../../core/store.js';
+import { getChannelConfigStore, getChannelMessageStore, initStore } from '../../../core/store.js';
 import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
 
 const { mockExecSync, mockExecFile } = vi.hoisted(() => ({
@@ -76,7 +77,7 @@ describe('§10.5: 提交守卫', () => {
     fileStore = initStore(testDir);
     wuService = new WorkUnitService(fileStore);
     channelId = `ch-guard-${Date.now()}`;
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: channelId, name: '#guard-test', type: 'rnd',
        defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
@@ -114,7 +115,7 @@ describe('§10.5: 提交守卫', () => {
       content: '@guard-agent 实现登录功能', replyToId: null, meta: '{}',
       workUnitId: wu.id, createdAt: new Date().toISOString(),
     };
-    await fileStore.appendMessage(channelId, anchor);
+    await getChannelMessageStore().appendMessage(channelId, anchor);
     return wu;
   }
 
@@ -132,7 +133,7 @@ describe('§10.5: 提交守卫', () => {
   }
 
   async function noticeCount(wuId: string): Promise<number> {
-    const messages = await fileStore.queryMessages(channelId, { workUnitId: wuId });
+    const messages = await getChannelMessageStore().queryMessages(channelId, { workUnitId: wuId });
     return messages.filter(m => m.authorType === 'agent' && m.content.includes('连续 3 步无新提交')).length;
   }
 
@@ -148,7 +149,7 @@ describe('§10.5: 提交守卫', () => {
     expect(after.status).toBe('active');
     const meta: WorkUnitMetadata = JSON.parse(after.metadata!);
     expect(meta.commitGuardHint).toBe(COMMIT_HINT);
-    const messages = await fileStore.queryMessages(channelId, { workUnitId: wu.id });
+    const messages = await getChannelMessageStore().queryMessages(channelId, { workUnitId: wu.id });
     expect(messages.some(m => m.authorType === 'agent' && m.content.includes('做完了'))).toBe(true);
 
     // 提示注入下一轮 prompt，注入后即消费
@@ -321,7 +322,7 @@ describe('§10.5: 提交守卫', () => {
     await progress(wu.id); // 第 3 步 → 提醒
 
     expect(await noticeCount(wu.id)).toBe(1);
-    const messages = await fileStore.queryMessages(channelId, { workUnitId: wu.id });
+    const messages = await getChannelMessageStore().queryMessages(channelId, { workUnitId: wu.id });
     const notice = messages.find(m => m.content.includes('连续 3 步无新提交'))!;
     expect(notice.content).toContain(wu.id);
     expect(notice.authorType).toBe('agent');

@@ -3,13 +3,15 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { FileStore, eventBus, stringifyChannels, type AgentProfileData } from '@dommaker/studio-shared';
+import { FileStore, eventBus } from '@dommaker/studio-shared';
+import { stringifyChannels } from '../../../core/persistence/string-array-codec.js';
+import type { AgentProfileData } from '../agents/persistence-types.js';
 import { ReviewDispatcher } from '../../agent-loop/review-dispatcher.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
 import { parseWuMetadata, EffectService, workUnitSnapshotReader } from '../../workunit/index.js';
 import { buildPmoCandidate, CandidateReviewService, parsePmoCandidateReview } from '../candidate-review.js';
 import type { ProjectData } from '../model.js';
-import { initStore } from '../../../core/store.js';
+import { getAgentStore, getChannelConfigStore, initStore } from '../../../core/store.js';
 
 let root: string;
 let store: FileStore;
@@ -76,8 +78,8 @@ beforeEach(async () => {
   service = new WorkUnitService(store);
   projects = new Map();
   recordLearningOutcome = vi.fn().mockResolvedValue(undefined);
-  for (const profile of profiles) await store.createProfile(profile);
-  await store.createChannel({
+  for (const profile of profiles) await getAgentStore().createProfile(profile);
+  await getChannelConfigStore().create({
     id: 'ch-1', name: '#test', type: 'rnd',  defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null,
     members: stringifyChannels(profiles.map(profile => profile.id)),
@@ -130,7 +132,7 @@ describe('PMO 候选整体评审（#720）', () => {
   it('没有独立 reviewer 时只允许人工结论，人工批准也留下持久结果回执', async () => {
     const a = makeRepo('repo-a');
     const b = makeRepo('repo-b');
-    await store.updateChannel('ch-1', { members: stringifyChannels(['implementer-a']) });
+    await getChannelConfigStore().update('ch-1', { members: stringifyChannels(['implementer-a']) });
     const current = project([
       { gitRepo: a.repo, branch: 'PMO-1' }, { gitRepo: b.repo, branch: 'PMO-1' },
     ]);

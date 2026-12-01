@@ -13,7 +13,7 @@ import os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
 import { resolveWorkspaceForWU, OWNERSHIP_WAITING_QUESTION } from '../ownership-resolver.js';
 import { RequirementService } from '../requirement.service.js';
-import { initStore, resetStoreForTesting } from '../../../core/store.js';
+import { getChannelConfigStore, initStore, resetStoreForTesting } from '../../../core/store.js';
 
 let tmpDir: string;
 let fileStore: FileStore;
@@ -25,7 +25,7 @@ beforeEach(async () => {
   fileStore = initStore(tmpDir);
   // projectExists stub：挂接 projectId（隔离 PMO 依赖）
   reqService = new RequirementService(fileStore, { projectExists: async () => true });
-  await fileStore.createChannel({
+  await getChannelConfigStore().create({
     id: channelId, name: '#ownership', type: 'rnd',
     defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null, members: '[]',
@@ -189,7 +189,7 @@ describe('#285（决策 #249 §4）：fileRefs 归属 rung（REQ 继承 > 文件
 
 describe('#272（决策 #251 Q2\'）：频道默认工程 defaultPath 归属 rung', () => {
   async function setChannelDefaultPath(defaultPath: string | null) {
-    await fileStore.updateChannel(channelId, { defaultPath });
+    await getChannelConfigStore().update(channelId, { defaultPath });
   }
 
   it('频道 defaultPath 命中 → source=channel-default-path，workspaceRoot=defaultPath', async () => {

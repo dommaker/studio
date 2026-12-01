@@ -21,9 +21,10 @@ import path from 'node:path';
 import os from 'node:os';
 import express from 'express';
 import type { Server } from 'node:http';
-import { FileStore, type ChannelMessageData } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
+import type { ChannelMessageData } from '../../channels/persistence-types.js';
 import { WorkUnitService } from '../workunit-review.js';
-import { initStore } from '../../../core/store.js';
+import { getChannelConfigStore, getChannelMessageStore, initStore } from '../../../core/store.js';
 
 const { mockExecuteLightweight } = vi.hoisted(() => ({
   mockExecuteLightweight: vi.fn(),
@@ -76,8 +77,8 @@ import { AgentLoop } from '../../agent-loop/agent-loop.js';
 
 const nowIso = () => new Date().toISOString();
 
-async function createChannel(fileStore: FileStore, id: string) {
-  await fileStore.createChannel({
+async function createChannel(_fileStore: FileStore, id: string) {
+  await getChannelConfigStore().create({
     id, name: '#445-test', type: 'rnd',
      defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null, members: '[]',
@@ -118,7 +119,7 @@ describe('claimWorkUnitAndAnnounce（认领即发声原语）', () => {
 
     expect(claimed.status).toBe('active');
     expect(claimed.assigneeId).toBe('user-1');
-    const msgs = await fileStore.queryMessages(channelId, { workUnitId: wu.id });
+    const msgs = await getChannelMessageStore().queryMessages(channelId, { workUnitId: wu.id });
     expect(msgs).toHaveLength(1);
     expect(msgs[0].content).toBe('『守夜人』已认领任务，开始执行');
     expect(msgs[0].agentName).toBe('守夜人');
@@ -132,7 +133,7 @@ describe('claimWorkUnitAndAnnounce（认领即发声原语）', () => {
     await expect(
       claimWorkUnitAndAnnounce(wu.id, 'user-1', '守夜人', { wuService, fileStore }),
     ).rejects.toThrow('Claim failed');
-    expect(await fileStore.queryMessages(channelId, { workUnitId: wu.id })).toHaveLength(0);
+    expect(await getChannelMessageStore().queryMessages(channelId, { workUnitId: wu.id })).toHaveLength(0);
   });
 
   it('发声失败只记日志，绝不阻断认领（#175 决策 1 待遇不变）', async () => {
@@ -229,7 +230,7 @@ describe('认领即发声两入口同路径契约（AC1）', () => {
     expect(claimSpy).toHaveBeenCalledTimes(1);
     expect(claimSpy).toHaveBeenCalledWith(wu.id, 'instance-445', 'loop-agent', '[deps]');
     expect((await wuService.getById(wu.id))!.status).toBe('active');
-    const msgs = await fileStore.queryMessages(channelId, { workUnitId: wu.id });
+    const msgs = await getChannelMessageStore().queryMessages(channelId, { workUnitId: wu.id });
     expect(msgs).toHaveLength(1);
     expect(msgs[0].content).toBe('『loop-agent』已认领任务，开始执行');
   });
@@ -305,7 +306,7 @@ describe('REST claim 端点（认领即发声接入）', () => {
     const body = await res.json();
     expect(body.data.status).toBe('active');
     expect(body.data.assigneeId).toBe('instance-rest');
-    const msgs = await fileStore.queryMessages(channelId, { workUnitId: wu.id });
+    const msgs = await getChannelMessageStore().queryMessages(channelId, { workUnitId: wu.id });
     expect(msgs).toHaveLength(1);
     expect(msgs[0].content).toMatch(/^『.+』已认领任务，开始执行$/);
   });
@@ -319,7 +320,7 @@ describe('REST claim 端点（认领即发声接入）', () => {
     const body = await res.json();
     expect(body.data.status).toBe('active');
     expect(body.data.assigneeId).toBe('local'); // STUDIO_AUTH=none 注入的本地用户
-    const msgs = await fileStore.queryMessages(channelId, { workUnitId: wu.id });
+    const msgs = await getChannelMessageStore().queryMessages(channelId, { workUnitId: wu.id });
     expect(msgs).toHaveLength(1);
     expect(msgs[0].content).toBe('『Local User』已认领任务，开始执行');
   });
@@ -333,6 +334,6 @@ describe('REST claim 端点（认领即发声接入）', () => {
     expect(res.status).toBe(409);
     const body = await res.json();
     expect(body.error.code).toBe('CLAIM_FAILED');
-    expect(await fileStore.queryMessages(channelId, { workUnitId: wu.id })).toHaveLength(0);
+    expect(await getChannelMessageStore().queryMessages(channelId, { workUnitId: wu.id })).toHaveLength(0);
   });
 });

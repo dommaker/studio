@@ -11,15 +11,16 @@ import path from 'node:path';
 import { FileStore } from '@dommaker/studio-shared';
 import { NotificationService } from '../../notifications/index.js';
 import { postProjectMilestone } from '../delivery-notify.js';
+import { getChannelMessageStore, initStore } from '../../../core/store.js';
 
 let fileStore: FileStore;
 
 beforeEach(() => {
-  fileStore = new FileStore(fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'pmo-milestone-')));
+  fileStore = initStore();
 });
 
 function seedUser(userId: string): void {
-  const usersDir = path.join(process.env.STUDIO_DATA_DIR!, 'users');
+  const usersDir = path.join(fileStore.getDataDir(), 'users');
   fs.mkdirSync(usersDir, { recursive: true });
   fs.writeFileSync(path.join(usersDir, `${userId}.json`), '{}');
 }
@@ -33,7 +34,7 @@ describe('postProjectMilestone（#469 项目里程碑出声）', () => {
       { fileStore },
     );
 
-    const msgs = await fileStore.queryMessages('ch-1', {});
+    const msgs = await getChannelMessageStore().queryMessages('ch-1', {});
     expect(msgs).toHaveLength(1);
     expect(msgs[0].authorType).toBe('agent');
     expect(msgs[0].agentName).toBe('Studio');
@@ -68,8 +69,9 @@ describe('postProjectMilestone（#469 项目里程碑出声）', () => {
   it('频道面失败（appendMessage 抛错）best-effort 不抛错，通知面仍落', async () => {
     seedUser('u3');
     // 只打断频道面（消息按频道落文件），通知面 appendJsonl 不受影响
-    const origAppend = fileStore.appendMessage.bind(fileStore);
-    fileStore.appendMessage = (async () => { throw new Error('disk full'); }) as typeof origAppend;
+    const messageStore = getChannelMessageStore();
+    const origAppend = messageStore.appendMessage.bind(messageStore);
+    messageStore.appendMessage = (async () => { throw new Error('disk full'); }) as typeof origAppend;
 
     await expect(postProjectMilestone(
       { id: 'proj-3', pmoNumber: 'PMO-9', channelId: 'ch-x' },

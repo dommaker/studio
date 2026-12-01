@@ -20,7 +20,7 @@ import os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
 import { WorkUnitService } from '../workunit-review.js';
 import { PENDING_CONFIRM_TYPES, resolveInitialStatus } from '../workunit.types.js';
-import { getWorkUnitStore, initStore } from '../../../core/store.js';
+import { getAgentStore, getChannelConfigStore, getWorkUnitStore, initStore } from '../../../core/store.js';
 
 let tmpDir: string;
 let fileStore: FileStore;
@@ -117,13 +117,13 @@ describe('T4: feature 路由展开与确认补展开（#466：配置源 defaultP
 
   beforeEach(async () => {
     const now = new Date().toISOString();
-    await fileStore.createProfile({
+    await getAgentStore().createProfile({
       id: 'p-exec-pending', name: 'executor', description: null,
       channels: '[]', status: 'active', createdAt: now, updatedAt: now,
       acceptedTypes: ['implement'],
     });
     channelId = 'ch-pending-pipeline';
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: channelId, name: '#pending-pipeline', type: 'rnd',
        defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,

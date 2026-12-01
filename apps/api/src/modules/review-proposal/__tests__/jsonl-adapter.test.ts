@@ -13,7 +13,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
 import { studioDir } from '@dommaker/studio-shared/studio-dir';
-import { getStore, initStore } from '../../../core/store.js';
+import { getChannelConfigStore, getStore, initStore } from '../../../core/store.js';
 
 const { mockCreateCardMessage } = vi.hoisted(() => ({ mockCreateCardMessage: vi.fn() }));
 
@@ -59,7 +59,7 @@ afterEach(() => {
 
 async function seedSystemChannel(): Promise<void> {
   const now = new Date().toISOString();
-  await fileStore.createChannel({
+  await getChannelConfigStore().create({
     id: 'ch-system', name: '#系统', type: 'system',
      defaultPath: null, discordChannelId: null, discordWebhookUrl: null,
     members: '[]', createdAt: now, updatedAt: now,

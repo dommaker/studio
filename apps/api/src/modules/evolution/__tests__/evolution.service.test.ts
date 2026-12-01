@@ -37,7 +37,7 @@ beforeEach(async () => {
   fs.rmSync(workDir, { recursive: true, force: true });
   const dataDir = path.join(hoistedHome.dir, '.studio', 'data');
   const core = createFileStoreCore(dataDir);
-  fileStore = new FileStore(dataDir, undefined, core);
+  fileStore = new FileStore(dataDir, core);
   proposalStore = new EvolutionProposalStore(core);
   service = new EvolutionService({
     fileStore,

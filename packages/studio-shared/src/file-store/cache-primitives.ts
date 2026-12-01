@@ -10,8 +10,8 @@
  *
  * dirCache 是 readdirCached 的读穿缓存（定义在 file-store-cached.ts 的 CachedFileIo）；
  * statMtimeMs/cacheSet/CacheEntry 是缓存层通用件；json/jsonl/md 缓存与失效件
- * 供 file-store-cached.ts / file-store-entities.ts / file-store-docs.ts 共用。
- * 全部 export 仅供模块间共享，不进包 index。
+ * 供 file-store-cached.ts、file-store-docs.ts 与 API 域 persistence 共用。
+ * 公共 export 仅经 `/file-io` 子路径透出，不进入包根、`/web` 或 `/node`。
  */
 
 import fs from 'node:fs';

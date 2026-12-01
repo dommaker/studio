@@ -19,7 +19,7 @@ vi.mock('../../ops/index.js', () => ({
 
 import { initInReviewInbox } from '../in-review-inbox.js';
 import { WorkUnitService } from '../workunit-review.js';
-import { initStore } from '../../../core/store.js';
+import { getChannelConfigStore, initStore } from '../../../core/store.js';
 
 let tmpDir: string;
 let fileStore: FileStore;
@@ -78,7 +78,7 @@ describe('#464 无频道 in_review 收件箱', () => {
 
   it('有频道 in_review → 不出声（频道内既有确认引导）', async () => {
     const now = new Date().toISOString();
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: 'ch-ir', name: '#ir', type: 'rnd',
        defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',

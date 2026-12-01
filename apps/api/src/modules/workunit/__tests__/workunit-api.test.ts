@@ -6,7 +6,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { eventBus, FileStore } from '@dommaker/studio-shared';
-import { initStore } from '../../../core/store.js';
+import { getChannelConfigStore, getChannelMessageStore, initStore } from '../../../core/store.js';
 import { WorkUnitService } from '../workunit-review.js';
 import { getChannelMessageService } from '../../channels/channel-message.service.js';
 
@@ -38,10 +38,10 @@ describe('WorkUnit API service', () => {
     // Inject same FileStore into channelMessageService for cross-store consistency
     getChannelMessageService().setFileStore(fileStore);
 
-    // Create channel in FileStore (for message ops)
+    // Create channel in ChannelConfigStore (for message ops)
     const channelName = `#test-wu-${Date.now()}`;
     testChannelId = `ch-${Date.now()}`;
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: testChannelId,
       name: channelName,
       type: 'rnd',
@@ -467,7 +467,7 @@ describe('WorkUnit API service', () => {
       expect(meta.creationMode).toBe('from-message');
 
       // Verify message linked
-      const updated = await fileStore.getMessageById(msg.id);
+      const updated = await getChannelMessageStore().getMessageById(msg.id);
       expect(updated).not.toBeNull();
       expect(updated!.message.workUnitId).toBe(wu.id);
     });

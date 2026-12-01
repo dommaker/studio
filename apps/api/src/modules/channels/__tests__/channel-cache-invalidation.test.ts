@@ -8,17 +8,16 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
 import express from 'express';
 import type { Server } from 'node:http';
-import { FileStore } from '@dommaker/studio-shared';
+import { getAgentStore, getChannelConfigStore, initStore } from '../../../core/store.js';
 import { channelReadRoutes, channelWriteRoutes, channelAttachmentRoutes } from '../channel.routes.js';
 import { requireAuth, requireNotGuest } from '../../../middleware/auth.js';
 import { clearCache } from '../../../middleware/api-cache.js';
 
 let server: Server;
 let baseUrl: string;
-let fileStore: FileStore;
 
 beforeAll(async () => {
-  fileStore = new FileStore();
+  initStore();
   const app = express();
   app.use(express.json());
   // P2-e：镜像 route-registry 挂载姿态（attachment 先挂 + read 挂 requireAuth + write 挂 authNotGuest）
@@ -42,7 +41,7 @@ beforeEach(async () => {
 async function seedChannel(suffix: string): Promise<string> {
   const id = `ch-cache-${suffix}-${Date.now()}`;
   const now = new Date().toISOString();
-  await fileStore.createChannel({
+  await getChannelConfigStore().create({
     id, name: `#cache-${suffix}`, type: 'rnd',
      defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null,
@@ -136,9 +135,9 @@ describe('#448: channels 列表缓存写后失效', () => {
   it('PATCH members 后立读：缓存失效（MISS）', async () => {
     const id = await seedChannel('members');
     // updateMembers 校验 add 的 profile 存在性——先确保 agent-x 存在
-    if (!(await fileStore.getProfile('agent-x'))) {
+    if (!(await getAgentStore().getProfile('agent-x'))) {
       const now = new Date().toISOString();
-      await fileStore.createProfile({ id: 'agent-x', name: 'agent-x', description: null, channels: '[]', status: 'active', createdAt: now, updatedAt: now });
+      await getAgentStore().createProfile({ id: 'agent-x', name: 'agent-x', description: null, channels: '[]', status: 'active', createdAt: now, updatedAt: now });
     }
     await getList(); // 写入缓存
     const cached = await getList();

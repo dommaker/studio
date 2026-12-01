@@ -32,7 +32,7 @@ Channel 域：频道 CRUD/成员/路由表、消息创建与路由（replyTo 线
 ### 依赖关系
 
 **本模块依赖**：
-- `@dommaker/studio-shared` — 通用 FileStore IO、logger、modelGateway、eventBus、toKebab；#772 起 Channel config 与 Messages 均归本域 store，经 core/store 同 core 组合，不再调 shared Messages；WU 快照与语义命令走 workunit barrel
+- `@dommaker/studio-shared` — 通用 FileStore IO、logger、modelGateway、eventBus、toKebab；#772 起 Channel config 与 Messages 均归本域 store，经 core/store 同 core 组合，#773 shared 旧业务面与 codec 已删除；members 单层编解码复用 API `core/persistence/string-array-codec.ts`，WU 快照与语义命令走 workunit barrel
 - `workunit` — #709 ExternalReplyService 复用 EffectService 与告警端口；WorkUnit 反向经 message 端口调用，不直接 import Channels
 - `agents/monitor-agent` — 管线监控
 

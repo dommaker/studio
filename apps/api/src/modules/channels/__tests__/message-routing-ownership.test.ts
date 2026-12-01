@@ -22,7 +22,7 @@ import { getChannelMessageService } from '../channel-message.service.js';
 import { RequirementService } from '../../requirements/requirement.service.js';
 import { workUnitSnapshotReader } from '../../workunit/index.js';
 import { projectService, type ProjectData } from '../../pmo/project.service.js';
-import { initStore, resetStoreForTesting } from '../../../core/store.js';
+import { getChannelConfigStore, getChannelMessageStore, initStore, resetStoreForTesting } from '../../../core/store.js';
 
 let tmpDir: string;
 let fileStore: FileStore;
@@ -32,7 +32,7 @@ const createdProjectIds: string[] = [];
 
 async function createChannel(): Promise<string> {
   const id = `ch-b3a-${Date.now()}-${channelSeq++}`;
-  await fileStore.createChannel({
+  await getChannelConfigStore().create({
     id, name: `#b3a-${id.slice(-6)}`, type: 'rnd',
     defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null, members: '[]',
@@ -64,7 +64,7 @@ beforeEach(() => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'msg-ownership-test-'));
   fileStore = initStore(tmpDir);
   reqService = new RequirementService(fileStore);
-  getChannelMessageService().setFileStore(fileStore);
+  getChannelMessageService().setFileStore(fileStore, getChannelConfigStore(), getChannelMessageStore());
 });
 
 afterEach(async () => {
@@ -99,7 +99,7 @@ describe('B3a: 无归属 → NEED_INPUT 挂起问人', () => {
 
     const msg = await routeMessage(channelId, '@Agent 改一下登录页', undefined, { fs: fileStore });
 
-    const messages = await fileStore.queryMessages(channelId, { workUnitId: msg.workUnitId! });
+    const messages = await getChannelMessageStore().queryMessages(channelId, { workUnitId: msg.workUnitId! });
     const prompt = messages.find(m => m.agentName === 'Studio');
     expect(prompt).toBeTruthy();
     expect(prompt!.authorType).toBe('agent');
@@ -160,7 +160,7 @@ describe('B3a: 归属解析优先级接线', () => {
 
   it('频道 defaultPath（默认工程）→ metadata.workspaceRoot 落档，不挂起', async () => {
     const channelId = await createChannel();
-    await fileStore.updateChannel(channelId, { defaultPath: '/data/channel-repo' });
+    await getChannelConfigStore().update(channelId, { defaultPath: '/data/channel-repo' });
 
     const msg = await routeMessage(channelId, '@Agent 干活', undefined, { fs: fileStore });
 

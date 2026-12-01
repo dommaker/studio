@@ -6,10 +6,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { v4 as uuidv4 } from 'uuid';
-import { FileStore, type ChannelMessageData } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
+import type { ChannelMessageData } from '../../channels/persistence-types.js';
 import { trustedAgentGitArgs } from '@dommaker/studio-shared/node';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
-import { initStore } from '../../../core/store.js';
+import { getChannelConfigStore, getChannelMessageStore, initStore } from '../../../core/store.js';
 import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
 
 const { mockExecSync, mockExecFile } = vi.hoisted(() => ({
@@ -131,7 +132,7 @@ describe('B3b-i: 每 WU worktree 隔离 + 自动验证', () => {
     fileStore = initStore(testDir);
     wuService = new WorkUnitService(fileStore);
     channelId = `ch-b3b-${Date.now()}`;
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: channelId, name: '#b3b-test', type: 'rnd',
        defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
@@ -216,7 +217,7 @@ describe('B3b-i: 每 WU worktree 隔离 + 自动验证', () => {
       content: '@wt-agent 实现功能', replyToId: null, meta: '{}',
       workUnitId: wu.id, createdAt: new Date().toISOString(),
     };
-    await fileStore.appendMessage(channelId, anchor);
+    await getChannelMessageStore().appendMessage(channelId, anchor);
     return wu;
   }
 
@@ -226,7 +227,7 @@ describe('B3b-i: 每 WU worktree 隔离 + 自动验证', () => {
   }
 
   async function channelTexts(wuId: string): Promise<string[]> {
-    const messages = await fileStore.queryMessages(channelId, { workUnitId: wuId });
+    const messages = await getChannelMessageStore().queryMessages(channelId, { workUnitId: wuId });
     return messages.filter(m => m.authorType === 'agent').map(m => m.content);
   }
 

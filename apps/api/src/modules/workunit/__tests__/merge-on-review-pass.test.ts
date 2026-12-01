@@ -14,7 +14,7 @@ import type { WorkUnitMetadata } from '../workunit.types.js';
 import type { WorkUnitData } from '../workunit-crud.js';
 import { mergeWorktreeBranchOnReviewPass, recoverWorktreeMerges, cleanupPrototypeWorktreeOnReviewPass } from '../merge-on-review-pass.js';
 import { EffectService } from '../effects.js';
-import { getWorkUnitStore, initStore } from '../../../core/store.js';
+import { getChannelConfigStore, getChannelMessageStore, getWorkUnitStore, initStore } from '../../../core/store.js';
 
 const { mockExecSh, mockExecFile, mockHostExecFile, mockPrepareVerificationSandbox, mockPostWuSystemMessage, mockResolvePmoProjectId, mockResolvePmoBranch, mockSystemExecRun, mockLoadSingleSkill, mockDispatchMonitorAlerts } = vi.hoisted(() => ({
   mockExecSh: vi.fn(),
@@ -154,7 +154,7 @@ function calledCommands(): string[] {
 }
 
 async function studioMessages(wuId: string) {
-  const messages = await fileStore.queryMessages('ch-merge', { workUnitId: wuId });
+  const messages = await getChannelMessageStore().queryMessages('ch-merge', { workUnitId: wuId });
   return messages.filter(m => m.authorType === 'agent' && m.agentName === 'Studio');
 }
 
@@ -198,7 +198,7 @@ beforeEach(async () => {
   fs.mkdirSync(WT, { recursive: true });
   fileStore = initStore(tmpDir);
   wuService = new WorkUnitService(fileStore);
-  await fileStore.createChannel({
+  await getChannelConfigStore().create({
     id: 'ch-merge',
     name: '#merge-test',
     type: 'rnd',

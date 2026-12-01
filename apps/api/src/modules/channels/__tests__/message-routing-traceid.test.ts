@@ -16,7 +16,7 @@ import { routeMessage } from '../message-routing.js';
 import { getChannelMessageService } from '../channel-message.service.js';
 import { workUnitSnapshotReader } from '../../workunit/index.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
-import { getWorkUnitStore, initStore } from '../../../core/store.js';
+import { getChannelConfigStore, getChannelMessageStore, getWorkUnitStore, initStore } from '../../../core/store.js';
 
 let channelId: string;
 let tmpDir: string;
@@ -45,14 +45,14 @@ describe('message-routing traceId (P0 修复 6)', () => {
     fs.mkdirSync(tmpDir, { recursive: true });
     fileStore = initStore(tmpDir);
     channelId = `ch-trace-${Date.now()}`;
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: channelId, name: '#trace-test', type: 'rnd',
        defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: '[]',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     });
-    getChannelMessageService().setFileStore(fileStore);
+    getChannelMessageService().setFileStore(fileStore, getChannelConfigStore(), getChannelMessageStore());
     // B3a：线程回复触发归属解析时会查 project-discovery —— 指向空 tmp 目录保持隔离
     process.env.STUDIO_PROJECTS_ROOT = tmpDir;
   });
@@ -145,7 +145,7 @@ describe('message-routing traceId (P0 修复 6)', () => {
       await wuService.update(wu.id, {
         metadata: { waitingForInput: true, waitingQuestion: '继续吗？', waitingSince: new Date().toISOString() },
       });
-      await fileStore.appendMessage(channelId, {
+      await getChannelMessageStore().appendMessage(channelId, {
         id: `m-${wu.id}`, channelId, authorType: 'human', agentName: null,
         content: '关于挂起任务的消息', replyToId: null, meta: '{}', workUnitId: wu.id,
         createdAt: new Date().toISOString(),
@@ -190,7 +190,7 @@ describe('message-routing traceId (P0 修复 6)', () => {
       const wu = await wuService.create({
         scope: '在途任务', channelId, type: 'task', status: 'unassigned', assigneeId: null,
       });
-      await fileStore.appendMessage(channelId, {
+      await getChannelMessageStore().appendMessage(channelId, {
         id: `m-${wu.id}`, channelId, authorType: 'human', agentName: null,
         content: '关于在途任务的消息', replyToId: null, meta: '{}', workUnitId: wu.id,
         createdAt: new Date().toISOString(),

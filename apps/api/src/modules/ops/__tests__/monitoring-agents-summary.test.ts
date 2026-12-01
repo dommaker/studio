@@ -9,7 +9,8 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { FileStore, type RuntimeStateData } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
+import type { RuntimeStateData } from '../agents/persistence-types.js';
 import {
   registerWorkUnitReadPorts,
   resetWorkUnitReadPorts,
@@ -20,7 +21,7 @@ import { MonitoringService } from '../monitoring.service.js';
 import type { RequirementData } from '../../requirements/persistence-types.js';
 import { registerRequirementReadPort, resetRequirementReadPort } from '../../requirements/requirement-read-port.js';
 import { createRequirementReadAdapter } from '../../../bootstrap/persistence-adapters.js';
-import { getRequirementStore, getWorkUnitStore, initStore, resetStoreForTesting } from '../../../core/store.js';
+import { getAgentStore, getRequirementStore, getWorkUnitStore, initStore, resetStoreForTesting } from '../../../core/store.js';
 import type { WorkUnitStore } from '../../workunit/persistence.js';
 
 function project(overrides: Partial<ProjectData>): ProjectData {
@@ -78,7 +79,7 @@ describe('MonitoringService.getAgentSummary — 2026-07 聚合扩展', () => {
     });
     registerRequirementReadPort(createRequirementReadAdapter(getRequirementStore()));
     service = new MonitoringService(fileStore, undefined, { listProjects: async () => PROJECTS });
-    await fileStore.createProfile({
+    await getAgentStore().createProfile({
       id: 'prof-1', name: 'dev-agent', description: null, channels: '[]',
       status: 'active', provider: null,
       createdAt: '2026-07-31T00:00:00Z', updatedAt: '2026-07-31T00:00:00Z',
@@ -93,7 +94,7 @@ describe('MonitoringService.getAgentSummary — 2026-07 聚合扩展', () => {
   });
 
   async function addInstance(id: string, wuId: string | null): Promise<void> {
-    await fileStore.createState(id, state({
+    await getAgentStore().createState(id, state({
       id,
       status: wuId ? 'active' : 'idle',
       currentWorkUnitId: wuId,
@@ -142,7 +143,7 @@ describe('MonitoringService.getAgentSummary — 2026-07 聚合扩展', () => {
   });
 
   it('② reqId → legacy Requirement.projectId 链（fileStore requirements 记录）', async () => {
-    await fileStore.createRequirement({
+    await getRequirementStore().create({
       id: 'REQ-0042', seq: 42, title: '需求四十二', status: 'open',
       createdAt: '2026-07-31T00:00:00Z', createdBy: 'test', projectId: 'proj-2',
     } as RequirementData);

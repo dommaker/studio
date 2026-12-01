@@ -27,8 +27,8 @@ import path from 'node:path';
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
-import { FileStore } from '/root/projects/studio/packages/studio-shared/src/file-store/index.ts';
 import { createFileStoreCore } from '@dommaker/studio-shared/file-io';
+import { ChannelMessageStore } from '../src/modules/channels/persistence.js';
 import { parseWorkUnitIndexContent, WorkUnitStore } from '../src/modules/workunit/persistence.js';
 import { iterateJsonlLinesBackward } from '/root/projects/studio/packages/studio-shared/src/jsonl-tail.ts';
 
@@ -172,7 +172,7 @@ async function main(): Promise<void> {
     const root = path.join(benchRoot, label);
     const info = synthesize(root, scale);
     const core = createFileStoreCore(root);
-    const store = new FileStore(root, undefined, core);
+    const store = new ChannelMessageStore(core, { listArchiveAnchors: async () => [] });
     const wuStore = new WorkUnitStore(core);
     const bigFile = path.join(root, 'channels', info.largestCid, 'messages.jsonl');
     // getMessageById 目标：取最小频道（非最大频道）的首条消息 id —— 模拟 replyTo 父消息在普通频道

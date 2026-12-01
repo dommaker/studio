@@ -21,7 +21,8 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { eventBus, parseChannels, deriveDisplayState, createSettledTracker, type FileStore } from '@dommaker/studio-shared';
+import { eventBus, deriveDisplayState, createSettledTracker, type FileStore } from '@dommaker/studio-shared';
+import { parseChannels } from '../../core/persistence/string-array-codec.js';
 import { agentProfileReadPort, agentStateReadPort, type AgentProfileData } from '../agents/index.js';
 import {
   WorkUnitService,
@@ -656,7 +657,6 @@ let _reviewDispatcher: ReviewDispatcher | null = null;
 
 export function getReviewDispatcher(): ReviewDispatcher {
   if (!_reviewDispatcher) {
-    const { WorkUnitService } = require('../workunit/index.js') as typeof import('../workunit/index.js');
     const fileStore = getStore();
     const workUnitService = new WorkUnitService(fileStore);
     _reviewDispatcher = new ReviewDispatcher(fileStore, workUnitService);

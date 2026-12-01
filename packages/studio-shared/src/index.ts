@@ -41,11 +41,8 @@ export * from './harness/auditor/auditor-types';
 // 导出 EventBus
 export { eventBus, StudioEventBus } from './event-bus';
 
-// 导出 FileStore (AN 运行时数据文件存储)
-export { FileStore, LockTimeoutError, parseChannels, stringifyChannels, parseFrontmatter, serializeFrontmatter, formatRequirementId, formatEvolutionId } from './file-store';
-export type { FileStoreOptions } from './file-store';
-// 进程级默认 FileStore 持有器（P2-b：全仓唯一无参构造出处，消费方经访问口获取）
-export { getDefaultFileStore, setDefaultFileStore, resetDefaultFileStoreForTesting } from './file-store/file-store-default';
+// 通用 FileStore；业务 persistence 类型与 store 均归 API 各域。
+export { FileStore, LockTimeoutError, parseFrontmatter, serializeFrontmatter } from './file-store';
 // 导出 JSONL append-only 折叠（#360：byId 分组 + 业务侧墓碑判据）
 export { foldJsonlById } from './jsonl-fold';
 export type { JsonlFoldGroup } from './jsonl-fold';
@@ -58,26 +55,6 @@ export * from './studio-events';
 export * from './log-path';
 // #361 RKB 已知解法匹配核心（runner-output / resolution.service 双实现收一）
 export * from './resolutions';
-export type {
-  AgentProfileData,
-  RuntimeStateData,
-  ChannelData,
-  ChannelMessageData,
-  ChannelMessageRow,
-  QueryOpts,
-  MessagePageOpts,
-  MessagePage,
-  MessageCompactionOptions,
-  RequirementData,
-  RequirementStatus,
-  RequirementFilter,
-  EvolutionProposalData,
-  EvolutionProposalStatus,
-  EvolutionProposalFilter,
-  EvolutionTargetType,
-  EvolutionMetricSnapshot,
-  EvolutionObservation,
-} from './file-store';
 
 // 导出 Stats 模块
 export * from './stats/percentile';

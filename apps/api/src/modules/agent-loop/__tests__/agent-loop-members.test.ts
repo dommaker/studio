@@ -30,7 +30,7 @@ vi.mock('../../knowledge/knowledge-service', () => ({
 }));
 
 import { AgentLoop } from '../agent-loop';
-import { initStore } from '../../../core/store.js';
+import { getChannelConfigStore, initStore } from '../../../core/store.js';
 
 const ROLE_ID = 'role-member';
 const OTHER_ROLE_ID = 'role-other';
@@ -82,7 +82,7 @@ describe('§9.5: observe() 过滤以 channel.members 为准', () => {
   }
 
   async function createChannelConfig(id: string, members: string[]) {
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id, name: `#${id}`, type: 'rnd',
        defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,

@@ -8,7 +8,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
-import { initStore } from '../../../core/store.js';
+import { getChannelConfigStore, getChannelMessageStore, initStore } from '../../../core/store.js';
 import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
 
 const { mockExecSync } = vi.hoisted(() => ({
@@ -75,7 +75,7 @@ describe('P1: review WU 守卫豁免', () => {
     fileStore = initStore(testDir);
     wuService = new WorkUnitService(fileStore);
     channelId = `ch-review-${Date.now()}`;
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: channelId, name: '#review-test', type: 'rnd',
        defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
@@ -130,7 +130,7 @@ describe('P1: review WU 守卫豁免', () => {
     expect(meta.commitGuardHint).toBeUndefined();
     // 豁免 = 连 git status / rev-parse 都不该调用
     expect(mockExecSync).not.toHaveBeenCalled();
-    const messages = await fileStore.queryMessages(channelId, { workUnitId: reviewWu.id });
+    const messages = await getChannelMessageStore().queryMessages(channelId, { workUnitId: reviewWu.id });
     expect(messages.some(m => m.authorType === 'agent' && m.content.includes('LGTM'))).toBe(true);
   });
 
@@ -153,7 +153,7 @@ describe('P1: review WU 守卫豁免', () => {
     const after = await record(reviewWu.id, 'complete', '评审通过');
 
     expect(after.status).toBe('done');
-    const messages = await fileStore.queryMessages(channelId, { workUnitId: reviewWu.id });
+    const messages = await getChannelMessageStore().queryMessages(channelId, { workUnitId: reviewWu.id });
     expect(messages.some(m => m.content.includes('步骤数超限'))).toBe(false);
   });
 
@@ -163,7 +163,7 @@ describe('P1: review WU 守卫豁免', () => {
     const after = await record(reviewWu.id, 'progress', '仍在评审');
 
     expect(after.status).toBe('in_review');
-    const messages = await fileStore.queryMessages(channelId, { workUnitId: reviewWu.id });
+    const messages = await getChannelMessageStore().queryMessages(channelId, { workUnitId: reviewWu.id });
     expect(messages.some(m => m.content.includes('步骤数超限'))).toBe(true);
   });
 
@@ -177,7 +177,7 @@ describe('P1: review WU 守卫豁免', () => {
     const after = await record(wu.id, 'progress', '继续中');
 
     expect(after.status).toBe('in_review');
-    const messages = await fileStore.queryMessages(channelId, { workUnitId: wu.id });
+    const messages = await getChannelMessageStore().queryMessages(channelId, { workUnitId: wu.id });
     expect(messages.some(m => m.content.includes('步骤数超限'))).toBe(true);
   });
 });
