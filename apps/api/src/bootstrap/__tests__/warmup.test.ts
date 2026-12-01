@@ -42,6 +42,9 @@ vi.mock('@dommaker/studio-shared', async (importOriginal) => ({
 vi.mock('../../modules/workspaces/index.js', () => ({
   ensureLocalWorkspace: spies.ensureLocalWorkspace,
 }));
+vi.mock('../../core/store.js', () => ({
+  getChannelMessageStore: () => ({ archiveChannelMessages: spies.archiveChannelMessages }),
+}));
 
 import { startWarmupTasks, startPostRoutesWarmup } from '../warmup.js';
 import { logger } from '@dommaker/studio-shared/node';
@@ -63,6 +66,15 @@ describe('warmup 冷启动任务挂载', () => {
     await vi.waitFor(() => expect(warn).toHaveBeenCalled());
     expect(warn.mock.calls.some(([msg]) => String(msg).includes('ConsumptionChain'))).toBe(true);
     warn.mockRestore();
+  });
+
+  it('message-archive 经 Channels 域 store 挂载并执行', async () => {
+    vi.useFakeTimers();
+    spies.archiveChannelMessages.mockClear();
+    startWarmupTasks();
+    await vi.advanceTimersByTimeAsync(25_000);
+    expect(spies.archiveChannelMessages).toHaveBeenCalled();
+    vi.useRealTimers();
   });
 
   it('startPostRoutesWarmup：本地 workspace 注册被触达', async () => {

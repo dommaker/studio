@@ -6,6 +6,7 @@ import { FileStore } from '@dommaker/studio-shared';
 import { NotificationService } from '../../notifications/index.js';
 import { WorkUnitService, workUnitSnapshotReader } from '../../workunit/index.js';
 import { ActionCenterService } from '../action-center.service.js';
+import { getChannelMessageStore } from '../../../core/store.js';
 
 describe('ActionCenterService（#468）', () => {
   it('waitingSince 缺失时 since 回退 updatedAt', async () => {
@@ -185,7 +186,7 @@ describe('ActionCenterService（#468）', () => {
         metadata: { waitingForInput: true, waitingQuestion: '选哪个方案？' },
       });
       await fileStore.appendMessage('ch-d2-tail', msg('m-tail-q', 'ch-d2-tail', wu.id, 'agent', '2026-09-09T09:00:00Z'));
-      const tailSpy = vi.spyOn(fileStore, 'readMessagesTail');
+      const tailSpy = vi.spyOn(getChannelMessageStore(), 'readMessagesTail');
       const querySpy = vi.spyOn(fileStore, 'queryMessages');
 
       const { stateItems } = await new ActionCenterService(fileStore).getActionCenter('local');
@@ -205,7 +206,7 @@ describe('ActionCenterService（#468）', () => {
       });
       await fileStore.appendMessage('ch-d2-cache', msg('m-cache-q', 'ch-d2-cache', wu.id, 'agent', '2026-09-09T09:00:00Z'));
       const service = new ActionCenterService(fileStore);
-      const tailSpy = vi.spyOn(fileStore, 'readMessagesTail');
+      const tailSpy = vi.spyOn(getChannelMessageStore(), 'readMessagesTail');
 
       await service.getActionCenter('local');
       await service.getActionCenter('local');

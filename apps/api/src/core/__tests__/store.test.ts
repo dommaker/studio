@@ -12,6 +12,7 @@ import { getDefaultFileIo } from '@dommaker/studio-shared/file-io';
 import {
   getAgentStore,
   getChannelConfigStore,
+  getChannelMessageStore,
   getEvolutionProposalStore,
   getRequirementStore,
   getStore,
@@ -23,7 +24,7 @@ import {
 import { RequirementStore } from '../../modules/requirements/persistence.js';
 import { EvolutionProposalStore } from '../../modules/evolution/persistence.js';
 import { AgentStore } from '../../modules/agents/persistence.js';
-import { ChannelConfigStore } from '../../modules/channels/persistence.js';
+import { ChannelConfigStore, ChannelMessageStore } from '../../modules/channels/persistence.js';
 import { WorkUnitStore } from '../../modules/workunit/persistence.js';
 import { FileWorkUnitEventLogReader } from '../../modules/workunit/persistence/event-log-reader.js';
 
@@ -125,6 +126,19 @@ describe('core/store', () => {
 
     resetStoreForTesting();
     expect(getChannelConfigStore()).not.toBe(second);
+  });
+
+  it('ChannelMessageStore 同 core 单实例，env/reset 换根后重建', () => {
+    const first = getChannelMessageStore();
+    expect(first).toBeInstanceOf(ChannelMessageStore);
+    expect(getChannelMessageStore()).toBe(first);
+
+    process.env.STUDIO_DATA_DIR = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'store-other-'));
+    const second = getChannelMessageStore();
+    expect(second).not.toBe(first);
+
+    resetStoreForTesting();
+    expect(getChannelMessageStore()).not.toBe(second);
   });
 
   it('WorkUnitStore 与 event reader 同 core 单实例，env/reset 后一起重建', () => {

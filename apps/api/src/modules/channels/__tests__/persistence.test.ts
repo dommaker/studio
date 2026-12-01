@@ -1,6 +1,6 @@
 /**
  * Channels 域 config persistence 回归：只拥有 channels/<id>/config.json。
- * Messages 仍由 shared FileStore 持有；本 store 不暴露消息读写方法。
+ * Messages 已归同目录 ChannelMessageStore；本 config store 不暴露消息读写方法。
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';

@@ -9,6 +9,7 @@ const {
   mockResolvePmoBranch,
   mockRunVerification,
   mockDispatchReview,
+  mockThawWorkUnitMessages,
 } = vi.hoisted(() => ({
   mockRegisterWorkUnitPorts: vi.fn(),
   mockRecordAgentDecision: vi.fn(),
@@ -17,6 +18,7 @@ const {
   mockResolvePmoBranch: vi.fn(),
   mockRunVerification: vi.fn(),
   mockDispatchReview: vi.fn(),
+  mockThawWorkUnitMessages: vi.fn(),
 }));
 
 vi.mock('../../modules/workunit/index.js', () => ({ registerWorkUnitPorts: mockRegisterWorkUnitPorts }));
@@ -51,6 +53,9 @@ vi.mock('../../modules/ops/index.js', () => ({ dispatchMonitorAlerts: vi.fn() })
 vi.mock('../../core/wu-verification.js', () => ({
   CODE_WORKTREE_TYPES: new Set(['task']), resolveVerifyCommands: vi.fn(), runWuVerification: mockRunVerification,
 }));
+vi.mock('../../core/store.js', () => ({
+  getChannelMessageStore: () => ({ thawWorkUnitMessages: mockThawWorkUnitMessages }),
+}));
 
 import { registerWorkUnitSinks } from '../workunit-sinks.js';
 
@@ -67,14 +72,15 @@ describe('bootstrap/workunit-sinks', () => {
       'alert', 'audit', 'execution', 'message', 'projectRead', 'read', 'review', 'verification',
     ]);
 
-    const fileStore = { id: 'fs', thawWorkUnitMessages: vi.fn().mockResolvedValue({ thawedMessages: 1 }) };
+    const fileStore = { id: 'fs' };
+    mockThawWorkUnitMessages.mockResolvedValue({ thawedMessages: 1 });
     mockCreateAgentMessage.mockResolvedValue({ id: 'msg-wu' });
     await ports.message.createAgentMessage({ fileStore, channelId: 'ch-wu', agentName: 'Studio', content: 'body' });
     expect(mockCreateAgentMessage).toHaveBeenCalledWith('ch-wu', 'Studio', 'body', {
       replyToId: undefined, meta: undefined, workUnitId: undefined,
     });
     await expect(ports.message.thawWorkUnitMessages({ fileStore, workUnitId: 'wu-1' })).resolves.toEqual({ thawedMessages: 1 });
-    expect(fileStore.thawWorkUnitMessages).toHaveBeenCalledWith('wu-1');
+    expect(mockThawWorkUnitMessages).toHaveBeenCalledWith('wu-1');
 
     mockResolvePmoId.mockResolvedValue('pmo-1');
     await expect(ports.projectRead.resolvePmoId({ reqId: 'req-1' }, fileStore)).resolves.toBe('pmo-1');

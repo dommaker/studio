@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { ChannelMessageService } from '../channel-message.service.js';
-import { getChannelConfigStore, initStore } from '../../../core/store.js';
+import { getChannelConfigStore, getChannelMessageStore, initStore } from '../../../core/store.js';
 
 let channelId: string;
 let tmpDir: string;
@@ -409,7 +409,7 @@ describe('#529 listByWorkUnitId channelId 直查', () => {
     await svc529.createHumanMessage(chB, 'unrelated other WU', undefined, 'wu-other');
     await svc529.createHumanMessage(chB, 'no WU');
 
-    const spyQuery = vi.spyOn(fs529, 'queryMessages');
+    const spyQuery = vi.spyOn(getChannelMessageStore(), 'queryMessages');
     const spyListChannels = vi.spyOn(getChannelConfigStore(), 'list');
     try {
       const result = await svc529.listByWorkUnitId('wu-529', { channelId: chA });
@@ -468,7 +468,7 @@ describe('#576 listByWorkUnitId limit 下推（命中 B5 谓词倒扫快径）',
 
   it('limit 下推为 limit+1（取最新 N 条 + 判 hasMore），before 透传为 ISO 字符串', async () => {
     await svc576.createHumanMessage(ch576, 'shape', undefined, 'wu-576-shape');
-    const spyQuery = vi.spyOn(fs576, 'queryMessages');
+    const spyQuery = vi.spyOn(getChannelMessageStore(), 'queryMessages');
     try {
       await svc576.listByWorkUnitId('wu-576-shape', {
         channelId: ch576,

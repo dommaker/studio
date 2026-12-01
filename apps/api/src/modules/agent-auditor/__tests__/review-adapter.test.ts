@@ -35,7 +35,8 @@ import { approveProposal, rejectProposal, getProposalStatus } from '../../review
 import { registerChannelCardPoster } from '../../review-proposal/card.js';
 import { registerAuditorReviewAdapter, submitAuditorSuggestionProposal, findAuditorCardMessageId } from '../review-adapter.js';
 import type { Suggestion } from '../auditor-rules.js';
-import { initStore } from '../../../core/store.js';
+import { getChannelMessageStore, initStore } from '../../../core/store.js';
+import type { ChannelMessageData } from '../../channels/persistence-types.js';
 import { registerChannelPersistencePorts } from '../../../bootstrap/channel-sinks.js';
 import { workUnitSnapshotReader } from '../../workunit/index.js';
 
@@ -222,24 +223,22 @@ describe('findAuditorCardMessageId — 按提案 id 反查卡消息（#439 通�
     id,
     meta: proposalId ? JSON.stringify({ cardData: { proposalId } }) : undefined,
   });
+  const mockMessages = (rows: Array<ReturnType<typeof msg>>) =>
+    vi.spyOn(getChannelMessageStore(), 'queryMessages').mockResolvedValue(rows as ChannelMessageData[]);
 
   it('按 meta.cardData.proposalId 命中卡消息，返回其 id', async () => {
-    const fileStore = {
-      queryMessages: vi.fn(async () => [msg('m-1', 'p-x'), msg('m-2', 'p-1')]),
-    };
-    await expect(findAuditorCardMessageId(fileStore as any, 'ch-1', 'p-1')).resolves.toBe('m-2');
-    expect(fileStore.queryMessages).toHaveBeenCalledWith('ch-1');
+    const queryMessages = mockMessages([msg('m-1', 'p-x'), msg('m-2', 'p-1')]);
+    await expect(findAuditorCardMessageId(new FileStore(), 'ch-1', 'p-1')).resolves.toBe('m-2');
+    expect(queryMessages).toHaveBeenCalledWith('ch-1', undefined);
   });
 
   it('无匹配（卡被删/归档/存量卡无 proposalId）→ null，不抛', async () => {
-    const fileStore = {
-      queryMessages: vi.fn(async () => [msg('m-1', 'p-x'), msg('m-2')]),
-    };
-    await expect(findAuditorCardMessageId(fileStore as any, 'ch-1', 'p-1')).resolves.toBeNull();
+    mockMessages([msg('m-1', 'p-x'), msg('m-2')]);
+    await expect(findAuditorCardMessageId(new FileStore(), 'ch-1', 'p-1')).resolves.toBeNull();
   });
 
   it('空频道 → null', async () => {
-    const fileStore = { queryMessages: vi.fn(async () => []) };
-    await expect(findAuditorCardMessageId(fileStore as any, 'ch-1', 'p-1')).resolves.toBeNull();
+    mockMessages([]);
+    await expect(findAuditorCardMessageId(new FileStore(), 'ch-1', 'p-1')).resolves.toBeNull();
   });
 });

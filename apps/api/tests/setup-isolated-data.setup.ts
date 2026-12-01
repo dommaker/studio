@@ -31,6 +31,7 @@ import { registerAgentStateCleanupPortLoader, resetAgentStateCleanupPort } from 
 import { registerTriggerAgentProfileReadPortLoader, resetTriggerAgentProfileReadPort } from '../src/modules/triggers/trigger-agent-profile-port';
 import { registerDistillAgentProfilePortLoader, resetDistillAgentProfilePort } from '../src/modules/distill/agent-profile-port';
 import { registerChannelConfigReadPortLoader, resetChannelConfigReadPort } from '../src/modules/channels/channel-config-read-port';
+import { registerChannelMessageReadPortLoader, resetChannelMessageReadPort } from '../src/modules/channels/channel-message-read-port';
 import { registerRequirementChannelReadPortLoader, resetRequirementChannelReadPort } from '../src/modules/requirements/requirement-channel-read-port';
 import { registerDefaultChannelWritePortLoader, resetDefaultChannelWritePort } from '../src/modules/ops/default-channel-write-port';
 import { patchMktempCleanup, sweepStaleMkdtempDirs } from './mkdtemp-cleanup';
@@ -54,6 +55,7 @@ function registerTestPortLoaders(): void {
   resetAgentStateWritePort();
   resetChannelAgentProfileWritePort();
   resetChannelConfigReadPort();
+  resetChannelMessageReadPort();
   resetRequirementChannelReadPort();
   resetDefaultChannelWritePort();
   resetEvolutionAgentProfilePort();
@@ -88,6 +90,7 @@ function registerTestPortLoaders(): void {
   registerAgentStateWritePortLoader(loadAgentPorts);
   registerChannelAgentProfileWritePortLoader(loadAgentPorts);
   registerChannelConfigReadPortLoader(loadChannelPorts);
+  registerChannelMessageReadPortLoader(loadChannelPorts);
   registerRequirementChannelReadPortLoader(loadChannelPorts);
   registerDefaultChannelWritePortLoader(loadChannelPorts);
   registerEvolutionAgentProfilePortLoader(loadAgentPorts);

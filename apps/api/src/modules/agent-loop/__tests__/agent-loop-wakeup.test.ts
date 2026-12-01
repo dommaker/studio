@@ -8,7 +8,7 @@ import os from 'node:os';
 import { FileStore, eventBus } from '@dommaker/studio-shared';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
 import { workUnitObservationReader, workUnitSnapshotReader } from '../../workunit/index.js';
-import { getWorkUnitStore, initStore } from '../../../core/store.js';
+import { getChannelMessageStore, getWorkUnitStore, initStore } from '../../../core/store.js';
 
 const { mockExecSync } = vi.hoisted(() => ({
   mockExecSync: vi.fn().mockReturnValue('Claude Code CLI version 1.0.0'),
@@ -143,7 +143,7 @@ describe('#330: observe 扫描裁剪 + 事件驱动唤醒', () => {
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
       createdAt: now, updatedAt: now,
     });
-    const deltaSpy = vi.spyOn(fileStore, 'readChannelMessagesDelta');
+    const deltaSpy = vi.spyOn(getChannelMessageStore(), 'readChannelMessagesDelta');
 
     await refreshObserve();
 
@@ -154,7 +154,7 @@ describe('#330: observe 扫描裁剪 + 事件驱动唤醒', () => {
   it('活跃 WU 无 channelId 时退全扫（不做频道过滤）', async () => {
     const instanceId = await startAndWaitFirstObserve();
     await createBlockedWu(instanceId, null); // channelId=null → 退全扫
-    const deltaSpy = vi.spyOn(fileStore, 'readChannelMessagesDelta');
+    const deltaSpy = vi.spyOn(getChannelMessageStore(), 'readChannelMessagesDelta');
 
     await refreshObserve();
 
@@ -575,7 +575,7 @@ describe('B5: observe 回复检测增量水位线', () => {
     expect(obs1.newReplies.map(m => m.id)).toEqual(['m-1']);
 
     // 压实/重写经 readChannelMessagesDelta 的 valid=false 契约上报；观察段必须当轮回退 0。
-    const deltaSpy = vi.spyOn(fileStore, 'readChannelMessagesDelta');
+    const deltaSpy = vi.spyOn(getChannelMessageStore(), 'readChannelMessagesDelta');
     deltaSpy.mockImplementationOnce(async () => ({ valid: false, messages: [], newOffset: 0, endOffset: 0 }));
     const obs2 = await seam.observe();
     expect(obs2.newReplies.map(m => m.id)).toEqual(['m-1']);

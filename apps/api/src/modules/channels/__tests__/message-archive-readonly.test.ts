@@ -1,18 +1,21 @@
 // #327 阶段6：超龄（已归档）消息只读降级——编辑/删除/convert-to-task 走既有 not-found
 // 明确错误路径（非 500 崩溃）；replyTo 父消息在冷文件时引用降级放行（帖子成立、
 // workUnitId 继承失效落 null、不崩）。
-// 约定与 message-routing.test.ts 一致：真实 FileStore（tmpdir）+ singleton 注入。
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { FileStore, type ChannelMessageData } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
 import { routeMessage } from '../message-routing.js';
 import { getChannelMessageService } from '../channel-message.service.js';
 import { ConvertToTaskService } from '../convert-to-task.service.js';
+import { getChannelConfigStore, getChannelMessageStore, initStore } from '../../../core/store.js';
+import type { ChannelMessageStore } from '../persistence.js';
+import type { ChannelMessageData } from '../persistence-types.js';
 
 let tmpDir: string;
 let fileStore: FileStore;
+let messageStore: ChannelMessageStore;
 const CH = 'ch-archived-readonly';
 
 const DAY_MS = 86_400_000;
@@ -34,14 +37,16 @@ function makeMessage(id: string, opts?: { workUnitId?: string | null; createdAt?
 
 beforeEach(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'msg-archive-readonly-'));
-  fileStore = new FileStore(tmpDir);
-  await fileStore.createChannel({
+  fileStore = initStore(tmpDir);
+  messageStore = getChannelMessageStore();
+  const configStore = getChannelConfigStore();
+  await configStore.create({
     id: CH, name: '#archived-readonly', type: 'rnd',
-     defaultPath: null,
+    defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null, members: '[]',
     createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
   });
-  getChannelMessageService().setFileStore(fileStore);
+  getChannelMessageService().setFileStore(fileStore, configStore, messageStore);
 });
 
 afterEach(() => {
@@ -51,8 +56,8 @@ afterEach(() => {
 /** 追加一条 40 天前的消息并 sweep 归档（默认 maxAgeDays=30） */
 async function seedArchivedMessage(id: string, opts?: { workUnitId?: string | null }): Promise<ChannelMessageData> {
   const msg = makeMessage(id, { ...opts, createdAt: daysAgo(40) });
-  await fileStore.appendMessage(CH, msg);
-  const result = await fileStore.archiveChannelMessages();
+  await messageStore.appendMessage(CH, msg);
+  const result = await messageStore.archiveChannelMessages();
   expect(result.archivedMessages).toBeGreaterThan(0);
   return msg;
 }
@@ -65,8 +70,7 @@ describe('归档消息只读降级（#327）', () => {
 
     expect(reply.replyToId).toBe(parent.id);
     expect(reply.workUnitId ?? null).toBeNull();
-    // 帖子落在热文件，热只读查询面可见
-    const hot = await fileStore.queryMessages(CH);
+    const hot = await messageStore.queryMessages(CH);
     expect(hot.map(m => m.id)).toContain(reply.id);
   });
 
@@ -75,13 +79,12 @@ describe('归档消息只读降级（#327）', () => {
 
     expect(reply.replyToId).toBe('ghost-parent');
     expect(reply.workUnitId ?? null).toBeNull();
-    const hot = await fileStore.queryMessages(CH);
+    const hot = await messageStore.queryMessages(CH);
     expect(hot.map(m => m.id)).toContain(reply.id);
   });
 
   it('replyTo 父消息在热层 → 行为不变：继承 workUnitId', async () => {
-    // 父消息挂在一个 active WU 上（永归不了档）
-    await fileStore.appendMessage(CH, makeMessage('parent-hot', { workUnitId: 'wu-live' }));
+    await messageStore.appendMessage(CH, makeMessage('parent-hot', { workUnitId: 'wu-live' }));
 
     const reply = await routeMessage(CH, '正常线程回复', 'parent-hot', { fs: fileStore });
 
@@ -104,10 +107,10 @@ describe('归档消息只读降级（#327）', () => {
     await expect(service.convert(CH, archived.id, {})).rejects.toThrow(/not found/);
   });
 
-  it('归档消息删除 → FileStore.softDeleteMessage 抛 Message not found（热层无此行）', async () => {
+  it('归档消息删除 → ChannelMessageStore.softDeleteMessage 抛 Message not found（热层无此行）', async () => {
     const archived = await seedArchivedMessage('delete-archived');
 
-    await expect(fileStore.softDeleteMessage(CH, archived.id))
+    await expect(messageStore.softDeleteMessage(CH, archived.id))
       .rejects.toThrow(`Message not found: ${archived.id}`);
   });
 });

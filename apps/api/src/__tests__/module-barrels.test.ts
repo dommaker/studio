@@ -57,6 +57,7 @@ describe('模块 barrel 完整性', () => {
     expect(typeof workunit.postWuSystemMessage).toBe('function');
     const channels = await import('../modules/channels/index.js');
     expect(channels.getChannelMessageService()).toBeTruthy();
+    expect('ChannelMessageStore' in channels).toBe(false);
     const agents = await import('../modules/agents/index.js');
     expect(typeof agents.getSystemExecutor).toBe('function');
     expect(typeof agents.agentProfileReadPort).toBe('function');

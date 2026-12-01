@@ -47,11 +47,12 @@ describe('WorkUnit discussion application（ARCH-06）', () => {
 
   it('patch 校验消息归属后才调用 message port 更新', async () => {
     const updateMessage = vi.fn().mockResolvedValue(message);
-    const fileStore = { getMessageById: vi.fn().mockResolvedValue({ channelId: 'ch-1', message: { ...message, workUnitId: 'other' } }) };
+    const fileStore = {};
+    const getMessageById = vi.fn().mockResolvedValue({ channelId: 'ch-1', message: { ...message, workUnitId: 'other' } });
     await expect(patchDiscussionMessage('wu-1', 'msg-1', { content: 'changed' }, {
       service: { getById: vi.fn().mockResolvedValue(validWorkUnit({ channelId: 'ch-1' })) } as any,
       fileStore: fileStore as any,
-      message: { updateMessage } as any,
+      message: { updateMessage, getMessageById } as any,
     })).rejects.toMatchObject({ code: 'INVALID_INPUT', message: 'Message does not belong to this WorkUnit' });
     expect(updateMessage).not.toHaveBeenCalled();
   });

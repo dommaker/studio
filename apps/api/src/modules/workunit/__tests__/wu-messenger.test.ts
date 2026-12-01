@@ -25,6 +25,7 @@ vi.mock('../../requirements/pmo-branch-resolver', () => ({
 import { postWuSystemMessage } from '../wu-messenger.js';
 import { NotificationService } from '../../notifications/index.js';
 import { studioPath } from '@dommaker/studio-shared/studio-dir';
+import { getChannelConfigStore, getChannelMessageStore, initStore } from '../../../core/store.js';
 
 let tmpDir: string;
 let fileStore: FileStore;
@@ -35,10 +36,10 @@ beforeEach(async () => {
   vi.clearAllMocks();
   mockResolvePmoProjectId.mockResolvedValue(null);
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wu-messenger-test-'));
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   wuService = new WorkUnitService(fileStore);
   channelId = `ch-msg-${Date.now()}`;
-  await fileStore.createChannel({
+  await getChannelConfigStore().create({
     id: channelId, name: '#msg-test', type: 'rnd',
      defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null, members: '[]',
@@ -69,12 +70,12 @@ async function appendMsg(
     content: opts.content, replyToId: opts.replyToId ?? null,
     meta: '{}', workUnitId: wuId, createdAt: opts.createdAt,
   };
-  await fileStore.appendMessage(channelId, msg);
+  await getChannelMessageStore().appendMessage(channelId, msg);
   return msg;
 }
 
 async function storedMessages(wuId: string): Promise<ChannelMessageData[]> {
-  return fileStore.queryMessages(channelId, { workUnitId: wuId });
+  return getChannelMessageStore().queryMessages(channelId, { workUnitId: wuId });
 }
 
 describe('postWuSystemMessage 守卫', () => {
@@ -170,6 +171,22 @@ describe('anchor 线程锚点（AC-C2 迁移）', () => {
 
     expect(record).not.toBeNull();
     expect(record!.replyToId).toBeNull();
+  });
+
+  it('跨频道回退扫描无 config 的频道目录，anchor 不丢', async () => {
+    const wu = await createWu();
+    const ghostChannel = 'ch-configless';
+    const ghost = {
+      id: 'ghost-root', channelId: ghostChannel, workUnitId: wu.id, authorType: 'human',
+      agentName: null, content: 'legacy root', replyToId: null, meta: '{}',
+      createdAt: '2026-08-01T00:00:00.000Z',
+    };
+    fs.mkdirSync(path.join(tmpDir, 'channels', ghostChannel), { recursive: true });
+    fs.writeFileSync(path.join(tmpDir, 'channels', ghostChannel, 'messages.jsonl'), JSON.stringify(ghost) + '\n');
+
+    const record = await postWuSystemMessage(wu, '跟进', { fileStore });
+
+    expect(record!.replyToId).toBe(ghost.id);
   });
 
   it('显式 replyToId → 跳过 anchor 查找，直接用给定值', async () => {
