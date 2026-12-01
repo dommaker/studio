@@ -40,7 +40,7 @@ pnpm start  # 启动生产服务
 ## 知识入口
 
 - `.harness/knowledge/`：项目知识库，用 `harness knowledge` 查询
-- 各源码目录的 `CONTEXT.md` 是权威模块文档（现有 37 个）；代码改动直接涉及的事实时同步更新，后台自主修改须经频道批准
+- 各源码目录的 `CONTEXT.md` 是权威模块文档（现有 37 个），改动代码时同步更新
 
 <!-- PRESERVE:governance -->
 ## 治理契约

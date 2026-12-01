@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { getWorkUnitStore, initStore } from '../../../core/store.js';
 import type { WorkUnitStore } from '../persistence.js';
+import type { WorkUnitSnapshotReader } from '../workunit-read-ports.js';
 import { WorkUnitMetadataRepository } from '../persistence/metadata-repository.js';
 import { ExecutionJournal } from '../execution-journal.js';
 import { loadRecoveryPacket } from '../recovery.js';
@@ -15,6 +16,7 @@ import { appendTranscriptStep, transcriptPath } from '../../transcripts/index.js
 let tmpDir: string;
 let repo: string;
 let store: WorkUnitStore;
+let reader: WorkUnitSnapshotReader;
 let service: WorkUnitService;
 
 beforeEach(() => {
@@ -29,6 +31,7 @@ beforeEach(() => {
   git(['commit', '-m', 'initial']);
   const fileStore = initStore(path.join(tmpDir, 'data'));
   store = getWorkUnitStore();
+  reader = { list: filter => store.getIndex(filter), listCurrent: () => store.listCurrentSnapshots() };
   service = new WorkUnitService(fileStore);
 });
 
@@ -99,7 +102,7 @@ describe('#711 StepRecord 与恢复包', () => {
     await store.rebuildIndex();
     expect((await store.getIndex({ id: created.id }))[0].stepRecords).toEqual(snapshot.stepRecords);
 
-    const packet = await loadRecoveryPacket(store, (await service.getById(created.id))!);
+    const packet = await loadRecoveryPacket(reader, (await service.getById(created.id))!);
     expect(packet).toMatchObject({
       workUnitId: created.id,
       assignmentId,
@@ -120,7 +123,7 @@ describe('#711 StepRecord 与恢复包', () => {
     fs.writeFileSync(path.join(repo, 'next.txt'), 'next\n');
     git(['add', 'next.txt']);
     git(['commit', '-m', 'advance head']);
-    const reloaded = await loadRecoveryPacket(store, (await service.getById(created.id))!);
+    const reloaded = await loadRecoveryPacket(reader, (await service.getById(created.id))!);
     expect(reloaded!.repository!.commit).toBe(git(['rev-parse', 'HEAD']));
     expect(reloaded!.repository!.commit).not.toBe(packet!.repository!.commit);
   });
@@ -130,7 +133,7 @@ describe('#711 StepRecord 与恢复包', () => {
       scope: '仓库已不可用', type: 'task', status: 'unassigned',
       metadata: { worktreePath: path.join(tmpDir, 'missing'), sessionSummary: 'main@deadbeef' },
     });
-    const packet = await loadRecoveryPacket(store, created);
+    const packet = await loadRecoveryPacket(reader, created);
     expect(packet!.repository).toMatchObject({
       root: path.join(tmpDir, 'missing'), branch: null, commit: null, dirty: null,
     });
@@ -158,7 +161,7 @@ describe('#711 StepRecord 与恢复包', () => {
         workUnitId: created.id, assignmentId, step: 1, action: 'progress', rawOutput: 'committed later',
       });
 
-      const writing = await loadRecoveryPacket(store, (await service.getById(created.id))!);
+      const writing = await loadRecoveryPacket(reader, (await service.getById(created.id))!);
       expect(writing!.transcriptRefs).toEqual([]);
 
       const running = (await service.getById(created.id))!;
@@ -168,7 +171,7 @@ describe('#711 StepRecord 与恢复包', () => {
         guardUpdates: {}, freshnessUpdates: {},
         bookkeeping: { stepCount: 2, consecutiveStuck: 1, waitingUpdates: {}, blockReasonUpdates: {} },
       });
-      const committed = await loadRecoveryPacket(store, (await service.getById(created.id))!);
+      const committed = await loadRecoveryPacket(reader, (await service.getById(created.id))!);
       expect(committed!.transcriptRefs).toEqual([ref]);
     } finally {
       fs.rmSync(transcriptPath(created.id), { force: true });

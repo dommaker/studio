@@ -76,14 +76,17 @@ describe('FileWorkUnitEventLogReader', () => {
     expect(truncated.events.map(row => row.wuId)).toEqual(['short']);
   });
 
-  it('旧 offset 非行边界时 reset 重读，不抛出带物理路径的错误', async () => {
+  it('旧 offset 非行边界时保持 fail-closed，不提交重放结果', async () => {
     write(`${JSON.stringify(event('wu-1'))}\n${JSON.stringify(event('wu-2'))}\n`);
     const initial = await reader.readCommitted(null);
     const invalid = { ...initial.head!, offset: initial.head!.offset - 2 };
 
-    const recovered = await reader.readCommitted(invalid);
-    expect(recovered.reset).toBe(true);
-    expect(recovered.events.map(row => row.wuId)).toEqual(['wu-1', 'wu-2']);
-    expect(recovered.head).toEqual(initial.head);
+    await expect(reader.readCommitted(invalid)).rejects.toThrow('WorkUnit event projection offset is not a line boundary');
+  });
+
+  it('projection 锁继续使用原 events.jsonl.overview.lock 路径', async () => {
+    await reader.withProjectionLock(async () => {
+      expect(fs.existsSync(`${eventsFile}.overview.lock`)).toBe(true);
+    });
   });
 });

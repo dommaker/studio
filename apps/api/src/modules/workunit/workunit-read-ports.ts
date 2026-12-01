@@ -23,14 +23,16 @@ export interface WorkUnitEventLogPosition {
 export interface WorkUnitCommittedEventDelta {
   head: WorkUnitEventLogPosition | null;
   events: WorkUnitEvent[];
-  /** 代际变化、截断或旧 offset 非行边界时，调用方应丢弃既有投影后重放本 delta。 */
+  /** 代际变化或截断时，调用方应丢弃既有投影后重放本 delta。 */
   reset: boolean;
 }
 
 export interface WorkUnitEventLogReader {
-  /** 稳定且不含物理路径的日志身份，用于调用方派生自己的 projection/lock key。 */
+  /** 原 events 路径的 SHA-256；不含物理路径，用于兼容既有 projection 文件 key。 */
   readonly sourceId: string;
   readCommitted(previous: WorkUnitEventLogPosition | null): Promise<WorkUnitCommittedEventDelta>;
+  /** 在原 events.jsonl.overview.lock 内串行化派生投影，不暴露锁路径。 */
+  withProjectionLock<T>(fn: () => Promise<T>): Promise<T>;
 }
 
 export interface WorkUnitLeasePort {

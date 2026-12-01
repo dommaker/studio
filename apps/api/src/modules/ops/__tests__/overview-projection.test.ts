@@ -40,7 +40,8 @@ function snapshot(id: string): WorkUnitSnapshot {
 }
 
 function projectionFile(): string {
-  const key = createHash('sha256').update(wuReader.sourceId).digest('hex').slice(0, 24);
+  const key = createHash('sha256').update(wuFile).digest('hex').slice(0, 24);
+  expect(wuReader.sourceId.slice(0, 24)).toBe(key);
   return path.join(root, 'logs', 'projections', `overview-${key}.json`);
 }
 
@@ -66,6 +67,13 @@ afterEach(() => {
 });
 
 describe('OverviewProjection 生产增量端口', () => {
+  it('沿用原 events 路径哈希的 projection 文件，升级后复用 committed offset', async () => {
+    const projection = new OverviewProjection(store, wuReader);
+    await projection.load(NOW);
+
+    expect(fs.existsSync(projectionFile())).toBe(true);
+  });
+
   it('编辑触发重建时保留同频道幸存 human 消息', async () => {
     await store.appendMessage('ch-1', message('m1'));
     await store.appendMessage('ch-1', message('m2'));

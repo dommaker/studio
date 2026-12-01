@@ -4,7 +4,6 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { createHash } from 'node:crypto';
 import type { ChannelMessageData, FileStore } from '@dommaker/studio-shared';
 import { studioPath } from '@dommaker/studio-shared/studio-dir';
 import type { WorkUnitEvent, WorkUnitEventLogPosition, WorkUnitEventLogReader } from '../workunit/index.js';
@@ -36,17 +35,15 @@ const emptyProjection = (): OverviewProjectionFile => ({
 const dayOf = (timestamp: string): string => new Date(timestamp).toISOString().slice(0, 10);
 
 export class OverviewProjection {
-  readonly lockPath: string;
   private readonly projectionPath: string;
 
   constructor(private readonly fileStore: FileStore, private readonly wuEventLog: WorkUnitEventLogReader) {
-    const key = createHash('sha256').update(wuEventLog.sourceId).digest('hex').slice(0, 24);
-    this.lockPath = studioPath('logs', 'projections', `overview-${key}.lock`);
+    const key = wuEventLog.sourceId.slice(0, 24);
     this.projectionPath = studioPath('logs', 'projections', `overview-${key}.json`);
   }
 
   async load(now: number): Promise<{ wuEvents: WorkUnitEvent[]; humanMessages: Array<{ createdAt: string }> }> {
-    return this.fileStore.withLock(this.lockPath, async () => {
+    return this.wuEventLog.withProjectionLock(async () => {
       let projection = await this.readProjection();
       projection = await this.syncWu(projection);
       projection = await this.syncHuman(projection);

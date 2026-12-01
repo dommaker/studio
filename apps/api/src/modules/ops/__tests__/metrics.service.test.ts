@@ -397,6 +397,7 @@ describe('MetricsService', () => {
   const input = makeInput();
   const wuEventLogReader: WorkUnitEventLogReader = {
     sourceId: 'metrics-service-test',
+    withProjectionLock: async fn => fn(),
     readCommitted: async previous => {
       const head = { dev: 1, ino: 1, offset: 1 };
       return previous
@@ -540,7 +541,7 @@ describe('MetricsService', () => {
     } as never);
     const m = await svc.getOverviewMetrics({
       eventsFile: path.join(dir, 'none.jsonl'),
-      wuEventLogReader: { sourceId: 'failing', readCommitted: fail },
+      wuEventLogReader: { sourceId: 'failing', withProjectionLock: async fn => fn(), readCommitted: fail },
     });
     expect(m.source).toBe('insufficient-data');
     expect(m.taskFlow.byStatus).toEqual({});

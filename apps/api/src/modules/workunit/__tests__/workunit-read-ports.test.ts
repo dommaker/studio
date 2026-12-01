@@ -19,7 +19,7 @@ describe('WorkUnit provider-owned read ports', () => {
   it('returns the registered narrow provider without exposing the physical store', async () => {
     const snapshots = { list: async () => [], listCurrent: async () => [] };
     const observation = { getVersion: () => 7, list: async () => [] };
-    const events = { sourceId: 'wu-test', readCommitted: async () => ({ head: null, events: [], reset: false }) };
+    const events = { sourceId: 'wu-test', withProjectionLock: async fn => fn(), readCommitted: async () => ({ head: null, events: [], reset: false }) };
     const lease = { refresh: async () => 'ok' as const };
     const maintenance = { markStaleClaim: async () => null };
     registerWorkUnitReadPorts({ snapshots, observation, events, lease, maintenance });

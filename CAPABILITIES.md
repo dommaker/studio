@@ -1,6 +1,6 @@
 # CAPABILITIES.md
 
-> 最后更新: 2026-11-29
+> 最后更新: 2026-12-01
 
 ---
 
@@ -29,6 +29,13 @@
 | pmo | apps/api/src/modules/pmo/ | 🆕 AS-016: 获取当前季度 |
 | skills | apps/api/src/modules/skills/ | SkillHub API — CRUD + 生命周期 + Agent 可发现性 + 使用统计 |
 | routes | apps/api/src/modules/specs/routes.ts | POST /api/v1/specs/:id/analyze-change |
+| agent-sinks | apps/api/src/bootstrap/agent-sinks.ts | agent-sinks |
+| channel-sinks | apps/api/src/bootstrap/channel-sinks.ts | channel-sinks |
+| persistence-adapters | apps/api/src/bootstrap/persistence-adapters.ts | Persistence adapters：跨域窄口机械委托所属域 store。 |
+| workunit-persistence-sinks | apps/api/src/bootstrap/workunit-persistence-sinks.ts | workunit-persistence-sinks |
+| agent-state-write-port | apps/api/src/modules/agent-loop/agent-state-write-port.ts | agent-state-write-port |
+| agent-state-cleanup-port | apps/api/src/modules/ops/agent-state-cleanup-port.ts | agent-state-cleanup-port |
+| default-channel-write-port | apps/api/src/modules/ops/default-channel-write-port.ts | default-channel-write-port |
 | doc-update-scope | apps/api/src/modules/agent-loop/doc-update-scope.ts | doc-update-scope |
 | knowledge | packages/studio-contract/src/knowledge.ts | knowledge 域契约——正本字段以 apps/api/src/modules/knowledge/ 实测 wire 为准： |
 | exposure-policy | apps/api/src/bootstrap/exposure-policy.ts | exposure-policy |

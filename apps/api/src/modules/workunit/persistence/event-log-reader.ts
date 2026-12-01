@@ -34,9 +34,13 @@ export class FileWorkUnitEventLogReader implements WorkUnitEventLogReader {
   readonly sourceId: string;
   private readonly eventsFile: string;
 
-  constructor(core: FileStoreCore) {
+  constructor(private readonly core: FileStoreCore) {
     this.eventsFile = path.join(core.baseDir, 'workunits', 'events.jsonl');
     this.sourceId = createHash('sha256').update(this.eventsFile).digest('hex');
+  }
+
+  withProjectionLock<T>(fn: () => Promise<T>): Promise<T> {
+    return this.core.base.withLock(`${this.eventsFile}.overview.lock`, fn);
   }
 
   async readCommitted(previous: WorkUnitEventLogPosition | null): Promise<WorkUnitCommittedEventDelta> {
@@ -50,12 +54,11 @@ export class FileWorkUnitEventLogReader implements WorkUnitEventLogReader {
       const stat = await handle.stat();
       if (stat.size === 0) return { head: null, events: [], reset: previous !== null };
       const head = { dev: stat.dev, ino: stat.ino, offset: await committedOffset(handle, stat.size) };
-      let reset = !!previous && (previous.dev !== head.dev || previous.ino !== head.ino || previous.offset > head.offset);
-      let from = reset || !previous ? 0 : previous.offset;
+      const reset = !!previous && (previous.dev !== head.dev || previous.ino !== head.ino || previous.offset > head.offset);
+      const from = reset || !previous ? 0 : previous.offset;
 
       if (!reset && previous && from > 0 && !await this.isLineBoundary(handle, from)) {
-        reset = true;
-        from = 0;
+        throw new Error('WorkUnit event projection offset is not a line boundary');
       }
       if (!reset && previous?.offset === head.offset) return { head, events: [], reset: false };
       return { head, events: await this.readDelta(handle, from, head.offset), reset };
