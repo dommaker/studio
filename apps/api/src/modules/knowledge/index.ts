@@ -29,3 +29,5 @@ export { getKnowledgeReviewAdapter } from './review-adapter.js';
 export { ruleScanner } from './producers/rule-scanner.js';
 export { isProvenEligible } from './learning-metadata.js';
 export type { KnowledgeScope, KnowledgeScopeContext, LearningMetadata, LearningOutcome } from './learning-metadata.js';
+export { runRetrievalEval } from './retrieval-eval/index.js';
+export type { RetrievalEvalMetrics, RetrievalEvalReport, RunRetrievalEvalOptions } from './retrieval-eval/index.js';

@@ -244,10 +244,22 @@ const v9KnowledgeOutcomes: Migration = {
   apply: async () => {},
 };
 
-/** 迁移链（升序）。真实迁移随首次布局变更进，与契约修订同 commit（契约 §4）。 */
-export const MIGRATIONS: Migration[] = [v1EmptyManifest, v2WebhookReplayLedger, v3WorkUnitCurrentProjection, v4ReadModelProjections, v5DeliveryLegLocks, v6EffectReceipts, v7RoleMemoryMaintenance, v8PmoCandidateReview, v9KnowledgeOutcomes];
+/** #613：检索评测考卷与成绩目录；考卷由维护者提供，成绩首次运行时懒追加。 */
+const v10RetrievalEvals: Migration = {
+  version: 10,
+  name: 'v10-retrieval-evals',
+  isApplied: async (rootDir) => fs.existsSync(path.join(rootDir, 'retrieval-evals')),
+  apply: async (rootDir) => {
+    const dir = path.join(rootDir, 'retrieval-evals');
+    await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
+    await fs.promises.chmod(dir, 0o700);
+  },
+};
 
-export const CURRENT_SCHEMA_VERSION = 9;
+/** 迁移链（升序）。真实迁移随首次布局变更进，与契约修订同 commit（契约 §4）。 */
+export const MIGRATIONS: Migration[] = [v1EmptyManifest, v2WebhookReplayLedger, v3WorkUnitCurrentProjection, v4ReadModelProjections, v5DeliveryLegLocks, v6EffectReceipts, v7RoleMemoryMaintenance, v8PmoCandidateReview, v9KnowledgeOutcomes, v10RetrievalEvals];
+
+export const CURRENT_SCHEMA_VERSION = 10;
 
 export interface RunMigrationsOptions {
   /** 测试注入用；缺省 = MIGRATIONS */

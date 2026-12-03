@@ -1,6 +1,6 @@
 # apps/api/src/modules/knowledge
 
-> Updated: 2026-11-26（#761：Agent 改走运行时 Markdown Grep/Read，删除 semantic/hybrid 与向量同步；前次：2026-11-01 PERF-04）
+> Updated: 2026-12-02（#613：新增 Grep / keyword / injectContext 离线召回评测；前次：2026-11-26 #761）
 
 ### 职责
 
@@ -25,7 +25,8 @@
 | `learning-metadata` | `learning-metadata.ts` | #715 学习元模型：global/company/project/repo/role scope + WU/Assignment/StepRecord/repo/commit/transcript/evidence + extractionVersion/revision/supersedes + outcome；存于既有 `sourceReferences[].learning`，提供保守召回匹配与 proven 资格判定；#722 起最新 provenance/revision 沿用新来源，但带 outcomeEventId 的终局失败不被迟到的早期 WU 成功反转 |
 | `knowledge-ports` | `knowledge-ports.ts` | ARCH-06 六能力窄端口 Produce/Consume/Track/Lifecycle/Resolve/Measure；`knowledgePorts` 各口当前指向同一兼容 facade。真实消费链：prompt-composer=Consume，loop-step=Produce/Track，review-adapter=Lifecycle，triage=Produce/Resolve，auditor-rules=Measure；结构测试防止这些调用回退完整 facade |
 | `knowledge-produce` | `knowledge-produce.ts` | Produce 实现体（#669 刀2）：extractFromExecution/extractFromConversation/recordPattern/recordIncident/recordTrend/recordAnalystAccuracy 的模块级 impl（deps 显式传入） |
-| `knowledge-consume` | `knowledge-consume.ts` | Consume 实现体（#669 刀3）：injectContext/keyword search impl + 注入/检索 helpers（STOP_WORDS/TYPE_WEIGHT/extractKeywords/stripFormat/注入闸门/injectPriority）+ INJECT_TOKEN_BUDGET / KNOWLEDGE_QUERY_GUIDANCE 常量正本（门面 re-export）；#761 删除 semantic/hybrid 与 RAG probe |
+| `knowledge-consume` | `knowledge-consume.ts` | Consume 实现体（#669 刀3）：injectContext/keyword search impl + 注入/检索 helpers（STOP_WORDS/TYPE_WEIGHT/extractKeywords/stripFormat/注入闸门/injectPriority）+ INJECT_TOKEN_BUDGET / KNOWLEDGE_QUERY_GUIDANCE 常量正本（门面 re-export）；#761 删除 semantic/hybrid 与 RAG probe；#613 导出搜索资格 predicate 与注入候选查询正本供生产与评测共用 |
+| `runRetrievalEval` | `retrieval-eval/index.ts` | #613 离线检索评测唯一功能入口：固定并哈希知识/考卷/快照/prompt overrides，在隔离子进程执行真实 rg、KnowledgeService.search/injectContext 与 UnifiedQuery，输出三路径指标和分路径覆盖率；仅向真实数据区追加 `retrieval-evals/runs.jsonl`，同 UTC 日同签名成功成绩默认跳过，`force` 可重跑 |
 | `knowledge-track` | `knowledge-track.ts` | Track 实现体（#669 刀2）：recordConsumption/recordOutcome/recordSkillExecution impl；#718 outcome 与最终 consumption 均携带 WU/Assignment/StepRecord/final verification，referencedBy 优先关联 Assignment |
 | `knowledge-lifecycle` | `knowledge-lifecycle.ts` | Lifecycle 实现体（#669 刀2）：promote/demote/decay/merge/graduateConstraint impl；#723 起 draft 人审 promote 为 verified 时清除 `low_quality` 待审标记，避免审批后仍被浏览与注入过滤 |
 | `knowledge-measure` | `knowledge-measure.ts` | Measure 实现体（#669 刀2）：getFlywheelMetrics/getHealthReport/getAuditReport/getAnalystAccuracy/getStats impl（实算内核在 knowledge-metrics 纯函数） |
@@ -59,6 +60,7 @@ knowledge/
 ├── knowledge-metrics.ts       # Measure 纯函数内核：飞轮度量/健康/审计 + 度量类型（工单 29 拆出）
 ├── trend-data.ts              # trends 数据层 writeTrendData（工单 29 拆出）
 ├── knowledge-form-gate.ts     # 知识形态门禁 validateKnowledgeForm（工单 29 拆出）
+├── retrieval-eval/            # #613 离线检索评测：runner 父进程、worker、考卷 schema、虚构样例与端到端测试
 ├── review-adapter.ts          # #355：knowledge 提案审批 adapter（kind='knowledge'，接线 review-proposal 正本）
 ├── knowledge-query.service.ts # 5 类缺口查询（query；getStats 随 P4.2 端点删除已摘）
 ├── resolution.service.ts      # 解法库（独立子系统）；#361 起错误匹配核心（regex 回退子串）下沉 studio-shared/resolutions.ts，本模块是该共享核心的唯一生产消费方（#587 后）
@@ -94,7 +96,7 @@ knowledge/
 
 ### 注意事项
 
-- **fs 直写保留理由（P2-e 登记）**：~~`files.routes.ts` 裸 fs 读的是**用户目录**~~（P4.2 已删——文件浏览三端点无消费方，整条子路由摘除）；`writeTrendData` 写 `data/trends/*.md` 按日 markdown（FileStore 不管的追加形态，契约 §2① 登记）；`eval-case-store.ts` 持久化根级 `eval-cases.json`（同步自持 store，布局冻结）。resolution 影子库清单已收口 `listJsonInDir`（P2-e）。
+- **fs 直写保留理由（P2-e 登记）**：~~`files.routes.ts` 裸 fs 读的是**用户目录**~~（P4.2 已删——文件浏览三端点无消费方，整条子路由摘除）；`writeTrendData` 写 `data/trends/*.md` 按日 markdown（FileStore 不管的追加形态，契约 §2① 登记）；`eval-case-store.ts` 持久化根级 `eval-cases.json`（同步自持 store，布局冻结）；#613 `retrieval-eval/runner.ts` 向根级 `retrieval-evals/runs.jsonl` 追加成绩（append-only，契约 v10），知识/事件/配置等副作用由子进程写隔离副本。resolution 影子库清单已收口 `listJsonInDir`（P2-e）。
 - **`KnowledgeQueryService` 面只剩 `query`，且本模块单测不得实跑 `query()`**：`getStats`（五类统计概览）随其唯一消费方 `GET /knowledge/gaps` 于 P4.2（2026-10-17）删除，面收缩由 `tests/services/knowledge-gaps.test.ts` 断言锁死（原先残留的旧断言 + 一个 try/catch 吞错的假绿测试同批清掉，2026-10-25）。不实跑的理由：`decision_chain` 支路走 `sharedStore.list()` 读**开发机真实知识库**，harness 3.0.0 起对「索引在册但条目文件缺失/不可解析」直接抛错（本机实测 `decision-2026-07-31` 漂移即命中），修复入口 `harness knowledge index`（rebuildIndex）；要覆盖五条支路得先给 store 做测试隔离，禁止再用 try/catch 把抛错吞成绿。
 - **KnowledgeInjector 已收口为 studio 本地模块（2026-09-30）**：`knowledge-injector.ts` 承接 harness `KnowledgeInjector` 的注入策略（harness 2.0.0 起该类删除；消费编排归 studio 的定案分工）。格式化未走 `KnowledgeQuery.formatForPrompt`——该方法是简化格式（`title: content`），与注入路径富格式（ID/成熟度/层级/标签头）不等价，切换会改变注入输出，故 formatEntry/formatEntrySummary 保留本地复刻；`EXTERNAL_SOURCE_MARKER` 自 harness 2.0.0 包根导出起已切 import 正本 + re-export（字面量全仓唯一）。整体 mock '@dommaker/harness' 的知识测试（quality-gate-events 等）须补 `estimateTokens` + `EXTERNAL_SOURCE_MARKER` 桩。
 - **harness 2.0.0 IngestResult 判别联合（2026-09-30 适配，docs/plans/2026-09-harness-2-upgrade.md）**：`ingestEntry/ingestBatch/ingestExternal` 返回值 `KnowledgeEntry` → `{status:'accepted',entry} | {status:'rejected',entry,reasons}`，`__rejected`/`__rejectReasons` 私有挂字段删除。消费纪律：`status` 窄化后取 `entry`——`ingestWithQualityGate`（rejected → quality_gate 事件 + null）、`conversation-extractor`（rejected → null）、`knowledge-design-doc`（rejected → throw，旧行为拿未落盘 id 谎报 created）。`IngestResult` 未从包根导出，靠返回类型推断窄化，不可 `import type`。

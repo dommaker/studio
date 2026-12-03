@@ -55,6 +55,12 @@ async function main() {
     case 'knowledge':
       await studioKnowledge(args.slice(1));
       break;
+    case 'knowledge-eval-worker': {
+      // eslint-disable-next-line local/no-deep-module-import -- 隐藏 worker 入口不进入模块公共面。
+      const { runRetrievalEvalWorker } = await import('../modules/knowledge/retrieval-eval/worker.js');
+      await runRetrievalEvalWorker(args[1]);
+      break;
+    }
     case 'channel':
       await apiCommand('channels', args.slice(1));
       break;
@@ -97,7 +103,7 @@ async function main() {
       console.log('    studio test               Quick API E2E test (8 checks)');
       console.log('');
       console.log('  数据:');
-      console.log('    studio knowledge <upsert|sync-status>  Knowledge base');
+      console.log('    studio knowledge <upsert|sync-status|eval>  Knowledge base / offline retrieval evaluation');
       console.log('    studio channel <list>      Channel list');
       console.log('    studio env <show>          Environment snapshot');
       console.log('    studio mcp <tools|health|install>  MCP Server management / install read-only MCP into agent');

@@ -23,7 +23,8 @@ import type {
 } from './knowledge-types.js';
 import { logger } from '@dommaker/studio-shared/node';
 import { UNIFIED_KNOWLEDGE_DIR } from './knowledge-singletons.js';
-import { collectSupersededIds, matchesKnowledgeScope } from './learning-metadata.js';
+import { collectSupersededIds, matchesKnowledgeScope, type KnowledgeScopeContext } from './learning-metadata.js';
+import type { UnifiedQuery } from './engine/unified-query.js';
 
 // ── Stop words for keyword extraction ──
 
@@ -60,35 +61,46 @@ export const KNOWLEDGE_QUERY_GUIDANCE = [
   '- 新写入的 Markdown 无需后台索引，立即可查。',
 ].join('\n');
 
+function injectionRecallFilter(scope?: KnowledgeScopeContext) {
+  return {
+    scope: scope ?? {},
+    excludeTags: ['low_quality'],
+    excludeSuperseded: true,
+  };
+}
+
+export async function queryInjectionCandidates(
+  query: UnifiedQuery,
+  agentType: string,
+  scope?: KnowledgeScopeContext,
+  signalLimit?: number,
+): Promise<{ rules: any[]; context: any[]; signals: any[] }> {
+  const recall = injectionRecallFilter(scope);
+  const rules = await query.queryEntries({
+    ...recall,
+    consumptionModes: ['rule'],
+    agentType: normalizeToStage(agentType),
+    status: 'published',
+  });
+  const context = await query.queryEntries({ ...recall, consumptionModes: ['context'], status: 'published' });
+  const signals = query.getIndexes({ ...recall, consumptionModes: ['signal'], limit: signalLimit });
+  return {
+    rules: filterInjectableRuleContextEntries(rules || []),
+    context: filterInjectableRuleContextEntries(context || []),
+    signals: filterInjectableSignalEntries(signals || []),
+  };
+}
+
 export async function injectContextImpl(deps: KnowledgeServiceDeps, agentType: string, opts?: InjectOpts): Promise<InjectContextResult> {
   const injectedIds: string[] = [];
   // §10 依赖项：maxTokens 做实（此前 _opts 未生效，注入预算只有度量无运行时截断）。
   // 缺省回退 INJECT_TOKEN_BUDGET——#91 起 prompt 组装按分段软定额传入有效预算（knowledge 定额 + 池余量）。
   const maxTokens = opts?.maxTokens ?? INJECT_TOKEN_BUDGET;
 
-  // 1. rule — full content injection (constraints must be followed)
-  // R3: isInjectableMaturity — proposal(draft)/archived/deprecated 不注入
-  // ②（wireups）：来源凭证读生产字段 sourceReferences（复数，length>0），
-  // 此前误读单数 sourceReference → 生产恒 false，rule/context 两档恒空。
-  // #612：agentType（= wu.type，可能带 legacy 值 feature/bug/task）先经 normalizeToStage
-  // 归一化到阶段词表再过滤——applicableAgents 为阶段词表（决策 8 单一词表），
-  // 不归一化则 legacy WU 与阶段定向规则零交集，rule 段再度恒空。
-  const stageAgentType = normalizeToStage(agentType);
-  const recall = {
-    scope: opts?.scope ?? {},
-    excludeTags: ['low_quality'],
-    excludeSuperseded: true,
-  };
-  const rules = await deps.query.queryEntries({ ...recall, consumptionModes: ['rule'], agentType: stageAgentType, status: 'published' });
-  const filteredRules = (rules || []).filter((r: any) => hasSourceReferences(r) && !isRoleMemory(r) && r.status !== 'stale' && isInjectableMaturity(r.maturity));
-
-  // 2. context — full content injection (preferences + environment)
-  const context = await deps.query.queryEntries({ ...recall, consumptionModes: ['context'], status: 'published' });
-  const filteredContext = (context || []).filter((c: any) => hasSourceReferences(c) && !isRoleMemory(c) && c.status !== 'stale' && isInjectableMaturity(c.maturity));
-
-  // 3. signal — index injection (informational)
-  const signals = deps.query.getIndexes({ ...recall, consumptionModes: ['signal'], limit: 5 });
-  const filteredSignals = (signals || []).filter((s: any) => !isRoleMemory(s) && s.status !== 'stale' && isInjectableMaturity(s.maturity));
+  // rule/context/signal 候选查询与资格过滤共用正本；signal 在生产注入中取前 5 条。
+  const recall = injectionRecallFilter(opts?.scope);
+  const { rules: filteredRules, context: filteredContext, signals: filteredSignals } =
+    await queryInjectionCandidates(deps.query, agentType, opts?.scope, 5);
 
   // ③（wireups）：注入预算（INJECT_TOKEN_BUDGET）执行 — 候选按注入优先级（成熟度 → 引用计数）排序，
   // 逐个累加 estimateTokens（harness 尺子口径），超预算截断并记 knowledge:inject-trimmed 事件。
@@ -224,13 +236,8 @@ export function searchKeywordImpl(deps: KnowledgeServiceDeps, query: string, opt
     if (keywords.length === 0) return [];
 
     const now = Date.now();
-    const superseded = collectSupersededIds(all);
-    const scored = all
-      .filter((e: any) => e.maturity !== 'archived')
-      .filter((e: any) => !e.tags?.includes('low_quality'))
-      .filter((e: any) => !superseded.has(e.id))
-      .filter((e: any) => !opts?.scope || matchesKnowledgeScope(e, opts.scope))
-      .filter((e: any) => !opts?.type || e.tags?.includes(opts.type))
+    const eligibleEntries = filterSearchEligibleEntries(all, opts);
+    const scored = eligibleEntries
       .map((e: any) => {
         const titleLower = (e.title || '').toLowerCase();
         const contentLower = (e.content || '').toLowerCase();
@@ -279,6 +286,41 @@ export function searchKeywordImpl(deps: KnowledgeServiceDeps, query: string, opt
   } catch {
     return [];
   }
+}
+
+export function filterSearchEligibleEntries(entries: any[], opts?: SearchOpts): any[] {
+  const superseded = collectSupersededIds(entries);
+  return entries
+    .filter((entry: any) => entry.maturity !== 'archived')
+    .filter((entry: any) => !entry.tags?.includes('low_quality'))
+    .filter((entry: any) => !superseded.has(entry.id))
+    .filter((entry: any) => !opts?.scope || matchesKnowledgeScope(entry, opts.scope))
+    .filter((entry: any) => !opts?.type || entry.tags?.includes(opts.type));
+}
+
+export function ruleContextInjectionExclusionReasons(entry: any): string[] {
+  const reasons: string[] = [];
+  if (!hasSourceReferences(entry)) reasons.push('missing-source-references');
+  if (isRoleMemory(entry)) reasons.push('role-memory');
+  if (entry.status === 'stale') reasons.push('stale');
+  if (!isInjectableMaturity(entry.maturity)) reasons.push('maturity-not-injectable');
+  return reasons;
+}
+
+export function signalInjectionExclusionReasons(entry: any): string[] {
+  const reasons: string[] = [];
+  if (isRoleMemory(entry)) reasons.push('role-memory');
+  if (entry.status === 'stale') reasons.push('stale');
+  if (!isInjectableMaturity(entry.maturity)) reasons.push('maturity-not-injectable');
+  return reasons;
+}
+
+export function filterInjectableRuleContextEntries(entries: any[]): any[] {
+  return entries.filter(entry => ruleContextInjectionExclusionReasons(entry).length === 0);
+}
+
+export function filterInjectableSignalEntries(entries: any[]): any[] {
+  return entries.filter(entry => signalInjectionExclusionReasons(entry).length === 0);
 }
 
 // ── 注入/检索私有 helpers（absorbed from KnowledgeBus / prompt-builder）──

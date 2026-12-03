@@ -86,7 +86,7 @@ describe('studioKnowledge 本地分支（不发请求）', () => {
   it('旧 list/show/search 不再委托，只展示现行 knowledge 用法', async () => {
     await data.studioKnowledge(['search', 'keyword']);
     const out = logs.join('\n');
-    expect(out).toContain('studio knowledge <upsert|sync-status>');
+    expect(out).toContain('studio knowledge <upsert|sync-status|eval>');
     expect(out).not.toContain('list|show|search');
   });
 });

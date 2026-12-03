@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "searchCases": [
+    {
+      "id": "search-orion-checklist",
+      "query": "orion checklist",
+      "grepPatterns": ["orion checklist"],
+      "expectedEntryIds": ["demo-release-checklist"]
+    }
+  ],
+  "injectionCases": [
+    {
+      "id": "inject-orion-implement",
+      "agentType": "implement",
+      "maxTokens": 2000,
+      "expectedEntryIds": ["demo-release-checklist"]
+    }
+  ]
+}

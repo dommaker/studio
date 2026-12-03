@@ -118,8 +118,23 @@ export async function studioKnowledge(args: string[]) {
         console.log(JSON.stringify(await r.json(), null, 2));
         break;
       }
+      case 'eval': {
+        const evalArgs = args.slice(1);
+        if (evalArgs.some(arg => arg !== '--force')) {
+          console.error('Usage: studio knowledge eval [--force]');
+          process.exitCode = 1;
+          return;
+        }
+        // 模块总出口会加载真实知识单例；runner 必须在父进程保持未装配状态。
+        // eslint-disable-next-line local/no-deep-module-import
+        const { runRetrievalEval } = await import('../modules/knowledge/retrieval-eval/index.js');
+        const report = await runRetrievalEval({ force: evalArgs.includes('--force') });
+        console.log(JSON.stringify(report, null, 2));
+        process.exitCode = report.status === 'succeeded' ? 0 : 1;
+        break;
+      }
       default:
-        console.log('studio knowledge <upsert|sync-status>');
+        console.log('studio knowledge <upsert|sync-status|eval>');
     }
   } catch (e: any) {
     if (e?.cause?.code === 'ECONNREFUSED') {

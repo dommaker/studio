@@ -1,0 +1,30 @@
+[
+  {
+    "id": "demo-release-checklist",
+    "type": "guideline",
+    "title": "Orion release checklist",
+    "maturity": "verified",
+    "layer": "project",
+    "tags": ["sample"],
+    "applicablePhases": [],
+    "lastReferenced": "2026-01-01T00:00:00.000Z",
+    "created": "2026-01-01T00:00:00.000Z",
+    "consumptionMode": "signal",
+    "origin": "human",
+    "tokenCount": 20
+  },
+  {
+    "id": "demo-cache-with-hyphens",
+    "type": "guideline",
+    "title": "Orion cache notes",
+    "maturity": "verified",
+    "layer": "project",
+    "tags": ["sample"],
+    "applicablePhases": [],
+    "lastReferenced": "2026-01-01T00:00:00.000Z",
+    "created": "2026-01-01T00:00:00.000Z",
+    "consumptionMode": "signal",
+    "origin": "human",
+    "tokenCount": 20
+  }
+]
