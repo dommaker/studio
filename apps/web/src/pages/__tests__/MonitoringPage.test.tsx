@@ -23,17 +23,7 @@ const { mockGetOverview, mockGetEfficiency, mockGetFlywheel, mockGetOverhead } =
 vi.mock('../../api/monitoring', () => ({
   monitoringApi: {
     getOverview: mockGetOverview,
-    getFlywheel: mockGetFlywheel.mockResolvedValue({
-      // 契约驱动迁移（批次 5/7）：响应统一 `{ data }` 壳
-      data: { data: {
-        quality: 42, hitRate: 67, improvement: 10, freshness: 80,
-        source: 'events',
-        proposalsPendingReview: 3,
-        extraction: { count30d: 2, totalTokens30d: 1500 },
-        windowDays: 30,
-        timestamp: '2026-07-19T00:00:00Z',
-      } },
-    }),
+    getFlywheel: mockGetFlywheel,
     getOverhead: mockGetOverhead.mockResolvedValue({
       data: { data: {
         windowDays: 30, executions: 4, workUnits: 3,
@@ -79,6 +69,41 @@ vi.mock('../../components/monitoring/NeedsAttentionSection', () => ({
 
 import { MonitoringPage } from '../MonitoringPage';
 import { useMonitoringStore } from '../../stores/monitoringStore';
+
+function successfulRetrievalEval() {
+  return {
+    status: 'ok',
+    lastAttemptAt: '2026-12-03T22:00:00.000Z',
+    lastSuccessAt: '2026-12-03T23:00:00.000Z',
+    lastError: null,
+    stale: false,
+    report: {
+      inputSignature: 'signature-1', knowledgeHash: 'knowledge-1', caseSetHash: 'cases-1',
+      snapshotsHash: 'snapshots-1', promptOverridesHash: 'overrides-1',
+      runnerVersion: 'runner-1', studioVersion: 'studio-1', harnessVersion: 'harness-1',
+      grep: { status: 'ok', macro: { recallAll: 0.75, completeMissRate: 0.25, archivedPollutionRate: 0.1 } },
+      keyword: { status: 'ok', macro: { recall5: 0.5, recall10: 0.75, archivedPollutionRate: null } },
+      injection: {
+        status: 'ok', macro: { preTrimRecall: 1, postTrimRecall: 0.5, archivedPollutionRate: 0 },
+        trimmedExpectedCount: 2,
+      },
+      searchCoverage: { status: 'ok', eligibleCount: 5, coveredCount: 3, coverageRate: 0.6, uncoveredCount: 2 },
+      injectionCoverage: { status: 'ok', eligibleCount: 4, coveredCount: 1, coverageRate: 0.25, uncoveredCount: 3 },
+    },
+  };
+}
+
+function flywheelResponse(retrievalEval = successfulRetrievalEval()) {
+  return {
+    data: { data: {
+      quality: 42, hitRate: 67, improvement: 10, freshness: 80,
+      source: 'events', proposalsPendingReview: 3,
+      extraction: { count30d: 2, totalTokens30d: 1500 },
+      retrievalEval,
+      windowDays: 30, timestamp: '2026-07-19T00:00:00Z',
+    } },
+  };
+}
 
 /** 默认 overview 响应：evidence + roles + humanIntervention 三段（#398 起消费） */
 function defaultOverview() {
@@ -136,6 +161,7 @@ describe('MonitoringPage', () => {
     vi.clearAllMocks();
     useMonitoringStore.getState().__resetForTests();
     mockGetOverview.mockResolvedValue(defaultOverview());
+    mockGetFlywheel.mockResolvedValue(flywheelResponse());
     mockGetEfficiency.mockResolvedValue(emptyEfficiency());
     mockListPendingReview.mockResolvedValue({
       data: { data: {
@@ -249,6 +275,66 @@ describe('MonitoringPage', () => {
     expect(screen.queryByText('新鲜度')).toBeNull();
     expect(screen.queryByText(/提取次数/)).toBeNull();
     expect(screen.getByTestId('flywheel-stat').textContent).toBe('67%');
+  });
+
+  it('检索召回评测成功态：展示状态、时间、三链路指标、覆盖率与 null 文案', async () => {
+    render(<MonitoringPage />);
+    await openMetrics();
+
+    expect(await screen.findByText('检索召回评测')).toBeDefined();
+    expect(screen.getByText('最近执行成功')).toBeDefined();
+    expect(screen.getByText(/最近尝试：/).textContent).toContain(new Date('2026-12-03T22:00:00.000Z').toLocaleString('zh-CN'));
+    expect(screen.getByText(/最近成功：/).textContent).toContain(new Date('2026-12-03T23:00:00.000Z').toLocaleString('zh-CN'));
+    const valueOf = (label: string) => screen.getByText(label).nextElementSibling?.textContent;
+    expect(valueOf('Grep recall@all')).toBe('75.0%');
+    expect(valueOf('Grep 完全漏召率')).toBe('25.0%');
+    expect(valueOf('Grep 归档污染率')).toBe('10.0%');
+    expect(valueOf('Keyword recall@5')).toBe('50.0%');
+    expect(valueOf('Keyword recall@10')).toBe('75.0%');
+    expect(valueOf('Keyword 归档污染率')).toBe('暂无数据');
+    expect(valueOf('injectContext 裁剪前 recall')).toBe('100.0%');
+    expect(valueOf('injectContext 裁剪后 recall')).toBe('50.0%');
+    expect(valueOf('injectContext 裁剪漏失')).toBe('2');
+    expect(valueOf('injectContext 归档污染率')).toBe('0.0%');
+    expect(valueOf('检索考卷覆盖率')).toBe('60.0%（未覆盖 2）');
+    expect(valueOf('注入考卷覆盖率')).toBe('25.0%（未覆盖 3）');
+    expect(screen.queryByRole('button', { name: /运行评测|重新评测/ })).toBeNull();
+  });
+
+  it('检索召回评测无记录：明确显示无数据，不展示 0 分成绩', async () => {
+    mockGetFlywheel.mockResolvedValue(flywheelResponse({
+      status: 'insufficient-data', lastAttemptAt: null, lastSuccessAt: null,
+      lastError: null, stale: null, report: null,
+    }));
+    render(<MonitoringPage />);
+    await openMetrics();
+
+    expect(await screen.findByText('暂无评测成绩')).toBeDefined();
+    expect(screen.getByText('暂无评测记录')).toBeDefined();
+    expect(screen.getByText('暂无可信成绩')).toBeDefined();
+    expect(screen.getByText('最近尝试：-')).toBeDefined();
+    expect(screen.getByText('最近成功：-')).toBeDefined();
+    expect(screen.queryByText('Grep recall@all')).toBeNull();
+  });
+
+  it('检索召回评测失败且过期：同时展示错误、历史成功时间和旧成绩', async () => {
+    mockGetFlywheel.mockResolvedValue(flywheelResponse({
+      ...successfulRetrievalEval(),
+      status: 'failed',
+      lastAttemptAt: '2026-12-11T22:00:00.000Z',
+      lastError: 'rg is unavailable',
+      stale: true,
+    }));
+    render(<MonitoringPage />);
+    await openMetrics();
+
+    expect(await screen.findByText('最近执行失败')).toBeDefined();
+    expect(screen.getByText('最近失败：rg is unavailable')).toBeDefined();
+    expect(screen.getByText('以下成绩来自最近成功，不是本次失败的成绩')).toBeDefined();
+    expect(screen.getByText('成绩已过期（超过 7 天未成功）')).toBeDefined();
+    expect(screen.getByText(/最近成功：/).textContent).toContain(new Date('2026-12-03T23:00:00.000Z').toLocaleString('zh-CN'));
+    expect(screen.getByText('Grep recall@all').nextElementSibling?.textContent).toBe('75.0%');
+    expect(screen.queryByText('最近执行成功')).toBeNull();
   });
 
   it('注入预算占用图表化：主数字 + 预算用量条（caption 含平均注入/参考值）', async () => {
@@ -512,6 +598,7 @@ describe('MonitoringPage — 告警下钻（E4）', () => {
     vi.clearAllMocks();
     useMonitoringStore.getState().__resetForTests();
     mockGetOverview.mockResolvedValue(defaultOverview());
+    mockGetFlywheel.mockResolvedValue(flywheelResponse());
     mockGetEfficiency.mockResolvedValue(emptyEfficiency());
     mockListPendingReview.mockResolvedValue({ data: { data: { entries: [], total: 0 } } });
     mockEventSearch.mockResolvedValue({ data: { data: { events: [], total: 0, nextCursor: null } } });
@@ -557,6 +644,7 @@ describe('MonitoringPage — 子拉取失败错误行（web-ux-optional-fixes St
     vi.clearAllMocks();
     useMonitoringStore.getState().__resetForTests();
     mockGetOverview.mockResolvedValue(defaultOverview());
+    mockGetFlywheel.mockResolvedValue(flywheelResponse());
     mockGetEfficiency.mockResolvedValue(emptyEfficiency());
     mockListPendingReview.mockResolvedValue({ data: { data: { entries: [], total: 0 } } });
     mockEventSearch.mockResolvedValue({ data: { data: { events: [], total: 0, nextCursor: null } } });

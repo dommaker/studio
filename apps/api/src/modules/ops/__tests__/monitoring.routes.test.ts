@@ -1,7 +1,7 @@
 // Contract test: Monitoring Routes — MVP-2 + MVP-6
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
-const { mockGetAgentSummary, mockGetStats, mockGetOverviewMetrics, mockGetEfficiencyMetrics } = vi.hoisted(() => {
+const { mockGetAgentSummary, mockGetStats, mockGetFlywheelStats, mockGetOverviewMetrics, mockGetEfficiencyMetrics } = vi.hoisted(() => {
   const percentile = { count: 0, p50Hours: null, p95Hours: null };
   return {
     mockGetAgentSummary: vi.fn().mockResolvedValue({
@@ -16,6 +16,16 @@ const { mockGetAgentSummary, mockGetStats, mockGetOverviewMetrics, mockGetEffici
       workunits: { total: 5, unassigned: 2, active: 1, in_review: 1, done: 1, blocked: 0, closed: 0 },
       agents: { total: 1, idle: 1, active: 0, terminated: 0 },
       recent: { completedLast24h: 1, failedLast24h: 0 },
+    }),
+    mockGetFlywheelStats: vi.fn().mockResolvedValue({
+      quality: 0, hitRate: 0, improvement: 0, freshness: 0,
+      source: 'insufficient-data', proposalsPendingReview: 0,
+      extraction: { count30d: 0, totalTokens30d: 0 },
+      retrievalEval: {
+        status: 'insufficient-data', lastAttemptAt: null, lastSuccessAt: null,
+        lastError: null, stale: null, report: null,
+      },
+      windowDays: 30, timestamp: '2026-12-04T00:00:00.000Z',
     }),
     mockGetOverviewMetrics: vi.fn().mockResolvedValue({
       windowDays: 7, generatedAt: '2026-07-27T00:00:00.000Z', source: 'events',
@@ -88,6 +98,7 @@ vi.mock('../monitoring.service.js', () => ({
     return {
       getAgentSummary: mockGetAgentSummary,
       getStats: mockGetStats,
+      getFlywheelStats: mockGetFlywheelStats,
     };
   }),
 }));
@@ -132,6 +143,21 @@ describe('Monitoring Routes', () => {
     expect(res.body.data.workunits.total).toBe(5);
     expect(res.body.data.agents.total).toBe(1);
     expect(res.body.data.recent.completedLast24h).toBe(1);
+  });
+
+  it('GET /flywheel returns the read-only retrieval eval projection', async () => {
+    const req = {} as any;
+    const res = mockRes();
+    const handler = router.stack.find((l: any) => l.route?.path === '/flywheel')?.route?.stack[0]?.handle;
+
+    await handler!(req, res, () => {});
+
+    expect(res.statusCode).toBe(200);
+    expect(res.body.data.retrievalEval).toEqual({
+      status: 'insufficient-data', lastAttemptAt: null, lastSuccessAt: null,
+      lastError: null, stale: null, report: null,
+    });
+    expect(mockGetFlywheelStats).toHaveBeenCalledTimes(1);
   });
 
   it('GET /agents returns 500 on service error', async () => {
