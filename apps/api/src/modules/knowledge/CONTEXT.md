@@ -1,6 +1,6 @@
 # apps/api/src/modules/knowledge
 
-> Updated: 2026-12-02（#613：新增 Grep / keyword / injectContext 离线召回评测；前次：2026-11-26 #761）
+> Updated: 2026-12-04（#774：检索评测周调度与只读状态展示；前次：2026-12-02 #613）
 
 ### 职责
 
@@ -27,6 +27,7 @@
 | `knowledge-produce` | `knowledge-produce.ts` | Produce 实现体（#669 刀2）：extractFromExecution/extractFromConversation/recordPattern/recordIncident/recordTrend/recordAnalystAccuracy 的模块级 impl（deps 显式传入） |
 | `knowledge-consume` | `knowledge-consume.ts` | Consume 实现体（#669 刀3）：injectContext/keyword search impl + 注入/检索 helpers（STOP_WORDS/TYPE_WEIGHT/extractKeywords/stripFormat/注入闸门/injectPriority）+ INJECT_TOKEN_BUDGET / KNOWLEDGE_QUERY_GUIDANCE 常量正本（门面 re-export）；#761 删除 semantic/hybrid 与 RAG probe；#613 导出搜索资格 predicate 与注入候选查询正本供生产与评测共用 |
 | `runRetrievalEval` | `retrieval-eval/index.ts` | #613 离线检索评测唯一功能入口：固定并哈希知识/考卷/快照/prompt overrides，在隔离子进程执行真实 rg、KnowledgeService.search/injectContext 与 UnifiedQuery，输出三路径指标和分路径覆盖率；仅向真实数据区追加 `retrieval-evals/runs.jsonl`，同 UTC 日同签名成功成绩默认跳过，`force` 可重跑 |
+| `RetrievalEvalScheduler` | `scheduling/retrieval-eval-scheduler.ts` | #774 每周调用 `runRetrievalEval`，启动不补跑、停止清 timer；可选 `beforeRun` 是 #775 评测前候选检查挂接点，未接入时直接跑既有考卷；不复制 runner 幂等或失败记录逻辑 |
 | `knowledge-track` | `knowledge-track.ts` | Track 实现体（#669 刀2）：recordConsumption/recordOutcome/recordSkillExecution impl；#718 outcome 与最终 consumption 均携带 WU/Assignment/StepRecord/final verification，referencedBy 优先关联 Assignment |
 | `knowledge-lifecycle` | `knowledge-lifecycle.ts` | Lifecycle 实现体（#669 刀2）：promote/demote/decay/merge/graduateConstraint impl；#723 起 draft 人审 promote 为 verified 时清除 `low_quality` 待审标记，避免审批后仍被浏览与注入过滤 |
 | `knowledge-measure` | `knowledge-measure.ts` | Measure 实现体（#669 刀2）：getFlywheelMetrics/getHealthReport/getAuditReport/getAnalystAccuracy/getStats impl（实算内核在 knowledge-metrics 纯函数） |
@@ -76,7 +77,8 @@ knowledge/
 │   ├── eval-case-generator.ts # Producer: 评估用例
 │   └── eval-case-store.ts     # EvalCaseStore（评估用例持久化）
 ├── scheduling/                # 周期调度（2026-10-16 P1.5 归位）
-│   ├── evolution-scheduler.ts # 周期任务调度（G-005 模式挖掘 + eval spring cleaning）
+│   ├── evolution-scheduler.ts # 周期任务调度（G-005 模式挖掘 + eval spring cleaning + #774 周评测）
+│   ├── retrieval-eval-scheduler.ts # 每周检索评测 + #775 候选检查挂接点
 │   └── knowledge-sync.service.ts # 自动同步 + 新鲜度检测（detectStaleness async——git log 走 core/exec-async）
 ├── routes/                    # HTTP 路由层（2026-10-16 P1.5 归位）
 │   ├── routes.ts              # API 路由门面（挂载子路由，导出 knowledgeRoutes/knowledgeInternalRoutes 不变）

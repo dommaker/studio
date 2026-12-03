@@ -1,10 +1,12 @@
 import { logger } from '@dommaker/studio-shared/node';
+import { RetrievalEvalScheduler } from './retrieval-eval-scheduler.js';
 /**
  * Knowledge Evolution Scheduler
  *
  * 定时执行的周期任务：
  * - 每天交互模式挖掘（G-005，启动时立即执行一次）
  * - 每天 eval spring cleaning（Better-Harness，标记饱和 eval cases）
+ * - 每周知识检索召回评测（#774，启动时不补跑）
  *
  * #149（2026-08-15）：document-store 退役，原 decay check（归档过期文档）与
  * meso evolution（项目级模式识别）两个定时任务随知识进化引擎一并摘除——
@@ -16,6 +18,7 @@ const PATTERN_INTERVAL_MS = 24 * 60 * 60 * 1000;   // 每天模式挖掘
 
 let patternTimer: NodeJS.Timeout | null = null;
 let evalCleanTimer: NodeJS.Timeout | null = null;
+const retrievalEvalScheduler = new RetrievalEvalScheduler();
 
 async function runPatternMining(): Promise<void> {
   try {
@@ -54,7 +57,8 @@ export function startEvolutionScheduler(): void {
     }
   }, DECAY_INTERVAL_MS);
 
-  logger.info('Knowledge evolution scheduler started (pattern: 24h, eval_clean: 24h)');
+  retrievalEvalScheduler.start();
+  logger.info('Knowledge evolution scheduler started (pattern: 24h, eval_clean: 24h, retrieval_eval: 7d)');
 }
 
 /**
@@ -69,5 +73,6 @@ export function stopEvolutionScheduler(): void {
     clearInterval(evalCleanTimer);
     evalCleanTimer = null;
   }
+  retrievalEvalScheduler.stop();
   logger.info('Knowledge evolution scheduler stopped');
 }

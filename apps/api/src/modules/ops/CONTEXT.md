@@ -15,7 +15,7 @@
 
 - `prometheus-metrics.ts` — Prometheus 注册表与 `getMetrics`（#683 自 `src/monitoring/index.ts` 迁入）
 - `monitoring.routes.ts` — Express 路由器，挂载 `/agents`、`/stats`、`/flywheel`、`/overhead`、`/overview`、`/efficiency` 六个 GET 端点
-- `monitoring.service.ts` — `MonitoringService` 监控服务类，封装聚合逻辑，依赖 `KnowledgeMetricsSource` 获取度量数据
+- `monitoring.service.ts` — `MonitoringService` 监控服务类，封装聚合逻辑，依赖 `KnowledgeMetricsSource` 获取度量数据；#774 `/flywheel` 增加 `retrievalEval` 只读投影，折叠最近尝试/成功、失败与 stale，HTTP 不触发评测
 - `metrics.service.ts` — D16 指标聚合服务：`getOverviewMetrics({windowDays})`，60s 内存缓存 + 同 key miss single-flight，`invalidateCache()` 测试用
 - `overview-projection.ts` — PERF-05 按日窗口投影：WU events 经 `WorkUnitEventLogReader.readCommitted` 以完整行 `dev/ino/offset` 增量恢复，`sourceId` 保留原 events 路径哈希 projection key，`withProjectionLock` 封装原 `events.jsonl.overview.lock`，Ops 不接触 events 物理路径；#772 起 human source head/delta/query 全经 Channels `ChannelMessageReadPort`，不再拼 messages 物理路径；每频道 head 同含文件代际，压实换 inode 后即使再增长过旧 offset 也重建，更新/墓碑仅重建对应频道；90 天数据仅在 UTC 日变化时 prune，落 `logs/projections/`
 - `metrics-aggregate.ts` — D16 聚合公共面（`aggregateOverview` 经 `metrics-overview.ts` re-export；`aggregateCacheHitRate` / `aggregateSectionTrim` / `aggregateContextComparison` 留本文件，均经 `metrics.service.ts` re-export）；`metrics-overview.ts` — Overview 采样上下文 + 11 个指标组纯函数与 `aggregateOverview` 编排（2026-10-17 纯平移，既有 metrics.service 测试锁定口径）
@@ -41,7 +41,7 @@
 - `default` (Router) — `monitoring.routes.ts`（深路径动态 import 仅限 route-registry 白名单）
 - `MonitoringService` / `MetricsService` / `INJECTED_TOKEN_BUDGET` / `OVERHEAD_RATIO_BUDGET` 等维持深路径消费现状（bench、模块内测试、prompt-composer 测试）
 - `KnowledgeMetricsSource` (接口) — 知识度量源接口（DI 注入，默认 lazy 获取生产单例，避免模块加载期副作用），定义 `getFlywheelMetrics` 和 `getAuditReport`
-- `FlywheelStats` / `OverheadStats` / `AgentSummary` / `AgentCurrentWorkUnit` / `AgentPmoSummary` / `MonitoringServiceDeps`（接口）— M1/M2 指标类型与 /monitoring/agents 聚合类型
+- `FlywheelStats` / `RetrievalEvalStatus` / `RetrievalEvalSummary` / `OverheadStats` / `AgentSummary` / `AgentCurrentWorkUnit` / `AgentPmoSummary` / `MonitoringServiceDeps`（接口）— M1/M2 指标类型与 /monitoring/agents 聚合类型；检索评测 summary 含哈希/版本、三链路 macro、裁剪漏失与未覆盖数量，null 不转 0
 
 ### 依赖关系
 

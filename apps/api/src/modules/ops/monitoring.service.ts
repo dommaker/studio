@@ -1,8 +1,9 @@
 // Monitoring Service — Agent Network aggregation (MVP-2 + MVP-6)
 import { FileStore } from '@dommaker/studio-shared';
-import type { AuditReport, FlywheelMetrics } from '../knowledge/index.js';
+import { studioPath } from '@dommaker/studio-shared/studio-dir';
+import { readFile } from 'node:fs/promises';
+import type { AuditReport, FlywheelMetrics, RetrievalEvalMetrics, RetrievalEvalReport } from '../knowledge/index.js';
 import type { ProjectData } from '../pmo/index.js';
-import * as os from 'node:os';
 import * as path from 'node:path';
 // #342：窗口读口（尾部倒读 + 窗口外早停）——getOverheadStats 事件读切到此读口
 import { readStudioEventsSince } from '../../utils/studio-events-tail.js';
@@ -35,6 +36,31 @@ export interface KnowledgeMetricsSource {
   getAuditReport(opts?: { eventsFile?: string; windowDays?: number }): Promise<AuditReport>;
 }
 
+export interface RetrievalEvalSummary {
+  inputSignature: string;
+  knowledgeHash: string;
+  caseSetHash: string;
+  snapshotsHash: string;
+  promptOverridesHash: string;
+  runnerVersion: string;
+  studioVersion: string;
+  harnessVersion: string;
+  grep: Pick<RetrievalEvalMetrics['grep'], 'status' | 'macro'>;
+  keyword: Pick<RetrievalEvalMetrics['keyword'], 'status' | 'macro'>;
+  injection: Pick<RetrievalEvalMetrics['injection'], 'status' | 'macro'> & { trimmedExpectedCount: number };
+  searchCoverage: Pick<RetrievalEvalMetrics['searchCoverage'], 'status' | 'eligibleCount' | 'coveredCount' | 'coverageRate'> & { uncoveredCount: number };
+  injectionCoverage: Pick<RetrievalEvalMetrics['injectionCoverage'], 'status' | 'eligibleCount' | 'coveredCount' | 'coverageRate'> & { uncoveredCount: number };
+}
+
+export interface RetrievalEvalStatus {
+  status: 'ok' | 'failed' | 'insufficient-data';
+  lastAttemptAt: string | null;
+  lastSuccessAt: string | null;
+  lastError: string | null;
+  stale: boolean | null;
+  report: RetrievalEvalSummary | null;
+}
+
 /** M1: 飞轮指标（knowledge-service 实算的透传 + proposal 待审数 + 提取活动） */
 export interface FlywheelStats {
   quality: number;
@@ -46,6 +72,7 @@ export interface FlywheelStats {
   /** maturity=draft 的 proposal 数（审核前不参与注入） */
   proposalsPendingReview: number;
   extraction: { count30d: number; totalTokens30d: number };
+  retrievalEval: RetrievalEvalStatus;
   windowDays: number;
   timestamp: string;
 }
@@ -138,6 +165,71 @@ export interface MonitoringStats {
 
 function countByStatus(snapshots: Array<{ status: string; completedAt: string | null; updatedAt: string }>, status: string): number {
   return snapshots.filter(s => s.status === status).length;
+}
+
+function summarizeRetrievalEval(record: RetrievalEvalReport & { metrics: RetrievalEvalMetrics }): RetrievalEvalSummary {
+  const { metrics } = record;
+  const coverage = (value: RetrievalEvalMetrics['searchCoverage']) => ({
+    status: value.status,
+    eligibleCount: value.eligibleCount,
+    coveredCount: value.coveredCount,
+    coverageRate: value.coverageRate,
+    uncoveredCount: value.uncoveredEntryIds.length,
+  });
+  return {
+    inputSignature: record.inputSignature,
+    knowledgeHash: record.knowledgeHash,
+    caseSetHash: record.caseSetHash,
+    snapshotsHash: record.snapshotsHash,
+    promptOverridesHash: record.promptOverridesHash,
+    runnerVersion: record.runnerVersion,
+    studioVersion: record.studioVersion,
+    harnessVersion: record.harnessVersion,
+    grep: { status: metrics.grep.status, macro: metrics.grep.macro },
+    keyword: { status: metrics.keyword.status, macro: metrics.keyword.macro },
+    injection: {
+      status: metrics.injection.status,
+      macro: metrics.injection.macro,
+      trimmedExpectedCount: metrics.injection.cases.reduce((sum, item) => sum + item.trimmedExpectedEntryIds.length, 0),
+    },
+    searchCoverage: coverage(metrics.searchCoverage),
+    injectionCoverage: coverage(metrics.injectionCoverage),
+  };
+}
+
+function hasRetrievalEvalMetrics(record: RetrievalEvalReport): record is RetrievalEvalReport & { metrics: RetrievalEvalMetrics } {
+  return record.status === 'succeeded' && record.metrics !== undefined;
+}
+
+async function readRetrievalEvalStatus(rootDir?: string, now = new Date()): Promise<RetrievalEvalStatus> {
+  const file = rootDir === undefined
+    ? studioPath('retrieval-evals', 'runs.jsonl')
+    : path.resolve(rootDir, 'retrieval-evals', 'runs.jsonl');
+  const content = await readFile(file, 'utf8').catch((error: NodeJS.ErrnoException) => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  const records = content === null
+    ? []
+    : content.split('\n').filter(Boolean).map(line => JSON.parse(line) as RetrievalEvalReport);
+  const latest = records.at(-1);
+  let latestSuccess: (RetrievalEvalReport & { metrics: RetrievalEvalMetrics }) | undefined;
+  for (let i = records.length - 1; i >= 0; i--) {
+    const record = records[i];
+    if (hasRetrievalEvalMetrics(record)) {
+      latestSuccess = record;
+      break;
+    }
+  }
+  const lastSuccessAt = latestSuccess?.finishedAt ?? null;
+  return {
+    status: !latestSuccess ? 'insufficient-data' : latest?.status === 'failed' ? 'failed' : 'ok',
+    lastAttemptAt: latest?.startedAt ?? null,
+    lastSuccessAt,
+    lastError: latest?.status === 'failed' ? latest.error ?? 'Unknown retrieval eval error' : null,
+    stale: lastSuccessAt === null ? null : now.getTime() - new Date(lastSuccessAt).getTime() > 7 * 24 * 60 * 60 * 1000,
+    report: latestSuccess ? summarizeRetrievalEval(latestSuccess) : null,
+  };
 }
 
 export class MonitoringService {
@@ -260,14 +352,15 @@ export class MonitoringService {
   }
 
   /**
-   * M1: 飞轮指标聚合 — 透传 knowledgeService 实算结果 + proposal 待审数 + 提取活动（30 天）。
-   * 不在此重算，保证与 /api/v1/knowledge-service/flywheel|audit 口径一致。
+   * M1: 飞轮指标聚合 — 透传 knowledgeService 实算结果 + proposal 待审数 + 提取活动（30 天）
+   * + #774 检索评测运行记录只读投影；HTTP 读请求不触发评测。
    */
-  async getFlywheelStats(opts?: { eventsFile?: string; windowDays?: number }): Promise<FlywheelStats> {
+  async getFlywheelStats(opts?: { eventsFile?: string; windowDays?: number; retrievalEvalRootDir?: string }): Promise<FlywheelStats> {
     const knowledge = await this.getKnowledge();
-    const [metrics, audit] = await Promise.all([
+    const [metrics, audit, retrievalEval] = await Promise.all([
       knowledge.getFlywheelMetrics(opts),
       knowledge.getAuditReport(opts),
+      readRetrievalEvalStatus(opts?.retrievalEvalRootDir),
     ]);
     return {
       quality: metrics.quality,
@@ -280,6 +373,7 @@ export class MonitoringService {
         count30d: audit.extractionActivity.count,
         totalTokens30d: audit.extractionActivity.totalTokens,
       },
+      retrievalEval,
       windowDays: audit.eventCounts.windowDays,
       timestamp: new Date().toISOString(),
     };
