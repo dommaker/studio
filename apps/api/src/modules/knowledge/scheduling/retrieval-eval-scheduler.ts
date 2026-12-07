@@ -24,7 +24,12 @@ export class RetrievalEvalScheduler {
   }
 
   async run(): Promise<RetrievalEvalReport> {
-    await this.beforeRun?.(this.rootDir);
+    try {
+      await this.beforeRun?.(this.rootDir);
+    } catch (error) {
+      // #775：候选生成是可选前置步骤，失败不得阻断既有正式考卷评测。
+      logger.warn('Retrieval eval candidate generation failed; continuing existing eval', { error: String(error) });
+    }
     return this.runEval(this.rootDir === undefined ? {} : { rootDir: this.rootDir });
   }
 

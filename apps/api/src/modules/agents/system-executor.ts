@@ -190,9 +190,18 @@ export class SystemExecutor {
   }
 
   async runJson<T>(prompt: string, options?: SystemExecutorOptions): Promise<T> {
+    return (await this.runJsonDetailed<T>(prompt, options)).value;
+  }
+
+  /** 与 runJson 同一 envelope 解析，同时保留真实 usage 供调用方执行 token 预算。 */
+  async runJsonDetailed<T>(
+    prompt: string,
+    options?: SystemExecutorOptions,
+  ): Promise<SystemExecutorResult & { value: T }> {
     const result = await this.run(prompt, options);
     try {
       const parsed: unknown = JSON.parse(result.output);
+      let value: T;
       // claude --output-format json --verbose：stdout 是 stream-json 事件数组，
       // 模型产出在末位 type=result 事件的 .result 字符串里（#364）
       if (Array.isArray(parsed)) {
@@ -200,14 +209,15 @@ export class SystemExecutor {
         if (typeof envelope?.result !== 'string') {
           throw new Error('no result event in stream-json array output');
         }
-        return JSON.parse(envelope.result) as T;
-      }
-      // claude 无 --verbose / 其他 envelope 形态：{type:"result", result:"<json>"} 同样解包
-      if (parsed && typeof parsed === 'object' && (parsed as { type?: unknown }).type === 'result'
+        value = JSON.parse(envelope.result) as T;
+      } else if (parsed && typeof parsed === 'object' && (parsed as { type?: unknown }).type === 'result'
         && typeof (parsed as { result?: unknown }).result === 'string') {
-        return JSON.parse((parsed as { result: string }).result) as T;
+        // claude 无 --verbose / 其他 envelope 形态：{type:"result", result:"<json>"} 同样解包
+        value = JSON.parse((parsed as { result: string }).result) as T;
+      } else {
+        value = parsed as T;
       }
-      return parsed as T;
+      return { ...result, value };
     } catch (err) {
       throw new SystemExecutorJsonParseError(result.output, err);
     }

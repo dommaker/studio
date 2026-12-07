@@ -53,7 +53,7 @@ data/
 - 用户配置：`config.env`、`providers.json`（provider 覆盖，深合并语义，`packages/studio-shared/src/providers.ts:242`；可选，用户创建）。
 - 认证与密钥：`users.json`、`sessions.json`（auth session 数组）、`.daemon/`（`jwt-secret`、`encryption-key`、`admin-token` 等，CLI 自举，`apps/api/src/cli/server.ts:39-61`）。
 - 索引与状态：`skills-index.json`、`mcp-permissions.json`、`projects.json`（CLI 工程注册清单，与 `projects/` 目录是两回事）、`active-project`（CLI 当前项目指针）。`session-checkpoint.json` 自 #716 起仅为退役 Git 伪会话摘要的 legacy 遗留，不再有活跃读写方。
-- 程序数据目录：`agents-registry/`、`auditor/`（daily-snapshots.jsonl append-only）、`data/` 见①、`distill/`（提案与 runs jsonl）、`knowledge/`（FileKnowledgeStore 唯一库 + resolution md）、`memory/<roleId>/`（角色记忆 MEMORY.md、topics/*.md、draft.jsonl；#718 增 maintenance.jsonl 持久维护 run，topic frontmatter 记录 learning/usage/verification/lifecycle，archive 保留原文可恢复）、`okr/`（含 kr-history.jsonl append-only）、`projects/`（PMO 项目逐文件 JSON）、`retrieval-evals/`（#613：人工维护 `cases.json`，程序追加 `runs.jsonl`；不放进 `knowledge/`，避免被条目扫描）、`skills/`（每 skill 一子目录，hash 升级机制）、`snapshots/`（环境快照）、`transcripts/`（按 WU 会话原文；#712 起同一 JSONL 内 additive 记录 step/terminal/per-consumer watermark，旧无 kind 步骤兼容，不新增目录或 schema 版本）、`triggers/`、`workspaces/`（`{id}.json`，内嵌 runtimes）、`.analyst/`（CLI analyst 工作目录）。
+- 程序数据目录：`agents-registry/`、`auditor/`（daily-snapshots.jsonl append-only）、`data/` 见①、`distill/`（提案与 runs jsonl）、`knowledge/`（FileKnowledgeStore 唯一库 + resolution md）、`memory/<roleId>/`（角色记忆 MEMORY.md、topics/*.md、draft.jsonl；#718 增 maintenance.jsonl 持久维护 run，topic frontmatter 记录 learning/usage/verification/lifecycle，archive 保留原文可恢复）、`okr/`（含 kr-history.jsonl append-only）、`projects/`（PMO 项目逐文件 JSON）、`retrieval-evals/`（#613：人工维护 `cases.json`，程序追加 `runs.jsonl`；#775：程序追加 `proposals.jsonl` / `generation-runs.jsonl`，审批在 `cases.lock` 内合并考卷并经 `cases.json.tmp-*` 原子替换；不放进 `knowledge/`，避免被条目扫描）、`skills/`（每 skill 一子目录，hash 升级机制）、`snapshots/`（环境快照）、`transcripts/`（按 WU 会话原文；#712 起同一 JSONL 内 additive 记录 step/terminal/per-consumer watermark，旧无 kind 步骤兼容，不新增目录或 schema 版本）、`triggers/`、`workspaces/`（`{id}.json`，内嵌 runtimes）、`.analyst/`（CLI analyst 工作目录）。
 - 事件流：`mcp-audit-logs.jsonl`（append-only）。
 - 契约新增（本票冻结，实现票落地）：`harness-knowledge/`（KNOWLEDGE_DIR 归数据根，见 §8）、`tunnel-url`（TUNNEL_URL_FILE 归数据根，见 §8）、`data/manifest.json`（版本标记，见 §5）。
 
@@ -63,8 +63,8 @@ data/
 
 ## 3. 可改纪律
 
-- **用户可改**：`config.env`、`providers.json`（深合并）、`skills/*/SKILL.md`（hash 升级机制容忍手改）、`retrieval-evals/cases.json`（人工维护的检索评测考卷；`runs.jsonl` 仍属程序独占）。
-- **程序独占**：`data/` 全树、各 `*.jsonl` 事件流、`.daemon/` 密钥、`users.json` / `sessions.json`、各索引文件、①②中其余程序数据目录。
+- **用户可改**：`config.env`、`providers.json`（深合并）、`skills/*/SKILL.md`（hash 升级机制容忍手改）、`retrieval-evals/cases.json`（人工维护的检索评测考卷；`runs.jsonl` / `proposals.jsonl` / `generation-runs.jsonl` 仍属程序独占）。
+- **程序独占**：`data/` 全树、各 `*.jsonl` 事件流、`.daemon/` 密钥、`users.json` / `sessions.json`、各索引文件、①②中其余程序数据目录；`retrieval-evals/cases.lock` 与 `cases.json.tmp-*` 仅由审批写路径创建和清理。
 - 用户手改程序独占区 = **未定义行为**（读取端容错不保证兜住）。
 
 ## 4. 变更纪律
@@ -94,6 +94,7 @@ data/
 - **v8（#720）**：PMO 项目 JSON additive 增加整体评审开关与候选评审记录；WU Effect kind 增加 `pmo-review-dispatch | pmo-review-result`，候选派单/结果继续复用 events/index/current 的 Effect/Receipt 与恢复协议。既有项目和 WU 缺省不启用整体评审，不重写历史，不新增目录，迁移仅抬版本。
 - **v9（#722）**：WU Effect kind 增加 `knowledge-outcome`，payload 固定终局学习 eventId/kind/workUnitIds；知识条目仍在既有 `sourceReferences[].learning` 追加 outcome/revision，条目级 eventId 保证部分写入后的恢复幂等。既有 WU 与知识条目不重写，不新增目录，迁移仅抬版本。
 - **v10（#613）**：幂等建立根级 `retrieval-evals/`（0700）；`cases.json` 由维护者提供，`runs.jsonl` 首次评测时懒追加，迁移不预填考卷或成绩。
+- **v11（#775）**：`proposals.jsonl` / `generation-runs.jsonl` 首次生成时懒追加，`cases.lock` 仅审批期间持有；考卷在锁内重读、去重合并后经同目录 `cases.json.tmp-*` + rename 原子替换。迁移仅抬版本，不预填提案、生成记录或锁，不重写 `cases.json` / `runs.jsonl`。
 
 ## 6. 网络面（回环纪律）
 
@@ -131,7 +132,7 @@ data/
 | `okr/` | pmo/okr.service.ts:9（含 kr-history.jsonl append-only） |
 | `projects/` | pmo/project.service.ts:17 |
 | `projects.json` | cli/admin.ts:13,23（CLI 工程注册清单） |
-| `retrieval-evals/` | knowledge/retrieval-eval（`cases.json` + append-only `runs.jsonl`，§2②、v10） |
+| `retrieval-evals/` | knowledge/retrieval-eval（`cases.json` + append-only `runs.jsonl` / `proposals.jsonl` / `generation-runs.jsonl` + 审批 `cases.lock`，§2②、v10/v11） |
 | `session-checkpoint.json` | #716 起 legacy-only；原 Git 伪会话摘要已退役，无活跃读写方 |
 | `sessions.json` | auth/service.ts:85、middleware/auth.ts:20 |
 | `skills/` | studio-skill/loader.ts:25、seed.ts:54（每 skill 一子目录） |

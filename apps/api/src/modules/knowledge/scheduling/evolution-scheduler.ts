@@ -1,4 +1,5 @@
 import { logger } from '@dommaker/studio-shared/node';
+import { generateRetrievalEvalCandidates } from '../retrieval-eval/candidate-generator.js';
 import { RetrievalEvalScheduler } from './retrieval-eval-scheduler.js';
 /**
  * Knowledge Evolution Scheduler
@@ -18,7 +19,11 @@ const PATTERN_INTERVAL_MS = 24 * 60 * 60 * 1000;   // 每天模式挖掘
 
 let patternTimer: NodeJS.Timeout | null = null;
 let evalCleanTimer: NodeJS.Timeout | null = null;
-const retrievalEvalScheduler = new RetrievalEvalScheduler();
+const retrievalEvalScheduler = new RetrievalEvalScheduler({
+  beforeRun: async rootDir => {
+    await generateRetrievalEvalCandidates(rootDir === undefined ? {} : { rootDir });
+  },
+});
 
 async function runPatternMining(): Promise<void> {
   try {

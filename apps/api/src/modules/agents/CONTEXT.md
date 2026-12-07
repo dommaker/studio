@@ -14,7 +14,7 @@ P2-d（2026-10，docs/plans/2026-10-agents-superdomain-split.md）：原 agents 
 - （legacy agents-registry CRUD 路由已随 2026-10 架构精简刀2 删除——web 消费方 #347 已清，连带 AgentRegistry/memoryStore 退役）
 - `default-provider.ts` — provider 默认选取：resolveDefaultProviderAsync（请求路径用，2026-10-03 根因修复 A 批——agent-profile.service 角色创建原走 sync 全扫，真机冷缓存 43-55s 冻结事件循环）+ resolveDefaultProvider（sync 版仅 CLI 一次性路径用）+ backfillProfileProviders（bootstrap 启动链用，缺省 scanAllProvidersAsync）
 - `default-triggers.ts` — 10 个系统 trigger（inspection-scan/dispatch-reconciliation/doc-semantic-review/#523 workunit-gate-escalation 等）
-- `system-executor.ts` — SystemExecutor 系统级 LLM 直调（读 studio 角色 provider，轻量 spawn 无状态；6+ 模块经 barrel 消费）
+- `system-executor.ts` — SystemExecutor 系统级 LLM 直调（读 studio 角色 provider，轻量 spawn 无状态；6+ 模块经 barrel 消费）；`runJsonDetailed()` 与 `runJson()` 共用 envelope 解析并额外保留 value + usage + durationMs，供 #775 按真实 token 用量截断候选生成
 - ~~`system-role.ts`~~ — 系统角色断言 re-export 壳已随 2026-10-16 批次 F 删除：正本 `core/system-role.ts`，agents 内部消费方与 barrel 均直引 core，无行为变化
 - ~~`session-summary.service.ts`~~ — #716 退役：实际扫描 Git commit 而非会话，且 checkpoint 会越过失败；真实 session summary 归 `modules/events/session-summary-generator.ts`，历史 `session-checkpoint.json` 不再读写。
 

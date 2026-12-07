@@ -103,7 +103,7 @@ async function main() {
       console.log('    studio test               Quick API E2E test (8 checks)');
       console.log('');
       console.log('  数据:');
-      console.log('    studio knowledge <upsert|sync-status|eval>  Knowledge base / offline retrieval evaluation');
+      console.log('    studio knowledge <upsert|sync-status|eval|eval-candidates>  Knowledge base / offline retrieval evaluation');
       console.log('    studio channel <list>      Channel list');
       console.log('    studio env <show>          Environment snapshot');
       console.log('    studio mcp <tools|health|install>  MCP Server management / install read-only MCP into agent');

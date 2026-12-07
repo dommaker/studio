@@ -133,8 +133,32 @@ export async function studioKnowledge(args: string[]) {
         process.exitCode = report.status === 'succeeded' ? 0 : 1;
         break;
       }
+      case 'eval-candidates': {
+        const candidateArgs = args.slice(1);
+        let maxCandidates: number | undefined;
+        let maxLlmTokens: number | undefined;
+        const valid = candidateArgs.length % 2 === 0 && candidateArgs.every((arg, index) => {
+          if (index % 2 === 0) return arg === '--max-candidates' || arg === '--token-budget';
+          return /^[1-9]\d*$/.test(arg);
+        });
+        if (!valid) {
+          console.error('Usage: studio knowledge eval-candidates [--max-candidates N] [--token-budget N]');
+          process.exitCode = 1;
+          return;
+        }
+        for (let i = 0; i < candidateArgs.length; i += 2) {
+          if (candidateArgs[i] === '--max-candidates') maxCandidates = Number(candidateArgs[i + 1]);
+          else maxLlmTokens = Number(candidateArgs[i + 1]);
+        }
+        // eslint-disable-next-line local/no-deep-module-import
+        const { generateRetrievalEvalCandidates } = await import('../modules/knowledge/retrieval-eval/candidate-generator.js');
+        const report = await generateRetrievalEvalCandidates({ maxCandidates, maxLlmTokens });
+        console.log(JSON.stringify(report, null, 2));
+        process.exitCode = report.status === 'succeeded' ? 0 : 1;
+        break;
+      }
       default:
-        console.log('studio knowledge <upsert|sync-status|eval>');
+        console.log('studio knowledge <upsert|sync-status|eval|eval-candidates>');
     }
   } catch (e: any) {
     if (e?.cause?.code === 'ECONNREFUSED') {

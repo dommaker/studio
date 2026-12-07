@@ -63,6 +63,16 @@ export const knowledgeApi = {
     api.get<{ data: ReviewProposalStatusResult }>(
       `/review-proposals/knowledge/${encodeURIComponent(proposalId)}/status`,
     ),
+  approveRetrievalEvalProposal: (proposalId: string) =>
+    api.post<{ data: ReviewProposalApproveResult & { added?: number; skipped?: number } }>(
+      `/review-proposals/knowledge-retrieval-eval/${encodeURIComponent(proposalId)}/approve`,
+    ),
+  rejectRetrievalEvalProposal: (proposalId: string) =>
+    api.post(`/review-proposals/knowledge-retrieval-eval/${encodeURIComponent(proposalId)}/reject`),
+  retrievalEvalProposalStatus: (proposalId: string) =>
+    api.get<{ data: ReviewProposalStatusResult }>(
+      `/review-proposals/knowledge-retrieval-eval/${encodeURIComponent(proposalId)}/status`,
+    ),
 
   /** 解法库浏览（KnowledgePage 解法库 tab；draft + proven 口径） */
   listResolutions: () =>

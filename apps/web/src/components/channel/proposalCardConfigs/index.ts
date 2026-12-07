@@ -15,6 +15,7 @@ import { auditorSuggestionConfig } from './auditor';
 import { constraintProposalConfig } from './constraint';
 import { evolutionProposalConfig } from './evolution';
 import { skillProposalConfig } from './skill';
+import { retrievalEvalProposalConfig } from './retrievalEval';
 
 export const PROPOSAL_CARD_CONFIGS: Record<string, ProposalCardConfig> = {
   distill_proposal: distillProposalConfig,
@@ -25,6 +26,7 @@ export const PROPOSAL_CARD_CONFIGS: Record<string, ProposalCardConfig> = {
   constraint_proposal: constraintProposalConfig,
   evolution_proposal: evolutionProposalConfig,
   skill_review_request: skillProposalConfig,
+  knowledge_retrieval_eval_proposal: retrievalEvalProposalConfig,
 };
 
 /** action → 配置 + 决策方向（useChannelCardActions 参数化调用入口） */

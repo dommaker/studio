@@ -11,7 +11,7 @@
 | index.ts | 模块公共出口（barrel） | P2-c 立界：跨模块唯一合法 import 面（实际消费反推生成）；深路径 import 由 eslint `local/no-deep-module-import` 拦截 |
 | `AuditService` / `AuditActions` / `AuditResources` / `getAuditService` | audit-service.ts | 核心审计服务（记录/查询/统计/导出，写 `~/.studio/logs/audit.jsonl`）；`getAuditService` 为进程级单例入口（#684 单例化：取代消费方各自 new 的四份实例，createLazyService 首次调用时才取 getStore()）；`AuditLogInput`/`AuditLogQuery`/`AuditLogStats` 类型同文件 |
 | `router` (默认导出) | routes.ts | Express 路由对象，5 个端点：`GET /`（查询）、`GET /stats`、`GET /actions`、`GET /resources`、`GET /export`（消费方 = 前端 auditLogs.ts + AuditLogsPage）。`GET /:id` 与 `POST /` 已随 P4.6（2026-10-17）删除——仓内无消费方，审计写入走 registerAuditSink 直调 service。 |
-| `queryProposalDecisionRows` / `collectProposalDecisionRows` / `filterProposalDecisionRows` | proposal-source.ts | #591 A 类：review-proposal 8 种 kind 的聚合读面（零新写入，折叠归各 adapter store 正本），映射 audit 行形状（actorType=agent, action=propose, resource=kind, status=提案终态原值，evolution 含 stale）；details 含卡片作者（adapter.author）；已知 kind 未注册时 warn 留痕不静默缺源；evolution 随 #623 归位（自定义 store 包 EP-XXXX.json 读写，频道文本审核退役）；constraint 随 ADR-0033 子项 7 入词表（adapter 与 evolution 同机注册，EvolutionService 构造带出）。`getProposalDecisionRowById` 已随 P4.6 删除（唯一消费方 GET /:id 端点同删） |
+| `queryProposalDecisionRows` / `collectProposalDecisionRows` / `filterProposalDecisionRows` | proposal-source.ts | #591 A 类：review-proposal 9 种 kind（#775 增 knowledge-retrieval-eval）的聚合读面（零新写入，折叠归各 adapter store 正本），映射 audit 行形状（actorType=agent, action=propose, resource=kind, status=提案终态原值，evolution 含 stale）；details 含卡片作者（adapter.author）；已知 kind 未注册时 warn 留痕不静默缺源；evolution 随 #623 归位（自定义 store 包 EP-XXXX.json 读写，频道文本审核退役）；constraint 随 ADR-0033 子项 7 入词表（adapter 与 evolution 同机注册，EvolutionService 构造带出）。`getProposalDecisionRowById` 已随 P4.6 删除（唯一消费方 GET /:id 端点同删） |
 | `recordAgentDecision` / `AuditActor` | agent-decision.ts | #591 B 类：自主决策埋点统一入口（fire-and-forget，失败只记日志不阻断业务链） |
 
 ### 决策词表（治理变更条目，出处 #591 + ADR 2026-09-17 决策 2；增删走治理变更流程）
@@ -20,7 +20,7 @@ agent 自主决策埋点的 action/resource 词表：
 
 | action | resource | 决策点 | 埋点位置 |
 | --- | --- | --- | --- |
-| `propose` | 提案 kind（distill/gc/memory/skill/knowledge/auditor/evolution/constraint） | A 类：经人审决策聚合读面（无新写入） | proposal-source.ts |
+| `propose` | 提案 kind（distill/gc/memory/skill/knowledge/knowledge-retrieval-eval/auditor/evolution/constraint） | A 类：经人审决策聚合读面（无新写入） | proposal-source.ts |
 | `claim` | `workunit` | WU 认领（loop 涌现 + REST 引导片同原语） | workunit/claim-announce.ts |
 | `transition` | `workunit` | WU 状态机流转（仅真实迁移落账） | workunit.service.ts persistSnapshot |
 | `dispatch` | `workunit` | @mention 派单 / 决策12 默认角色 / 合并窗口并入（details.via 区分） | channels/message-routing.ts |

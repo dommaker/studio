@@ -85,7 +85,7 @@ function toRow(
  *  constraint 随 ADR-0033 子项 7 新增：adapter 与 evolution 同机注册——EvolutionService
  *  构造即带出，下方 evolution 兜底分支覆盖。）
  */
-const KNOWN_KINDS = ['distill', 'gc', 'memory', 'skill', 'knowledge', 'auditor', 'evolution', 'constraint'] as const;
+const KNOWN_KINDS = ['distill', 'gc', 'memory', 'skill', 'knowledge', 'knowledge-retrieval-eval', 'auditor', 'evolution', 'constraint'] as const;
 
 async function ensureAdaptersRegistered(): Promise<void> {
   const [skills, knowledge, auditor, memory] = await Promise.all([
@@ -97,6 +97,7 @@ async function ensureAdaptersRegistered(): Promise<void> {
   ]);
   skills.getSkillReviewAdapter();
   knowledge.getKnowledgeReviewAdapter();
+  knowledge.getRetrievalEvalReviewAdapter();
   auditor.getAuditorReviewAdapter();
   if (!getReviewProposalAdapter('memory')) memory.registerMemoryReviewAdapter();
   if (!getReviewProposalAdapter('evolution')) {

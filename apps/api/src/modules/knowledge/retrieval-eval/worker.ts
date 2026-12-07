@@ -4,16 +4,9 @@ import { spawn } from 'node:child_process';
 import yaml from 'js-yaml';
 import { knowledgeService } from '../knowledge-service.js';
 import { sharedStore } from '../knowledge-singletons.js';
-import { UnifiedQuery } from '../engine/unified-query.js';
-import {
-  filterSearchEligibleEntries,
-  queryInjectionCandidates,
-  ruleContextInjectionExclusionReasons,
-  signalInjectionExclusionReasons,
-} from '../knowledge-consume.js';
 import { parseRetrievalEvalCases } from './cases.js';
+import { computeRetrievalEvalCoverage } from './coverage.js';
 import type {
-  CoverageMetric,
   EvalDataStatus,
   GrepCaseMetric,
   InjectionCaseMetric,
@@ -293,61 +286,6 @@ async function evaluateInjection(cases: InjectionEvalCase[], eventsFile: string,
   return metrics;
 }
 
-function coverageMetric(
-  cases: unknown[],
-  eligibleEntryIds: Iterable<string>,
-  coveredEntryIds: Iterable<string>,
-): CoverageMetric {
-  const eligible = uniqueSorted(eligibleEntryIds);
-  const covered = uniqueSorted(coveredEntryIds);
-  const coveredSet = new Set(covered);
-  const sufficient = cases.length > 0 && eligible.length > 0;
-  return {
-    status: sufficient ? 'ok' : 'insufficient-data',
-    eligibleCount: eligible.length,
-    coveredCount: covered.length,
-    coverageRate: sufficient ? covered.length / eligible.length : null,
-    eligibleEntryIds: eligible,
-    coveredEntryIds: covered,
-    uncoveredEntryIds: eligible.filter(id => !coveredSet.has(id)),
-  };
-}
-
-function computeSearchCoverage(cases: SearchEvalCase[]): CoverageMetric {
-  const eligible = filterSearchEligibleEntries(sharedStore.list({})).map(entry => entry.id);
-  const covered = cases.flatMap(testCase => testCase.expectedEntryIds).filter(id => eligible.includes(id));
-  return coverageMetric(cases, eligible, covered);
-}
-
-async function computeInjectionCoverage(cases: InjectionEvalCase[]): Promise<RetrievalEvalMetrics['injectionCoverage']> {
-  const query = new UnifiedQuery(sharedStore);
-  const allEntries = sharedStore.list({ excludeArchived: false });
-  const eligibleByCase = new Map<string, Set<string>>();
-  for (const testCase of cases) {
-    const { rules, context, signals } = await queryInjectionCandidates(
-      query,
-      testCase.agentType,
-      testCase.scope,
-    );
-    eligibleByCase.set(testCase.id, new Set([...rules, ...context, ...signals].map(entry => entry.id)));
-  }
-
-  const eligible = new Set([...eligibleByCase.values()].flatMap(ids => [...ids]));
-  const covered = new Set<string>();
-  for (const testCase of cases) {
-    const eligibleForCase = eligibleByCase.get(testCase.id)!;
-    for (const id of testCase.expectedEntryIds) if (eligibleForCase.has(id)) covered.add(id);
-  }
-  const excludedEntries = allEntries.filter(entry => !eligible.has(entry.id)).map(entry => {
-    if (entry.consumptionMode === 'reference') return { entryId: entry.id, reasons: ['reference-hint-only'] };
-    const reasons = entry.consumptionMode === 'signal'
-      ? signalInjectionExclusionReasons(entry)
-      : ruleContextInjectionExclusionReasons(entry);
-    return { entryId: entry.id, reasons: reasons.length ? reasons : ['unified-query-not-eligible'] };
-  }).sort((a, b) => a.entryId.localeCompare(b.entryId));
-  return { ...coverageMetric(cases, eligible, covered), excludedEntries };
-}
-
 async function evaluate(rootDir: string): Promise<RetrievalEvalMetrics> {
   const knowledgeDir = path.join(rootDir, 'knowledge');
   const eventsFile = process.env.STUDIO_EVENTS_FILE!;
@@ -360,7 +298,7 @@ async function evaluate(rootDir: string): Promise<RetrievalEvalMetrics> {
   const grepCases = await evaluateGrep(cases.searchCases, knowledgeDir, catalog);
   const keywordCases = await evaluateKeyword(cases.searchCases);
   const injectionCases = await evaluateInjection(cases.injectionCases, eventsFile, catalog);
-  const injectionCoverage = await computeInjectionCoverage(cases.injectionCases);
+  const { searchCoverage, injectionCoverage } = await computeRetrievalEvalCoverage(cases, sharedStore);
   return {
     grep: {
       status: dataStatus(grepCases),
@@ -389,7 +327,7 @@ async function evaluate(rootDir: string): Promise<RetrievalEvalMetrics> {
         archivedPollutionRate: average(injectionCases.map(testCase => testCase.archivedPollutionRate)),
       },
     },
-    searchCoverage: computeSearchCoverage(cases.searchCases),
+    searchCoverage,
     injectionCoverage,
   };
 }

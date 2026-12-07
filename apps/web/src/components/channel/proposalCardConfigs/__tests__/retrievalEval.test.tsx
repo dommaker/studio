@@ -1,11 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { knowledgeApi } from '../../../api/knowledge';
-import type { ChannelMessage } from '../../../api/channel';
-import { ReviewProposalCard } from '../ReviewProposalCard';
-import { PROPOSAL_CARD_CONFIGS } from '../proposalCardConfigs';
+import { knowledgeApi } from '../../../../api/knowledge';
+import type { ChannelMessage } from '../../../../api/channel';
+import { ReviewProposalCard } from '../../ReviewProposalCard';
+import { PROPOSAL_CARD_CONFIGS } from '../index';
 
-vi.mock('../../../api/knowledge', () => ({
+vi.mock('../../../../api/knowledge', () => ({
   knowledgeApi: {
     approveRetrievalEvalProposal: vi.fn(),
     rejectRetrievalEvalProposal: vi.fn(),

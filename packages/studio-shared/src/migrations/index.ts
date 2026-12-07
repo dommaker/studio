@@ -256,10 +256,18 @@ const v10RetrievalEvals: Migration = {
   },
 };
 
-/** 迁移链（升序）。真实迁移随首次布局变更进，与契约修订同 commit（契约 §4）。 */
-export const MIGRATIONS: Migration[] = [v1EmptyManifest, v2WebhookReplayLedger, v3WorkUnitCurrentProjection, v4ReadModelProjections, v5DeliveryLegLocks, v6EffectReceipts, v7RoleMemoryMaintenance, v8PmoCandidateReview, v9KnowledgeOutcomes, v10RetrievalEvals];
+/** #775：检索评测提案、生成记录与考卷锁均懒创建；既有考卷和成绩不重写。 */
+const v11RetrievalEvalProposals: Migration = {
+  version: 11,
+  name: 'v11-retrieval-eval-proposals',
+  isApplied: async (rootDir) => (await readSchemaVersion(rootDir)) >= 11,
+  apply: async () => {},
+};
 
-export const CURRENT_SCHEMA_VERSION = 10;
+/** 迁移链（升序）。真实迁移随首次布局变更进，与契约修订同 commit（契约 §4）。 */
+export const MIGRATIONS: Migration[] = [v1EmptyManifest, v2WebhookReplayLedger, v3WorkUnitCurrentProjection, v4ReadModelProjections, v5DeliveryLegLocks, v6EffectReceipts, v7RoleMemoryMaintenance, v8PmoCandidateReview, v9KnowledgeOutcomes, v10RetrievalEvals, v11RetrievalEvalProposals];
+
+export const CURRENT_SCHEMA_VERSION = 11;
 
 export interface RunMigrationsOptions {
   /** 测试注入用；缺省 = MIGRATIONS */
