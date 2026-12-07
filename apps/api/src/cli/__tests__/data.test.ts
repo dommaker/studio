@@ -15,8 +15,15 @@ import path from 'node:path';
 import os from 'node:os';
 import { EventEmitter } from 'node:events';
 
-const { mockSpawn, mockExecSync } = vi.hoisted(() => ({ mockSpawn: vi.fn(), mockExecSync: vi.fn() }));
+const { mockSpawn, mockExecSync, mockGenerateCandidates } = vi.hoisted(() => ({
+  mockSpawn: vi.fn(),
+  mockExecSync: vi.fn(),
+  mockGenerateCandidates: vi.fn(),
+}));
 vi.mock('child_process', () => ({ spawn: mockSpawn, execSync: mockExecSync }));
+vi.mock('../../modules/knowledge/retrieval-eval/candidate-generator.js', () => ({
+  generateRetrievalEvalCandidates: mockGenerateCandidates,
+}));
 
 let tmpHome: string;
 let prevHome: string | undefined;
@@ -86,8 +93,31 @@ describe('studioKnowledge 本地分支（不发请求）', () => {
   it('旧 list/show/search 不再委托，只展示现行 knowledge 用法', async () => {
     await data.studioKnowledge(['search', 'keyword']);
     const out = logs.join('\n');
-    expect(out).toContain('studio knowledge <upsert|sync-status|eval>');
+    expect(out).toContain('studio knowledge <upsert|sync-status|eval|eval-candidates>');
     expect(out).not.toContain('list|show|search');
+  });
+
+  it('eval-candidates 拒绝未知参数与非正整数预算', async () => {
+    process.exitCode = undefined;
+    mockGenerateCandidates.mockClear();
+
+    await data.studioKnowledge(['eval-candidates', '--max-candidates', '0']);
+    await data.studioKnowledge(['eval-candidates', '--bogus', '2']);
+
+    expect(mockGenerateCandidates).not.toHaveBeenCalled();
+    expect(errs.join('\n')).toContain('Usage: studio knowledge eval-candidates');
+    expect(process.exitCode).toBe(1);
+  });
+
+  it('eval-candidates 传递预算并输出独立生成结果', async () => {
+    process.exitCode = undefined;
+    mockGenerateCandidates.mockReset().mockResolvedValue({ status: 'succeeded', candidateCount: 2 });
+
+    await data.studioKnowledge(['eval-candidates', '--max-candidates', '3', '--token-budget', '50']);
+
+    expect(mockGenerateCandidates).toHaveBeenCalledWith({ maxCandidates: 3, maxLlmTokens: 50 });
+    expect(JSON.parse(logs[0])).toEqual({ status: 'succeeded', candidateCount: 2 });
+    expect(process.exitCode).toBe(0);
   });
 });
 

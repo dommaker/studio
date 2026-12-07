@@ -144,6 +144,27 @@ describe('SystemExecutor', () => {
       expect((result.duplicates[0] as { keep: string }).keep).toBe('id1');
     });
 
+    it('runJsonDetailed 保留解析值和真实 token usage', async () => {
+      await ensureStudioProfile(agentStore);
+      const profiles = await agentStore.listProfiles();
+      const studio = profiles.find(p => isSystemRole(p))!;
+      await agentStore.updateProfile(studio.id, { provider: 'claude' });
+      mockExecSh.mockResolvedValue({
+        stdout: JSON.stringify({
+          type: 'result',
+          result: JSON.stringify({ questions: [{ query: 'fictional query' }] }),
+          usage: { input_tokens: 12, output_tokens: 7 },
+        }),
+        stderr: '',
+      });
+
+      const result = await executor.runJsonDetailed<{ questions: unknown[] }>('candidate prompt');
+
+      expect(result.value.questions).toHaveLength(1);
+      expect(result.usage).toEqual({ inputTokens: 12, outputTokens: 7 });
+      expect(result.durationMs).toBeGreaterThanOrEqual(0);
+    });
+
     it('claude --output-format json --verbose 输出为 stream-json 数组时，取末位 result 事件的 .result 解析', async () => {
       await ensureStudioProfile(agentStore);
       const profiles = await agentStore.listProfiles();

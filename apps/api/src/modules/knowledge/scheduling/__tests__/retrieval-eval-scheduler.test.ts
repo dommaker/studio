@@ -23,6 +23,19 @@ describe('RetrievalEvalScheduler', () => {
     expect(runEval.mock.calls[0][0]).not.toHaveProperty('force');
   });
 
+  it('continues the existing eval when candidate generation fails', async () => {
+    const report = { runId: 'run-existing', status: 'succeeded' } as RetrievalEvalReport;
+    const runEval = vi.fn(async () => report);
+    const scheduler = new RetrievalEvalScheduler({
+      runEval,
+      beforeRun: async () => { throw new Error('fictional candidate failure'); },
+    });
+
+    await expect(scheduler.run()).resolves.toBe(report);
+
+    expect(runEval).toHaveBeenCalledTimes(1);
+  });
+
   it('waits seven days without catching up on start and stops future runs', async () => {
     vi.useFakeTimers();
     try {

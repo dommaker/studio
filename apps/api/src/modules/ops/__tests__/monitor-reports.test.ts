@@ -59,6 +59,7 @@ vi.mock('../../knowledge/producers/preference-observer.js', () => ({
 
 vi.mock('../../knowledge/knowledge-singletons.js', () => ({
   sharedStore: { list: vi.fn(() => []) },
+  UNIFIED_KNOWLEDGE_DIR: path.join(tmpHome, 'knowledge'),
 }));
 
 vi.mock('../../triage/index.js', () => ({
@@ -297,7 +298,10 @@ describe('dailyReflection', () => {
     } as any);
 
     vi.doMock('@dommaker/harness', async (importOriginal) => importOriginal());
-    vi.doMock('../../knowledge/knowledge-singletons.js', () => ({ sharedStore: realStore }));
+    vi.doMock('../../knowledge/knowledge-singletons.js', () => ({
+      sharedStore: realStore,
+      UNIFIED_KNOWLEDGE_DIR: kaDir,
+    }));
     const posted: string[] = [];
     vi.doMock('../../channels/channel-message.service.js', () => ({
       getChannelMessageService: () => ({
