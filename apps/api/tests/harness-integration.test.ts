@@ -5,8 +5,10 @@
  *
  * harness 1.15.0（harness#183 证据源重构）适配：no_completion_without_verification
  * 不再读 ConstraintContext.hasVerificationEvidence 自报标志（字段已退役），
- * 证据源 = <projectPath>/.harness/evidence/ 目录，新鲜度 = 最新证据 mtime ≥
- * 变更文件 mtime。合规/违规场景一律以 tmp 工程 + 证据落盘构造，与本仓工作区解耦。
+ * 证据源 = <projectPath>/.harness/evidence/ 目录。新鲜度三态（harness#195 起）：
+ * 证据严格晚于全部可读变更 → pass；等值 → skip（时钟精度内不可判，不放行也不
+ * 违规）；变更严格晚于证据 → fail。合规/违规场景一律以 tmp 工程 + 证据落盘构造，
+ * 与本仓工作区解耦。
  *
  * harness 3.0.0（ADR-0041）：剩余证据标志（hasTest/hasSingleTask/hasRequirement 等）
  * 随「从不置位的死证据标志管道」整体出清，context 不再携带这些键。
@@ -92,10 +94,10 @@ describe('AS-003: harness 约束检查集成', () => {
       // 值为合成假凭证，非真实密钥。源码以 ${...} 占位形态直写：本仓 pre-commit
       // 凭证扫描对该形态豁免（判据与 harness checker 一致，见 studio#608）；
       // 落盘 tmp 文件是形似赋值、可被 checker 检出。
-      // 1.15.0 起本 tmp 工程须先有新鲜证据，否则 no_completion 抢先抛、
-      // 干扰 result.id 断言——checker 独立于被检约束本身。
-      // 新鲜度是 mtime 严格大于判定：证据 mtime 必须显式推后，靠它与写入同落
-      // 一毫秒不可复现（合跑负载下跨 1ms 即翻红，2026-09-28 实测）。
+      // 本 tmp 工程须先有新鲜证据，否则 no_completion 抢先抛、干扰 result.id
+      // 断言——checker 独立于被检约束本身。违规条件是「变更严格晚于证据」，
+      // 等值只是 skip 不放行（harness#195）；故证据 mtime 显式推后，不把断言
+      // 建立在两次写入恰好同毫秒上（合跑负载下跨 1ms 即翻红，2026-09-28 实测）。
       const tmpRoot = mkProject(true);
       const fakeSecret = 'Sup3rSecretValue99';
       const leakLine = `const password = "${fakeSecret}";`;
@@ -179,8 +181,8 @@ describe('AS-003: harness 约束检查集成', () => {
 
   describe('Studio 集成场景', () => {
     it('正常 dispatch 前检查通过', async () => {
-      // 原用例指向 /root/projects/agent-studio（本机不存在的路径），旧口径靠
-      // 自报标志放行；1.15.0 起证据源在 projectPath 下，改用带新鲜证据的 tmp 工程。
+      // 原用例指向一条本机不存在的绝对路径，旧口径靠自报标志放行；
+      // 1.15.0 起证据源在 projectPath 下，改用带新鲜证据的 tmp 工程。
       const root = mkProject(true);
       try {
         const result = await checkConstraints({
