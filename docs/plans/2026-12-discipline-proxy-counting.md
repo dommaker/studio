@@ -2,7 +2,7 @@
 
 - 源出：studio#640（enhancement，2026-09-24 立票）；前置 harness#180（channel 字段）已 closed，studio 已依赖 @dommaker/harness ^5.1.0（包根导出 `ConstraintChannel`）。
 - 日期：2026-12-08（2026-12-09 补入池人闸、证据模型与标注回写）
-- 状态：Step 1 / Step 1.5 已落地；Step 2 待标定（依赖标注样本）
+- 状态：Step 1 / Step 1.5 / Step 2 已落地（Step 2 默认 report-only，阈值待治理人配置；Step 3 待 harness#223）
 
 ## 目标
 
@@ -78,7 +78,12 @@
 - [x] Step 0：计划落盘；#640 re-triage；harness#223（`promoteConstraint`）
 - [x] Step 1：台账字段 + 检测器 + 计数 + 诊断输出（2026-12-08，commit 50641599；受影响测试 26 绿 + typecheck 通过）
 - [x] Step 1.5（2026-12-09）：入池人闸——constraint-adapter 新 action `register`（dry-run 证据 + 双文件激活 + 复读验证 + commit 留痕）；检测器目录与激活解耦（dryRunDisciplineDetector）；标注文件 `discipline-labels.jsonl` + 精确率聚合 + MVP 脚本；新增 infra-shape-in-docs / fix-without-test 检测器（只登记不激活）。commit 8385fb10 / 3287bea7 / bad914e6；受影响测试 62 绿 + `tsc --noEmit` 通过。首批条款清单仍待治理人确认，本步未登记任何真实规则（首两条候选届时经 register 卡入池）
-- [ ] Step 2（待标定）：阈值 + `constraint_proposal` 提案（report/on 开关；文案稳定、数字进 evidence、抑重键 `promote:<ruleId>`；卡面带频率+精确率+后果相关性+checker dry-run）
+- [x] Step 2（2026-12-09，commit beb56121）：阈值 + `constraint_proposal` 晋升提案。
+  - 阈值：映射条目可选 `promoteThreshold`（正数才生效，坏值 warn 降级为未配置、条目继续计数）；有效阈值 = 同 ruleId 条目最小值，count ≥ threshold 达标；缺省无阈值 = 永不提案（阈值是治理配置，机制不代选）
+  - 开关：`EVOLUTION_DISCIPLINE_PROMOTE=on` / 构造选项 / runScan 选项三处注入，**缺省 report**——只出诊断（runScan 返回 `disciplinePromotion.candidates` + 日志），零卡零写入
+  - 证据四样（数字只进 evidence，卡面文案稳定）：频率；标注精确率（无标注 → null「待采集」；口径定为全量最新裁定、不按窗口截断——人工标注稀缺，样本本身固定）；后果相关性（违规后 48h 内 ci-red/review-reject 对照，样本 <3 → null「待采集」）；checker dry-run 固定 `pending-step3`（不产假数据）
+  - 抑重键 `promote:<ruleId>`（任意状态含 rejected 不重复提）；approve 一律 aborted（标「待 Step 3 / harness#223」），零配置写入
+  - 受影响测试 197 绿（evolution + review-proposal）+ `pnpm typecheck` 通过；本步未登记任何真实条款、未改任何 .harness 配置
 - [ ] Step 3（依赖 harness#223）：毕业动作 `action='promote'`——模板填参优先，填不出则卡面标待确认、拒落盘
 
 ## 待治理人确认
@@ -101,4 +106,4 @@ Step 1.5：
 - 代理信号误报（#621）：本阶段不发票，误报只进台账与标注；标定期人工核 sample，精确率不达标不动晋升闸。
 - git/gh 输出格式漂移：解析器全部纯函数 + fixture 单测；命令失败降级跳过。
 - 台账增长：append-only + 去重键，量级 = 违规事件数，可接受；后续如需要再加轮转（不在本阶段）。
-- 标注漂移：裁定按「最新生效」消解；重标历史样本须记录 labeledAt，精确率按窗口截断（待 Step 2 实现时定）。
+- 标注漂移：裁定按「最新生效」消解；重标历史样本须记录 labeledAt。精确率口径 Step 2 定为**不按窗口截断**——全量最新裁定参与聚合（人工标注稀缺、样本本身固定；截断会让晋升证据随窗口抖动）。

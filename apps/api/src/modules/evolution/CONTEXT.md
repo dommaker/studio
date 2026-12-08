@@ -20,11 +20,12 @@ E1 约束进化（vision §6 / docs/plans/2026-07-flywheel-repair.md §4）：�
   (b) 注入知识仍高失败 → prompt-template；
   (c) 角色 caller 高频工具失败 → role-preset。TTL 清扫：pending/approved 超 14d 未审
   惰性转 stale（EVOLUTION_PROPOSAL_TTL_MS），不占 open-exists/duplicate 位（EP-0002 自锁修复）。
-  (d) discipline 代理信号（#640 影子期）：disciplineSignalCounts 先于三条链路执行——
+  (d) discipline 代理信号（#640）：disciplineSignalCounts 先于三条链路执行——
   读 `.harness/discipline-signals.yml` 映射 + harness getEffectiveConstraints 过滤
   channel='discipline'，采集结果写事故台账，30 天窗口按 (repo, ruleId) 聚合进
-  `GenerationResult.disciplineCounts` / `scanned.disciplineSignals`；**只记账不产提案**
-  （标定误报率后再开阈值提案）。配置缺失/无条款/命令失败一律零信号。
+  `GenerationResult.disciplineCounts` / `scanned.disciplineSignals`。阈值判断与晋升
+  提案归 runScan 侧 discipline-promotion（Step 2，默认 report-only）；配置缺失/无条款/
+  命令失败一律零信号。
 - `incident-ledger.ts` — 历史事故台账（#602 D5）：append-only incident-ledger.jsonl
   （ci-red/review-reject/incident-commit），runScan scanned.incidents 只观测不进启发式；
   #640 Phase 2 扩展可选 `ruleId`/`detector`/`repo` 字段（source='counter:<rule>'），
@@ -41,7 +42,9 @@ E1 约束进化（vision §6 / docs/plans/2026-07-flywheel-repair.md §4）：�
   `disciplineRuleIds` 过滤直接跑检测器，产出可复现证据（hits/sampleRefs/generatedAt）；
   未知检测器 / 非法窗口 / 不可行参数一律 throw（不静默）。采集侧命令失败仍 warn 跳过；
   只统计当前仍为 discipline 通道的条款。summarizeDisciplineViolations 30 天窗口聚合，
-  阈值判断留 Step 2；同窗口同参数下 dry-run 与激活后计数一致（测试锁定）
+  阈值判断归 discipline-promotion；同窗口同参数下 dry-run 与激活后计数一致（测试锁定）。
+  映射条目可选 `promoteThreshold`（Step 2）：30 天计数 ≥ 阈值才具备晋升候选资格；
+  缺省 = 永不提案（阈值是治理配置，机制不代选），非法值 warn 降级为未配置、条目继续计数
 - `discipline-labels.ts` — 纪律标注回写（#640 Step 1.5，设计决定 8）：
   `<dataDir>/evolution/discipline-labels.jsonl` append-only（独立于事故台账——台账保持
   原始事实，不掺裁定）；条目 { repo, ruleId, ref, verdict: violation|false-positive,
@@ -49,6 +52,18 @@ E1 约束进化（vision §6 / docs/plans/2026-07-flywheel-repair.md §4）：�
   summarizeDisciplinePrecision 按 ruleId+detector 聚合已标注数/真违规数/精确率，detector
   从事故台账反查（ref 无对应 → unknown）。MVP 写入口 = `scripts/discipline-label.ts`
   （add/list，带测试），不做 UI；白名单与参数调整以标注为依据
+- `discipline-promotion.ts` — 纪律晋升机制（#640 Step 2，默认 report-only）：
+  `evaluateDisciplinePromotionThresholds` 阈值纯函数（有效阈值 = 同 ruleId 映射条目最小
+  promoteThreshold，count ≥ threshold 达标，无配置永不提案）；`summarizeDisciplineConsequence`
+  后果相关性（违规事件后 `DISCIPLINE_CONSEQUENCE_FOLLOW_HOURS`=48h 内、无 ruleId 的
+  ci-red/review-reject 台账条目的对照，违规或后果样本 <3 → null「待采集」）；
+  `aggregateDisciplinePromotionPrecision` 标注精确率（全量最新裁定、不按窗口截断，
+  无标注 → null）。`scanDisciplinePromotions`：report 模式零写零卡只出诊断
+  （runScan 返回值 candidates + 日志）；on 模式经 review-proposal 正本 kind='constraint'
+  发 action='promote' 卡。开关三处注入（构造选项 / runScan 选项 / env
+  `EVOLUTION_DISCIPLINE_PROMOTE`），**只有显式 on 才发卡**；抑重键
+  `promote:<ruleId>`（任意状态含 rejected 不重复提）；证据四样中 checker dry-run
+  固定 'pending-step3'（毕业换装依赖 harness#223，不产假数据）
 - `scripts/discipline-label.ts`（仓根 scripts/）— 标注 MVP 手工脚本：add 写标注、
   list 出最新裁定与精确率；数据根缺省 studioDir()，测试注入 tmp
 - `persistence-types.ts` / `persistence.ts` — #770 Evolution persistence 正本：提案全部
@@ -87,7 +102,12 @@ E1 约束进化（vision §6 / docs/plans/2026-07-flywheel-repair.md §4）：�
   getEffectiveConstraints + 映射复读验证（失败恢复两文件），git commit 留 trailer
   `Governance-Approved: <提案号>`（失败降级 warn）；**只激活映射，不触发检测器首次运行**
   （dry-run 已在立案时完成，同窗口同参数计数一致有测试锁定）；两处均已存在幂等短路，
-  既有条款非 discipline 通道拒绝覆盖；reject 零副作用
+  既有条款非 discipline 通道拒绝覆盖；reject 零副作用。
+  action='promote'（#640 Step 2 晋升闸）：由 discipline-promotion 立案，证据四样
+  { frequency, precision|null, consequence|null, checkerDryRun:'pending-step3' } 只进
+  evidence（卡面文案稳定、不随统计漂移）；卡面四行白话（频率/精确率/后果相关性/
+  checker dry-run）；approve 一律 aborted（毕业写入归 Step 3 / harness#223）——不假成功、
+  不写任何配置、提案保持 pending 待 Step 3 落地后重试；reject 零副作用
 - `format-constraint-stats.ts` — 约束统计白话渲染唯一出口（ADR-0033 子项 9，审卡 UI
   禁黑话硬要求）：formatConstraintStats 产「累计评估 N 次，拦到 M 次」句式（零触发/
   全跳过有专用句），CONSTRAINT_CANDIDATE_KIND_LABELS 候选类别整句词表（口径搬 harness
@@ -125,7 +145,9 @@ E1 约束进化（vision §6 / docs/plans/2026-07-flywheel-repair.md §4）：�
   发 evolution_proposal 卡到 #系统（正本 postReviewProposalCard，替代旧频道文本消息）；
   约束候选扫描（子项 7）显式装配才启用——`constraintCandidates.listEntries` 缺省不扫
   （测试封闭），生产单例 getEvolutionService 接 knowledge-singletons sharedStore；
-  decide 对超期 pending/approved 拒决策并转 stale（#602 D2）
+  #640 Step 2 起 disciplineCounts 非空时跑晋升扫描：默认 report 只把 candidates 诊断
+  放返回值（`disciplinePromotion`）并记日志，显式 on 才发 constraint_proposal 卡；
+  `disciplineRunner` 可注入（测试）；decide 对超期 pending/approved 拒决策并转 stale（#602 D2）
 - ~~evolution.routes.ts~~ — E1 约束进化 admin API，P4.4（2026-10-17）已整体删除（孤儿面，
   无 HTTP 消费方；决策/扫描仍由 scheduler、review-adapter、audit-logs/proposal-source 直调
   service），见注意事项删除清单条
