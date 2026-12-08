@@ -29,11 +29,28 @@ E1 约束进化（vision §6 / docs/plans/2026-07-flywheel-repair.md §4）：�
   （ci-red/review-reject/incident-commit），runScan scanned.incidents 只观测不进启发式；
   #640 Phase 2 扩展可选 `ruleId`/`detector`/`repo` 字段（source='counter:<rule>'），
   去重键 = repo+ruleId+kind+ref（历史条目三字段缺失按空串，口径兼容）。存量回填已于 #602 一次性完成
-- `discipline-signals.ts` — 纪律违规代理计数（#640 影子期）：映射配置
-  `.harness/discipline-signals.yml`（detector → discipline 条款 id，params 用正则字符串，
-  不引入 glob 依赖）；内置确定性检测器 test-deletion / protected-path-change / ci-red
-  （git log --name-only、gh run list；runner 可注入，命令失败 warn 跳过）；只统计当前仍为
-  discipline 通道的条款。summarizeDisciplineViolations 30 天窗口聚合，阈值判断留 Step 2
+- `discipline-signals.ts` — 纪律违规代理计数（#640 影子期 / Step 1.5 检测器目录）：
+  映射配置 `.harness/discipline-signals.yml`（detector → discipline 条款 id，params 用
+  正则字符串，不引入 glob 依赖）；确定性检测器目录 = test-deletion / protected-path-change /
+  ci-red / infra-shape-in-docs / fix-without-test（前三个为影子期存量；后两个 Step 1.5
+  只登记目录、治理确认前不激活，均纯函数解析 + fixture 测试，不碰网络：
+  infra-shape 只查窗口内 *.md 的 `+` 新增行是否含开发机绝对路径或内网形状，证据只存
+  commit ref + 命中行数，不存命中内容；fix-without-test 命中「fix 标题 + apps|packages|
+  scripts 源码变更 + 无任何测试文件变更」）。`dryRunDisciplineDetector`（Step 1.5）是
+  检测器目录与激活解耦的正门：给定 repoRoot + detector + params + windowDays，绕过
+  `disciplineRuleIds` 过滤直接跑检测器，产出可复现证据（hits/sampleRefs/generatedAt）；
+  未知检测器 / 非法窗口 / 不可行参数一律 throw（不静默）。采集侧命令失败仍 warn 跳过；
+  只统计当前仍为 discipline 通道的条款。summarizeDisciplineViolations 30 天窗口聚合，
+  阈值判断留 Step 2；同窗口同参数下 dry-run 与激活后计数一致（测试锁定）
+- `discipline-labels.ts` — 纪律标注回写（#640 Step 1.5，设计决定 8）：
+  `<dataDir>/evolution/discipline-labels.jsonl` append-only（独立于事故台账——台账保持
+  原始事实，不掺裁定）；条目 { repo, ruleId, ref, verdict: violation|false-positive,
+  note?, labeledAt, labeledBy }，同 (repo, ruleId, ref) 最新裁定生效（后写胜）。
+  summarizeDisciplinePrecision 按 ruleId+detector 聚合已标注数/真违规数/精确率，detector
+  从事故台账反查（ref 无对应 → unknown）。MVP 写入口 = `scripts/discipline-label.ts`
+  （add/list，带测试），不做 UI；白名单与参数调整以标注为依据
+- `scripts/discipline-label.ts`（仓根 scripts/）— 标注 MVP 手工脚本：add 写标注、
+  list 出最新裁定与精确率；数据根缺省 studioDir()，测试注入 tmp
 - `persistence-types.ts` / `persistence.ts` — #770 Evolution persistence 正本：提案全部
   persistence 类型/filter、`formatEvolutionId` 与 `EvolutionProposalStore`（构造接
   `FileStoreCore`，allocateSeq/create/get/list/update 复用 core `SeqEntryStore`）。
@@ -58,7 +75,19 @@ E1 约束进化（vision §6 / docs/plans/2026-07-flywheel-repair.md §4）：�
   harness/constraints.routes.ts `POST /constraints/propose-upgrade`；approve →
   调 harness `packProposal` 库函数，使用返回的材料路径与正文回帖 #系统（不自动开 issue）；#770 起频道经 core ChannelConfigReadPort 解析，接 ChannelConfigStore。
   防重复提案消耗标记 = 提案记录本身（同 entryId 任何状态含 rejected 即跳过），
-  不回写知识条目。存储走正本默认物化 `<dataDir>/constraint-proposals.jsonl`
+  不回写知识条目。存储走正本默认物化 `<dataDir>/constraint-proposals.jsonl`。
+  action='register'（#640 Step 1.5 入池人闸）：buildRegisterProposal 立案时现场跑
+  `dryRunDisciplineDetector`（受理门槛：app_ 前缀 + 规则原文 + 出处 {doc,anchor?} +
+  dry-run 证据；证据含 windowDays/hits/sampleRefs/generatedAt，不可行配置 throw 不受理），
+  submitRegisterProposal 先查同 ruleId 任意状态（含 rejected）提案防重（#624 口径，
+  命中则不跑 dry-run）。卡面四段：未入池现状（只读探测两文件）/ 登记提案（条款+出处+
+  检测器映射）/ 理由 / dry-run 证据（+预计误报类、建议阈值）。approve 双文件写入
+  `<repoRoot>/.harness/constraints.yml`（id app_ 前缀、severity warning、
+  channel: discipline、无 checker/params）+ `.harness/discipline-signals.yml`（检测器映射），
+  getEffectiveConstraints + 映射复读验证（失败恢复两文件），git commit 留 trailer
+  `Governance-Approved: <提案号>`（失败降级 warn）；**只激活映射，不触发检测器首次运行**
+  （dry-run 已在立案时完成，同窗口同参数计数一致有测试锁定）；两处均已存在幂等短路，
+  既有条款非 discipline 通道拒绝覆盖；reject 零副作用
 - `format-constraint-stats.ts` — 约束统计白话渲染唯一出口（ADR-0033 子项 9，审卡 UI
   禁黑话硬要求）：formatConstraintStats 产「累计评估 N 次，拦到 M 次」句式（零触发/
   全跳过有专用句），CONSTRAINT_CANDIDATE_KIND_LABELS 候选类别整句词表（口径搬 harness

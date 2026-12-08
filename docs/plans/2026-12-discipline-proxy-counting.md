@@ -2,7 +2,7 @@
 
 - 源出：studio#640（enhancement，2026-09-24 立票）；前置 harness#180（channel 字段）已 closed，studio 已依赖 @dommaker/harness ^5.1.0（包根导出 `ConstraintChannel`）。
 - 日期：2026-12-08（2026-12-09 补入池人闸、证据模型与标注回写）
-- 状态：Step 1 已落地；Step 1.5 待实现
+- 状态：Step 1 / Step 1.5 已落地；Step 2 待标定（依赖标注样本）
 
 ## 目标
 
@@ -77,7 +77,7 @@
 
 - [x] Step 0：计划落盘；#640 re-triage；harness#223（`promoteConstraint`）
 - [x] Step 1：台账字段 + 检测器 + 计数 + 诊断输出（2026-12-08，commit 50641599；受影响测试 26 绿 + typecheck 通过）
-- [ ] Step 1.5（2026-12-09 修正）：入池人闸——constraint-adapter 新 action `register`；提案生成器负责 dry-run；approve 只激活双文件；新增标注文件 `discipline-labels.jsonl` 与精确率聚合；首两条候选经此卡入池
+- [x] Step 1.5（2026-12-09）：入池人闸——constraint-adapter 新 action `register`（dry-run 证据 + 双文件激活 + 复读验证 + commit 留痕）；检测器目录与激活解耦（dryRunDisciplineDetector）；标注文件 `discipline-labels.jsonl` + 精确率聚合 + MVP 脚本；新增 infra-shape-in-docs / fix-without-test 检测器（只登记不激活）。commit 8385fb10 / 3287bea7 / bad914e6；受影响测试 62 绿 + `tsc --noEmit` 通过。首批条款清单仍待治理人确认，本步未登记任何真实规则（首两条候选届时经 register 卡入池）
 - [ ] Step 2（待标定）：阈值 + `constraint_proposal` 提案（report/on 开关；文案稳定、数字进 evidence、抑重键 `promote:<ruleId>`；卡面带频率+精确率+后果相关性+checker dry-run）
 - [ ] Step 3（依赖 harness#223）：毕业动作 `action='promote'`——模板填参优先，填不出则卡面标待确认、拒落盘
 
