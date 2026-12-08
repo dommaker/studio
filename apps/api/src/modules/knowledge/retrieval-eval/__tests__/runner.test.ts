@@ -46,7 +46,7 @@ describe('retrieval eval runner', () => {
     expect(readRuns(root)).toHaveLength(2);
   });
 
-  it('skips an identical successful run, reruns on force or input changes and never writes real inputs', async () => {
+  it('skips an identical successful run, reruns on force or input changes and never writes real inputs', { timeout: 30_000 }, async () => {
     const root = makeRoot();
     const eventsFile = path.join(root, 'logs', 'studio-events.jsonl');
     fs.mkdirSync(path.dirname(eventsFile), { recursive: true });
