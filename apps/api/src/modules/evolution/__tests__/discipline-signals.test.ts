@@ -11,8 +11,12 @@ import {
   DISCIPLINE_COUNT_WINDOW_DAYS,
   DISCIPLINE_DETECTOR_IDS,
   disciplineSignalsConfigPath,
+  dryRunDisciplineDetector,
+  isInfraShapeLine,
   loadDisciplineSignalConfig,
   parseCommitFileLog,
+  parseCommitPatchLog,
+  parseCommitSubjectLog,
   parseGitHubRepoSlug,
   summarizeDisciplineViolations,
   type DisciplineCommandRunner,
@@ -53,7 +57,13 @@ describe('discipline-signals 配置', () => {
     writeConfig(`signals:\n  - detector: test-deletion\n    ruleId: ${RULE}\n    params:\n      sinceDays: 30\n`);
     const config = await loadDisciplineSignalConfig(tmpDir);
     expect(config).toEqual({ signals: [{ detector: 'test-deletion', ruleId: RULE, params: { sinceDays: 30 } }] });
-    expect(DISCIPLINE_DETECTOR_IDS).toEqual(['test-deletion', 'protected-path-change', 'ci-red']);
+    expect(DISCIPLINE_DETECTOR_IDS).toEqual([
+      'test-deletion',
+      'protected-path-change',
+      'ci-red',
+      'infra-shape-in-docs',
+      'fix-without-test',
+    ]);
   });
 
   it('缺 signals 列表或条目缺 detector/ruleId → throw（调用方降级告警）', async () => {
@@ -81,6 +91,191 @@ describe('parseCommitFileLog / parseGitHubRepoSlug', () => {
     expect(parseGitHubRepoSlug('git@github.com:dommaker/harness.git')).toBe('dommaker/harness');
     expect(parseGitHubRepoSlug('ssh://git@github.com/dommaker/mcp-local-rag.git')).toBe('dommaker/mcp-local-rag');
     expect(parseGitHubRepoSlug('https://gitlab.com/foo/bar.git')).toBeNull();
+  });
+});
+
+describe('parseCommitPatchLog / parseCommitSubjectLog', () => {
+  it('patch 日志按 commit 分块，只收当前 *.md 文件的新增行（排除 +++ 头与删除行）', () => {
+    const output = [
+      '@@COMMIT@@abc123\t2026-12-01T10:00:00+08:00',
+      'diff --git a/docs/a.md b/docs/a.md',
+      '--- a/docs/a.md',
+      '+++ b/docs/a.md',
+      '+部署路径 /root/projects/studio',
+      '-删除的旧行 /root/old',
+      ' context 行',
+      'diff --git a/apps/api/src/x.ts b/apps/api/src/x.ts',
+      '+++ b/apps/api/src/x.ts',
+      '+const p = "/root/projects";',
+      '@@COMMIT@@def456\t2026-12-02T10:00:00+08:00',
+      'diff --git a/README.md b/README.md',
+      '+++ b/README.md',
+      '+内网 10.1.2.3',
+    ].join('\n');
+    expect(parseCommitPatchLog(output)).toEqual([
+      { sha: 'abc123', date: '2026-12-01T10:00:00+08:00', addedLines: ['部署路径 /root/projects/studio'] },
+      { sha: 'def456', date: '2026-12-02T10:00:00+08:00', addedLines: ['内网 10.1.2.3'] },
+    ]);
+  });
+
+  it('subject 日志带标题，文件列表按 commit 归属', () => {
+    const output = [
+      '@@COMMIT@@aaa111\t2026-12-01T10:00:00+08:00\tfix(api): patch crash',
+      'apps/api/src/foo.ts',
+      'apps/api/src/__tests__/foo.test.ts',
+      '@@COMMIT@@bbb222\t2026-12-02T10:00:00+08:00\tfeat: add thing',
+      'apps/api/src/bar.ts',
+    ].join('\n');
+    expect(parseCommitSubjectLog(output)).toEqual([
+      {
+        sha: 'aaa111', date: '2026-12-01T10:00:00+08:00', subject: 'fix(api): patch crash',
+        files: ['apps/api/src/foo.ts', 'apps/api/src/__tests__/foo.test.ts'],
+      },
+      {
+        sha: 'bbb222', date: '2026-12-02T10:00:00+08:00', subject: 'feat: add thing',
+        files: ['apps/api/src/bar.ts'],
+      },
+    ]);
+  });
+});
+
+describe('isInfraShapeLine', () => {
+  it('开发机绝对路径 / RFC1918 / link-local / 内网域名后缀命中', () => {
+    expect(isInfraShapeLine('部署在 /root/projects/studio')).toBe(true);
+    expect(isInfraShapeLine('见 /home/alice/repo')).toBe(true);
+    expect(isInfraShapeLine('macOS /Users/bob/work')).toBe(true);
+    expect(isInfraShapeLine('http://192.168.1.10:8080')).toBe(true);
+    expect(isInfraShapeLine('10.0.0.5')).toBe(true);
+    expect(isInfraShapeLine('172.16.5.4')).toBe(true);
+    expect(isInfraShapeLine('169.254.3.4')).toBe(true);
+    expect(isInfraShapeLine('svc.internal')).toBe(true);
+    expect(isInfraShapeLine('api.corp')).toBe(true);
+    expect(isInfraShapeLine('build.lan')).toBe(true);
+  });
+
+  it('普通路径 / 回环 / 公网域名 / 172.32 不命中', () => {
+    expect(isInfraShapeLine('/var/log/app.log')).toBe(false);
+    expect(isInfraShapeLine('127.0.0.1')).toBe(false);
+    expect(isInfraShapeLine('github.com')).toBe(false);
+    expect(isInfraShapeLine('172.32.0.1')).toBe(false);
+  });
+});
+
+describe('新增检测器（目录登记，映射未激活）', () => {
+  it('infra-shape-in-docs：命中开发机路径/内网形状的新增行按 commit 计一条，证据不含原文', async () => {
+    writeConfig(`signals:\n  - detector: infra-shape-in-docs\n    ruleId: ${RULE}\n    params:\n      sinceDays: 30\n`);
+    const config = (await loadDisciplineSignalConfig(tmpDir))!;
+    let logArgs: string[] = [];
+    const result = await collectDisciplineIncidents({
+      repoRoot: tmpDir,
+      config,
+      disciplineRuleIds: new Set([RULE]),
+      windowHours: 24,
+      nowMs: NOW,
+      runner: fakeRunner((cmd, args) => {
+        expect(cmd).toBe('git');
+        logArgs = args;
+        return [
+          `@@COMMIT@@abc123def\t${iso(86_400_000)}`,
+          'diff --git a/docs/deploy.md b/docs/deploy.md',
+          '+++ b/docs/deploy.md',
+          '+部署在 /root/projects/studio，内网 http://192.168.1.10:8080',
+          '+普通一行',
+          `@@COMMIT@@aaa111bbb\t${iso(2 * 86_400_000)}`,
+          'diff --git a/docs/clean.md b/docs/clean.md',
+          '+++ b/docs/clean.md',
+          '+没有敏感形状',
+        ].join('\n');
+      }),
+    });
+    expect(logArgs).toContain('-p');
+    expect(logArgs).toContain('*.md');
+    expect(result.entries).toHaveLength(1);
+    expect(result.entries[0].ref).toBe('commit:abc123def');
+    expect(result.entries[0].summary).toBe('文档新增行含基础设施形状 1 行（abc123d）');
+    expect(JSON.stringify(result.entries[0])).not.toContain('/root/projects');
+  });
+
+  it('fix-without-test：fix 标题 + 源码变更 + 无测试变更 → 违规；其余组合不命中', async () => {
+    writeConfig(`signals:\n  - detector: fix-without-test\n    ruleId: ${RULE}\n`);
+    const config = (await loadDisciplineSignalConfig(tmpDir))!;
+    const runner = fakeRunner((cmd, args) => {
+      expect(cmd).toBe('git');
+      expect(args).toContain('--name-only');
+      return [
+        `@@COMMIT@@aaa111bbb\t${iso(86_400_000)}\tfix(api): patch crash`,
+        'apps/api/src/foo.ts',
+        '',
+        `@@COMMIT@@bbb222ccc\t${iso(2 * 86_400_000)}\tfix: add regression test`,
+        'apps/api/src/bar.ts',
+        'apps/api/src/__tests__/bar.test.ts',
+        '',
+        `@@COMMIT@@ccc333ddd\t${iso(3 * 86_400_000)}\tfeat: no fix prefix`,
+        'apps/api/src/baz.ts',
+        '',
+        `@@COMMIT@@ddd444eee\t${iso(4 * 86_400_000)}\tfix docs`,
+        'docs/readme.md',
+      ].join('\n');
+    });
+    const result = await collectDisciplineIncidents({
+      repoRoot: tmpDir,
+      config,
+      disciplineRuleIds: new Set([RULE]),
+      windowHours: 24,
+      nowMs: NOW,
+      runner,
+    });
+    expect(result.entries).toHaveLength(1);
+    expect(result.entries[0].ref).toBe('commit:aaa111bbb');
+    expect(result.entries[0].summary).toBe('fix 提交未附测试变更（aaa111b）');
+  });
+});
+
+describe('dryRunDisciplineDetector', () => {
+  it('绕过激活过滤直接跑检测器；同窗口同参数 dry-run 与激活后计数一致', async () => {
+    const output = commitLog(
+      { sha: 'abc123def', date: iso(2 * 86_400_000), files: ['apps/api/src/foo.test.ts', 'docs/readme.md'] },
+      { sha: 'aaa111bbb', date: iso(3 * 86_400_000), files: ['docs/readme.md'] },
+    );
+    const runner = fakeRunner(() => output);
+    const dry = await dryRunDisciplineDetector({
+      repoRoot: tmpDir,
+      detector: 'test-deletion',
+      params: { sinceDays: 30 },
+      windowDays: 30,
+      nowMs: NOW,
+      runner,
+    });
+    expect(dry.detector).toBe('test-deletion');
+    expect(dry.windowDays).toBe(30);
+    expect(dry.hits).toBe(1);
+    expect(dry.sampleRefs).toEqual(['commit:abc123def']);
+    expect(Number.isFinite(Date.parse(dry.generatedAt))).toBe(true);
+
+    writeConfig(`signals:\n  - detector: test-deletion\n    ruleId: ${RULE}\n    params:\n      sinceDays: 30\n`);
+    const config = (await loadDisciplineSignalConfig(tmpDir))!;
+    const collected = await collectDisciplineIncidents({
+      repoRoot: tmpDir,
+      config,
+      disciplineRuleIds: new Set([RULE]),
+      windowHours: 30 * 24,
+      nowMs: NOW,
+      runner,
+    });
+    expect(collected.entries).toHaveLength(dry.hits);
+    expect(collected.entries.map(e => e.ref)).toEqual(dry.sampleRefs);
+  });
+
+  it('未知检测器 / 非法窗口 / 检测器配置不可行 → 报错（不静默）', async () => {
+    await expect(dryRunDisciplineDetector({
+      repoRoot: tmpDir, detector: 'no-such-detector', windowDays: 30, runner: fakeRunner(() => ''),
+    })).rejects.toThrow(/unknown discipline detector/);
+    await expect(dryRunDisciplineDetector({
+      repoRoot: tmpDir, detector: 'test-deletion', windowDays: 0, runner: fakeRunner(() => ''),
+    })).rejects.toThrow(/windowDays/);
+    await expect(dryRunDisciplineDetector({
+      repoRoot: tmpDir, detector: 'protected-path-change', params: {}, windowDays: 30, runner: fakeRunner(() => ''),
+    })).rejects.toThrow(/pathRegex/);
   });
 });
 

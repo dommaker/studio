@@ -1,5 +1,5 @@
 /**
- * 纪律条款违规代理计数（#640 Phase 2 影子期）：
+ * 纪律条款违规代理计数（#640 Phase 2 影子期 / Step 1.5 检测器目录）：
  * docs/plans/2026-12-discipline-proxy-counting.md。
  *
  * 输入：
@@ -11,7 +11,12 @@
  *      由调用方 append 进 incident-ledger.jsonl。
  *
  * 影子期纪律：只采集 + 计数，绝不发提案；命令失败/配置错误一律跳过该 detector，
- * 不拖垮 evolution 扫描（保守安静）。模糊信号不上——首批只收确定性检测器。
+ * 不拖垮 evolution 扫描（保守安静）。模糊信号不上——只收确定性检测器。
+ *
+ * 检测器目录与激活解耦（Step 1.5，设计决定 7）：DETECTORS 是代码中的能力目录，
+ * 映射文件只是激活开关；dryRunDisciplineDetector 给提案生成器提供「绕过激活过滤
+ * 直接跑检测器」的正门（同一实现、显式窗口/参数），批准动作只写映射、不首次运行。
+ * 新增 infra-shape-in-docs / fix-without-test 仅登记目录，治理确认前不激活。
  */
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -33,7 +38,7 @@ const COMMAND_TIMEOUT_MS = 20_000;
 const DEFAULT_TEST_PATH_REGEX = '(^|/)__tests__/|\\.(test|spec)\\.[cm]?[jt]sx?$';
 
 export interface DisciplineSignalConfigEntry {
-  /** 内置检测器 id：test-deletion / protected-path-change / ci-red */
+  /** 目录检测器 id（DISCIPLINE_DETECTOR_IDS；未知 id 在采集时跳过） */
   detector: string;
   /** 对应 constraints.yml 中 channel='discipline' 的条款 id */
   ruleId: string;
@@ -130,7 +135,9 @@ export interface CollectDisciplineResult {
   skipped: Record<string, number>;
 }
 
-type DetectorFinding = Pick<IncidentEntry, 'date' | 'kind' | 'ref' | 'summary'>;
+export type DisciplineDetectorFinding = Pick<IncidentEntry, 'date' | 'kind' | 'ref' | 'summary'>;
+
+type DetectorFinding = DisciplineDetectorFinding;
 
 interface DetectorInput {
   repoRoot: string;
@@ -227,11 +234,141 @@ export function summarizeDisciplineViolations(
     .sort((a, b) => b.count - a.count || a.ruleId.localeCompare(b.ruleId));
 }
 
+/**
+ * 检测器 dry-run（#640 Step 1.5，设计决定 7）：检测器目录与激活解耦的正门。
+ * 绕过 `disciplineRuleIds` 激活过滤，给定窗口/参数直接跑检测器，产出可复现证据；
+ * 未知检测器 / 非法窗口 / 不可行参数一律 throw（不静默），由提案生成器决定是否受理。
+ */
+export interface DisciplineDryRunOptions {
+  repoRoot: string;
+  detector: string;
+  params?: Record<string, unknown>;
+  /** 回放窗口（天）；激活后扫描用同窗口（windowHours = windowDays * 24）即可复现 */
+  windowDays: number;
+  nowMs?: number;
+  runner?: DisciplineCommandRunner;
+}
+
+export interface DisciplineDryRunResult {
+  detector: string;
+  params: Record<string, unknown>;
+  windowDays: number;
+  /** 命中事件数（= findings 长度） */
+  hits: number;
+  /** 代表性引用（去重后前 10 条），供人审抽查 */
+  sampleRefs: string[];
+  generatedAt: string;
+  findings: DisciplineDetectorFinding[];
+}
+
+const DRY_RUN_SAMPLE_LIMIT = 10;
+
+export async function dryRunDisciplineDetector(options: DisciplineDryRunOptions): Promise<DisciplineDryRunResult> {
+  const detector = DETECTORS[options.detector];
+  if (!detector) throw new Error(`unknown discipline detector: ${options.detector}`);
+  const { windowDays } = options;
+  if (!Number.isFinite(windowDays) || windowDays <= 0) {
+    throw new Error(`windowDays must be a positive number, got ${windowDays}`);
+  }
+  const nowMs = options.nowMs ?? Date.now();
+  const params = options.params ?? {};
+  const findings = await detector({
+    repoRoot: options.repoRoot,
+    sinceMs: nowMs - windowDays * 86_400_000,
+    nowMs,
+    params,
+    runner: options.runner ?? defaultDisciplineCommandRunner,
+  });
+  return {
+    detector: options.detector,
+    params,
+    windowDays,
+    hits: findings.length,
+    sampleRefs: [...new Set(findings.map(f => f.ref))].slice(0, DRY_RUN_SAMPLE_LIMIT),
+    generatedAt: new Date().toISOString(),
+    findings,
+  };
+}
+
 /** 单个 commit 的文件变更块（git log --name-only --format=@@%H%x09%cI） */
 export interface CommitFileChange {
   sha: string;
   date: string;
   files: string[];
+}
+
+/** 新检测器的日志标记（与 hunk 头 `@@ -` 不冲突；只用于 -p / --name-only 专用解析） */
+const COMMIT_MARKER = '@@COMMIT@@';
+
+/** git log -p 的单个 commit 块：只保留 *.md 文件的新增行（排除 +++ 头与删除行） */
+export interface CommitPatchChange {
+  sha: string;
+  date: string;
+  addedLines: string[];
+}
+
+export function parseCommitPatchLog(output: string): CommitPatchChange[] {
+  const commits: CommitPatchChange[] = [];
+  let current: CommitPatchChange | null = null;
+  let currentFile = '';
+  for (const line of output.split('\n')) {
+    if (line.startsWith(COMMIT_MARKER)) {
+      const [sha, date] = line.slice(COMMIT_MARKER.length).split('\t');
+      current = { sha: sha ?? '', date: date ?? '', addedLines: [] };
+      currentFile = '';
+      commits.push(current);
+      continue;
+    }
+    if (!current) continue;
+    if (line.startsWith('+++ ')) {
+      const target = line.slice(4).trim();
+      currentFile = target === '/dev/null' ? '' : target.replace(/^b\//, '');
+      continue;
+    }
+    if (line.startsWith('+') && currentFile.endsWith('.md')) {
+      current.addedLines.push(line.slice(1));
+    }
+  }
+  return commits.filter(c => c.sha && Number.isFinite(Date.parse(c.date)));
+}
+
+/** git log --name-only 的单个 commit 块（带标题） */
+export interface CommitSubjectChange extends CommitFileChange {
+  subject: string;
+}
+
+export function parseCommitSubjectLog(output: string): CommitSubjectChange[] {
+  const commits: CommitSubjectChange[] = [];
+  let current: CommitSubjectChange | null = null;
+  for (const rawLine of output.split('\n')) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (line.startsWith(COMMIT_MARKER)) {
+      const parts = line.slice(COMMIT_MARKER.length).split('\t');
+      current = {
+        sha: parts[0] ?? '',
+        date: parts[1] ?? '',
+        subject: parts.slice(2).join('\t'),
+        files: [],
+      };
+      commits.push(current);
+    } else if (current) {
+      current.files.push(line);
+    }
+  }
+  return commits.filter(c => c.sha && Number.isFinite(Date.parse(c.date)));
+}
+
+/** 开发机绝对路径（/root/、/home/<user>/、/Users/） */
+const DEV_ABS_PATH_RE = /(^|[^A-Za-z0-9])(?:\/root\/|\/home\/[A-Za-z0-9._-]+\/|\/Users\/)/;
+/** RFC1918（10/8、192.168/16、172.16/12）与 link-local（169.254/16）；回环不在内 */
+const PRIVATE_NETWORK_RE = /\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|169\.254\.\d{1,3}\.\d{1,3})\b/;
+/** 内网域名后缀 */
+const INTERNAL_DOMAIN_RE = /\b[a-z0-9][a-z0-9-]*\.(?:internal|corp|lan|intranet|localdomain)\b/i;
+
+/** 一行文本是否含「基础设施形状」（文档脱敏检测用，纯函数） */
+export function isInfraShapeLine(line: string): boolean {
+  return DEV_ABS_PATH_RE.test(line) || PRIVATE_NETWORK_RE.test(line) || INTERNAL_DOMAIN_RE.test(line);
 }
 
 export function parseCommitFileLog(output: string): CommitFileChange[] {
@@ -276,6 +413,8 @@ const DETECTORS: Record<string, Detector> = {
   'test-deletion': detectTestDeletion,
   'protected-path-change': detectProtectedPathChange,
   'ci-red': detectCiRed,
+  'infra-shape-in-docs': detectInfraShapeInDocs,
+  'fix-without-test': detectFixWithoutTest,
 };
 
 export const DISCIPLINE_DETECTOR_IDS = Object.keys(DETECTORS);
@@ -354,6 +493,74 @@ async function detectCiRed(input: DetectorInput): Promise<DetectorFinding[]> {
     });
   }
   return findings;
+}
+
+/**
+ * 窗口内 *.md 的新增行命中开发机绝对路径/内网形状 → 每个 commit 一条。
+ * 证据只存 ref + 命中行数，不存命中内容（防二次扩散）。
+ */
+async function detectInfraShapeInDocs(input: DetectorInput): Promise<DetectorFinding[]> {
+  const output = await input.runner(
+    'git',
+    [
+      'log',
+      `--since=${new Date(input.sinceMs).toISOString()}`,
+      '-p',
+      `--format=${COMMIT_MARKER}%H%x09%cI`,
+      '--',
+      '*.md',
+    ],
+    { cwd: input.repoRoot, timeoutMs: COMMAND_TIMEOUT_MS },
+  );
+  return parseCommitPatchLog(output)
+    .filter(commit => {
+      const ts = Date.parse(commit.date);
+      return ts >= input.sinceMs && ts <= input.nowMs;
+    })
+    .map(commit => ({ ...commit, hits: commit.addedLines.filter(isInfraShapeLine).length }))
+    .filter(commit => commit.hits > 0)
+    .map(commit => ({
+      date: commit.date,
+      kind: 'incident-commit' as const,
+      ref: `commit:${commit.sha}`,
+      summary: `文档新增行含基础设施形状 ${commit.hits} 行（${commit.sha.slice(0, 7)}）`,
+    }));
+}
+
+const FIX_SUBJECT_RE = /^fix\b/i;
+const FIX_SOURCE_ROOTS_RE = /^(?:apps|packages|scripts)\//;
+
+/** commit 标题以 fix 开头、改动 apps|packages|scripts 源码、且无任何测试文件变更 → 一条 */
+async function detectFixWithoutTest(input: DetectorInput): Promise<DetectorFinding[]> {
+  const output = await input.runner(
+    'git',
+    [
+      'log',
+      `--since=${new Date(input.sinceMs).toISOString()}`,
+      '--name-only',
+      `--format=${COMMIT_MARKER}%H%x09%cI%x09%s`,
+    ],
+    { cwd: input.repoRoot, timeoutMs: COMMAND_TIMEOUT_MS },
+  );
+  const testPath = new RegExp(DEFAULT_TEST_PATH_REGEX);
+  return parseCommitSubjectLog(output)
+    .filter(commit => {
+      const ts = Date.parse(commit.date);
+      return ts >= input.sinceMs && ts <= input.nowMs;
+    })
+    .filter(commit => FIX_SUBJECT_RE.test(commit.subject))
+    .map(commit => {
+      const testChanges = commit.files.filter(file => testPath.test(file)).length;
+      const sourceChanges = commit.files.filter(file => FIX_SOURCE_ROOTS_RE.test(file) && !testPath.test(file)).length;
+      return { commit, testChanges, sourceChanges };
+    })
+    .filter(x => x.sourceChanges > 0 && x.testChanges === 0)
+    .map(x => ({
+      date: x.commit.date,
+      kind: 'incident-commit' as const,
+      ref: `commit:${x.commit.sha}`,
+      summary: `fix 提交未附测试变更（${x.commit.sha.slice(0, 7)}）`,
+    }));
 }
 
 async function resolveRepoSlug(input: DetectorInput): Promise<string> {
