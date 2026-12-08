@@ -191,3 +191,72 @@ describe('runWuVerification', () => {
     expect(mockExecFile).not.toHaveBeenCalled();
   });
 });
+
+/** #650：验证证据落盘（no_completion_without_verification 的证据源） */
+describe('runWuVerification 证据落盘（#650）', () => {
+  const evidenceDirOf = (dir: string) => path.join(dir, '.harness', 'evidence');
+  const evidenceFiles = (dir: string) => {
+    const d = evidenceDirOf(dir);
+    return fs.existsSync(d) ? fs.readdirSync(d) : [];
+  };
+
+  it('全绿 → 在 projectPath 落 verify-*.log 证据（含检查名与输出）', async () => {
+    const worktree = createWorktree();
+    writePkg({ test: 't', typecheck: 'tsc', lint: 'l' }, {}, worktree);
+    mockExecSh.mockResolvedValue({ stdout: 'all-green-output', stderr: '' });
+
+    const r = await runWuVerification(wu(), {}, worktree);
+
+    expect(r).toEqual({ ran: ['test', 'typecheck', 'lint'], source: 'convention' });
+    const files = evidenceFiles(worktree);
+    expect(files).toHaveLength(1);
+    expect(files[0]).toMatch(/^verify-.+\.log$/);
+    const content = fs.readFileSync(path.join(evidenceDirOf(worktree), files[0]), 'utf-8');
+    expect(content).toContain('## test');
+    expect(content).toContain('## typecheck');
+    expect(content).toContain('## lint');
+    expect(content).toContain('all-green-output');
+  });
+
+  it('任一检查失败 → 不落证据', async () => {
+    const worktree = createWorktree();
+    writePkg({ test: 't', typecheck: 'tsc', lint: 'l' }, {}, worktree);
+    mockExecSh
+      .mockResolvedValueOnce({ stdout: 'ok', stderr: '' })
+      .mockRejectedValueOnce({ stderr: 'assert failed', message: 'exit 1' });
+
+    const r = await runWuVerification(wu(), {}, worktree);
+
+    expect(r.failure?.command).toBe('typecheck');
+    expect(evidenceFiles(worktree)).toEqual([]);
+  });
+
+  it('无命令可跑 → 不建证据目录', async () => {
+    const worktree = createWorktree();
+    const r = await runWuVerification(wu(), {}, worktree);
+    expect(r).toEqual({ ran: [], source: 'convention' });
+    expect(fs.existsSync(evidenceDirOf(worktree))).toBe(false);
+  });
+
+  it('合并场景 → 证据落在合并目标目录', async () => {
+    writePkg({ test: 't' });
+    mockExecSh.mockResolvedValue({ stdout: 'merged-verify-out', stderr: '' });
+
+    const r = await runWuVerification(wu(), {}, tmpDir, { cwdProvenance: 'merge-target' });
+
+    expect(r.ran).toEqual(['test']);
+    expect(evidenceFiles(tmpDir)).toHaveLength(1);
+  });
+
+  it('证据落盘失败不改变验证结论（best-effort）', async () => {
+    const worktree = createWorktree();
+    writePkg({ test: 't' }, {}, worktree);
+    // .harness/evidence 被占成普通文件 → mkdir 必失败
+    fs.mkdirSync(path.join(worktree, '.harness'));
+    fs.writeFileSync(path.join(worktree, '.harness', 'evidence'), 'not-a-dir');
+
+    const r = await runWuVerification(wu(), {}, worktree);
+
+    expect(r).toEqual({ ran: ['test'], source: 'convention' });
+  });
+});
