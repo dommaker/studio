@@ -64,7 +64,7 @@ const HARNESS_SPAN_LIFECYCLE_METHODS = [
   // onReference 不包：启动期一次性回调注册，非调用级热路径
 ] as const;
 const HARNESS_SPAN_INGEST_METHODS = ['ingestEntry', 'ingestBatch', 'ingestExternal'] as const;
-const HARNESS_SPAN_QUERY_METHODS = ['query', 'search', 'queryByMode', 'consume'] as const;
+const HARNESS_SPAN_QUERY_METHODS = ['query', 'search'] as const;
 const HARNESS_SPAN_INJECTOR_METHODS = ['inject'] as const;
 
 const rawKnowledgeStore = wrapWithSegmentSpan(
@@ -82,7 +82,7 @@ export const sharedLifecycle = wrapWithSegmentSpan(
 );
 export const sharedIngest = wrapWithSegmentSpan(new KnowledgeIngest(sharedStore), 'KnowledgeIngest', HARNESS_SPAN_INGEST_METHODS);
 // KE-002 P3: budget-aware query + injector (replaces naive store.list)
-// 注意：KnowledgeQuery 仅提供 query/queryByMode/consume 预算查询，
+// 注意：KnowledgeQuery 仅提供 query/search 查询，
 // 注入链路（queryEntries/getIndexes/count/listEntries）请使用
 // engine/unified-query.ts 的 UnifiedQuery（见 knowledge-service.ts 单例装配）。
 export const sharedQuery = wrapWithSegmentSpan(

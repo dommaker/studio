@@ -111,11 +111,10 @@ describe('knowledge-singletons harness 段计时包装（#411）', () => {
     expect(events.map(e => e.name)).toEqual(['KnowledgeLifecycle.checkPromotion']);
   });
 
-  it('包装不丢 facade 语义：query.queryByMode / ingest 实例方法仍可用（sink 开启时）', () => {
-    // 空库查询路径（不写盘、不触发向量同步）
-    expect(sharedQuery.queryByMode('signal')).toEqual([]);
+  it('包装不丢 facade 语义：query.search / ingest 实例方法仍可用（sink 开启时）', () => {
+    expect(sharedQuery.search('__no_such_knowledge_entry__')).toEqual([]);
     const names = events.map(e => e.name);
-    expect(names).toContain('KnowledgeQuery.queryByMode');
+    expect(names).toContain('KnowledgeQuery.search');
     // ingest 不直接调用（会触发向量同步计时器），只验证方法仍为函数
     expect(typeof sharedIngest.ingestEntry).toBe('function');
   });
