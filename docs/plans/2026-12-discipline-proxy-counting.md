@@ -41,7 +41,7 @@
 ## 实施步骤
 
 - [x] Step 0：计划落盘；#640 re-triage；harness 子票（`promoteConstraint`）
-- [ ] Step 1：台账字段 + 检测器 + 计数 + 诊断输出（本计划主体）
+- [x] Step 1：台账字段 + 检测器 + 计数 + 诊断输出（2026-12-08，commit 50641599；受影响测试 26 绿 + typecheck 通过）
 - [ ] Step 2（待标定）：阈值 + `constraint_proposal` 提案（report/on 开关；文案稳定、数字进 evidence、抑重键 `promote:<ruleId>`）
 - [ ] Step 3（依赖 harness 子票）：毕业动作 `action='promote'`——模板填参优先，填不出则卡面标待确认、拒落盘
 
