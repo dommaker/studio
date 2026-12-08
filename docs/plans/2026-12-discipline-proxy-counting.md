@@ -37,17 +37,25 @@
 4. **计数口径**：30 天窗口（常量 `DISCIPLINE_COUNT_WINDOW_DAYS`），按 `(repo, ruleId)` 聚合，仅统计当前仍为 discipline 通道的条款；达到阈值的判断留到 Step 2。
 5. **采集窗口**：默认 = 扫描窗口（`EVOLUTION_WINDOW_HOURS`，24h）；标定回放可经 `sinceDays` 放大。
 6. **保守安静**：无配置文件 / 条款未登记 / 检测器报错 → 零信号；不产生任何提案（本阶段）。
+7. **入池人闸（2026-12-09 补）**：登记纪律条款不是随手改配置，本身走提案卡 + 人审，与出池（晋升/退役）对称。机器只提候选与证据，不替人立法：
+   - **提案内容必填**：规则原文 + 出处（治理文件 + 锚点）；代理检测器 id + 参数；90 天回放样本（命中数 + 代表性 ref）；预计误报类；建议阈值
+   - **受理门槛**：无回放样本不受理（避免空想规则入池）；同 ruleId 已有任意状态（含 rejected）的提案不重复提，重提须携新证据
+   - **approve 写两处**：`.harness/constraints.yml` 的 `channel: discipline` 条目 + `.harness/discipline-signals.yml` 映射；写后 `getEffectiveConstraints` 复读验证 + git commit（trailer `Governance-Approved: EP-XXXX`）
+   - **reject**：零副作用，不再自动骚扰
+   - **出池对称**：晋升走 promote 提案（harness#223），退役走 retire/disable 既有面
+   - 落点：复用 review-proposal 正本（`kind='constraint'` 卡 + 新 action `register`），不新建存储；候选生成只做人工触发的脚本/函数，不做自动规则发现
 
 ## 实施步骤
 
 - [x] Step 0：计划落盘；#640 re-triage；harness 子票（`promoteConstraint`）
 - [x] Step 1：台账字段 + 检测器 + 计数 + 诊断输出（2026-12-08，commit 50641599；受影响测试 26 绿 + typecheck 通过）
+- [ ] Step 1.5（2026-12-09 补）：入池人闸——constraint-adapter 新 action `register`（提案卡展示规则原文/出处/回放样本；approve 写 constraints.yml + discipline-signals.yml 双文件并验证留痕）；首两条候选经此卡入池
 - [ ] Step 2（待标定）：阈值 + `constraint_proposal` 提案（report/on 开关；文案稳定、数字进 evidence、抑重键 `promote:<ruleId>`）
 - [ ] Step 3（依赖 harness 子票）：毕业动作 `action='promote'`——模板填参优先，填不出则卡面标待确认、拒落盘
 
 ## 待治理人确认
 
-首批登记入 `.harness/constraints.yml` 的纪律条款清单尚未确定（候选：`public_repo_sanitization` 等治理段无 checker 规则）。条款登记是内容决策，本计划只提供机制，不代选。
+首批登记入 `.harness/constraints.yml` 的纪律条款清单尚未确定（候选：`public_repo_sanitization` 等治理段无 checker 规则）。条款登记是内容决策，本计划只提供机制，不代选；确定后经 Step 1.5 的 register 提案卡入池，不直接改配置。
 
 ## 验收标准（Step 1）
 
