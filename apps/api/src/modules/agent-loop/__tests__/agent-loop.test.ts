@@ -23,6 +23,10 @@ const { mockExec, mockExecSync, mockProcessKill, execSuccess } = vi.hoisted(() =
 
 vi.mock('child_process', () => ({ exec: mockExec,
   execSync: mockExecSync,
+  execFile: vi.fn((_cmd: any, _args: any, opts: any, cb: any) => {
+    const callback = typeof opts === 'function' ? opts : cb;
+    if (typeof callback === 'function') callback(null, '', '');
+  }),
 }));
 
 // vi.hoisted() ensures these are available when vi.mock factories run

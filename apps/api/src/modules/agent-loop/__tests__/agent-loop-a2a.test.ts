@@ -21,6 +21,10 @@ vi.mock('child_process', () => ({
     if (typeof callback === 'function') callback(null, '', '');
   }),
   execSync: mockExecSync,
+  execFile: vi.fn((_cmd: any, _args: any, opts: any, cb: any) => {
+    const callback = typeof opts === 'function' ? opts : cb;
+    if (typeof callback === 'function') callback(null, '', '');
+  }),
 }));
 
 // 决策 7：skill 匹配挪到 step 时后会读真实 skill 库 —— 隔离为不存在目录（manifest 为空），

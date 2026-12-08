@@ -20,6 +20,10 @@ vi.mock('child_process', () => ({
     if (typeof callback === 'function') callback(null, '', '');
   }),
   execSync: mockExecSync,
+  execFile: vi.fn((_cmd: any, _args: any, opts: any, cb: any) => {
+    const callback = typeof opts === 'function' ? opts : cb;
+    if (typeof callback === 'function') callback(null, '', '');
+  }),
 }));
 
 vi.mock('@dommaker/studio-agent', () => ({
