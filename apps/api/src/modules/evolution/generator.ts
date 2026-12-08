@@ -30,12 +30,20 @@ import {
   buildConstraintsUsageReport,
   CANDIDATE_KIND_LABEL,
   CONSTRAINTS,
+  getEffectiveConstraints,
   type ConstraintsUsageReport,
 } from '@dommaker/harness';
 import { FileStore } from '@dommaker/studio-shared';
 import { logger } from '@dommaker/studio-shared/node';
+import { appendIncidents, loadIncidentLedger } from './incident-ledger.js';
+import {
+  collectDisciplineIncidents,
+  loadDisciplineSignalConfig,
+  summarizeDisciplineViolations,
+  type DisciplineCommandRunner,
+  type DisciplineViolationCount,
+} from './discipline-signals.js';
 import { loadWindowSignals, type EvolutionPaths, type WindowSignals } from './signals.js';
-import { loadIncidentLedger } from './incident-ledger.js';
 import type { EvolutionProposalStore } from './persistence.js';
 import {
   formatEvolutionId,
@@ -57,7 +65,9 @@ export interface GenerationResult {
   skipped: Record<string, number>;
   /** staled：本轮 TTL 清扫转 stale 的提案 id（#602 D2）；incidents：事故台账条目数（#602 D5） */
   staled: string[];
-  scanned: { constraintTraces: number; toolCalls: number; outcomes: number; incidents: number };
+  scanned: { constraintTraces: number; toolCalls: number; outcomes: number; incidents: number; disciplineSignals: number };
+  /** 30 天窗口内纪律条款违规计数（#640 影子期只出数，不产提案） */
+  disciplineCounts: DisciplineViolationCount[];
 }
 
 /** 人审 TTL：pending/approved 超期未审自动转 stale，放行同目标新提案（#602 D2，EP-0002 自锁修复） */
@@ -90,6 +100,8 @@ export interface GeneratorDeps {
   windowHours: number;
   /** 每个角色需经人审的既有 AgentProfile 显式目标；缺省只改 preset。 */
   roleProfileTargets?: Readonly<Record<string, string[]>>;
+  /** 纪律代理信号的命令执行口子（测试注入；缺省 spawn git/gh） */
+  disciplineRunner?: DisciplineCommandRunner;
 }
 
 /** (a) 启发式阈值：每轮最多产生的约束类提案数（保守原则） */
@@ -239,12 +251,56 @@ async function rolePresetProposals(signals: WindowSignals, deps: GeneratorDeps):
 }
 
 /**
+ * #640 影子期：纪律条款违规代理信号——采集 → 记账 → 30 天计数。
+ * 配置缺失 / 无 discipline 条款 / 命令失败 → 零信号；绝不产提案（标定后 Step 2 才开闸）。
+ */
+async function disciplineSignalCounts(
+  deps: GeneratorDeps,
+): Promise<{ collected: number; counts: DisciplineViolationCount[] }> {
+  const config = await loadDisciplineSignalConfig(deps.paths.repoRoot);
+  if (!config || config.signals.length === 0) return { collected: 0, counts: [] };
+  const disciplineRuleIds = new Set(
+    getEffectiveConstraints(deps.paths.repoRoot)
+      .filter(c => c.channel === 'discipline')
+      .map(c => c.id),
+  );
+  if (disciplineRuleIds.size === 0) return { collected: 0, counts: [] };
+
+  const collected = await collectDisciplineIncidents({
+    repoRoot: deps.paths.repoRoot,
+    config,
+    disciplineRuleIds,
+    windowHours: deps.windowHours,
+    ...(deps.disciplineRunner ? { runner: deps.disciplineRunner } : {}),
+  });
+  const { appended } = await appendIncidents(deps.fileStore, collected.entries);
+  const counts = summarizeDisciplineViolations(await loadIncidentLedger(deps.fileStore), {
+    repoRoot: deps.paths.repoRoot,
+    disciplineRuleIds,
+  });
+  if (collected.entries.length > 0 || counts.length > 0) {
+    logger.info('[Evolution] discipline signals', {
+      collected: collected.entries.length,
+      appended,
+      skipped: collected.skipped,
+      counts: counts.map(c => ({ ruleId: c.ruleId, count: c.count })),
+    });
+  }
+  return { collected: appended, counts };
+}
+
+/**
  * 跑一轮提案生成：读信号 → 三条链路 → 去重 → 落盘（pending）。
  * 绝不生效任何提案 —— 生效只在人类 approve 后由 applier 执行。
  */
 export async function generateEvolutionProposals(deps: GeneratorDeps): Promise<GenerationResult> {
   const { fileStore } = deps;
   const signals = await loadWindowSignals(deps.paths, deps.windowHours);
+  // #640 影子期：代理信号采集 + 计数（只记账，不产提案；配置缺失保守安静）
+  const discipline = await disciplineSignalCounts(deps).catch(err => {
+    logger.warn('[Evolution] discipline signal collection failed', { error: String(err) });
+    return { collected: 0, counts: [] as DisciplineViolationCount[] };
+  });
   // #602 D5：事故台账条目计数（只观测进 scanned，不进启发式——纪律事故与注入失败语义不同源）
   const incidents = (await loadIncidentLedger(fileStore).catch(() => [])).length;
   const skipped: Record<string, number> = {};
@@ -327,6 +383,8 @@ export async function generateEvolutionProposals(deps: GeneratorDeps): Promise<G
       toolCalls: signals.toolCalls.length,
       outcomes: signals.outcomes.length,
       incidents,
+      disciplineSignals: discipline.collected,
     },
+    disciplineCounts: discipline.counts,
   };
 }

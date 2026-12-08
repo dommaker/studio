@@ -19,10 +19,21 @@ E1 约束进化（vision §6 / docs/plans/2026-07-flywheel-repair.md §4）：�
   复现）；其余类型维持 `targetType:targetId:proposedText` 原口径。
   (b) 注入知识仍高失败 → prompt-template；
   (c) 角色 caller 高频工具失败 → role-preset。TTL 清扫：pending/approved 超 14d 未审
-  惰性转 stale（EVOLUTION_PROPOSAL_TTL_MS），不占 open-exists/duplicate 位（EP-0002 自锁修复）
+  惰性转 stale（EVOLUTION_PROPOSAL_TTL_MS），不占 open-exists/duplicate 位（EP-0002 自锁修复）。
+  (d) discipline 代理信号（#640 影子期）：disciplineSignalCounts 先于三条链路执行——
+  读 `.harness/discipline-signals.yml` 映射 + harness getEffectiveConstraints 过滤
+  channel='discipline'，采集结果写事故台账，30 天窗口按 (repo, ruleId) 聚合进
+  `GenerationResult.disciplineCounts` / `scanned.disciplineSignals`；**只记账不产提案**
+  （标定误报率后再开阈值提案）。配置缺失/无条款/命令失败一律零信号。
 - `incident-ledger.ts` — 历史事故台账（#602 D5）：append-only incident-ledger.jsonl
-  （ci-red/review-reject/incident-commit，kind+ref 去重），runScan scanned.incidents
-  只观测不进启发式；Phase 2 违规计数器续写同一格式。存量回填已于 #602 一次性完成
+  （ci-red/review-reject/incident-commit），runScan scanned.incidents 只观测不进启发式；
+  #640 Phase 2 扩展可选 `ruleId`/`detector`/`repo` 字段（source='counter:<rule>'），
+  去重键 = repo+ruleId+kind+ref（历史条目三字段缺失按空串，口径兼容）。存量回填已于 #602 一次性完成
+- `discipline-signals.ts` — 纪律违规代理计数（#640 影子期）：映射配置
+  `.harness/discipline-signals.yml`（detector → discipline 条款 id，params 用正则字符串，
+  不引入 glob 依赖）；内置确定性检测器 test-deletion / protected-path-change / ci-red
+  （git log --name-only、gh run list；runner 可注入，命令失败 warn 跳过）；只统计当前仍为
+  discipline 通道的条款。summarizeDisciplineViolations 30 天窗口聚合，阈值判断留 Step 2
 - `persistence-types.ts` / `persistence.ts` — #770 Evolution persistence 正本：提案全部
   persistence 类型/filter、`formatEvolutionId` 与 `EvolutionProposalStore`（构造接
   `FileStoreCore`，allocateSeq/create/get/list/update 复用 core `SeqEntryStore`）。

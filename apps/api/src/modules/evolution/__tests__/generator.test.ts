@@ -16,6 +16,7 @@ import os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
 import { createFileStoreCore } from '@dommaker/studio-shared/file-io';
 import { generateEvolutionProposals } from '../generator';
+import { loadIncidentLedger } from '../incident-ledger';
 import { EvolutionProposalStore } from '../persistence.js';
 import { resolveEvolutionPaths, type EvolutionPaths } from '../signals';
 
@@ -88,7 +89,8 @@ describe('generateEvolutionProposals (E1)', () => {
   it('quiet when signals are thin: zero proposals, no files written', async () => {
     const result = await generateEvolutionProposals({ fileStore, proposalStore, paths, windowHours: 24 });
     expect(result.created).toEqual([]);
-    expect(result.scanned).toEqual({ constraintTraces: 0, toolCalls: 0, outcomes: 0, incidents: 0 });
+    expect(result.scanned).toEqual({ constraintTraces: 0, toolCalls: 0, outcomes: 0, incidents: 0, disciplineSignals: 0 });
+    expect(result.disciplineCounts).toEqual([]);
     expect(await proposalStore.list()).toEqual([]);
     // 未写任何目标文件（绝不自动生效）
     expect(fs.existsSync(path.join(tmpDir, '.harness', 'config.yml'))).toBe(false);
@@ -254,5 +256,53 @@ describe('generateEvolutionProposals (E1)', () => {
     const second = await generateEvolutionProposals({ fileStore, proposalStore, paths, windowHours: 24 });
     expect(second.staled).toEqual([id]);
     expect(second.created.length).toBe(1);
+  });
+
+  it('(d) 纪律代理信号影子期：记账 + 30 天计数，零提案（#640）', async () => {
+    fs.mkdirSync(path.join(tmpDir, '.harness'), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDir, '.harness', 'constraints.yml'),
+      `constraints:\n  - id: app_no_test_deletion\n    rule: 测试文件不可删除\n    severity: warning\n    channel: discipline\n`,
+      'utf-8',
+    );
+    fs.writeFileSync(
+      path.join(tmpDir, '.harness', 'discipline-signals.yml'),
+      `signals:\n  - detector: test-deletion\n    ruleId: app_no_test_deletion\n    params:\n      sinceDays: 30\n`,
+      'utf-8',
+    );
+    const runner = async (cmd: string, args: string[]): Promise<string> => {
+      expect(cmd).toBe('git');
+      expect(args).toContain('--diff-filter=D');
+      return `@@abc123def456\t${new Date(NOW - 3600_000).toISOString()}\napps/api/src/foo.test.ts\n`;
+    };
+
+    const result = await generateEvolutionProposals({ fileStore, proposalStore, paths, windowHours: 24, disciplineRunner: runner });
+    expect(result.created).toEqual([]); // 影子期绝不产提案
+    expect(result.scanned.disciplineSignals).toBe(1);
+    expect(result.scanned.incidents).toBe(1);
+    expect(result.disciplineCounts).toEqual([{
+      repo: tmpDir,
+      ruleId: 'app_no_test_deletion',
+      count: 1,
+      evidenceRefs: ['commit:abc123def456'],
+      detectors: ['test-deletion'],
+    }]);
+
+    const ledger = await loadIncidentLedger(fileStore);
+    expect(ledger).toHaveLength(1);
+    expect(ledger[0]).toMatchObject({
+      kind: 'incident-commit',
+      ref: 'commit:abc123def456',
+      ruleId: 'app_no_test_deletion',
+      detector: 'test-deletion',
+      repo: tmpDir,
+      source: 'counter:app_no_test_deletion',
+    });
+
+    // 第二轮同信号：去重不重复记账，计数仍为 1
+    const again = await generateEvolutionProposals({ fileStore, proposalStore, paths, windowHours: 24, disciplineRunner: runner });
+    expect(again.scanned.disciplineSignals).toBe(0);
+    expect(again.disciplineCounts[0].count).toBe(1);
+    expect(await loadIncidentLedger(fileStore)).toHaveLength(1);
   });
 });
