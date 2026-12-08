@@ -1,6 +1,6 @@
 # apps/api/src/modules/knowledge
 
-> Updated: 2026-12-04（#775：检索评测候选生成与人审入卷；前次：2026-12-04 #774）
+> Updated: 2026-12-08（#777：检索评测按考卷合并 rg 查询；前次：2026-12-04 #775）
 
 ### 职责
 
@@ -26,7 +26,7 @@
 | `knowledge-ports` | `knowledge-ports.ts` | ARCH-06 六能力窄端口 Produce/Consume/Track/Lifecycle/Resolve/Measure；`knowledgePorts` 各口当前指向同一兼容 facade。真实消费链：prompt-composer=Consume，loop-step=Produce/Track，review-adapter=Lifecycle，triage=Produce/Resolve，auditor-rules=Measure；结构测试防止这些调用回退完整 facade |
 | `knowledge-produce` | `knowledge-produce.ts` | Produce 实现体（#669 刀2）：extractFromExecution/extractFromConversation/recordPattern/recordIncident/recordTrend/recordAnalystAccuracy 的模块级 impl（deps 显式传入） |
 | `knowledge-consume` | `knowledge-consume.ts` | Consume 实现体（#669 刀3）：injectContext/keyword search impl + 注入/检索 helpers（STOP_WORDS/TYPE_WEIGHT/extractKeywords/stripFormat/注入闸门/injectPriority）+ INJECT_TOKEN_BUDGET / KNOWLEDGE_QUERY_GUIDANCE 常量正本（门面 re-export）；#761 删除 semantic/hybrid 与 RAG probe；#613 导出搜索资格 predicate 与注入候选查询正本供生产与评测共用 |
-| `runRetrievalEval` | `retrieval-eval/index.ts` | #613 离线检索评测唯一功能入口：固定并哈希知识/考卷/快照/prompt overrides，在隔离子进程执行真实 rg、KnowledgeService.search/injectContext 与 UnifiedQuery，输出三路径指标和分路径覆盖率；仅向真实数据区追加 `retrieval-evals/runs.jsonl`，同 UTC 日同签名成功成绩默认跳过，`force` 可重跑 |
+| `runRetrievalEval` | `retrieval-eval/index.ts` | #613 离线检索评测唯一功能入口：固定并哈希知识/考卷/快照/prompt overrides，在隔离子进程执行真实 rg、KnowledgeService.search/injectContext 与 UnifiedQuery，输出三路径指标和分路径覆盖率；#777 起同一考卷的固定字符串以重复 `-e` 合并为一次 rg，考卷间仍串行，命中并集、公共 `grep` 形状和指标不变；仅向真实数据区追加 `retrieval-evals/runs.jsonl`，同 UTC 日同签名成功成绩默认跳过，`force` 可重跑 |
 | `generateRetrievalEvalCandidates` | `retrieval-eval/candidate-generator.ts` | #775 候选生成独立入口（CLI/周调度共用，不进 runner barrel，避免父进程提前装配知识单例）：与 worker 共用 `coverage.ts`，按引用数与 entryId 排序，版本化哈希去重，候选数/真实 LLM token 双预算；聚合卡与成功/失败/剩余缺口分别落 `proposals.jsonl` / `generation-runs.jsonl`，不改 `runs.jsonl` |
 | `retrieval-eval/review-adapter` | `retrieval-eval/review-adapter.ts` + `case-store.ts` | 独立 kind=`knowledge-retrieval-eval`；审批整卡重算内容版本，过期/冲突失败零写，临时 IO 失败保持 pending；`cases.lock` 内 uncached 读取、稳定题 ID 去重、原 case schema 投影与 `writeJson` 原子替换；reject 不改考卷、approve 不改条目成熟度 |
 | `RetrievalEvalScheduler` | `scheduling/retrieval-eval-scheduler.ts` | #774 每周调用 `runRetrievalEval`，启动不补跑、停止清 timer；#775 `beforeRun` 已接候选检查，前置失败仅 warn 并继续既有考卷；不复制 runner 幂等或失败记录逻辑 |

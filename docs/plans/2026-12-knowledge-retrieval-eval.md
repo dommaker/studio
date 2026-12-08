@@ -20,7 +20,7 @@
 
 - 先修订 `docs/architecture/data-directory-contract.md`，新增根级 `retrieval-evals/`：`cases.json` 可人工维护，`runs.jsonl` 为程序 append-only；数据区迁移升 v10，幂等建目录。
 - 考卷 `schemaVersion=1`，`searchCases` 与 `injectionCases` 分组；校验稳定题 ID、非空查询/模式、expected ID 唯一且不含归档条目。
-- Grep 固定 `rg --files-with-matches --fixed-strings --case-sensitive --glob '*.md'`，逐 pattern 取 ID 并集，只算 recall@all、完全漏召率、归档污染率。
+- Grep 固定 `rg --files-with-matches --fixed-strings --case-sensitive --glob '*.md'`；#777 起同一考卷的 patterns 以重复 `-e` 合并为一次调用，直接消费命中文件集合并取 ID 并集，只算 recall@all、完全漏召率、归档污染率。考卷之间仍串行，不跨考卷合并。
 - keyword 调 `KnowledgeService.search(..., { limit: 10 })`，算 recall@5/10 与归档污染率。
 - injectContext 调真实生产实现；裁剪前 ID 只取隔离事件流中对应调用的 `keptIds + trimmedIds`，无 trim 事件时取 `injectedIds`；另列被裁剪 expected ID。
 - 空分母使用 `null` / `insufficient-data`；污染率无返回结果时为 `null`。
@@ -41,3 +41,10 @@
 5. coverage、空数据、非法数据、缺 `rg` 测试 → 补齐诚实指标和失败记录。
 6. 同签名跳过、输入变化、`--force`、真实数据区零写入测试 → 补齐存储与隔离。
 7. CLI 端到端、模块 `CONTEXT.md` 与公开仓样例脱敏检查；受影响测试、typecheck、`code-review`、提交并关闭工单。
+
+## #777 按考卷合并 Grep 查询（2026-12-08）
+
+- 内部 `runRg` 接收单个考卷的 `patterns: string[]`，以重复 `-e` 传固定字符串，再经 `--` 分隔知识目录；公共 `grep` 结果形状、ID 映射和指标计算不变。当前未发现有参数总量触及操作系统上限的证据，不引入分批。
+- 默认数据区没有正式 `cases.json`，无法统计真实考卷的每题检索词分布，不能声称实盘加速收益。
+- 单次隔离对照使用真实知识库副本；241 条原始索引中 216 条通过校验并纳入对照，移除索引外 Markdown，避免既有数据校验错误干扰性能测量。生成 12 张搜索考卷，每题 4 个固定标题字面量，共 48 个检索词。
+- 旧版 48 次 `rg`、检索耗时 490ms、公共入口总耗时 3113ms；新版 12 次 `rg`、检索耗时 140ms、总耗时 2674ms。两版 `grep` 指标 JSON 完全一致。该数字只描述这次合成多检索词对照，不预设其他数据上的加速比例。

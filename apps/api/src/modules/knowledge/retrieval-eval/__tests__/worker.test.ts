@@ -1,10 +1,178 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import { describe, expect, it, vi } from 'vitest';
 import { runRetrievalEval } from '../index.js';
 import { addEntry, makeRoot, readRuns, writeCases } from './test-helpers.js';
 
+interface RgCall {
+  event: 'start' | 'end';
+  args?: string[];
+}
+
+function recordRgCalls(root: string): () => RgCall[] {
+  const binDir = path.join(root, 'rg-bin');
+  const logFile = path.join(root, 'rg-calls.jsonl');
+  const realRg = execFileSync('which', ['rg'], { encoding: 'utf8' }).trim();
+  fs.mkdirSync(binDir);
+  fs.writeFileSync(path.join(binDir, 'rg'), `#!${process.execPath}
+const fs = require('node:fs');
+const { spawn } = require('node:child_process');
+const args = process.argv.slice(2);
+const log = value => fs.appendFileSync(process.env.RG_CALL_LOG, JSON.stringify(value) + '\\n');
+log({ event: 'start', args });
+const child = spawn(process.env.REAL_RG, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+child.stdout.pipe(process.stdout);
+child.stderr.pipe(process.stderr);
+child.once('error', error => { console.error(error.message); process.exit(127); });
+child.once('close', code => { log({ event: 'end' }); process.exit(code ?? 1); });
+`, { mode: 0o755 });
+  vi.stubEnv('REAL_RG', realRg);
+  vi.stubEnv('RG_CALL_LOG', logFile);
+  vi.stubEnv('PATH', `${binDir}:${process.env.PATH}`);
+  return () => fs.readFileSync(logFile, 'utf8').trim().split('\n').filter(Boolean)
+    .map(line => JSON.parse(line) as RgCall);
+}
+
 describe('retrieval eval worker', () => {
+  it('combines a case\'s fixed strings into one real rg call', async () => {
+    const root = makeRoot();
+    const readRgCalls = recordRgCalls(root);
+    addEntry(root, { id: 'demo-alpha', content: 'alpha literal' });
+    addEntry(root, { id: 'demo-beta', content: 'beta literal' });
+    writeCases(root, {
+      schemaVersion: 1,
+      searchCases: [{
+        id: 'search-multiple-patterns',
+        query: 'alpha beta',
+        grepPatterns: ['alpha literal', 'beta literal'],
+        expectedEntryIds: ['demo-alpha', 'demo-beta'],
+      }],
+      injectionCases: [],
+    });
+
+    const report = await runRetrievalEval({ rootDir: root });
+
+    expect(report.status).toBe('succeeded');
+    expect(report.metrics?.grep.cases[0]).toEqual({
+      id: 'search-multiple-patterns',
+      recallAll: 1,
+      completeMiss: false,
+      archivedPollutionRate: 0,
+      returnedEntryIds: ['demo-alpha', 'demo-beta'],
+      archivedEntryIds: [],
+      missingEntryIds: [],
+    });
+    const calls = readRgCalls();
+    expect(calls.map(call => call.event)).toEqual(['start', 'end']);
+    expect(calls[0].args).toEqual([
+      '--files-with-matches',
+      '--fixed-strings',
+      '--case-sensitive',
+      '--glob', '*.md',
+      '-e', 'alpha literal',
+      '-e', 'beta literal',
+      '--', expect.stringMatching(/[\\/]knowledge$/),
+    ]);
+  });
+  it('preserves literal Grep metrics and runs multiple cases serially', async () => {
+    const root = makeRoot();
+    const readRgCalls = recordRgCalls(root);
+    addEntry(root, {
+      id: 'demo-literal',
+      content: 'Literal [release]+ and -leading.\nShared hit.\nCaseSensitive',
+    });
+    addEntry(root, { id: 'demo-second', content: 'Second needle.\nShared hit.' });
+    writeCases(root, {
+      schemaVersion: 1,
+      searchCases: [
+        {
+          id: 'search-literal-union',
+          query: 'literal union',
+          grepPatterns: ['[release]+', '-leading', '[release]+', 'Second needle.', 'not present'],
+          expectedEntryIds: ['demo-literal', 'demo-second'],
+        },
+        {
+          id: 'search-case-miss',
+          query: 'case miss',
+          grepPatterns: ['casesensitive'],
+          expectedEntryIds: ['demo-literal'],
+        },
+        {
+          id: 'search-case-hit',
+          query: 'case hit',
+          grepPatterns: ['CaseSensitive', 'Shared hit.'],
+          expectedEntryIds: ['demo-literal', 'demo-second'],
+        },
+        {
+          id: 'search-archived',
+          query: 'orion checklist',
+          grepPatterns: ['orion checklist'],
+          expectedEntryIds: ['demo-release-checklist'],
+        },
+      ],
+      injectionCases: [],
+    });
+
+    const report = await runRetrievalEval({ rootDir: root });
+
+    expect(report.status).toBe('succeeded');
+    expect(report.metrics?.grep.cases).toEqual([
+      {
+        id: 'search-literal-union',
+        recallAll: 1,
+        completeMiss: false,
+        archivedPollutionRate: 0,
+        returnedEntryIds: ['demo-literal', 'demo-second'],
+        archivedEntryIds: [],
+        missingEntryIds: [],
+      },
+      {
+        id: 'search-case-miss',
+        recallAll: 0,
+        completeMiss: true,
+        archivedPollutionRate: null,
+        returnedEntryIds: [],
+        archivedEntryIds: [],
+        missingEntryIds: ['demo-literal'],
+      },
+      {
+        id: 'search-case-hit',
+        recallAll: 1,
+        completeMiss: false,
+        archivedPollutionRate: 0,
+        returnedEntryIds: ['demo-literal', 'demo-second'],
+        archivedEntryIds: [],
+        missingEntryIds: [],
+      },
+      {
+        id: 'search-archived',
+        recallAll: 1,
+        completeMiss: false,
+        archivedPollutionRate: 0.5,
+        returnedEntryIds: ['demo-archived-orion', 'demo-release-checklist'],
+        archivedEntryIds: ['demo-archived-orion'],
+        missingEntryIds: [],
+      },
+    ]);
+    expect(report.metrics?.grep.macro.recallAll).toBe(0.75);
+    expect(report.metrics?.grep.macro.completeMissRate).toBe(0.25);
+    expect(report.metrics?.grep.macro.archivedPollutionRate).toBeCloseTo(1 / 6);
+    const calls = readRgCalls();
+    expect(calls.map(call => call.event)).toEqual([
+      'start', 'end',
+      'start', 'end',
+      'start', 'end',
+      'start', 'end',
+    ]);
+    expect(calls.filter(call => call.event === 'start').map(call => call.args?.slice(5, -2))).toEqual([
+      ['-e', '[release]+', '-e', '-leading', '-e', '[release]+', '-e', 'Second needle.', '-e', 'not present'],
+      ['-e', 'casesensitive'],
+      ['-e', 'CaseSensitive', '-e', 'Shared hit.'],
+      ['-e', 'orion checklist'],
+    ]);
+  });
+
   it('uses index id and type instead of splitting hyphenated filenames', async () => {
     const root = makeRoot();
     writeCases(root, {

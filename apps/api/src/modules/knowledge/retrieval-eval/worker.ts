@@ -167,14 +167,15 @@ function validateExpectedEntries(cases: RetrievalEvalCaseSet, knowledgeDir: stri
   }
 }
 
-function runRg(pattern: string, knowledgeDir: string): Promise<string[]> {
+function runRg(patterns: string[], knowledgeDir: string): Promise<string[]> {
   return new Promise((resolve, reject) => {
     const child = spawn('rg', [
       '--files-with-matches',
       '--fixed-strings',
       '--case-sensitive',
       '--glob', '*.md',
-      '--', pattern, knowledgeDir,
+      ...patterns.flatMap(pattern => ['-e', pattern]),
+      '--', knowledgeDir,
     ], { stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
@@ -196,11 +197,8 @@ function runRg(pattern: string, knowledgeDir: string): Promise<string[]> {
 async function evaluateGrep(cases: SearchEvalCase[], knowledgeDir: string, catalog: KnowledgeCatalog): Promise<GrepCaseMetric[]> {
   const metrics: GrepCaseMetric[] = [];
   for (const testCase of cases) {
-    const hitFiles = new Set<string>();
-    for (const pattern of testCase.grepPatterns) {
-      for (const file of await runRg(pattern, knowledgeDir)) hitFiles.add(file);
-    }
-    const entries = mapGrepFiles([...hitFiles], knowledgeDir, catalog);
+    const hitFiles = await runRg(testCase.grepPatterns, knowledgeDir);
+    const entries = mapGrepFiles(hitFiles, knowledgeDir, catalog);
     const returnedEntryIds = uniqueSorted(entries.map(entry => entry.id));
     const archivedEntryIds = uniqueSorted(entries.filter(entry => entry.archived).map(entry => entry.id));
     const recallAll = recall(testCase.expectedEntryIds, returnedEntryIds);
