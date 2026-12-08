@@ -10,8 +10,9 @@
  * 输出：IncidentEntry[]（带 ruleId/detector/repo，source='counter:<ruleId>'），
  *      由调用方 append 进 incident-ledger.jsonl。
  *
- * 影子期纪律：只采集 + 计数，绝不发提案；命令失败/配置错误一律跳过该 detector，
- * 不拖垮 evolution 扫描（保守安静）。模糊信号不上——只收确定性检测器。
+ * 采集纪律：只采集 + 计数；阈值判断与晋升提案归 discipline-promotion.ts
+ * （#640 Step 2，默认 report-only，绝不在采集侧开卡）。命令失败/配置错误一律跳过
+ * 该 detector，不拖垮 evolution 扫描（保守安静）。模糊信号不上——只收确定性检测器。
  *
  * 检测器目录与激活解耦（Step 1.5，设计决定 7）：DETECTORS 是代码中的能力目录，
  * 映射文件只是激活开关；dryRunDisciplineDetector 给提案生成器提供「绕过激活过滤
@@ -43,6 +44,11 @@ export interface DisciplineSignalConfigEntry {
   /** 对应 constraints.yml 中 channel='discipline' 的条款 id */
   ruleId: string;
   params?: Record<string, unknown>;
+  /**
+   * 晋升阈值（#640 Step 2）：30 天窗口计数 ≥ 该值 → 产晋升提案（默认 report-only）；
+   * 缺省 = 永不提案（阈值由治理人在仓内配置，机制不代选）
+   */
+  promoteThreshold?: number;
 }
 
 export interface DisciplineSignalConfig {
@@ -76,12 +82,21 @@ export async function loadDisciplineSignalConfig(repoRoot: string): Promise<Disc
     if (!detector || !ruleId) {
       throw new Error(`signals[${index}] 缺 detector/ruleId`);
     }
+    const promoteThreshold = positiveNumber(entry.promoteThreshold);
+    if (entry.promoteThreshold !== undefined && promoteThreshold === undefined) {
+      // 可选字段坏值降级：条目继续参与计数，仅失去晋升资格（不让整份配置失效）
+      logger.warn('[Evolution] discipline-signals.yml promoteThreshold 非法（应为正数），按未配置处理', {
+        ruleId,
+        value: entry.promoteThreshold,
+      });
+    }
     signals.push({
       detector,
       ruleId,
       ...(entry.params && typeof entry.params === 'object' && !Array.isArray(entry.params)
         ? { params: entry.params as Record<string, unknown> }
         : {}),
+      ...(promoteThreshold !== undefined ? { promoteThreshold } : {}),
     });
   }
   return { signals };
@@ -198,7 +213,7 @@ export async function collectDisciplineIncidents(
 
 /**
  * 30 天窗口内按 (repo, ruleId) 聚合违规计数；只统计仍为 discipline 通道的条款。
- * 阈值判断（Step 2）不在本函数内——影子期只出数。
+ * 阈值判断不在本函数内（#640 Step 2 归 discipline-promotion），本函数只出数。
  */
 export function summarizeDisciplineViolations(
   entries: IncidentEntry[],

@@ -66,7 +66,7 @@ export interface GenerationResult {
   /** staled：本轮 TTL 清扫转 stale 的提案 id（#602 D2）；incidents：事故台账条目数（#602 D5） */
   staled: string[];
   scanned: { constraintTraces: number; toolCalls: number; outcomes: number; incidents: number; disciplineSignals: number };
-  /** 30 天窗口内纪律条款违规计数（#640 影子期只出数，不产提案） */
+  /** 30 天窗口内纪律条款违规计数（#640 Step 2 起供 runScan 侧阈值判断与晋升提案消费） */
   disciplineCounts: DisciplineViolationCount[];
 }
 
@@ -251,8 +251,9 @@ async function rolePresetProposals(signals: WindowSignals, deps: GeneratorDeps):
 }
 
 /**
- * #640 影子期：纪律条款违规代理信号——采集 → 记账 → 30 天计数。
- * 配置缺失 / 无 discipline 条款 / 命令失败 → 零信号；绝不产提案（标定后 Step 2 才开闸）。
+ * #640：纪律条款违规代理信号——采集 → 记账 → 30 天计数。
+ * 配置缺失 / 无 discipline 条款 / 命令失败 → 零信号。阈值判断与晋升提案在
+ * runScan 侧（discipline-promotion，默认 report-only），本函数只出数。
  */
 async function disciplineSignalCounts(
   deps: GeneratorDeps,

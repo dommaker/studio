@@ -14,6 +14,9 @@
  *     立案时对检测器目录做 dry-run（证据 = 窗口/命中数/样本 ref），approve 只激活
  *     映射（constraints.yml channel=discipline + discipline-signals.yml），不首次
  *     运行检测器；reject 零副作用，同 ruleId 任意状态含 rejected 不重复提。
+ *   - action='promote'（#640 Step 2 晋升闸）：纪律条款计数达到映射配置阈值后产晋升
+ *     提案（证据四样：频率/标注精确率/后果相关性/checker dry-run，缺失分支显式标注）。
+ *     毕业写入归 Step 3（依赖 harness#223），本步 approve 一律 aborted，不写任何配置。
  *
  * 防重复提案：提案记录本身即消耗标记——扫描时跳过已有任何状态提案引用的 entryId
  * （含已驳回：人判不做约束即终局，不再骚扰），不回写知识条目。
@@ -48,15 +51,45 @@ import {
 } from './discipline-signals.js';
 import { logger } from '@dommaker/studio-shared/node';
 
+/** 晋升证据：标注精确率（#640 Step 2 设计决定 10 之一；无标注 → null「待采集」） */
+export interface DisciplinePromotionPrecision {
+  labeled: number;
+  violations: number;
+  falsePositives: number;
+  precision: number;
+}
+
+/** 晋升证据：后果相关性（违规事件后 followHours 内 ci-red / review-reject 对照） */
+export interface DisciplinePromotionConsequence {
+  followHours: number;
+  violationEvents: number;
+  consequenceEvents: number;
+  linked: number;
+}
+
+/**
+ * 晋升证据四样（#640 Step 2）：数字只进本字段，卡面文案稳定、不随每日统计漂移。
+ * precision / consequence 为 null = 样本未就绪（卡面标「待采集」，不编数字）；
+ * checkerDryRun 固定 'pending-step3'（毕业换装依赖 harness#223）。
+ */
+export interface DisciplinePromotionEvidence {
+  windowDays: number;
+  frequency: number;
+  precision: DisciplinePromotionPrecision | null;
+  consequence: DisciplinePromotionConsequence | null;
+  checkerDryRun: 'pending-step3';
+}
+
 /** 约束提案载荷（行形态：{ kind:'proposal', ... } 落 constraint-proposals.jsonl） */
 export interface ConstraintProposal {
   id: string;
   createdAt: string;
   /**
    * new = 知识→新约束（子项 7）；upgrade = 应用层→通用层（子项 8）；
-   * register = 纪律条款入池（#640 Step 1.5：dry-run 证据 + 人审，批准只激活计数映射）
+   * register = 纪律条款入池（#640 Step 1.5：dry-run 证据 + 人审，批准只激活计数映射）；
+   * promote = 纪律条款晋升（#640 Step 2：阈值 + 证据四样，毕业写入待 Step 3）
    */
-  action: 'new' | 'upgrade' | 'register';
+  action: 'new' | 'upgrade' | 'register' | 'promote';
   /** 目标仓根（绝对路径，约束生效落点仓） */
   repoRoot: string;
   /** 约束 id（app_ 前缀；new=新建 id，upgrade=既有应用层 id） */
@@ -76,10 +109,14 @@ export interface ConstraintProposal {
   sourceEntry?: { id: string; title: string };
   /** 规则原文出处（action='register' 必填；文档 + 可选锚点，供人审核对治理原文） */
   source?: { doc: string; anchor?: string };
-  /** 检测器映射（action='register'）：目录 id + 激活后写入 discipline-signals.yml 的参数 */
+  /** 检测器映射（action='register' 必填 / action='promote' 记录在案检测器）：目录 id + 参数 */
   detector?: { id: string; params: Record<string, unknown> };
   /** dry-run 证据（action='register' 必填；提交时现场生成，approve 不复跑） */
   dryRun?: { windowDays: number; hits: number; sampleRefs: string[]; generatedAt: string };
+  /** 抑重键（#640 Step 2）：promote = `promote:<ruleId>`；任意状态含 rejected 不重复提 */
+  dedupeKey?: string;
+  /** 晋升证据（action='promote' 必填；缺失分支显式为 null / pending-step3，不编数据） */
+  promotionEvidence?: DisciplinePromotionEvidence;
   /** 预计误报类（action='register' 可选，人审参考） */
   expectedFalsePositiveClasses?: string[];
   /** 建议阈值（action='register' 可选，Step 2 晋升参考） */
@@ -628,6 +665,24 @@ export function renderConstraintCard(p: ConstraintProposal): { content: string; 
       '批准后写两处：constraints.yml（channel: discipline，无 checker）+ discipline-signals.yml（检测器映射），' +
         '复读验证后自动 git commit 留痕；approve 只激活计数映射，不立即运行检测器。拒绝零副作用，同一条款不再重复提案。',
     );
+  } else if (p.action === 'promote') {
+    // action='promote'（#640 Step 2）：晋升闸卡面 —— 稳定性优先：统计数字只进 cardData.evidence
+    const ev = p.promotionEvidence;
+    lines.push(
+      `## ⬆️ 纪律条款晋升提案 ${p.id} — 待审核`,
+      '',
+      `条款：${p.rule}`,
+      '现状：discipline 通道（只计数不拦截），窗口计数已达到配置的晋升阈值。',
+      '',
+      '证据（数字只进证据区，卡面不随每日统计漂移）：',
+      '- 频率：已达标（计数见证据区）',
+      `- 标注精确率：${ev?.precision ? '已采集（详情见证据区）' : '待采集（尚无人工标注）'}`,
+      `- 后果相关性：${ev?.consequence ? '已采集（详情见证据区）' : '待采集（样本不足）'}`,
+      `- 目标 checker dry-run：${ev?.checkerDryRun === 'pending-step3' ? '待 Step 3 补齐（harness#223）' : '（缺失）'}`,
+      '',
+      '批准后：毕业写入（discipline → gate 翻牌）待 Step 3 实现（依赖 harness#223）；本卡 approve 会以 aborted 返回，' +
+        '不改任何配置文件。拒绝零副作用，同一条款不再重复提案。',
+    );
   } else {
     // action='upgrade'（子项 8）：升级提案卡面
     lines.push(
@@ -660,6 +715,9 @@ export function renderConstraintCard(p: ConstraintProposal): { content: string; 
       ...(p.action === 'register' && p.detector
         ? { detector: p.detector.id, ...(p.dryRun ? { dryRunHits: p.dryRun.hits } : {}) }
         : {}),
+      ...(p.action === 'promote'
+        ? { ...(p.dedupeKey ? { dedupeKey: p.dedupeKey } : {}), evidence: p.promotionEvidence ?? null }
+        : {}),
     },
   };
 }
@@ -682,6 +740,14 @@ export function registerConstraintReviewAdapter(deps: {
     author: 'Evolution',
     renderCardContent: renderConstraintCard,
     onApprove: async (p): Promise<ApproveOutcome> => {
+      if (p.action === 'promote') {
+        // #640 Step 2：毕业写入归 Step 3（依赖 harness#223）——不假成功、不写任何配置；
+        // aborted 不落墓碑，提案保持 pending，Step 3 落地后可重试。
+        return {
+          status: 'aborted',
+          error: '晋升毕业写入待 Step 3 实现（依赖 harness#223），本卡暂不可批准；未改动任何配置',
+        };
+      }
       if (p.action === 'new') {
         // 参数待确认的草稿不能落盘：aborted = 前置条件不可用，提案保持 pending（不落 failed 终态）
         const notReady = checkerParamsReady(p);

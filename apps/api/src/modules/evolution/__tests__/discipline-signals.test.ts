@@ -72,6 +72,21 @@ describe('discipline-signals 配置', () => {
     writeConfig('signals:\n  - detector: test-deletion\n');
     await expect(loadDisciplineSignalConfig(tmpDir)).rejects.toThrow(/detector\/ruleId/);
   });
+
+  it('promoteThreshold（#640 Step 2）：正数保留；非法值降级为未配置，条目仍可采集', async () => {
+    writeConfig(`signals:\n  - detector: test-deletion\n    ruleId: ${RULE}\n    promoteThreshold: 3\n`);
+    expect(await loadDisciplineSignalConfig(tmpDir)).toEqual({
+      signals: [{ detector: 'test-deletion', ruleId: RULE, promoteThreshold: 3 }],
+    });
+    writeConfig(
+      `signals:\n  - detector: test-deletion\n    ruleId: ${RULE}\n    promoteThreshold: -1\n` +
+      `  - detector: ci-red\n    ruleId: ${RULE}\n    promoteThreshold: abc\n`,
+    );
+    expect((await loadDisciplineSignalConfig(tmpDir))!.signals).toEqual([
+      { detector: 'test-deletion', ruleId: RULE },
+      { detector: 'ci-red', ruleId: RULE },
+    ]);
+  });
 });
 
 describe('parseCommitFileLog / parseGitHubRepoSlug', () => {

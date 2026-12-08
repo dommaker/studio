@@ -38,6 +38,16 @@ import type { ReviewProposalAdapter } from '../review-proposal/index.js';
 import { sharedStore } from '../knowledge/index.js';
 import type { KnowledgeEntry, KnowledgeStore } from '@dommaker/harness';
 import { loadWindowSignals, resolveEvolutionPaths, type EvolutionPaths } from './signals.js';
+import { loadIncidentLedger } from './incident-ledger.js';
+import { loadDisciplineLabels } from './discipline-labels.js';
+import { loadDisciplineSignalConfig, type DisciplineCommandRunner } from './discipline-signals.js';
+import {
+  DISCIPLINE_PROMOTE_ENV,
+  resolveDisciplinePromoteMode,
+  scanDisciplinePromotions,
+  type DisciplinePromoteMode,
+  type DisciplinePromotionScanResult,
+} from './discipline-promotion.js';
 import { getErrorMessage } from '../../utils/errors.js';
 import { getEvolutionProposalStore, getStore } from '../../core/store.js';
 
@@ -88,6 +98,13 @@ export interface EvolutionServiceOptions {
   knowledgeStore?: Pick<KnowledgeStore, 'get' | 'update'>;
   /** constraint 提案存取目录（缺省 <studio>/data/evolution；测试注 tmp） */
   constraintDataDir?: string;
+  /**
+   * 纪律晋升开关（#640 Step 2）：缺省读 env EVOLUTION_DISCIPLINE_PROMOTE，
+   * 仅显式 'on' 发晋升卡；缺省 report = 只出诊断，绝不开卡。
+   */
+  disciplinePromote?: DisciplinePromoteMode;
+  /** 纪律代理信号的命令执行口子（测试注入；缺省 spawn git/gh） */
+  disciplineRunner?: DisciplineCommandRunner;
 }
 
 export class EvolutionService {
@@ -99,6 +116,8 @@ export class EvolutionService {
   private postCard: boolean;
   private constraintCandidates?: { listEntries: () => KnowledgeEntry[] };
   private knowledgeStore: Pick<KnowledgeStore, 'get' | 'update'>;
+  private disciplinePromote: DisciplinePromoteMode;
+  private disciplineRunner?: DisciplineCommandRunner;
   /** review-proposal 正本 adapter（kind='evolution'，构造即注册，#623） */
   readonly reviewAdapter: ReviewProposalAdapter<EvolutionReviewProposal>;
   /** review-proposal 正本 adapter（kind='constraint'，构造即注册，ADR-0033 子项 7/8） */
@@ -113,6 +132,8 @@ export class EvolutionService {
     this.postCard = options?.postCard !== false;
     this.constraintCandidates = options?.constraintCandidates;
     this.knowledgeStore = options?.knowledgeStore ?? sharedStore;
+    this.disciplinePromote = options?.disciplinePromote ?? resolveDisciplinePromoteMode(process.env[DISCIPLINE_PROMOTE_ENV]);
+    this.disciplineRunner = options?.disciplineRunner;
     this.reviewAdapter = registerEvolutionReviewAdapter({
       fileStore: this.fileStore,
       proposalStore: this.proposalStore,
@@ -139,8 +160,13 @@ export class EvolutionService {
   /** 跑一轮提案生成并把新提案发审核卡到 #系统（best-effort）。目标仓库必须显式选择。 */
   async runScan(
     repoRoot: string,
-    options?: { roleProfileTargets?: Readonly<Record<string, string[]>> },
-  ): Promise<GenerationResult & { posted: number; constraintScan?: ConstraintScanResult }> {
+    options?: { roleProfileTargets?: Readonly<Record<string, string[]>>; disciplinePromote?: DisciplinePromoteMode },
+  ): Promise<GenerationResult & {
+    posted: number;
+    constraintScan?: ConstraintScanResult;
+    /** #640 Step 2：纪律晋升扫描结果（report 模式只有 candidates 诊断） */
+    disciplinePromotion?: DisciplinePromotionScanResult;
+  }> {
     if (!repoRoot?.trim()) throw new Error('Evolution scan requires an explicit repoRoot');
     await this.settleObservations();
     const paths = resolveEvolutionPaths({ repoRoot, studioEventsFile: this.paths.studioEventsFile });
@@ -150,6 +176,7 @@ export class EvolutionService {
       paths,
       windowHours: this.windowHours,
       ...(options?.roleProfileTargets ? { roleProfileTargets: options.roleProfileTargets } : {}),
+      ...(this.disciplineRunner ? { disciplineRunner: this.disciplineRunner } : {}),
     });
     let posted = 0;
     if (this.postCard) {
@@ -181,7 +208,57 @@ export class EvolutionService {
         constraintCandidates: constraintScan?.created.length ?? 0,
       });
     }
-    return { ...result, posted, ...(constraintScan ? { constraintScan } : {}) };
+    // #640 Step 2：纪律晋升（阈值 + 证据四样）。缺省 report 只出诊断、绝不开卡；
+    // 显式 on（构造选项 / runScan 选项 / EVOLUTION_DISCIPLINE_PROMOTE=on）才立案发卡。
+    // 失败告警不拖垮 evolution 主扫描。
+    let disciplinePromotion: DisciplinePromotionScanResult | undefined;
+    if (result.disciplineCounts.length > 0) {
+      try {
+        const promoteMode = options?.disciplinePromote ?? this.disciplinePromote;
+        const [config, labels, ledger] = await Promise.all([
+          loadDisciplineSignalConfig(repoRoot),
+          loadDisciplineLabels(this.fileStore),
+          loadIncidentLedger(this.fileStore),
+        ]);
+        disciplinePromotion = await scanDisciplinePromotions({
+          adapter: this.constraintAdapter,
+          repoRoot,
+          counts: result.disciplineCounts,
+          config,
+          labels,
+          incidents: ledger,
+          mode: promoteMode,
+          postCard: this.postCard,
+        });
+        if (promoteMode === 'report' && disciplinePromotion.candidates.length > 0) {
+          logger.info('[Evolution] discipline promotion diagnostics（report-only）', {
+            candidates: disciplinePromotion.candidates.map(c => ({
+              ruleId: c.ruleId,
+              threshold: c.threshold,
+              count: c.count,
+              precision: c.precision?.precision ?? null,
+              consequenceLinked: c.consequence?.linked ?? null,
+            })),
+            hint: `${DISCIPLINE_PROMOTE_ENV}=on 才发晋升卡`,
+          });
+        }
+        if (disciplinePromotion.created.length > 0) {
+          logger.info('[Evolution] discipline promotion proposals created', {
+            created: disciplinePromotion.created.map(p => ({ ruleId: p.constraintId, dedupeKey: p.dedupeKey })),
+            posted: disciplinePromotion.posted,
+            skipped: disciplinePromotion.skipped,
+          });
+        }
+      } catch (err) {
+        logger.warn('[Evolution] discipline promotion scan failed', { error: String(err) });
+      }
+    }
+    return {
+      ...result,
+      posted,
+      ...(constraintScan ? { constraintScan } : {}),
+      ...(disciplinePromotion ? { disciplinePromotion } : {}),
+    };
   }
 
   /** 结算到期观察：后窗失败率不恶化则保留，否则恢复生效前内容并归档关联知识。 */
