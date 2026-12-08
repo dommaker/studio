@@ -51,6 +51,7 @@
     "build:web": "pnpm --filter @dommaker/studio-web build",
     "test:api": "pnpm --filter @dommaker/studio-api test",
     "typecheck": "node bin/tsc-gate.js --check",
+    "verify": "node scripts/verify.mjs",
     "gen:agents-md": "node scripts/gen-agents-md.mjs",
     "gen:required-dirs": "node scripts/gen-required-dirs.mjs",
     "agents-md:sync": "pnpm exec harness sync-docs --agents && node scripts/gen-agents-md.mjs",
