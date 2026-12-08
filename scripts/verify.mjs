@@ -86,7 +86,11 @@ if (isMain) {
     console.log(`${entry.exitCode === 0 ? '✅' : '❌'} ${entry.name} (exit ${entry.exitCode})`);
   }
   if (!result.ok) {
+    const last = result.entries[result.entries.length - 1];
     console.error(`验证未通过（${result.failed}），未写证据`);
+    if (last?.output) {
+      console.error(`— ${last.name} 输出尾部 —\n${last.output.slice(-4000)}`);
+    }
     process.exit(1);
   }
   console.log(`✅ 验证通过，证据已落盘: ${result.evidence}`);
