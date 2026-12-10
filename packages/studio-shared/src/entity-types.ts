@@ -10,6 +10,5 @@ export type {
   SourceRef,
   ExecutionResult,
   ExecutionTrace,
-  AgentState,
   RetiredConstraintEntry,
 } from '@dommaker/harness';

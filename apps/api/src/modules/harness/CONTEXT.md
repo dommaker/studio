@@ -3,7 +3,7 @@
 ### 职责
 
 Harness 监控与治理 API（FL-029 / T-015）：轨迹采集分析、约束生命周期、
-知识引擎、会话/Agent 管理、错误分类与验证、仪表盘。
+知识引擎、token 估算、错误分类与验证、仪表盘。
 （安全护栏 guards.routes 已随 harness 1.2.0 删除 InputGuardrail/OutputGuardrail/Sandbox（ADR-0003）移除，2026-08。）
 
 路由结构（T3 大文件拆分 5/N，2026-07-19）：`routes.ts` 为挂载门面，
@@ -16,8 +16,8 @@ Harness 监控与治理 API（FL-029 / T-015）：轨迹采集分析、约束生
 | `traces.routes.ts` | 轨迹采集/分析（/traces、/analysis；/diagnose 随 harness 1.2.0 ADR-0003 断链删除）。/analysis* 走 harness#100 报告入口 `analyzeRecentReport()`，响应含 `skippedLines` 坏行计数（>0 打 warn，#451）。harness 1.10.0（ADR-0029）起 trace 字段 level→severity：/traces 查询参数与 POST body 均收 `severity`，错误文案同步 |
 | `constraints.routes.ts` | 约束清单 + 质量门（/constraints*、/check-constraints——#641 起同样剥离请求体自报的 hasRequirement 并以 strippedEvidenceFlags 标注，不再缺省 true；#748 起 collectConstraints 返回完整 errors/warnings，500 只留真实 harness 故障；degrade/schedule 已随 0.17.0 移除；条目字段随 harness 1.10.0 换 severity 显式面，stats 聚合桶 byLevel→bySeverity；harness 3.0.0/ADR-0041 kind 出清→投影不再带 kind、stats 仅 bySeverity；retired/rollback = config.yml 单落点——custom-constraints.yml 落点通道已随 #617 拆除，customConstraintsPath 一并删除；#646 起 rollback 写操作走 harness reactivate CLI，见注意事项）。`POST /constraints/propose-upgrade`（ADR-0033 子项 8，harness ≥1.12.0）：校验 constraintId 是应用层约束（`<repoRoot>/.harness/constraints.yml` 有定义）→ 建 constraint kind 提案卡（action='upgrade'，带 traces 统计白话）发 #系统；approve 后落点（spawn pack-proposal + 材料回帖）归 evolution/constraint-adapter |
 | `knowledge.routes.ts` | 知识引擎（/knowledge*） |
-| `sessions.routes.ts` | 上下文管理（/estimate-tokens、/sessions*） |
-| `agents.routes.ts` | Agent 生命周期（/agents*） |
+| `sessions.routes.ts` | token 估算（/estimate-tokens）；原 /sessions* 四端点已于 2026-12-10 删除 |
+| ~~agents.routes.ts~~ | 2026-12-10 整体删除：/agents* 六端点只是与真实 agent-loop 无关的内存状态，当前生产请求日志零命中 |
 | `diagnostics.routes.ts` | 错误分类（/classify、/failures；/check-spec、/verify* 随 harness 1.2.0 ADR-0003 断链删除） |
 | `dashboard.routes.ts` | 健康检查（/health；/dashboard 随 harness 1.2.0 ADR-0003 断链删除） |
 | ~~cso.routes.ts~~ | #659（2026-11-29）整体删除：CSO 验证恒返回 valid 且无消费方；路由、公开契约、Lurk Wall 白名单、route-registry 挂载与专属测试一并摘除 |
@@ -27,7 +27,7 @@ Harness 监控与治理 API（FL-029 / T-015）：轨迹采集分析、约束生
 ### 核心导出
 
 - `index.ts` — 模块公共出口 barrel（P2-c 立界：跨模块唯一合法 import 面，实际消费反推生成；深路径 import 由 eslint `local/no-deep-module-import` 拦截）
-- `routes.ts` default export：express Router（31 个端点，见门面注释）
+- `routes.ts` default export：express Router（21 个端点，见门面注释）
 
 ### 依赖关系
 
@@ -52,7 +52,7 @@ Harness 监控与治理 API（FL-029 / T-015）：轨迹采集分析、约束生
   POST /:id/execute，持久化 `process.cwd()/.harness/proposals/`）整体删除——生产者早随
   harness 0.17.0 移除（GET 恒空 / review 恒 404 / execute 恒 410），web 零调用，提案生命周期
  归 review-proposal 正本（#351）；CLI `studio approve skill` 断链分支同票改为明确不支持提示。
-- 会话与 AgentLifecycle 为内存态。
+- 原 Session/AgentLifecycle 内存态端点已删除；token 估算保留。Session/Agent 与 shared bootstrap 消费端收缩计划见 `docs/plans/2026-12-harness-dormant-consumer-trim.md`，harness 供给须待本改动上线后再删。
 - GET /knowledge 有 30s TTL 缓存（runtime.ts）。
 - harness 1.15.0 采纳（harness#183 证据源重构，2026-09-28）：`no_completion_without_verification`
   不再读 `ConstraintContext.hasVerificationEvidence`（字段已退役），改读
@@ -64,5 +64,5 @@ Harness 监控与治理 API（FL-029 / T-015）：轨迹采集分析、约束生
   不捕获 `ConstraintViolationError`，不再返回 `violationPartialView`。HTTP 500 与 MCP
   `harnessUnavailable` 只留给真实 harness 故障，证据标志剥离及 `strippedEvidenceFlags` 标注不变。
   `checkConstraint(id)` 单约束面与 docs-freshness 的 `checkConstraints` 消费不在本票范围。
-- **契约驱动迁移（2026-10 批次 6/7）**：harness 现存七子路由全端点走 defineRoute——必填 guard 收进 zod（traces 三件套/knowledge budget+三件套/sessions id+event/agents id/diagnostics message/estimate-tokens 二选一 refine/propose-upgrade constraintId 字符集/check-constraints operation；已删 iron-laws 的 lawId/context，MISSING_LAW_ID/MISSING_CONTEXT 手写码退役）；列表壳内层 data 键改名词键进 `{ data }` 壳（traces/constraints/retired/knowledge entries/lint issues/agents，避免 data.data 双包，无消费方）；propose-upgrade success 标志与已删 iron-laws `{ success, data, count, source }` 壳退役；rollback rolledBack、check-constraints 与 iron-laws 标注键收进 data 内（violationPartialView 后由 #748 删除）；#641 证据标志剥离依赖 schema 声明保留 has* 键（check-constraints hasRequirement 声明、iron-laws context 用 record）；503 统一 code SERVICE_UNAVAILABLE（GET /health 的 status:'unknown' 兄弟键退役）；500 message 由固定串变为实际错误消息。
+- **契约驱动迁移（2026-10 批次 6/7）**：harness 现存六子路由全端点走 defineRoute——必填 guard 收进 zod（traces 三件套/knowledge budget+三件套/estimate-tokens 二选一 refine/diagnostics message/propose-upgrade constraintId 字符集/check-constraints operation；已删 iron-laws 的 lawId/context，MISSING_LAW_ID/MISSING_CONTEXT 手写码退役）；列表壳内层 data 键改名词键进 `{ data }` 壳（traces/constraints/retired/knowledge entries/lint issues，避免 data.data 双包，无消费方）；propose-upgrade success 标志与已删 iron-laws `{ success, data, count, source }` 壳退役；rollback rolledBack、check-constraints 与 iron-laws 标注键收进 data 内（violationPartialView 后由 #748 删除）；#641 证据标志剥离依赖 schema 声明保留 has* 键（check-constraints hasRequirement 声明、iron-laws context 用 record）；503 统一 code SERVICE_UNAVAILABLE（GET /health 的 status:'unknown' 兄弟键退役）；500 message 由固定串变为实际错误消息。
 - **活消费方台账（P4.4 补记，2026-10-17）**：`POST /harness/check-constraints`（constraints.routes.ts）有活消费方 = CLI `studio test` 冒烟（apps/api/src/cli/dev.ts:118 live 冒烟，删面禁区）；harness knowledge 面（GET/POST /harness/knowledge*）CLI 消费方 = `studio test` 冒烟（cli/dev.ts:131）。`/api/v1/iron-laws` 四端点无消费方已删（见路由表 iron-laws 条）；MCP checkConstraint（mcp/safety.tools.ts:17）直连 @dommaker/harness 库不经 HTTP，不受影响。

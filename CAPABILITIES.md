@@ -1,6 +1,6 @@
 # CAPABILITIES.md
 
-> 最后更新: 2026-12-01
+> 最后更新: 2026-12-10
 
 ---
 
@@ -11,7 +11,6 @@
 | src | packages/studio-shared/src/ | Studio Event Bus — 替代 Redis pub/sub（2026-05-08） |
 | auditor-types | packages/studio-shared/src/harness/auditor/auditor-types.ts | Auditor ↔ 其他角色协议定义（BP-013 + BP-014） |
 | harness | packages/studio-shared/src/harness/ | Constraint Prompt Injection — 将 harness 约束的前置声明注入 Agent prompt |
-| runtime | packages/studio-shared/src/harness/runtime/ | Harness Runtime Bootstrap — Phase 2 迁移 |
 | agents | apps/api/src/modules/agents/ | SystemExecutor — 系统级 LLM 调用抽象，替代 modelGateway |
 | types | packages/studio-shared/src/types/ | Goal 状态类型 — SQLite 不支持 enum，用 TypeScript 类型守卫约束 |
 | utils | packages/studio-shared/src/utils/ | Shared Logger - 统一日志接口 |

@@ -45,10 +45,6 @@
       "types": "./dist/harness/index.d.ts",
       "default": "./src/harness/index.ts"
     },
-    "./harness/runtime/bootstrap": {
-      "types": "./dist/harness/runtime/bootstrap.d.ts",
-      "default": "./src/harness/runtime/bootstrap.ts"
-    },
     "./stats/*": {
       "types": "./dist/stats/*.d.ts",
       "default": "./src/stats/*"

@@ -1,6 +1,6 @@
 /**
  * harness 域契约（批次 6/7）——正本以 apps/api/src/modules/harness/
- * 八个子路由（traces/constraints/knowledge/sessions/agents/diagnostics/dashboard）
+ * 六个子路由（traces/constraints/knowledge/sessions/diagnostics/dashboard）
  * 实测 wire 为准。实体 schema 与 harness 类型（经 studio-shared entity-types
  * 纯类型中转，零运行时依赖）import type 同源 + 编译期锚定（#685）；
  * ConstraintResult 系与 harness 内存型有意不同构，schema 即正本。
@@ -11,23 +11,19 @@
  *   POST /constraints/:id/rollback | POST /constraints/propose-upgrade     约束生命周期（T-002）
  *   POST /check-constraints                                               M2 质量门（#641 证据标志剥离）
  *   POST /knowledge/query | GET|POST /knowledge | GET|DELETE /knowledge/:id | POST /knowledge/lint
- *   POST /estimate-tokens | POST /sessions | POST /sessions/:id/events
- *   GET  /sessions/:id | POST /sessions/:id/checkpoint
- *   POST /agents | POST /agents/:id/start|complete|fail | GET /agents | GET /agents/:id
+ *   POST /estimate-tokens
  *   POST /classify | POST /failures
  *   GET  /health
  *
  * wire 形状（defineRoute 统一壳后）：
  * - 裸对象/平铺 → `{ data: T }`（POST /traces { recorded }、GET /analysis 五键、
  *   estimate-tokens { tokens, method }、POST /knowledge { saved, id }、
- *   DELETE /knowledge/:id { deleted }、POST /sessions/:id/events { recorded }、GET /health）
- * - 原 `{ data: X }` 单键壳（constraints/:id、knowledge/:id、sessions 三端点、agents 写端点、
- *   classify、failures、stats）形状不变
+ *   DELETE /knowledge/:id { deleted }、GET /health）
+ * - 原 `{ data: X }` 单键壳（constraints/:id、knowledge/:id、classify、failures、stats）形状不变
  * - 原 `{ data: [...], total }` 列表壳内层 data 键改名词键进壳（避免 data.data 双包）：
  *   traces→`{ data: { traces, total } }`、analysis/anomalies→`{ data: { anomalies, total, skippedLines } }`、
  *   constraints→`{ data: { constraints, total } }`、retired→`{ data: { retired, total } }`、
- *   knowledge list→`{ data: { entries, total } }`、knowledge/lint→`{ data: { issues, total } }`、
- *   agents list→`{ data: { agents, total } }`（均无消费方；total 保留）
+ *   knowledge list→`{ data: { entries, total } }`、knowledge/lint→`{ data: { issues, total } }`（total 保留）
  * - constraints/stats `{ data: { total, byKind, bySeverity } }` → 内层 data 剥掉直进壳（形状不变）
  * - propose-upgrade `{ success, data }` success 标志退役 → `{ data: { proposalId, posted } }`
  * - rollback `{ data, rolledBack }` 兄弟键收进 data → `{ data: { restored, rolledBack } }`
@@ -39,7 +35,6 @@
 
 import { z } from 'zod';
 import type {
-  AgentState,
   ExecutionTrace,
   KnowledgeEntry,
   RetiredConstraintEntry,
@@ -107,15 +102,6 @@ const _assertKnowledgeEntry: KnowledgeEntry extends Pick<
   'id' | 'title' | 'content'
 > ? true : never = true;
 
-/** AgentLifecycle 状态条目（= harness AgentState，下方编译期锚定；schema 只锚 id 一键，其余 passthrough） */
-export const harnessAgentStateSchema = z.object({
-  id: z.string(),
-}).passthrough();
-const _assertAgentState: AgentState extends Pick<
-  z.infer<typeof harnessAgentStateSchema>,
-  'id'
-> ? true : never = true;
-
 // ── traces ──
 
 export const tracesQuerySchema = z.object({
@@ -174,7 +160,7 @@ export type TraceAnomaliesResult = z.infer<typeof traceAnomaliesResultSchema>;
 
 export const constraintIdParamsSchema = z.object({ id: z.string().min(1) });
 
-/** 通用 /:id params（knowledge/sessions/agents 子路由共用） */
+/** 通用 /:id params（knowledge 子路由使用） */
 export const harnessIdParamsSchema = z.object({ id: z.string().min(1) });
 
 /** GET /constraints 响应 data */
@@ -306,50 +292,6 @@ export const estimateTokensResultSchema = z.object({
 });
 export type EstimateTokensResult = z.infer<typeof estimateTokensResultSchema>;
 
-export const sessionCreateBodySchema = z.object({
-  id: z.string().min(1),
-});
-export type SessionCreateBody = z.infer<typeof sessionCreateBodySchema>;
-
-export const sessionCreateResultSchema = z.object({
-  id: z.string(),
-  created: z.boolean(),
-});
-export type SessionCreateResult = z.infer<typeof sessionCreateResultSchema>;
-
-/** event 必填（JSON body 无 undefined，缺键即 refine 失败） */
-export const sessionEventBodySchema = z.object({
-  event: z.unknown().refine((v) => v !== undefined, { message: 'event is required' }),
-});
-export type SessionEventBody = z.infer<typeof sessionEventBodySchema>;
-
-// ── agents（T-014）──
-
-export const harnessAgentRegisterBodySchema = z.object({
-  id: z.string().min(1),
-  type: z.string().optional(),
-  name: z.string().optional(),
-  capabilities: z.array(z.string()).optional(),
-  config: z.record(z.string(), z.unknown()).optional(),
-});
-export type HarnessAgentRegisterBody = z.infer<typeof harnessAgentRegisterBodySchema>;
-
-export const harnessAgentFailBodySchema = z.object({
-  error: z.string().optional(),
-});
-export type HarnessAgentFailBody = z.infer<typeof harnessAgentFailBodySchema>;
-
-export const harnessAgentCompleteBodySchema = z.object({
-  metadata: z.unknown().optional(),
-});
-export type HarnessAgentCompleteBody = z.infer<typeof harnessAgentCompleteBodySchema>;
-
-export const harnessAgentListResultSchema = z.object({
-  agents: z.array(harnessAgentStateSchema),
-  total: z.number(),
-});
-export type HarnessAgentListResult = z.infer<typeof harnessAgentListResultSchema>;
-
 // ── diagnostics（T-016）──
 
 export const classifyBodySchema = z.object({
@@ -400,12 +342,6 @@ export const harnessKnowledgeSaveResponseSchema = dataBodySchema(z.object({
 export const harnessKnowledgeDeleteResponseSchema = dataBodySchema(z.object({ deleted: z.boolean() }));
 export const harnessKnowledgeLintResponseSchema = dataBodySchema(harnessKnowledgeLintResultSchema);
 export const estimateTokensResponseSchema = dataBodySchema(estimateTokensResultSchema);
-export const sessionCreateResponseSchema = dataBodySchema(sessionCreateResultSchema);
-export const sessionEventResponseSchema = dataBodySchema(z.object({ recorded: z.boolean() }));
-export const sessionGetResponseSchema = dataBodySchema(z.record(z.string(), z.unknown()));
-export const sessionCheckpointResponseSchema = dataBodySchema(z.record(z.string(), z.unknown()));
-export const harnessAgentStateResponseSchema = dataBodySchema(harnessAgentStateSchema);
-export const harnessAgentListResponseSchema = dataBodySchema(harnessAgentListResultSchema);
 export const classifyResponseSchema = dataBodySchema(z.record(z.string(), z.unknown()));
 export const failureRecordResponseSchema = dataBodySchema(z.record(z.string(), z.unknown()));
 export const harnessHealthResponseSchema = dataBodySchema(harnessHealthResultSchema);

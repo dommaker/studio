@@ -33,11 +33,12 @@
 
 ### 依赖关系
 
-- 上游：`../app.js`（app + registerRoutes）、`@dommaker/studio-shared`（logger/FileStore/migrations/bootstrapHarness）、各业务模块（动态 import 为主，与原 index.ts 同）
+- 上游：`../app.js`（app + registerRoutes）、`@dommaker/studio-shared`（logger/FileStore/migrations）、各业务模块（动态 import 为主，与原 index.ts 同）
 - 下游：`apps/api/src/index.ts`（唯一 bootstrap() 调用方）；`cli/server.ts` / `cli/run-web.ts`（直引 `runtime-paths.js`/`listen-host` 经 `../cli/` 反向——批次 F 起启动口径件跨 cli/bootstrap 两目录互引，均属启动链）
 
 ### 注意事项
 
+- **harness bootstrap 退役（2026-12-10）**：启动链不再调用 shared `bootstrapHarness()`。该入口创建的 checker 并非快捷约束检查使用的静态单例，返回值与访问器均无读者；删除后启动期不再读取/校验 harness config、预建 `.harness/logs` 或打印 bootstrap 日志，现存约束检查链不变。
 - **顺序即语义**：装配顺序改动须同步 `__tests__/index.test.ts` 的顺序断言。关键约束：迁移必须先于 reconcile（迁移后布局才是对账正本）；warmup 分 registerRoutes 前/后两段；bridges 调用点固定在 trigger 注册之后、loop 挂载之前（standby 实例也保留事件订阅）
 - **listen 前移（2026-10-03 冷启动修复）**：`listen`/`installErrorHandlers`/tunnel/shutdown 排在 registerRoutes 之后、startCoreServices 等后台初始化之前——「端口可服务」与「全量就绪」两口径分离（背景与复测数字见 docs/architecture/performance-baseline.md §7）。诱因：启动链上两处同步 `execFileSync` CLI 全扫（workspaces 重扫 + default-provider backfill）阻塞事件循环实测 ≈9s；同批修复 = CLI 扫描异步化（`cli-scanner.scanAllProvidersAsync`，sync 版只留 CLI 一次性检查）。listen 后到达的请求可能早于后台服务就绪
 - **readiness 出口（2026-10-03 根因修复 B/C 批）**：两口径分离的对外承载 = `/readyz`（readiness.ts，`bootstrap()` 链尾 markReady() 后 200，此前 503）——deploy 健康检查以它为准（studio-config 的 deploy-quick/auto-deploy 已切），`/health` 退为纯 liveness。配套纪律：listen 后各初始化步（core services/agent loops/channels/sweep/handlers）全部「失败只 warn 不拒启」，bootstrap catch → exit(1) 实际只能由 listen 前步骤（迁移/路由注册）触发——新增 listen 后步骤必须挂进 runSoftSteps/mountSoftSteps（#686 起纪律唯一固化点，见 soft-steps.ts），否则部署判绿后进程死亡、回滚不触发

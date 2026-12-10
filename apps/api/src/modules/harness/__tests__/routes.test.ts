@@ -2,33 +2,18 @@
  * routes.ts 门面测试（T3 拆分新增，pre-commit TDD 门禁）。
  *
  * 验证拆分后门面（default export router）：
- * 1. 全部 7 个子路由的 31 个 (method, path) 完整注册（集合比较）；
+ * 1. 全部 6 个子路由的 21 个 (method, path) 完整注册（集合比较）；
  * 2. 关键顺序约束：GET /constraints/stats 必须在 GET /constraints/:id 之前；
- * 3. HTTP 层冒烟：/health、/agents 可达，已删除的 /validate 返回 404
- *    （部分 mock @dommaker/harness：保留真实模块，仅覆盖 AgentLifecycle）。
+ * 3. HTTP 层冒烟：/health 可达，已删除的 /sessions、/agents、/validate 返回 404。
  * HOME 指向临时目录隔离 knowledge-bus 链路。
  */
-import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import express from 'express';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-
-// 部分 mock：保留真实模块（studio-shared 初始化需要 CheckpointValidator 等真实导出），
-// 仅覆盖 HTTP 冒烟涉及的 AgentLifecycle。
-vi.mock('@dommaker/harness', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@dommaker/harness')>();
-  return {
-    ...actual,
-    AgentLifecycle: class {
-      getAllStates() {
-        return [];
-      }
-    },
-  };
-});
 
 interface FlatRoute { method: string; path: string }
 
@@ -56,7 +41,8 @@ function flattenRoutes(router: any): FlatRoute[] {
  *  ADR-0033 子项 8：增 POST /constraints/propose-upgrade → 35 个。
  *  #648：删 proposals.routes（/proposals、/proposals/:id/review、
  *  /proposals/:id/execute，legacy 面退役）→ 32 个。
- *  #659：删 cso.routes（恒返回 valid 的孤儿端点）→ 31 个。 */
+ *  #659：删 cso.routes（恒返回 valid 的孤儿端点）→ 31 个。
+ *  2026-12-10：删无生产消费的 sessions 四端点与 agents 六端点 → 21 个。 */
 const EXPECTED: Array<[string, string]> = [
   // traces.routes
   ['GET', '/traces'], ['POST', '/traces'], ['GET', '/analysis'],
@@ -69,12 +55,8 @@ const EXPECTED: Array<[string, string]> = [
   // knowledge.routes
   ['POST', '/knowledge/query'], ['GET', '/knowledge'], ['GET', '/knowledge/:id'],
   ['POST', '/knowledge'], ['DELETE', '/knowledge/:id'], ['POST', '/knowledge/lint'],
-  // sessions.routes
-  ['POST', '/estimate-tokens'], ['POST', '/sessions'], ['POST', '/sessions/:id/events'],
-  ['GET', '/sessions/:id'], ['POST', '/sessions/:id/checkpoint'],
-  // agents.routes
-  ['POST', '/agents'], ['POST', '/agents/:id/start'], ['POST', '/agents/:id/complete'],
-  ['POST', '/agents/:id/fail'], ['GET', '/agents'], ['GET', '/agents/:id'],
+  // sessions.routes（Session 四端点已删，token 估算保留）
+  ['POST', '/estimate-tokens'],
   // diagnostics.routes
   ['POST', '/classify'], ['POST', '/failures'],
   // dashboard.routes
@@ -116,7 +98,7 @@ describe('harness routes facade', () => {
     expect(typeof harnessRoutes.handle).toBe('function');
   });
 
-  it('all 7 sub-routers fully registered: 31 routes (set comparison)', () => {
+  it('all 6 sub-routers fully registered: 21 routes (set comparison)', () => {
     const flat = flattenRoutes(harnessRoutes);
     const actualSet = new Set(flat.map(r => `${r.method} ${r.path}`));
     const expectedSet = new Set(EXPECTED.map(r => `${r[0]} ${r[1]}`));
@@ -126,7 +108,7 @@ describe('harness routes facade', () => {
 
     expect(missing).toEqual([]);
     expect(extra).toEqual([]);
-    expect(flat).toHaveLength(31);
+    expect(flat).toHaveLength(21);
   });
 
   it('GET /constraints/stats registered before GET /constraints/:id (no shadowing)', () => {
@@ -145,13 +127,18 @@ describe('harness routes facade', () => {
     expect(await res.json()).toEqual({ data: { status: 'ok', harness: 'connected', constraintsActive: true } });
   });
 
-  it('GET /api/v1/harness/agents reaches agents handler (200 empty list, not 404)', async () => {
-    // 证明 /agents 已由 agents 子路由接管：mock 的 AgentLifecycle 返回空列表 → 200；
-    // 若未挂载则为 Express 默认 404。
+  it('retired Session surface is gone: POST /sessions → 404', async () => {
+    const res = await fetch(`${baseHarness}/sessions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id: 's1' }),
+    });
+    expect(res.status).toBe(404);
+  });
+
+  it('retired Agent surface is gone: GET /agents → 404', async () => {
     const res = await fetch(`${baseHarness}/agents`);
-    expect(res.status).toBe(200);
-    // 列表壳内层 data 键改名词键 agents（批次 6/7）
-    expect(await res.json()).toEqual({ data: { agents: [], total: 0 } });
+    expect(res.status).toBe(404);
   });
 
   it('retired CSO surface is gone (#659): GET /validate → 404', async () => {

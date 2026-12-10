@@ -8,7 +8,6 @@
 //     两口径分离，详见 performance-baseline.md §6.1），核心服务/agent loop/channels
 //     等后台初始化在 listen 之后继续；
 //   - 优雅关闭的逆序清理由 lifecycle.registerShutdown 承载。
-import { bootstrapHarness } from '@dommaker/studio-shared';
 import { app, registerRoutes } from '../app.js';
 import { initStore } from '../core/store.js';
 import { initConfig, getPort, getHost } from './config.js';
@@ -39,9 +38,6 @@ export async function bootstrap(): Promise<void> {
     await runDataMigrations();
     await reconcileWorkUnitIndex();
     await seedBuiltinSkillsStep();
-
-    // 初始化 harness 运行时（加载 .harness/config.yml 注入 ConstraintChecker）
-    await bootstrapHarness();
 
     startWarmupTasks();
 

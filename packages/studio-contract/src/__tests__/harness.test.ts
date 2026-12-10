@@ -1,6 +1,6 @@
 /**
- * harness 域契约测试：八子路由请求边界 + 响应壳 + 宽声明实体。
- * 正本 = apps/api/src/modules/harness/ 八个子路由实测 wire。
+ * harness 域契约测试：六子路由请求边界 + 响应壳 + 宽声明实体。
+ * 正本 = apps/api/src/modules/harness/ 六个子路由实测 wire。
  */
 
 import { describe, it, expect } from 'vitest';
@@ -21,10 +21,6 @@ import {
   harnessKnowledgeListQuerySchema,
   harnessKnowledgeSaveBodySchema,
   estimateTokensBodySchema,
-  sessionCreateBodySchema,
-  sessionEventBodySchema,
-  harnessAgentRegisterBodySchema,
-  harnessAgentFailBodySchema,
   classifyBodySchema,
   failureRecordBodySchema,
   harnessHealthResultSchema,
@@ -33,7 +29,6 @@ import {
   proposeUpgradeResponseSchema,
   rollbackConstraintResponseSchema,
   harnessKnowledgeListResponseSchema,
-  harnessAgentListResponseSchema,
   harnessHealthResponseSchema,
   constraintResultItemSchema,
   harnessConstraintSchema,
@@ -78,7 +73,7 @@ describe('宽声明实体', () => {
   });
 });
 
-describe('knowledge/sessions/agents/diagnostics 边界', () => {
+describe('knowledge/sessions/diagnostics 边界', () => {
   it('knowledge/query：budget 必填且 positive（对齐原 !budget 拒 0）', () => {
     expect(knowledgeQueryBodySchema.parse({ budget: 100 })).toEqual({ budget: 100 });
     expect(() => knowledgeQueryBodySchema.parse({})).toThrow();
@@ -99,19 +94,6 @@ describe('knowledge/sessions/agents/diagnostics 边界', () => {
     expect(estimateTokensBodySchema.parse({ text: '', object: 1 })).toEqual({ text: '', object: 1 });
   });
 
-  it('sessions：id/event 必填', () => {
-    expect(sessionCreateBodySchema.parse({ id: 's1' })).toEqual({ id: 's1' });
-    expect(() => sessionCreateBodySchema.parse({})).toThrow();
-    expect(sessionEventBodySchema.parse({ event: { type: 'x' } })).toEqual({ event: { type: 'x' } });
-    expect(() => sessionEventBodySchema.parse({})).toThrow();
-  });
-
-  it('agents：id 必填；fail 的 error 可选', () => {
-    expect(harnessAgentRegisterBodySchema.parse({ id: 'a1' })).toEqual({ id: 'a1' });
-    expect(() => harnessAgentRegisterBodySchema.parse({})).toThrow();
-    expect(harnessAgentFailBodySchema.parse({})).toEqual({});
-  });
-
   it('diagnostics：message 必填', () => {
     expect(classifyBodySchema.parse({ message: 'boom' })).toEqual({ message: 'boom' });
     expect(() => classifyBodySchema.parse({})).toThrow();
@@ -121,13 +103,12 @@ describe('knowledge/sessions/agents/diagnostics 边界', () => {
 });
 
 describe('响应壳', () => {
-  it('列表壳内层 data 键改名词键：traces/constraints/knowledge/agents', () => {
+  it('列表壳内层 data 键改名词键：traces/constraints/knowledge', () => {
     const traces = { traces: [{ constraintId: 'c1', severity: 'error', result: 'pass', timestamp: 1 }], total: 1 };
     expect(traceListResultSchema.parse(traces)).toEqual(traces);
     expect(traceListResponseSchema.parse({ data: traces }).data.total).toBe(1);
     expect(constraintListResultSchema.parse({ constraints: [], total: 0 })).toEqual({ constraints: [], total: 0 });
     expect(harnessKnowledgeListResponseSchema.parse({ data: { entries: [], total: 0 } }).data.total).toBe(0);
-    expect(harnessAgentListResponseSchema.parse({ data: { agents: [{ id: 'a1' }], total: 1 } }).data.agents).toHaveLength(1);
   });
 
   it('analysis 五键 / anomalies 三键进壳', () => {

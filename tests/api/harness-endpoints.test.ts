@@ -36,35 +36,6 @@ describe('Harness API Endpoints', () => {
     });
   });
 
-  describe('Agent 生命周期状态机', () => {
-    it('应支持正确的状态转换', () => {
-      const validTransitions: Record<string, string[]> = {
-        idle: ['running'],
-        running: ['completed', 'failed'],
-        completed: ['idle'],
-        failed: ['idle'],
-      };
-
-      expect(validTransitions.idle).toContain('running');
-      expect(validTransitions.running).toContain('completed');
-      expect(validTransitions.running).toContain('failed');
-      expect(validTransitions.completed).toContain('idle');
-    });
-
-    it('应拒绝无效的状态转换', () => {
-      const validTransitions: Record<string, string[]> = {
-        idle: ['running'],
-        running: ['completed', 'failed'],
-        completed: ['idle'],
-        failed: ['idle'],
-      };
-
-      expect(validTransitions.idle).not.toContain('completed');
-      expect(validTransitions.idle).not.toContain('failed');
-      expect(validTransitions.completed).not.toContain('running');
-    });
-  });
-
   describe('Token 估算（estimateTokens 口径）', () => {
     it('空字符串应估算为 0', () => {
       expect(estimateTokens('')).toBe(0);

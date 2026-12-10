@@ -67,10 +67,6 @@ vi.mock('../../app.js', () => ({
   app: { fake: true },
   registerRoutes: vi.fn(async () => { calls.push('registerRoutes'); }),
 }));
-vi.mock('@dommaker/studio-shared', async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  bootstrapHarness: vi.fn(async () => { calls.push('bootstrapHarness'); }),
-}));
 
 import { bootstrap } from '../index.js';
 import { runDataMigrations } from '../migrations.js';
@@ -101,7 +97,6 @@ describe('bootstrap 装配', () => {
       'runDataMigrations',
       'reconcileWorkUnitIndex',
       'seedBuiltinSkillsStep',
-      'bootstrapHarness',
       'startWarmupTasks',
       'registerRoutes',
       'startPostRoutesWarmup',

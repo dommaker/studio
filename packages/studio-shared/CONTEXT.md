@@ -2,7 +2,7 @@
 
 ### 职责
 
-跨 apps/packages 的共享层：provider 注册表（agent CLI 定义与 spawn 模板）、通用 FileStore/FileIo（JSON/JSONL/readdir/lock/Docs）、eventBus、共享类型与工具、harness 运行时。业务 persistence 归 API 各域。Node-only 能力经 `@dommaker/studio-shared/node` 或 `/file-io` 子路径导出（读 fs，前端不可引）。
+跨 apps/packages 的共享层：provider 注册表（agent CLI 定义与 spawn 模板）、通用 FileStore/FileIo（JSON/JSONL/readdir/lock/Docs）、eventBus、共享类型与工具、harness 适配。业务 persistence 归 API 各域。Node-only 能力经 `@dommaker/studio-shared/node` 或 `/file-io` 子路径导出（读 fs，前端不可引）。
 
 ### 核心导出
 
@@ -22,7 +22,7 @@
 | `foldJsonlById()` / `JsonlFoldGroup` | `src/jsonl-fold.ts` | #360 JSONL append-only 共享折叠：按 id 分组、每组取最新一行（Map 插入序 = id 首现序）；作废判据由业务传入，组产物 latest/voided/data/tombstones 四字段，丢弃/取首/取末全留业务侧 adapter。已接线：channels mergeActiveRows、notification、review-proposal、role-memory；**不接线**：triage foldIncidentRows（rank 口径）与 workunit reduceEventsToSnapshots（事件归约 merge），两处源码有注记 |
 | `eventBus` | `src/event-bus*` | 进程内事件总线（agent-profile.created 等触发 AgentLoopRegistry mount）。`publish` 同步 emit，async 订阅 handler 为 fire-and-forget——await 发布方（如 createHumanMessage）不等待订阅链完成，消费方需自己的确定性同步点（等业务事件或轮询） |
 | `extractProviderUsage()` / `ProviderUsage` | `src/harness/provider-usage.ts` | #134 per-provider usage 提取器（harness 子路径导出）：claude modelUsage 优先 / opencode step_finish.part.tokens / codex turn.completed.usage / kimi stdout 无出口 → null；未知 provider 按 claude schema 兜底 |
-| harness 运行时初始化 | `src/harness/runtime/bootstrap.ts` | `bootstrapHarness()`（进程内单例，异步加载 `.harness/config.yml`，失败回落 `bootstrapHarnessSync`）+ `getHarness()` / `isHarnessInitialized()`。原并列的 studio 侧业务 hook 管线层（`src/harness/hooks/`）已整层删除，判据与「为什么不接线而收缩」的第一性论证见 `docs/adr/2026-09-17-hooks-layer-shrink.md`。**要加运行时硬检查，挂 apps/api agent-loop 的 step-guards / completion-gates，不重建 hook 管线**。按 trigger 取约束文本的 harness 正本 `renderConstraintsByTrigger` 已随 harness 1.10.0（ADR-0029）删除——文本注入层整体关停，约束文本治理归消费方仓手写治理段（studio = AGENTS.md PRESERVE:governance）；studio 侧 role→trigger 路由包装更早已在 #587 删除，勿在 studio 重建注入面 |
+| harness 运行时初始化 | 已于 2026-12-10 删除 | `bootstrapHarness()` / `getHarness()` / `isHarnessInitialized()` 及 `/harness/runtime/bootstrap` 子路径全部退役：装配 checker 与活体检查单例无关，返回值和访问器无读者。原业务 hook 管线层更早随 #562 删除；**要加运行时硬检查，挂 apps/api agent-loop 的 step-guards / completion-gates，不重建 hook 管线**。约束文本治理仍归消费方仓手写治理段，不恢复文本注入面 |
 | `deriveDisplayState()` / `parseAttestations()` / `withAttestation()` | `src/attestation.ts` | F6 信任证据模型（决策 1）：l1 自动验证 / l2 agent 评审 / l3 人工确认 + 唯一派生口径 |
 | `STAGE_TYPES` / `normalizeToStage()` | `src/domain-vocab.ts` | 决策 8 阶段词表单一事实源（8 词；#337 删除死词 `test`——无任何模块创建 type=test WU，移除对 normalizeToStage 小写输入行为中性）。legacy 归一化 feature/bug→implement、task→general；未知值原样通过。词表增删 = 治理变更 |
 
