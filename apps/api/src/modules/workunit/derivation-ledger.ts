@@ -7,7 +7,7 @@ export type ReconciliationAttemptField = 'analysisRespawnAttempts' | 'reviewRedi
 /** PMO 派生哨兵与对账计数的窄写口。 */
 export class DerivationLedger {
   constructor(
-    private readonly repository: WorkUnitMetadataRepository = new WorkUnitMetadataRepository(getWorkUnitStore()),
+    private readonly repository: WorkUnitMetadataRepository = new WorkUnitMetadataRepository(getWorkUnitStore(), 'derivation'),
   ) {}
 
   claim(wuId: string, stamp: string): Promise<WorkUnitSnapshot | null> {

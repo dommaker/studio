@@ -32,6 +32,8 @@ export { resumeWaitingWorkUnit, scanWaitingForInputReminders } from './waiting-i
 export { snapshotToData, toWorkUnitWire } from './workunit-crud.js';
 export type { WorkUnitData } from './workunit-crud.js';
 export { recoverWorktreeMerges } from './merge-on-review-pass.js';
+export { getRunCommandHandler } from './run-command-handler.js';
+export type { RunCommand, RunCommandHandler, RunCommandType } from './run-command-handler.js';
 export { WorkUnitService } from './workunit-review.js';
 export { ANALYSIS_TASKS_MAX, DECISION_SPEC_TYPES, hasCompleteMergeReceipt, hasUnsettledMergeEffect, INSPECTION_OPPORTUNITIES_MAX, isAcceptedMergeReceipt, MANUAL_GATE_TYPES, PLAN_STEP_LIMIT, WU_LEASE_TTL_MS } from './workunit.types.js';
 export type { DocUpdateDocument, DocUpdateIssue, DocUpdateRequestMetadata, UnfitRoleEntry, WorkUnitMetadata } from './workunit.types.js';

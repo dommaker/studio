@@ -19,6 +19,7 @@ import { postWuSystemMessage } from './wu-messenger.js';
 import { writeStudioEvent } from '@dommaker/studio-shared';
 import { workUnitPort, type WorkUnitAuditActor } from './workunit-ports.js';
 import { logger } from '@dommaker/studio-shared/node';
+import { getRunCommandHandler, type RunCommandHandler, type RunCommandType } from './run-command-handler.js';
 
 export interface WorkUnitLifecycle {
   transitionStatus(id: string, newStatus: string, actor?: WorkUnitAuditActor, opts?: { expectedAssignmentId?: string }): Promise<WorkUnitData>;
@@ -45,14 +46,19 @@ export interface WorkUnitSnapshotTransition {
   expectedUpdatedAt?: string;
   /** #705：Assignment 换代后，旧执行不得再迁移 WU。 */
   expectedAssignmentId?: string;
+  commandType?: RunCommandType;
 }
 
 export class WorkUnitLifecycleService implements WorkUnitLifecycle, WorkUnitLifecyclePersistence {
+  private readonly commands: RunCommandHandler;
+
   constructor(
     private readonly fileStore: FileStore,
     private readonly repository: WorkUnitLifecycleRepository,
     private readonly workUnitStore: WorkUnitStore = getWorkUnitStore(),
-  ) {}
+  ) {
+    this.commands = getRunCommandHandler(workUnitStore);
+  }
 
   /**
    * Transition WorkUnit status with state machine validation.
@@ -226,14 +232,16 @@ export class WorkUnitLifecycleService implements WorkUnitLifecycle, WorkUnitLife
       timestamp: isoNow,
       data: updated as unknown as Record<string, unknown>,
     };
-    if (opts.expectedUpdatedAt === undefined && opts.expectedAssignmentId === undefined) {
-      await this.workUnitStore.commitSnapshot(event, updated);
-    } else {
-      await this.workUnitStore.commitSnapshot(event, updated, {
-        expectedUpdatedAt: opts.expectedUpdatedAt,
-        expectedAssignmentId: opts.expectedAssignmentId,
-      });
-    }
+    await this.commands.execute({
+      type: opts.commandType ?? 'transition',
+      runId: current.id,
+      commit: store => opts.expectedUpdatedAt === undefined && opts.expectedAssignmentId === undefined
+        ? store.commitSnapshot(event, updated)
+        : store.commitSnapshot(event, updated, {
+            expectedUpdatedAt: opts.expectedUpdatedAt,
+            expectedAssignmentId: opts.expectedAssignmentId,
+          }),
+    });
     await this.repository.publishStatusChanged(updated, current.status);
 
     // #591：状态机流转埋点（决策词表 transition，落 audit-logs 轨）——仅真实状态迁移落账
@@ -310,7 +318,10 @@ export class WorkUnitLifecycleService implements WorkUnitLifecycle, WorkUnitLife
         timestamp: now,
         data: updated as unknown as Record<string, unknown>,
       };
-      await this.workUnitStore.commitSnapshot(event, updated);
+      await this.commands.execute({
+        type: 'update', runId: s.id,
+        commit: store => store.commitSnapshot(event, updated),
+      });
       rebound++;
     }
     if (rebound > 0) {

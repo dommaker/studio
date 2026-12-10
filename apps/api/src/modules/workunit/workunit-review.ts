@@ -179,11 +179,12 @@ export class WorkUnitReviewService implements WorkUnitReview {
 
     const updated = await this.persistSnapshot(current, metadata, requiresMerge
       ? {
+          commandType: 'approval',
           eventType: 'updated',
           auditActor: attestationActor(attestation),
           ...(mergeEffect ? { patch: { effects: [...(current.effects ?? []).filter(effect => effect.id !== mergeEffect.id), mergeEffect] } } : {}),
         }
-      : { eventType: 'completed', status: 'done', markCompleted: true, auditActor: attestationActor(attestation) });
+      : { commandType: 'approval', eventType: 'completed', status: 'done', markCompleted: true, auditActor: attestationActor(attestation) });
 
     const updatedData = snapshotToData(updated);
     const mergePort = {
@@ -244,7 +245,7 @@ export class WorkUnitReviewService implements WorkUnitReview {
       const metadata = parseWuMetadata(current.metadata);
       metadata.mergeIntent = intent;
       try {
-        const updated = await this.persistSnapshot(current, metadata, { eventType: 'updated', expectedUpdatedAt: current.updatedAt });
+        const updated = await this.persistSnapshot(current, metadata, { commandType: 'delivery', eventType: 'updated', expectedUpdatedAt: current.updatedAt });
         return snapshotToData(updated);
       } catch (err) {
         const conflict = err instanceof WorkUnitSnapshotConflictError;
@@ -299,6 +300,7 @@ export class WorkUnitReviewService implements WorkUnitReview {
 
       try {
         const updated = await this.persistSnapshot(current, metadata, {
+          commandType: 'delivery',
           eventType: outcome === 'done' ? 'completed' : outcome === 'blocked' ? 'blocked' : 'updated',
           status: outcome,
           markCompleted: outcome === 'done',
@@ -332,7 +334,7 @@ export class WorkUnitReviewService implements WorkUnitReview {
     }));
 
     // 状态值不变也发 status_changed（persistSnapshot 尾部）：让 pmo rollup 即时重估交付证据
-    const updated = await this.persistSnapshot(current, metadata, { eventType: 'updated' });
+    const updated = await this.persistSnapshot(current, metadata, { commandType: 'approval', eventType: 'updated' });
     return snapshotToData(updated);
   }
 
@@ -356,7 +358,7 @@ export class WorkUnitReviewService implements WorkUnitReview {
       ref: attestation.ref,
     }));
 
-    const updated = await this.persistSnapshot(current, metadata, { eventType: 'updated' });
+    const updated = await this.persistSnapshot(current, metadata, { commandType: 'approval', eventType: 'updated' });
     return snapshotToData(updated);
   }
 
@@ -396,7 +398,7 @@ export class WorkUnitReviewService implements WorkUnitReview {
       metadata.verifyReport = { commands: input.ran, source: input.source, passedAt: now };
     }
 
-    const updated = await this.persistSnapshot(current, metadata, { eventType: 'updated' });
+    const updated = await this.persistSnapshot(current, metadata, { commandType: 'approval', eventType: 'updated' });
     return snapshotToData(updated);
   }
 
@@ -476,7 +478,7 @@ export class WorkUnitReviewService implements WorkUnitReview {
     metadata.blockReason = opts?.blockReason ?? `merge-conflict: 自动合并冲突（${conflictFiles.length} 个文件）`;
 
     metadata.blockedAt = new Date().toISOString(); // #176（决策 #57 D4）：死信计时基准
-    const updated = await this.persistSnapshot(current, metadata, { eventType: 'blocked', status: 'blocked' });
+    const updated = await this.persistSnapshot(current, metadata, { commandType: 'delivery', eventType: 'blocked', status: 'blocked' });
     return snapshotToData(updated);
   }
 
@@ -574,7 +576,7 @@ export class WorkUnitReviewService implements WorkUnitReview {
     // in_review → active/blocked 也是状态变化：status_changed 由 persistSnapshot 尾部补发（列表实时刷新）。
     // 本方法历史口径不做父聚合（aggregateParent: false 保留原行为，勿顺手改）
     const eventType: WorkUnitEvent['type'] = newStatus === 'blocked' ? 'blocked' : 'updated';
-    const updated = await this.persistSnapshot(current, metadata, { eventType, status: newStatus, aggregateParent: false, auditActor: attestationActor(attestation) });
+    const updated = await this.persistSnapshot(current, metadata, { commandType: 'approval', eventType, status: newStatus, aggregateParent: false, auditActor: attestationActor(attestation) });
 
     if (newStatus === 'blocked') {
       logger.warn('[WorkUnit] Auto-blocked after 3 consecutive review rejections', { workUnitId: id });

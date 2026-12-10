@@ -344,7 +344,7 @@ export async function migrateLegacyWorkUnits(
   options: LegacyMigrationOptions = {},
 ): Promise<LegacyMigrationResult> {
   const workUnitStore = getWorkUnitStore();
-  const repository = new WorkUnitMetadataRepository(workUnitStore);
+  const repository = new WorkUnitMetadataRepository(workUnitStore, 'recovery');
   const service = new WorkUnitService(fileStore, undefined, workUnitStore);
   const result: LegacyMigrationResult = { assignments: 0, mandates: 0, reauthorizations: 0, receipts: 0, repairs: 0 };
   const snapshots = await workUnitStore.getIndex();

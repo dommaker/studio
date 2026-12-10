@@ -1,7 +1,7 @@
 # 运行态单文件提交与 WorkUnit 领域拆分实施计划
 
 日期：2026-12-10
-状态：M0 已完成，后续阶段待评审
+状态：M0、M1 已完成，M2–M5 待实施
 范围：Studio 运行态持久化、WorkUnit 内部领域边界、执行与交付边界
 
 ## 1. 背景与问题
@@ -146,6 +146,14 @@ Studio 继续以 npm 单包分发，用户安装后即可运行，不引入数�
 - 静态边界测试证明业务模块不能绕过命令处理器直接写物理 Store。
 - 并发认领、迟到 Attempt 回写、审批与交付竞争行为与改造前一致。
 - 公开 API、SSE 和现有真实 Git 恢复测试保持绿色。
+
+#### M1 落地记录（2026-12-11）
+
+- 新增 `run-command-handler.ts`：同一物理 Store 共享串行队列，命名命令覆盖 Task/Run、Attempt、Wait、Approval、Delivery、Effect/Receipt、metadata、派生、trace、Mandate、维护和恢复；单命令失败不阻断后续提交。
+- CRUD/claim/transition 直接提交、通用 metadata/snapshot mutator、启动对账和 lease refresh 全部经过命令处理器；现有 `WorkUnitService`、`ExecutionJournal`、`WaitingGate`、`EffectService` 等保持兼容门面。
+- 队列只包物理提交，不包 Git、验证、网络或其他外部副作用；底层仍走 v11 `commitSnapshot`/CAS/fencing，公开 API、SSE、磁盘布局和恢复格式未改。
+- 静态边界覆盖直接物理写、方法别名和普通 `execute` 伪装；行为验证复用 M0 的并发认领、迟到 Attempt、审批/交付竞争、Effect/Receipt 与真实 Git 测试接缝。
+- 验证：`pnpm verify`（test + typecheck）、`pnpm lint:cycles` 及改动文件定向 eslint 全部通过。
 
 ### M2：实现 RunStateStore 与 v12 迁移
 

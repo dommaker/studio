@@ -5,6 +5,7 @@
 import { studioDir as resolveStudioDir } from '@dommaker/studio-shared/studio-dir';
 import { logger } from '@dommaker/studio-shared/node';
 import { getWorkUnitStore } from '../core/store.js';
+import { getRunCommandHandler } from '../modules/workunit/index.js';
 
 export async function runDataMigrations(): Promise<void> {
   // FileStore 自动建目录，无需 DB 连接
@@ -28,7 +29,11 @@ export async function reconcileWorkUnitIndex(): Promise<void> {
   // 并走告警频道（#62 决议出口：dispatchMonitorAlerts 既有管线，warning 级）。
   // 历史数据可能已分叉，不对账永远不可知；失败不阻断启动。
   try {
-    const recon = await getWorkUnitStore().reconcileIndex();
+    const store = getWorkUnitStore();
+    const recon = await getRunCommandHandler(store).execute({
+      type: 'recovery', runId: '*',
+      commit: current => current.reconcileIndex(),
+    });
     if (recon.rebuilt) {
       logger.warn('[WorkUnit] Startup reconcile: events/index diverged — index rebuilt from events', recon);
       const { dispatchMonitorAlerts } = await import('../modules/ops/index.js');

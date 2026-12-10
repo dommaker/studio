@@ -91,7 +91,7 @@ function evidenceFromMetadata(metadata: WorkUnitMetadata): AssignmentRecord['evi
 /** Agent 执行账本与 Assignment 生命周期的唯一语义写口。 */
 export class ExecutionJournal {
   constructor(
-    private readonly repository: WorkUnitMetadataRepository = new WorkUnitMetadataRepository(getWorkUnitStore()),
+    private readonly repository: WorkUnitMetadataRepository = new WorkUnitMetadataRepository(getWorkUnitStore(), 'attempt'),
   ) {}
 
   /** 开始一个执行步：复用未决轮次；失败/恢复后的下一轮建立链接记录。 */
@@ -191,7 +191,7 @@ export class ExecutionJournal {
         currentAssignmentId: assignment.id,
         assignments: [...assignments, assignment],
       };
-    });
+    }, 'resume');
   }
 
   /** 超时/系统终止结束时，未决执行不得继续以 running 展示或被人回复复用。 */
@@ -331,7 +331,7 @@ export class ExecutionJournal {
         ...(assignments ? { assignments } : {}),
         ...(stepRecords ? { stepRecords } : {}),
       };
-    });
+    }, 'recordStepResult');
   }
 }
 

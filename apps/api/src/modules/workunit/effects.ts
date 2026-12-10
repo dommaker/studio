@@ -146,7 +146,7 @@ export class EffectService {
     private readonly workUnitStore: WorkUnitStore = getWorkUnitStore(),
     opts: { retryDelayMs?: number } = {},
   ) {
-    this.repository = new WorkUnitMetadataRepository(workUnitStore);
+    this.repository = new WorkUnitMetadataRepository(workUnitStore, 'effect');
     this.retryDelayMs = opts.retryDelayMs ?? EFFECT_RETRY_DELAY_MS;
   }
 
@@ -194,7 +194,7 @@ export class EffectService {
         effectReceipts: appendReceipt(current, receiptFor(selected, 'cancelled', at, { error: reason })),
         updatedAt: at,
       };
-    });
+    }, 'receipt');
     return updated ? selected : null;
   }
 
@@ -298,7 +298,7 @@ export class EffectService {
           })),
           updatedAt: at,
         };
-      });
+      }, 'receipt');
       return completed ? selected ?? null : null;
     } catch (error) {
       const failed = await this.repository.mutateSnapshot(workUnitId, current => {
@@ -337,7 +337,7 @@ export class EffectService {
           })),
           updatedAt: at,
         };
-      });
+      }, 'receipt');
       return failed ? selected ?? null : null;
     }
   }

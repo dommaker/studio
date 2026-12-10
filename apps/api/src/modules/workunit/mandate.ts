@@ -143,7 +143,7 @@ export class MandateService {
   private readonly repository: WorkUnitMetadataRepository;
 
   constructor(private readonly workUnitStore: WorkUnitStore = getWorkUnitStore()) {
-    this.repository = new WorkUnitMetadataRepository(workUnitStore);
+    this.repository = new WorkUnitMetadataRepository(workUnitStore, 'mandate');
   }
 
   async authorize(id: string, actor: MandatePrincipal, patch: MandateExpansion): Promise<WorkUnitSnapshot> {

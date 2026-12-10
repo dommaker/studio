@@ -5,7 +5,7 @@ import type { WorkUnitSnapshot } from './persistence-types.js';
 /** 把一次消息请求关联到 WU；可选回复与 trace 在同一把锁内附加。 */
 export class TraceLink {
   constructor(
-    private readonly repository: WorkUnitMetadataRepository = new WorkUnitMetadataRepository(getWorkUnitStore()),
+    private readonly repository: WorkUnitMetadataRepository = new WorkUnitMetadataRepository(getWorkUnitStore(), 'trace'),
   ) {}
 
   attach(

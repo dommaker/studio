@@ -16,7 +16,7 @@ export type WaitingGateCommand =
 /** F5 等待人输入状态及人工续期的语义写口。 */
 export class WaitingGate {
   constructor(
-    private readonly repository: WorkUnitMetadataRepository = new WorkUnitMetadataRepository(getWorkUnitStore()),
+    private readonly repository: WorkUnitMetadataRepository = new WorkUnitMetadataRepository(getWorkUnitStore(), 'waiting'),
   ) {}
 
   apply(wuId: string, command: WaitingGateCommand): Promise<WorkUnitSnapshot | null> {
@@ -56,7 +56,7 @@ export class WaitingGate {
         case 'clear-plan-direction':
           return { ...latest, waitingReason: undefined, planDirections: undefined };
       }
-    });
+    }, { commandType: command.kind === 'resume' ? 'resume' : 'waiting' });
   }
 
   renew(wuId: string): Promise<WorkUnitSnapshot | null> {
