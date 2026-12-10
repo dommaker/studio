@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 11,
+  "deletedIds": ["wu-legacy-deleted"],
+  "snapshots": [
+    {
+      "id": "wu-legacy-only",
+      "parentId": null,
+      "type": "task",
+      "scope": "Legacy direct-write snapshot",
+      "assigneeId": null,
+      "status": "unassigned",
+      "failureType": null,
+      "retryCount": 0,
+      "timeoutAt": null,
+      "channelId": "channel-legacy",
+      "projectPath": null,
+      "reqId": null,
+      "metadata": "{\"legacyDirectWrite\":true,\"note\":\"This snapshot has no event log row\"}",
+      "createdAt": "2026-11-14T00:00:00.000Z",
+      "updatedAt": "2026-11-14T00:01:00.000Z",
+      "claimedAt": null,
+      "completedAt": null
+    }
+  ]
+}
