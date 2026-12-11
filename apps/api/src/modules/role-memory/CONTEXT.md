@@ -26,7 +26,7 @@
 | `roleMemoryDir` / `sanitizeRoleId` / `sanitizeTopicSlug` | `role-memory.ts` | 路径函数 + 路径穿越防护 |
 | `MemoryProposalStore` / `submitMemoryProposal` / `repostMemoryProposal` | `review-adapter.ts` | review-proposal 正本 adapter（#353）：per-role draft.jsonl 存取 + 聚合 memory_proposal 卡；#716 起蒸馏恢复可重发 card-failed 原卡，不重复写草稿 |
 | `registerMemoryReviewAdapter` | `review-adapter.ts` | 注册 kind='memory' adapter（onApprove→promote / onReject→demote）；initWuCompletionExtraction 装配 + submit 自助注册 |
-| `WuCompletionExtractor` / `initWuCompletionExtraction` | `completion-extraction.ts` | WU 收尾提取钩子 + 单例工厂；`recoverPending()` 启动续扫 done WU 的未消费 watermark |
+| `WuCompletionExtractor` / `initWuCompletionExtraction` | `completion-extraction.ts` | WU 收尾提取钩子 + 单例工厂；`recoverPending()` 启动续扫 done WU 的未消费 watermark；M4 起 `memoryExtractedAt` 成功哨兵经 WorkUnit `DerivationLedger.markMemoryExtracted` 命名命令落档 |
 | `buildTranscriptText` / `normalizeDraftInput` | `completion-extraction.ts` | 纯函数：transcript 拼接 / appendDraft 入参转换 |
 
 ### 设计约束

@@ -10,7 +10,6 @@ import { buildStatusById, resolveClaimable } from './wu-dependencies.js';
 import { parseWuMetadata } from './wu-metadata.js';
 import {
   workUnitPort,
-  type WorkUnitPlanRulingItem,
   type WorkUnitReadPort,
   type WorkUnitReviewPort,
 } from './workunit-ports.js';
@@ -82,29 +81,4 @@ export async function getWorkUnitTreeTokens(id: string, deps: WorkUnitApplicatio
   const parsed = treeTokenReportSchema.safeParse(await read.aggregateTreeTokens(rootId, deps.fileStore));
   if (!parsed.success) throw new Error('Invalid tree token report from WorkUnit read port');
   return parsed.data;
-}
-
-export async function submitPlanRuling(
-  id: string,
-  rawItems: unknown,
-  deps: WorkUnitApplicationDeps,
-): Promise<WorkUnitData> {
-  const review = deps.review ?? await workUnitPort('review');
-  try {
-    const wu = await getRequiredWorkUnit(id, deps.service);
-    if (wu.status !== 'blocked') {
-      throw new WorkUnitApplicationError('NOT_BLOCKED', `WorkUnit 当前状态为 ${wu.status}，仅 blocked（裁决轮挂起）可提交裁决`);
-    }
-    const meta = parseWuMetadata(wu.metadata);
-    if (!Array.isArray(meta.planRulings) || meta.planRulings.length === 0) {
-      throw new WorkUnitApplicationError('NO_PENDING_RULING', '该任务无待裁的裁决轮（planRulings 为空）');
-    }
-    const items = review.validateRulingItems(rawItems) as WorkUnitPlanRulingItem[];
-    return await review.applyPlanRuling(id, items, deps.fileStore);
-  } catch (error) {
-    if (review.isPlanRulingError(error)) {
-      throw new WorkUnitApplicationError('INVALID_RULING', (error as Error).message);
-    }
-    throw error;
-  }
 }

@@ -7,7 +7,7 @@
  */
 import { parseChannels } from '../../../core/persistence/string-array-codec.js';
 import {
-  claimWorkUnitAndAnnounce, parseWuMetadata, withBlockedCta,
+  claimWorkUnitAndAnnounce, ExecutionJournal, parseWuMetadata, withBlockedCta,
   type WorkUnitData,
 } from '../../workunit/index.js';
 import { isSystemRole } from '../../../core/system-role.js';
@@ -92,9 +92,7 @@ export class LoopClaim {
       ...parseUnfitRoles(fresh.metadata).filter(e => e.roleId !== deps.role.id),
       { roleId: deps.role.id, reason, at: new Date().toISOString() },
     ];
-    await deps.workUnits.update(fresh.id, {
-      metadata: { ...parseWuMetadata(fresh.metadata), unfitRoles },
-    });
+    await new ExecutionJournal().markUnfitRoles(fresh.id, unfitRoles);
     logger.info(`[AgentLoop] ${deps.role.name} 认领前适任判断 = 不适任，已落档 unfitRoles`, {
       wuId: fresh.id, reason,
     });

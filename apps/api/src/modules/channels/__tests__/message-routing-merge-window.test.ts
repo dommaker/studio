@@ -12,7 +12,7 @@ import type { ChannelMessageData } from '../persistence-types.js';
 import { routeMessage } from '../message-routing.js';
 import { getMergeWindowMs, resolveMergeTarget } from '../merge-target.js';
 import { getChannelMessageService } from '../channel-message.service.js';
-import { workUnitSnapshotReader } from '../../workunit/index.js';
+import { ExecutionJournal, parseSnapshotMetadata, workUnitSnapshotReader } from '../../workunit/index.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
 import { getChannelConfigStore, getChannelMessageStore, getWorkUnitStore, initStore } from '../../../core/store.js';
 
@@ -91,7 +91,7 @@ describe('#632: 合并窗口解耦 + 歧义守卫 + 显式意图', () => {
 
     expect(await countWu(channelId)).toBe(1);
     expect(merged.workUnitId).toBe(wu.id);
-    expect(parseMeta((await findWu(wu.id))!.metadata).pendingReplies).toEqual(['日志在这里']);
+    expect(parseSnapshotMetadata((await findWu(wu.id))!).pendingReplies).toEqual(['日志在这里']);
   });
 
   it('连发 3 条 → 仍只 1 张 WU（滑动窗口：合并消息刷新窗口锚点）', async () => {
@@ -102,14 +102,17 @@ describe('#632: 合并窗口解耦 + 歧义守卫 + 显式意图', () => {
 
     expect(await countWu(channelId)).toBe(1);
     expect(third.workUnitId).toBe(wu.id);
-    expect(parseMeta((await findWu(wu.id))!.metadata).pendingReplies).toEqual(['第二条', '第三条']);
+    expect(parseSnapshotMetadata((await findWu(wu.id))!).pendingReplies).toEqual(['第二条', '第三条']);
   });
 
   it('在途 WU 为 blocked（挂起等输入）→ 窗口内合并 = 复活 + 回复注入', async () => {
     const wu = await seedInFlightWuWithMessage('卡住的任务');
     await workUnitService.transitionStatus(wu.id, 'blocked');
-    await workUnitService.update(wu.id, {
-      metadata: { waitingForInput: true, waitingQuestion: '继续吗？', waitingSince: new Date().toISOString() },
+    await new ExecutionJournal().recordStepResult({
+      wu, metadata: {}, action: 'need_input',
+      result: { action: 'need_input', summary: '继续吗？' },
+      guardUpdates: {}, freshnessUpdates: {},
+      bookkeeping: { stepCount: 1, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
     });
 
     const merged = await routeMessage(channelId, '继续，用方案 B', undefined, { fs: fileStore });
@@ -118,7 +121,7 @@ describe('#632: 合并窗口解耦 + 歧义守卫 + 显式意图', () => {
     expect(merged.workUnitId).toBe(wu.id);
     const after = await findWu(wu.id);
     expect(after!.status).toBe('active');
-    expect(parseMeta(after!.metadata).pendingReplies).toEqual(['继续，用方案 B']);
+    expect(parseSnapshotMetadata(after!).pendingReplies).toEqual(['继续，用方案 B']);
   });
 
   it('窗口外（上轮人类消息超过阈值）→ 纯存储（#632：不再有任何自动建单路径）', async () => {
@@ -149,8 +152,8 @@ describe('#632: 合并窗口解耦 + 歧义守卫 + 显式意图', () => {
 
     expect(result.workUnitId).toBeNull();
     expect(await countWu(channelId)).toBe(2); // 两张种子单原样，不建第三张
-    expect(parseMeta((await findWu(wuA.id))!.metadata).pendingReplies).toBeUndefined();
-    expect(parseMeta((await findWu(wuB.id))!.metadata).pendingReplies).toBeUndefined();
+    expect(parseSnapshotMetadata((await findWu(wuA.id))!).pendingReplies).toBeUndefined();
+    expect(parseSnapshotMetadata((await findWu(wuB.id))!).pendingReplies).toBeUndefined();
   });
 
   it('歧义守卫不计窗口外/终态 WU：一在途一终态 → 并入在途那张', async () => {
@@ -170,7 +173,7 @@ describe('#632: 合并窗口解耦 + 歧义守卫 + 显式意图', () => {
     const result = await routeMessage(channelId, '@Somebody 显式派单', undefined, { fs: fileStore });
 
     expect(await countWu(channelId)).toBe(2);
-    expect(parseMeta((await findWu(result.workUnitId!))!.metadata).creationMode).toBe('mention');
+    expect(parseSnapshotMetadata((await findWu(result.workUnitId!))!).creationMode).toBe('mention');
   });
 
   it('intent=new-task：有归属时即便有唯一合并目标也建未指派 WU（creationMode=channel-new-task，涌现认领）', async () => {
@@ -184,7 +187,7 @@ describe('#632: 合并窗口解耦 + 歧义守卫 + 显式意图', () => {
     const created = await findWu(result.workUnitId!);
     expect(created!.status).toBe('unassigned');
     expect(created!.assigneeId).toBeNull();
-    const meta = parseMeta(created!.metadata);
+    const meta = parseSnapshotMetadata(created!);
     expect(meta.creationMode).toBe('channel-new-task');
     expect(meta.anchorMessageId).toBe(result.id); // 认领播报线程锚点（#494 同口径）
   });
@@ -196,7 +199,7 @@ describe('#632: 合并窗口解耦 + 歧义守卫 + 显式意图', () => {
 
     expect(result.workUnitId).toBeNull();
     expect(await countWu(channelId)).toBe(1);
-    expect(parseMeta((await findWu(wu.id))!.metadata).pendingReplies).toBeUndefined();
+    expect(parseSnapshotMetadata((await findWu(wu.id))!).pendingReplies).toBeUndefined();
   });
 
   it('resolveMergeTarget 返回三态：唯一目标带 anchorMessageId / 歧义 / 无目标', async () => {

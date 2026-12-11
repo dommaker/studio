@@ -20,6 +20,7 @@ import { issueMandate, SYSTEM_PRINCIPAL } from './mandate.js';
 import { snapshotToData } from './workunit-crud.js';
 import { WorkUnitService } from './workunit-review.js';
 import type { WorkUnitMetadata, WorkUnitMergeReceipt } from './workunit.types.js';
+import { applyMetadataToSnapshot, parseSnapshotMetadata } from './run-partitions.js';
 import { parseWuMetadata } from './wu-metadata.js';
 import { workUnitPort, type WorkUnitVerificationPort } from './workunit-ports.js';
 
@@ -106,14 +107,14 @@ async function migrateInFlight(
   service: WorkUnitService,
   result: LegacyMigrationResult,
 ): Promise<void> {
-  const metadata = parseWuMetadata(snapshot.metadata);
+  const metadata = parseSnapshotMetadata(snapshot);
   if (!snapshot.mandate && metadata.blockReason?.includes('legacy-mandate-reauthorization')) return;
   const derivedMandate = snapshot.mandate ? null : deriveLegacyMandate(snapshot, metadata);
   let addedAssignment = false;
   let addedMandate = false;
   const updated = await repository.mutateSnapshot(snapshot.id, current => {
     if (!['active', 'in_review', 'blocked'].includes(current.status)) return null;
-    const currentMetadata = parseWuMetadata(current.metadata);
+    const currentMetadata = parseSnapshotMetadata(current);
     const isWaiting = current.status === 'blocked' && currentMetadata.waitingForInput === true;
     if (current.status === 'blocked' && !isWaiting) return null;
     const assignment = (current.assignments ?? []).length === 0
@@ -217,9 +218,9 @@ async function ensureRepair(
   result: LegacyMigrationResult,
   workUnitStore: WorkUnitStore,
 ): Promise<void> {
-  const metadata = parseWuMetadata(snapshot.metadata);
+  const metadata = parseSnapshotMetadata(snapshot);
   const findRepair = async () => (await workUnitStore.getIndex())
-    .find(item => parseWuMetadata(item.metadata).legacyRepairOf === snapshot.id);
+    .find(item => parseSnapshotMetadata(item).legacyRepairOf === snapshot.id);
   const existing = await findRepair();
   const created = existing ? null : await service.createGuarded({
     type: 'bug',
@@ -238,13 +239,13 @@ async function ensureRepair(
       ...(validString(metadata.worktreeBaseBranch) ? { worktreeBaseBranch: metadata.worktreeBaseBranch } : {}),
     },
     authorization: { requestedBy: SYSTEM_PRINCIPAL, source: { kind: 'system' } },
-  }, snapshots => !snapshots.some(item => parseWuMetadata(item.metadata).legacyRepairOf === snapshot.id));
+  }, snapshots => !snapshots.some(item => parseSnapshotMetadata(item).legacyRepairOf === snapshot.id));
   // 另一进程可能已在 guarded create 前建单；认养它并完成原单标记，不能提前返回。
   const repair = existing ?? created ?? await findRepair();
   if (!repair) throw new Error(`Unable to create or adopt legacy repair for ${snapshot.id}`);
   const checkedAt = new Date().toISOString();
   const updated = await repository.mutateSnapshot(snapshot.id, current => {
-    const currentMetadata = parseWuMetadata(current.metadata);
+    const currentMetadata = parseSnapshotMetadata(current);
     if (current.status !== 'done' || currentMetadata.mergeReceipt) return null;
     if (currentMetadata.legacyEvidence?.status === 'legacy-unverified'
       && currentMetadata.legacyEvidence.repairWorkUnitId === repair.id
@@ -252,7 +253,7 @@ async function ensureRepair(
     currentMetadata.legacyEvidence = {
       status: 'legacy-unverified', checkedAt, reason, repairWorkUnitId: repair.id,
     };
-    return { ...current, metadata: JSON.stringify(currentMetadata) };
+    return applyMetadataToSnapshot(current, { legacyEvidence: currentMetadata.legacyEvidence });
   });
   if (updated && created) result.repairs++;
 }
@@ -285,7 +286,7 @@ async function recordLegacyReceipt(
       summary: verification.ran.join('；').slice(0, 300), ref: fact.mergeCommit,
     });
     metadata.verifyReport = { commands: verification.ran, source: 'convention', passedAt: checkedAt };
-    return { ...current, metadata: JSON.stringify(metadata) };
+    return applyMetadataToSnapshot(current, metadata);
   });
   return updated !== null;
 }
@@ -299,7 +300,7 @@ async function migrateHistoricalDone(
   result: LegacyMigrationResult,
   workUnitStore: WorkUnitStore,
 ): Promise<void> {
-  const metadata = parseWuMetadata(snapshot.metadata);
+  const metadata = parseSnapshotMetadata(snapshot);
   if (metadata.legacyEvidence?.status === 'legacy-unverified' && metadata.legacyEvidence.repairWorkUnitId) return;
   if (!validString(metadata.worktreeBranch) || !validString(metadata.worktreeBaseRepo)
     || !validString(metadata.worktreeBaseBranch)
@@ -349,7 +350,7 @@ export async function migrateLegacyWorkUnits(
   const result: LegacyMigrationResult = { assignments: 0, mandates: 0, reauthorizations: 0, receipts: 0, repairs: 0 };
   const snapshots = await workUnitStore.getIndex();
   for (const snapshot of snapshots) {
-    const metadata = parseWuMetadata(snapshot.metadata);
+    const metadata = parseSnapshotMetadata(snapshot);
     if (snapshot.status === 'done' && CODE_TYPES.has(snapshot.type) && !metadata.mergeReceipt) {
       await migrateHistoricalDone(snapshot, service, repository, fileStore, options, result, workUnitStore);
     } else if (snapshot.status === 'active' || snapshot.status === 'in_review'

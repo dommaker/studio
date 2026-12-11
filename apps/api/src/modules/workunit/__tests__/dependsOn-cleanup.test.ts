@@ -1,32 +1,35 @@
 /**
- * AC: ac-dependson-cleanup
- *
- * Source-code verification:
- * - schema.prisma WorkUnit model has no dependsOn field
- * - workunit-crud.ts（CreateWorkUnitInput 所在层）has no dependsOn handling
- * - workunit.routes.ts has no dependsOn parameter
+ * AC: ac-dependson-cleanup（行为契约：CreateWorkUnitInput / REST body / WorkUnitData 均无 dependsOn）
  */
-
-import { describe, it, expect } from 'vitest';
-import * as fs from 'fs';
-import * as path from 'path';
-
-const PRISMA_DIR = path.resolve(__dirname, '../../../../../../packages/studio-prisma');
-const WORKUNIT_DIR = path.resolve(__dirname, '..');
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { createWorkUnitBodySchema, updateWorkUnitBodySchema } from '@dommaker/studio-contract';
+import { initStore, resetStoreForTesting } from '../../../core/store.js';
+import { WorkUnitService } from '../workunit-review.js';
 
 describe('dependsOn cleanup verification', () => {
-  it('studio-prisma package removed (Spec 4 AC-6a)', () => {
-    // studio-prisma package was deleted entirely
-    expect(fs.existsSync(PRISMA_DIR)).toBe(false);
+  let tmpDir: string;
+
+  beforeEach(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'depends-on-cleanup-'));
+    initStore(tmpDir);
   });
 
-  it('workunit-crud.ts CreateWorkUnitInput has no dependsOn', () => {
-    const content = fs.readFileSync(path.join(WORKUNIT_DIR, 'workunit-crud.ts'), 'utf-8');
-    expect(content).not.toMatch(/dependsOn/);
+  afterEach(() => {
+    resetStoreForTesting();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
-  it('workunit.routes.ts has no dependsOn parameter handling', () => {
-    const content = fs.readFileSync(path.join(WORKUNIT_DIR, 'workunit.routes.ts'), 'utf-8');
-    expect(content).not.toMatch(/dependsOn/);
+  it('REST 建单/更新契约与持久化 WorkUnitData 均不接收或输出 dependsOn', async () => {
+    const parsed = createWorkUnitBodySchema.parse({ scope: '无 dependsOn', dependsOn: ['other'] });
+    expect(parsed).not.toHaveProperty('dependsOn');
+    expect(updateWorkUnitBodySchema.parse({ dependsOn: ['other'] })).toEqual({});
+
+    const service = new WorkUnitService();
+    const wu = await service.create({ scope: '无 dependsOn', status: 'unassigned' });
+    expect(wu).not.toHaveProperty('dependsOn');
+    expect((await service.update(wu.id, { scope: '改名' }))).not.toHaveProperty('dependsOn');
   });
 });

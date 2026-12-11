@@ -28,7 +28,7 @@
 
 import { type FileStore } from '@dommaker/studio-shared';
 import { WorkUnitService, type WorkUnitData, type WorkUnitMetadata } from '../workunit/index.js';
-import { parseWuMetadata } from '../workunit/index.js';
+import { DerivationLedger, parseWuMetadata } from '../workunit/index.js';
 import { ChannelMessageService } from '../channels/index.js';
 import { projectService, resolveDeliveries, type ProjectData } from './project.service.js';
 import { createKeyedEnqueue } from './keyed-enqueue.js';
@@ -102,9 +102,7 @@ export class SpecMaterialization {
     }
 
     // 幂等哨兵先落档：即便后续建单部分失败也不重复派生（失败只记日志，人工可补）。
-    await this.workUnitService.update(wu.id, {
-      metadata: { ...meta, specTasksSpawnedAt: new Date().toISOString() },
-    });
+    await new DerivationLedger().markSpecTasksSpawned(wu.id, new Date().toISOString());
 
     // 腿归属判定输入：项目交付腿（无 pmoId/项目缺失 → LEG 段一律不命中，记日志）
     const pmoId = typeof meta.pmoId === 'string' ? meta.pmoId : '';

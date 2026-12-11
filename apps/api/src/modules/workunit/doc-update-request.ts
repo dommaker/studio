@@ -8,7 +8,7 @@ import { getWorkUnitStore } from '../../core/store.js';
 import type { WorkUnitStore } from './persistence.js';
 import type { WorkUnitSnapshot } from './persistence-types.js';
 import { WorkUnitService } from './workunit-review.js';
-import { parseWuMetadata } from './wu-metadata.js';
+import { parseSnapshotMetadata } from './run-partitions.js';
 import { postWuSystemMessage } from './wu-messenger.js';
 import type { DocUpdateIssue, DocUpdateRequestMetadata } from './workunit.types.js';
 import { workUnitPort } from './workunit-ports.js';
@@ -84,7 +84,7 @@ function requestIdentity(request: Omit<DocUpdateRequestMetadata, 'key' | 'finger
 
 function findDuplicate(snapshots: WorkUnitSnapshot[], identity: Pick<DocUpdateRequestMetadata, 'key' | 'fingerprint'>): WorkUnitSnapshot | null {
   for (const snapshot of snapshots) {
-    const request = parseWuMetadata(snapshot.metadata).docUpdateRequest;
+    const request = parseSnapshotMetadata(snapshot).docUpdateRequest;
     if (!request || request.key !== identity.key) continue;
     if (!['done', 'closed'].includes(snapshot.status) || request.fingerprint === identity.fingerprint) return snapshot;
   }

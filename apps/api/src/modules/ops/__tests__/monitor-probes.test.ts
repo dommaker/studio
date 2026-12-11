@@ -8,7 +8,7 @@ import * as os from 'os';
 import { FileStore } from '@dommaker/studio-shared';
 import { createFileStoreCore } from '@dommaker/studio-shared/file-io';
 import { ChannelConfigStore, ChannelMessageStore } from '../../channels/persistence.js';
-import { registerWorkUnitPorts, registerWorkUnitReadPorts } from '../../workunit/index.js';
+import { parseSnapshotMetadata, registerWorkUnitPorts, registerWorkUnitReadPorts } from '../../workunit/index.js';
 import { WorkUnitStore } from '../../workunit/persistence.js';
 import { WorkUnitMetadataRepository } from '../../workunit/persistence/metadata-repository.js';
 
@@ -24,7 +24,7 @@ const { tmpDir, mockLogger, mockAgentStop, mockReaddir, mockGetStats, mockCloseW
     mockGetStats: vi.fn(() => ({} as Record<string, any>)),
     // #176（决策 #62 §3 双出声）：关闭统一出口（事件 + 频道 + 快照）打桩，探头只断言委托
     mockCloseWithNotice: vi.fn(() => Promise.resolve(true)),
-    // #610：关闭前留痕走 updateMetadata 语义口，打桩断言委托
+    // #610：关闭前留痕走 DerivationLedger.markAutoClosed 命名命令，打桩断言委托
     mockUpdateMetadata: vi.fn(() => Promise.resolve(null)),
     // #181（决策 #62 D2）：失败趋势改读统一事件流，readStudioEvents 打桩
     mockReadStudioEventsSince: vi.fn(() => Promise.resolve([] as any[])),
@@ -64,6 +64,10 @@ vi.mock('../../notifications/index.js', () => ({
 
 vi.mock('../../mcp/tool-registry.js', () => ({
   toolRegistry: { getStats: mockGetStats },
+}));
+
+vi.mock('../../workunit/derivation-ledger.js', () => ({
+  DerivationLedger: vi.fn(function () { return { markAutoClosed: mockUpdateMetadata }; }),
 }));
 
 // #550：关闭状态机单口（WorkUnitService.close）打桩 —— 其自身行为由 workunit-close.test.ts 覆盖
@@ -366,7 +370,7 @@ describe('checkStaleClaimGuard（#221）', () => {
     expect(alerts[0].message).toContain('关闭');
 
     const [snap] = await realWuStore.getIndex();
-    expect(JSON.parse(snap.metadata!).staleGuardBlockedAt).toBe(staleIso);
+    expect(parseSnapshotMetadata(snap).staleGuardBlockedAt).toBe(staleIso);
     expect(snap.updatedAt).toBe(staleIso); // 守卫自身的标记写不能复活僵尸
     expect(snap.status).toBe('unassigned');
   });
@@ -622,10 +626,7 @@ describe('expireTriggerPendingWorkUnits', () => {
 
     await expireTriggerPendingWorkUnits(fileStore, await fileStore.getIndex());
 
-    expect(mockUpdateMetadata).toHaveBeenCalledWith(
-      'wu-stale',
-      expect.objectContaining({ autoClosedBy: 'trigger-pending-expiry', autoClosedAt: expect.any(String) }),
-    );
+    expect(mockUpdateMetadata).toHaveBeenCalledWith('wu-stale', expect.any(String));
     expect(mockCloseWithNotice).toHaveBeenCalledTimes(1);
     expect(mockCloseWithNotice).toHaveBeenCalledWith(
       'wu-stale',

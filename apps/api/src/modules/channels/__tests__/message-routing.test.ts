@@ -11,7 +11,7 @@ import type { ChannelMessageData } from '../persistence-types.js';
 import { routeMessage } from '../message-routing.js';
 import { detectMention } from '../mention-match.js';
 import { getChannelMessageService } from '../channel-message.service.js';
-import { workUnitSnapshotReader, type WorkUnitSnapshot } from '../../workunit/index.js';
+import { ExecutionJournal, parseSnapshotMetadata, workUnitSnapshotReader, type WorkUnitSnapshot } from '../../workunit/index.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
 import { getAgentStore, getChannelConfigStore, getChannelMessageStore, initStore } from '../../../core/store.js';
 
@@ -430,13 +430,11 @@ describe('Message Routing (AC-B1-B4)', () => {
         scope: '实现登录功能', channelId, type: 'task', status: 'active', assigneeId: 'instance-1',
       });
       await workUnitService.transitionStatus(wu.id, 'blocked');
-      await workUnitService.update(wu.id, {
-        metadata: {
-          waitingForInput: true,
-          waitingQuestion: '使用 OAuth 还是账号密码？',
-          waitingSince: new Date().toISOString(),
-          waitingReminded: false,
-        },
+      await new ExecutionJournal().recordStepResult({
+        wu, metadata: {}, action: 'need_input',
+        result: { action: 'need_input', summary: '使用 OAuth 还是账号密码？' },
+        guardUpdates: {}, freshnessUpdates: {},
+        bookkeeping: { stepCount: 1, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
       });
       const anchor: ChannelMessageData = {
         id: uuidv4(), channelId, authorType: 'agent', agentName: 'f5-agent',
@@ -455,7 +453,7 @@ describe('Message Routing (AC-B1-B4)', () => {
       expect(reply.workUnitId).toBe(wu.id);
       const after = await findWu(wu.id);
       expect(after!.status).toBe('active');
-      const meta = after!.metadata ? JSON.parse(after!.metadata) : {};
+      const meta = parseSnapshotMetadata(after!);
       expect(meta.waitingForInput).toBe(false);
       expect(meta.pendingReplies).toEqual(['用 OAuth']);
     });
@@ -476,7 +474,7 @@ describe('Message Routing (AC-B1-B4)', () => {
 
       const after = await findWu(wu.id);
       expect(after!.status).toBe('active');
-      const meta = after!.metadata ? JSON.parse(after!.metadata) : {};
+      const meta = parseSnapshotMetadata(after!);
       expect(meta.pendingReplies).toEqual(['看看情况']);
       expect(meta.resumeCount).toBe(1);
     });
@@ -497,7 +495,7 @@ describe('Message Routing (AC-B1-B4)', () => {
       expect(reply.workUnitId).toBe(wu.id);
       const after = await findWu(wu.id);
       expect(after!.status).toBe('active');
-      const meta = after!.metadata ? JSON.parse(after!.metadata) : {};
+      const meta = parseSnapshotMetadata(after!);
       expect(meta.pendingReplies).toEqual(['顺便把文案改一下']);
     });
   });

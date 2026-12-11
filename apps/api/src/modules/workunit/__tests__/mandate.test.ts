@@ -7,6 +7,7 @@ import { getWorkUnitStore, initStore } from '../../../core/store.js';
 import type { WorkUnitStore } from '../persistence.js';
 import { workUnitSchema } from '@dommaker/studio-contract';
 import { WorkUnitService } from '../workunit-review.js';
+import { ExecutionJournal } from '../execution-journal.js';
 import { toWorkUnitWire } from '../workunit-crud.js';
 
 const operator = { id: 'operator-1', type: 'Operator' } as const;
@@ -208,7 +209,12 @@ describe('WorkUnit Mandate 授权', () => {
       metadata: { workspaceRoot: '/repo/api', pmoBranch: 'pmo/api' },
       authorization: { requestedBy: operator, source: { kind: 'api' } },
     });
-    await service.update(created.id, { metadata: { workspaceRoot: '/repo/other', pmoBranch: 'pmo/other' } });
+    await new ExecutionJournal().recordStepResult({
+      wu: created, metadata: {}, action: 'progress',
+      result: { action: 'progress', summary: 'drift root', metadataUpdates: { workspaceRoot: '/repo/other', pmoBranch: 'pmo/other' } },
+      guardUpdates: {}, freshnessUpdates: {},
+      bookkeeping: { stepCount: 1, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
+    });
 
     await expect(service.claim(created.id, 'instance-1')).rejects.toThrow('Mandate scope exceeded');
     expect((await service.getById(created.id))?.execution).toBeUndefined();

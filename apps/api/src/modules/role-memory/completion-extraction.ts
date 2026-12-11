@@ -16,7 +16,7 @@
 import { eventBus, FileStore } from '@dommaker/studio-shared';
 import { resolveStudioEventsFile } from '@dommaker/studio-shared';
 import { getErrorMessage } from '../../utils/errors.js';
-import { WorkUnitService, parseWuMetadata, workUnitSnapshotReader, type WorkUnitData, type WorkUnitSnapshot } from '../workunit/index.js';
+import { DerivationLedger, WorkUnitService, parseSnapshotMetadata, parseWuMetadata, workUnitSnapshotReader, type WorkUnitData, type WorkUnitSnapshot } from '../workunit/index.js';
 import { consumeTranscript, reconcileTranscriptAssignments, type TranscriptEntry } from '../transcripts/index.js';
 import { roleMemoryStore } from './role-memory.js';
 import type { AppendDraftInput, LearningMetadata, MemoryDraftEntry } from './role-memory.js';
@@ -105,7 +105,7 @@ export function buildCompletionLearningMetadata(
   snapshot: CompletionLearningSnapshot,
   roleId: string,
 ): LearningMetadata {
-  const metadata = parseWuMetadata(snapshot.metadata);
+  const metadata = parseSnapshotMetadata(snapshot);
   const assignments = snapshot.assignments ?? [];
   const assignment = assignments.find(item => item.id === snapshot.currentAssignmentId) ?? assignments[assignments.length - 1];
   const stepRecord = assignment
@@ -187,9 +187,7 @@ export class WuCompletionExtractor {
     const latest = await this.workUnitService.getById(fresh.id);
     const latestMeta = latest ? parseWuMetadata(latest.metadata) : meta;
     if (latestMeta.memoryExtractedAt) return;
-    await this.workUnitService.update(fresh.id, {
-      metadata: { ...latestMeta, memoryExtractedAt: new Date().toISOString() },
-    });
+    await new DerivationLedger().markMemoryExtracted(fresh.id, new Date().toISOString());
   }
 
   /** 启动时恢复完成 WU 的未消费 watermark；单个失败不阻断其他任务。 */

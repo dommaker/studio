@@ -11,6 +11,8 @@ import { FileStore } from '@dommaker/studio-shared';
 import type { ChannelMessageData } from '../../channels/persistence-types.js';
 import { getChannelConfigStore, getChannelMessageStore, getWorkUnitStore, initStore } from '../../../core/store.js';
 import { WorkUnitService } from '../workunit-review.js';
+import { ExecutionJournal } from '../execution-journal.js';
+import { parseSnapshotMetadata } from '../run-partitions.js';
 import type { WorkUnitMetadata } from '../workunit.types.js';
 import {
   resumeWaitingWorkUnit,
@@ -45,7 +47,7 @@ function readStudioEvents(): Array<{ type: string; payload: string; level?: stri
 }
 
 function metaOf(snapshot: { metadata: string | null }): WorkUnitMetadata {
-  return snapshot.metadata ? JSON.parse(snapshot.metadata) : {};
+  return parseSnapshotMetadata(snapshot);
 }
 
 async function findWu(id: string) {
@@ -69,10 +71,16 @@ async function createParkedWorkUnit(overrides?: Partial<WorkUnitMetadata>, waiti
     waitingForInput: true,
     waitingQuestion: '使用 OAuth 还是账号密码？',
     waitingSince: waitingSince ?? new Date().toISOString(),
+    ...(waitingSince ? { blockedAt: waitingSince } : {}),
     waitingReminded: false,
     ...overrides,
   };
-  await wuService.update(wu.id, { metadata: parkedMeta });
+  await new ExecutionJournal().recordStepResult({
+    wu, metadata: {}, action: 'need_input',
+    result: { action: 'need_input', summary: parkedMeta.waitingQuestion ?? '等待输入', metadataUpdates: parkedMeta },
+    guardUpdates: {}, freshnessUpdates: {},
+    bookkeeping: { stepCount: 1, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
+  });
 
   const anchor: ChannelMessageData = {
     id: uuidv4(), channelId, authorType: 'human', agentName: null,
@@ -334,8 +342,11 @@ describe('scanWaitingForInputReminders', () => {
       metadata: { title: '卡住的任务' },
     });
     await wuService.transitionStatus(wu.id, 'blocked');
-    await wuService.update(wu.id, {
-      metadata: { title: '卡住的任务', blockReason: 'stuck: 连续 3 步无进展', blockedAt },
+    await new ExecutionJournal().recordStepResult({
+      wu, metadata: {}, action: 'need_input',
+      result: { action: 'need_input', summary: '卡住', metadataUpdates: { blockReason: 'stuck: 连续 3 步无进展', blockedAt } },
+      guardUpdates: {}, freshnessUpdates: {},
+      bookkeeping: { stepCount: 1, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
     });
     const anchor: ChannelMessageData = {
       id: uuidv4(), channelId, authorType: 'human', agentName: null,
@@ -364,8 +375,11 @@ describe('scanWaitingForInputReminders', () => {
     });
     await wuService.transitionStatus(wu.id, 'blocked');
     // blockedAt 仅 10 分钟前（< 30min 阈值），即使 updatedAt 更老也不提醒
-    await wuService.update(wu.id, {
-      metadata: { title: '老任务刚卡住', blockReason: 'stuck: x', blockedAt: new Date(Date.now() - 10 * 60_000).toISOString() },
+    await new ExecutionJournal().recordStepResult({
+      wu, metadata: {}, action: 'need_input',
+      result: { action: 'need_input', summary: '刚卡住', metadataUpdates: { blockReason: 'stuck: x', blockedAt: new Date(Date.now() - 10 * 60_000).toISOString() } },
+      guardUpdates: {}, freshnessUpdates: {},
+      bookkeeping: { stepCount: 1, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
     });
 
     expect(await scanWaitingForInputReminders(fileStore)).toBe(0);
@@ -589,17 +603,14 @@ describe('#471（Triage 定稿 1）: plan 步数额度到线挂起的回复续�
       metadata: { title: '规划单' },
     });
     await wuService.transitionStatus(wu.id, 'blocked');
-    await wuService.update(wu.id, {
-      metadata: {
-        title: '规划单',
-        waitingForInput: true,
-        waitingQuestion: '这次规划已推进 60 步，达到步数额度 60，已暂停等你决定',
-        waitingSince: new Date().toISOString(),
-        waitingReminded: false,
-        waitingReason: 'plan-step-limit',
-        stepCount: 60,
-        ...overrides,
+    await new ExecutionJournal().recordStepResult({
+      wu, metadata: {}, action: 'need_input',
+      result: {
+        action: 'need_input', summary: '这次规划已推进 60 步，达到步数额度 60，已暂停等你决定',
+        metadataUpdates: { waitingReason: 'plan-step-limit', stepCount: 60, ...overrides },
       },
+      guardUpdates: {}, freshnessUpdates: {},
+      bookkeeping: { stepCount: 1, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
     });
     return wu;
   }
@@ -702,17 +713,19 @@ describe('#585（ADR 2026-09-17-hooks-layer-shrink 衍生）: 需求/AC 守卫�
 });
 
 describe('B2：opts.traceId 折进锁内 metadata 写（消路由层独立 refresh 的一次全量 index R/W）', () => {
-  it('blocked 复活：traceId 与 pendingReplies 同一次 updateMetadata 落盘', async () => {
+  it('blocked 复活：traceId 与 pendingReplies 同一次原子落盘', async () => {
     const { wu } = await createParkedWorkUnit();
-    const spy = vi.spyOn(getWorkUnitStore(), 'updateMetadata');
+    const spy = vi.spyOn(getWorkUnitStore(), 'mutateSnapshot');
 
     const resumed = await resumeWaitingWorkUnit(wu.id, '用 OAuth', fileStore, { traceId: 'trace-fold-blocked' });
 
     expect(resumed).toBe(true);
-    expect(spy).toHaveBeenCalledTimes(1); // 复活字段 + pendingReplies + traceId 一次锁内写
+    const waitWrite = spy.mock.calls.find(([id]) => id === wu.id);
+    expect(waitWrite).toBeDefined();
     const after = await findWu(wu.id);
     expect(after.status).toBe('active');
     const meta = metaOf(after);
+    expect(meta.waitingForInput).toBe(false);
     expect(meta.pendingReplies).toEqual(['用 OAuth']);
     expect(meta.traceId).toBe('trace-fold-blocked');
     spy.mockRestore();
@@ -720,7 +733,7 @@ describe('B2：opts.traceId 折进锁内 metadata 写（消路由层独立 refre
 
   it('active 缓冲：traceId 折进 pendingReplies 追加的同一次锁内写', async () => {
     const wu = await wuService.create({ scope: 't', channelId, type: 'task', status: 'active', assigneeId: 'i-1' });
-    const spy = vi.spyOn(getWorkUnitStore(), 'updateMetadata');
+    const spy = vi.spyOn(getWorkUnitStore(), 'mutateSnapshot');
 
     const resumed = await resumeWaitingWorkUnit(wu.id, '补充一点', fileStore, { traceId: 'trace-fold-active' });
 

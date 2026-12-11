@@ -14,6 +14,7 @@ import {
   type WorkUnitData,
   type WorkUnitMetadata,
 } from '../../workunit/index.js';
+import { parseSnapshotMetadata } from '../../workunit/index.js';
 import type { StepResult } from '../agent-loop.js';
 
 function makeWu(overrides: Partial<WorkUnitData> = {}): WorkUnitData {
@@ -53,7 +54,7 @@ function applyJournal(
   const repository = {
     mutateSnapshot: (_id: string, mutator: (current: Record<string, unknown>) => Record<string, unknown>) => {
       const updated = mutator({ ...latest, metadata: JSON.stringify(latest) });
-      next = JSON.parse(updated.metadata as string);
+      next = parseSnapshotMetadata(updated as Parameters<typeof parseSnapshotMetadata>[0]);
       return Promise.resolve(null);
     },
   } as unknown as ConstructorParameters<typeof ExecutionJournal>[0];

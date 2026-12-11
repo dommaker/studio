@@ -19,8 +19,7 @@
  *   POST   /api/v1/workunits/:id/opportunities/:oppId/ignore — #163 巡检机会忽略（终态，可附理由）
  *   POST   /api/v1/workunits/:id/resume — #185（决策 #87 D2）：Web 按钮通道「继续执行」（与回复路径共享复活原语）
  *   POST   /api/v1/workunits/:id/close  — #185（决策 #87 D2）：Web 按钮通道「关闭任务」（死信显式关闭路径）
- *   POST   /api/v1/workunits/:id/ruling — #467：裁决轮一次性提交（采纳/打回重议；批量落探路台账 + 复活同会话）
- *   POST   /api/v1/workunits/:id/direction — #567：方向锁定提交（选定方向落探路台账 + 复活同会话）
+ *   （/:id/ruling 与 /:id/direction 自 M4 起由 pmo/plan-decision.routes.ts 挂载到同一路径，WorkUnit 不依赖 PMO 裁决结构）
  *
  * 涌现路径 (AS-025 §5.15):
  *   POST   /api/v1/workunits/from-message — convert ChannelMessage to WorkUnit
@@ -57,8 +56,6 @@ import {
   reviewPassedBodySchema,
   reviewRejectedBodySchema,
   verifyBodySchema,
-  planRulingPayloadSchema,
-  planDirectionPayloadSchema,
   ignoreOpportunityBodySchema,
   postMessageBodySchema,
   patchMessageBodySchema,
@@ -86,7 +83,6 @@ import { workUnitPort } from './workunit-ports.js';
 import {
   getWorkUnitTreeTokens,
   listClaimableWorkUnits,
-  submitPlanRuling,
   validatePlanConfirmation,
   WorkUnitApplicationError,
   type WorkUnitApplicationErrorCode,
@@ -518,55 +514,6 @@ writeRoutes.post('/:id/resume', defineRoute(
       throw new HttpError(409, 'RESUME_REJECTED', '复活未完成（等待工程归属的任务请在频道回复工程名或路径）');
     }
     return toWorkUnitWire(await mustGetWu(input.params.id));
-  },
-));
-
-/**
- * POST /:id/ruling — #467：裁决轮一次性提交（human-only，结构化表单通道）。
- * plan 会话 fog 调研齐后出一次裁决卡（NEED_INPUT + RULING 行 → metadata.planRulings）；
- * 人一次操作（全对 / 单题修改 / 某题打回重议）经本端点提交：applyPlanRuling 批量落探路台账
- * （decisions[] + fog resolved/open）+ 组合裁决结果文本复活同会话（pendingReplies 注入）。
- * 前置守卫：仅 blocked 且 metadata.planRulings 非空（裁决轮挂起中）；载荷非法 → 400。
- */
-writeRoutes.post('/:id/ruling', defineRoute(
-  { params: wuIdParamsSchema, body: planRulingPayloadSchema, response: workUnitResponseSchema },
-  async (_req, _res, input) => {
-    try {
-      return toWorkUnitWire(await submitPlanRuling(input.params.id, input.body.items, {
-        service: getService(), fileStore: getStore(),
-      }));
-    } catch (error) {
-      rethrowApplicationError(error);
-    }
-  },
-));
-
-/**
- * POST /:id/direction — #567：方向锁定提交（human-only，结构化表单通道，仿 /:id/ruling）。
- * plan 会话存在互斥大方向时先出一次方向卡（NEED_INPUT + DIRECTION: 行 → metadata.planDirections）；
- * 人单选一个方向（可附补充说明）经本端点提交：applyPlanDirection 落探路台账
- * （decisions[] 追加「方向：…（人锁定）」结论）+ 组合选定文本复活同会话（pendingReplies 注入）。
- * 前置守卫：仅 blocked 且 metadata.planDirections 非空（方向锁定挂起中）；载荷非法 → 400。
- */
-writeRoutes.post('/:id/direction', defineRoute(
-  { params: wuIdParamsSchema, body: planDirectionPayloadSchema, response: workUnitResponseSchema },
-  async (_req, _res, input) => {
-    const review = await workUnitPort('review');
-    try {
-      const wu = await mustGetWu(input.params.id);
-      if (wu.status !== 'blocked') {
-        throw new HttpError(409, 'NOT_BLOCKED', `WorkUnit 当前状态为 ${wu.status}，仅 blocked（方向锁定挂起）可提交方向选定`);
-      }
-      const meta = parseWuMetadata(wu.metadata);
-      if (!meta.planDirections || !Array.isArray(meta.planDirections.options) || meta.planDirections.options.length === 0) {
-        throw new HttpError(409, 'NO_PENDING_DIRECTION', '该任务无待选的方向锁定（planDirections 为空）');
-      }
-      const pick = review.validateDirectionPick(input.body, meta.planDirections);
-      return toWorkUnitWire(await review.applyPlanDirection(input.params.id, pick, getStore()));
-    } catch (err) {
-      if (review.isPlanDirectionError(err)) throw new HttpError(400, 'INVALID_DIRECTION', (err as Error).message);
-      throw err;
-    }
   },
 ));
 

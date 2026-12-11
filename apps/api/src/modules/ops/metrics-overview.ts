@@ -1,6 +1,6 @@
 import { deriveDisplayState, POOL_STAGNATION_WARN_MS } from '@dommaker/studio-shared';
 import { parseStudioEventPayload, getStudioEventTime, percentile } from '@dommaker/studio-shared';
-import { isAcceptedMergeReceipt, parseWuMetadata } from '../workunit/index.js';
+import { isAcceptedMergeReceipt, parseSnapshotMetadata, parseWuMetadata, projectSnapshotMetadata } from '../workunit/index.js';
 import type { AssigneeProfileResolver, WorkUnitEvent, WorkUnitSnapshot } from '../workunit/index.js';
 import { CODE_TYPES } from '../pmo/index.js';
 import type {
@@ -87,7 +87,7 @@ function buildOverviewContext(input: OverviewAggregateInput): OverviewContext {
   const iso = (s: string | null | undefined) => (s ? new Date(s).getTime() : NaN);
 
   const metas = new Map<string, Record<string, any>>();
-  for (const s of input.snapshots) metas.set(s.id, parseMeta(s.metadata));
+  for (const s of input.snapshots) metas.set(s.id, parseSnapshotMetadata(s) as Record<string, any>);
   const wuById = new Map(input.snapshots.map(s => [s.id, s] as [string, WorkUnitSnapshot]));
 
   const byStatus: Record<string, number> = {};
@@ -541,7 +541,7 @@ function aggregateEvidence(ctx: OverviewContext): EvidenceMetrics {
   let doneWithoutReceipt = 0;
   const derivedByColumn: Record<string, number> = {};
   for (const s of input.snapshots) {
-    const d = deriveDisplayState({ status: s.status, metadata: s.metadata });
+    const d = deriveDisplayState({ status: s.status, metadata: projectSnapshotMetadata(s) });
     derivedByColumn[d.column] = (derivedByColumn[d.column] ?? 0) + 1;
     if (d.column !== s.status) derivedMismatch++;
     if (CODE_TYPES.has(s.type)) {

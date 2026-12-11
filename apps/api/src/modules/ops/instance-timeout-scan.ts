@@ -17,9 +17,9 @@ import { type FileStore } from '@dommaker/studio-shared';
 import { AgentInstanceService, agentStateReadPort, INSTANCE_ALIVE_TIMEOUT_MS } from '../agents/index.js';
 import { agentStateCleanupPort } from './agent-state-cleanup-port.js';
 import { dispatchMonitorAlerts, filterCooldownAlerts } from './monitor-alerts.js';
-import { pidStartMatchesInstance, MAX_TIMEOUT_RELEASES } from '../workunit/index.js';
+import { pidStartMatchesInstance, MAX_TIMEOUT_RELEASES, ExecutionJournal } from '../workunit/index.js';
 import { WorkUnitService, type WorkUnitMetadata } from '../workunit/index.js';
-import { parseWuMetadata } from '../workunit/index.js';
+import { parseSnapshotMetadata, parseWuMetadata } from '../workunit/index.js';
 import { postWuSystemMessage } from '../workunit/index.js';
 import { withBlockedCta } from '../workunit/index.js';
 import { logger } from '@dommaker/studio-shared/node';
@@ -56,17 +56,13 @@ async function releaseWorkUnitsOfDeadInstance(fileStore: FileStore, instanceId: 
       const metadata = parseWuMetadata(wu.metadata);
       const releases = (metadata.timeoutReleaseCount ?? 0) + 1;
       const title = (metadata.title ?? wu.scope).slice(0, 50);
-      const nextMetadata: WorkUnitMetadata = {
-        ...metadata,
-        timeoutReleasedAt: new Date().toISOString(),
-        timeoutReleaseCount: releases,
-        ...(releases >= MAX_TIMEOUT_RELEASES
-          ? { blockReason: `timeout: ${releases} 次超时/实例死亡释放，不再回池` }
-          : {}),
-      };
+      const blockReason = releases >= MAX_TIMEOUT_RELEASES
+        ? `timeout: ${releases} 次超时/实例死亡释放，不再回池`
+        : undefined;
+      const releasedSnapshot = await new ExecutionJournal().recordTimeoutRelease(wu.id, { blockReason });
+      const nextMetadata = releasedSnapshot ? parseSnapshotMetadata(releasedSnapshot) : metadata;
       if (releases >= MAX_TIMEOUT_RELEASES) {
         // 释放次数用尽 → blocked，不再自动回池（与 timeout-release 同口径）
-        await wuService.update(wu.id, { timeoutAt: null, metadata: nextMetadata });
         await wuService.transitionStatus(wu.id, 'blocked');
         await postWuSystemMessage(
           { ...wu, metadata: JSON.stringify(nextMetadata) },
@@ -77,9 +73,8 @@ async function releaseWorkUnitsOfDeadInstance(fileStore: FileStore, instanceId: 
           { milestone: true, fileStore },
         );
       } else {
-        // 释放回 unassigned，清 timeoutAt 等待重新认领后重写
+        // 释放回 unassigned，timeoutAt 已由 recordTimeoutRelease 清除
         await wuService.unclaim(wu.id);
-        await wuService.update(wu.id, { timeoutAt: null, metadata: nextMetadata });
         await postWuSystemMessage(
           wu,
           `任务「${title}」的持有实例已终止（loop 死亡），已释放回任务池等待重新认领`,

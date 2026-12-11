@@ -11,6 +11,7 @@ import { getWorkUnitStore, initStore } from '../../../core/store.js';
 import { NotificationService } from '../../notifications/index.js';
 import { WorkUnitService } from '../workunit-review.js';
 import type { WorkUnitMetadata } from '../workunit.types.js';
+import { parseSnapshotMetadata } from '../run-partitions.js';
 import { scanGateEscalationReminders } from '../gate-escalation.js';
 
 const { mockNotifyAlert } = vi.hoisted(() => ({ mockNotifyAlert: vi.fn() }));
@@ -36,7 +37,7 @@ async function readNotifications(userId = 'user-a') {
 }
 
 function metaOf(snapshot: { metadata: string | null }): WorkUnitMetadata {
-  return snapshot.metadata ? JSON.parse(snapshot.metadata) : {};
+  return parseSnapshotMetadata(snapshot);
 }
 
 async function findWu(id: string) {

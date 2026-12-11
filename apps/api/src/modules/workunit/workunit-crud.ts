@@ -20,11 +20,13 @@ import { workUnitPort } from './workunit-ports.js';
 import { postWuSystemMessage } from './wu-messenger.js';
 import { resolveInitialStatus, WU_LEASE_TTL_MS } from './workunit.types.js';
 import { buildStatusById, parseBlockedBy, resolveClaimable } from './wu-dependencies.js';
+import { assertNoDomainMetadataKeys, projectSnapshotMetadata, replaceLegacyMetadataOnSnapshot } from './run-partitions.js';
 import type { WorkUnitMetadata } from './workunit.types.js';
 import { getStore, getWorkUnitStore } from '../../core/store.js';
 import { logger } from '@dommaker/studio-shared/node';
 import type { WorkUnit } from '@dommaker/studio-contract';
 import { getRunCommandHandler, type RunCommandHandler } from './run-command-handler.js';
+import { dispatchRunOutbox } from './run-outbox-dispatcher.js';
 
 export interface CreateWorkUnitInput {
   type?: string;
@@ -234,7 +236,7 @@ export function snapshotToData(s: WorkUnitSnapshot): WorkUnitData {
     projectPath: s.projectPath,
     reqId: s.reqId ?? null,
     assigneeRoleId: s.assigneeRoleId ?? null,
-    metadata: s.metadata,
+    metadata: projectSnapshotMetadata(s),
     createdAt: new Date(s.createdAt),
     updatedAt: new Date(s.updatedAt),
     claimedAt: s.claimedAt ? new Date(s.claimedAt) : null,
@@ -306,8 +308,9 @@ function patchSnapshot(
   now: Date,
 ): WorkUnitSnapshot {
   const isoNow = now.toISOString();
+  const base = input.metadata !== undefined ? replaceLegacyMetadataOnSnapshot(existing, input.metadata) : existing;
   return {
-    ...existing,
+    ...base,
     type: input.type ?? existing.type,
     scope: input.scope ?? existing.scope,
     assigneeId: input.assigneeId !== undefined ? input.assigneeId : existing.assigneeId,
@@ -321,7 +324,6 @@ function patchSnapshot(
     retryCount: input.retryCount ?? existing.retryCount,
     timeoutAt: input.timeoutAt !== undefined ? input.timeoutAt?.toISOString() ?? null : existing.timeoutAt,
     completedAt: input.completedAt !== undefined ? input.completedAt?.toISOString() ?? null : existing.completedAt,
-    metadata: input.metadata !== undefined ? JSON.stringify(input.metadata) : existing.metadata,
     updatedAt: isoNow,
   };
 }
@@ -407,7 +409,7 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
     const now = new Date();
     const snapshot = inputToSnapshot(id, input, now);
 
-    // #170（决策 #65-3）：appendEvent + upsertSnapshot 同一把 flock 成对落盘
+    // M3：在 workunits flock 内经 RunStateStore 单文件原子提交 state.json
     const event: WorkUnitEvent = {
       type: 'created',
       wuId: id,
@@ -486,16 +488,15 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
    */
   private async resolveEventClaimable(snapshot: WorkUnitSnapshot): Promise<boolean> {
     if (snapshot.status !== 'unassigned') return false;
-    if (parseBlockedBy(snapshot.metadata).length === 0) return true;
+    if (parseBlockedBy(projectSnapshotMetadata(snapshot)).length === 0) return true;
     const statusById = buildStatusById(await this.workUnitStore.getIndex());
     return resolveClaimable(snapshot, statusById);
   }
 
-  /** workunit.created 发布（best-effort，不阻断主流程；create/createGuarded 共用） */
+  /** workunit.created 经 state outbox 提交后投递（best-effort，不阻断主流程；create/createGuarded 共用） */
   private async publishCreated(snapshot: WorkUnitSnapshot): Promise<void> {
     try {
-      const claimable = await this.resolveEventClaimable(snapshot);
-      eventBus.publish('workunit.created', { workunit: { ...snapshotToData(snapshot), claimable } });
+      await dispatchRunOutbox(snapshot.id, this.workUnitStore);
     } catch (err) {
       logger.warn('[WorkUnit] Failed to publish workunit.created (non-blocking)', {
         workUnitId: snapshot.id,
@@ -612,13 +613,14 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
    * Update a WorkUnit.
    */
   async update(id: string, input: UpdateWorkUnitInput): Promise<WorkUnitData> {
+    if (input.metadata !== undefined) assertNoDomainMetadataKeys(input.metadata, 'update');
     const existing = (await this.workUnitStore.getIndex({ id }))[0];
     if (!existing) throw new Error(`WorkUnit not found: ${id}`);
 
     const now = new Date();
     const updated = patchSnapshot(existing, input, now);
 
-    // #170（决策 #65-3）：appendEvent + upsertSnapshot 同锁成对
+    // M3：在 workunits flock 内经 RunStateStore 单文件原子提交 state.json
     const event: WorkUnitEvent = {
       type: 'updated',
       wuId: id,
@@ -641,7 +643,12 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
    * @returns 更新后的 WorkUnitData；WU 不存在返回 null（不抛错，与 FileStore 原语同口径，
    *          与 update() 的抛错口径不同——批量/标记类调用方按忽略语义处理）
    */
+  /**
+   * @deprecated legacy 兼容写口（浅并入开放 metadata）；新生产代码必须使用命名语义命令
+   * （WaitingGate / ExecutionJournal / WorkUnitReviewService / EffectService / DerivationLedger）。
+   */
   async updateMetadata(id: string, patch: WorkUnitMetadata): Promise<WorkUnitData | null> {
+    assertNoDomainMetadataKeys(patch, 'updateMetadata');
     const updated = await this.metadataRepository.patch(id, patch);
     return updated ? snapshotToData(updated) : null;
   }
@@ -825,6 +832,11 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
    */
   async publishStatusChanged(snapshot: WorkUnitSnapshot, previousStatus?: string): Promise<void> {
     try {
+      const pending = (await this.workUnitStore.runStates.read(snapshot.id))?.outbox.some(entry => !entry.processedAt);
+      if (pending) {
+        await dispatchRunOutbox(snapshot.id, this.workUnitStore);
+        return;
+      }
       const claimable = await this.resolveEventClaimable(snapshot);
       eventBus.publish('workunit.status_changed', {
         workunit: { ...snapshotToData(snapshot), claimable },

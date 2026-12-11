@@ -25,8 +25,8 @@ import {
   workUnitSnapshotReader,
   type WorkUnitSnapshot,
 } from '../workunit/index.js';
-import { buildDeadLetterNotice } from '../workunit/index.js';
-import { parseWuMetadata } from '../workunit/index.js';
+import { buildDeadLetterNotice, DerivationLedger } from '../workunit/index.js';
+import { parseSnapshotMetadata, parseWuMetadata } from '../workunit/index.js';
 import { postWuSystemMessage } from '../workunit/index.js';
 import { snapshotToData } from '../workunit/index.js';
 import { DECISION_SPEC_TYPES } from '../workunit/index.js';
@@ -207,7 +207,7 @@ export async function checkStaleClaimGuard(fileStore: FileStore, snapshots: Work
   // 先 slice 会让第 21 条起的新沉睡 WU 永久静默（#221 review 修复）。
   const pending = snapshots.filter(s => s.status === 'unassigned')
     .filter(s => isStaleClaimSleep(s.updatedAt, now))
-    .filter(s => parseWuMetadata(s.metadata).staleGuardBlockedAt !== s.updatedAt) // 本次沉睡已出过声
+    .filter(s => parseSnapshotMetadata(s).staleGuardBlockedAt !== s.updatedAt) // 本次沉睡已出过声
     .slice(0, 20); // 周期上限只压未出声者，防存量清点刷屏
 
   for (const s of pending) {
@@ -354,7 +354,7 @@ export async function autoAbandonStaleBlocked(fileStore: FileStore, snapshots: W
     // #471：plan 同豁免——blocked 多为等裁决轮/额度授权的人闸挂起，可能等多天
     .filter(s => !DECISION_SPEC_TYPES.has(s.type) && s.type !== 'plan')
     .filter(s => {
-      const blockedAt = parseWuMetadata(s.metadata).blockedAt;
+      const blockedAt = parseSnapshotMetadata(s).blockedAt;
       const basis = new Date(typeof blockedAt === 'string' ? blockedAt : s.createdAt).getTime();
       return Number.isFinite(basis) && basis < cutoff;
     })
@@ -365,7 +365,7 @@ export async function autoAbandonStaleBlocked(fileStore: FileStore, snapshots: W
     try {
       const current = (await (await workUnitSnapshotReader()).list({ id: exec.id }))[0];
       if (current && current.status === 'blocked') {
-        const meta = parseWuMetadata(current.metadata);
+        const meta = parseSnapshotMetadata(current);
         const title = (meta.title ?? current.scope ?? current.id).slice(0, 50);
         await new WorkUnitService(fileStore).close(current.id, {
           reason: 'blocked 超 24h 无人工介入，自动关闭',
@@ -417,10 +417,7 @@ export async function expireTriggerPendingWorkUnits(fileStore: FileStore, snapsh
       const current = (await (await workUnitSnapshotReader()).list({ id: wu.id }))[0];
       if (current && current.status === 'pending') {
         const svc = new WorkUnitService(fileStore);
-        await svc.updateMetadata(wu.id, {
-          autoClosedBy: 'trigger-pending-expiry',
-          autoClosedAt: new Date().toISOString(),
-        });
+        await new DerivationLedger().markAutoClosed(wu.id, new Date().toISOString());
         await svc.close(wu.id, {
           reason: `trigger 建单超 ${expiryDays} 天未确认，自动关闭`,
           closedBy: 'trigger-pending-expiry',

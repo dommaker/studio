@@ -41,11 +41,12 @@ describe('TraceLink.attach', () => {
     });
   });
 
-  it('缺失 WU 不写事件', async () => {
+  it('缺失 WU 不写 state.json', async () => {
     await createWu();
-    const events = path.join(tmpDir, 'workunits/events.jsonl');
-    const before = fs.readFileSync(events, 'utf8');
+    const stateFile = path.join(tmpDir, 'workunits/runs/wu-1/state.json');
+    const before = fs.readFileSync(stateFile, 'utf8');
     expect(await trace.attach('missing', 'trace-x')).toBeNull();
-    expect(fs.readFileSync(events, 'utf8')).toBe(before);
+    expect(fs.existsSync(path.join(tmpDir, 'workunits/runs/missing/state.json'))).toBe(false);
+    expect(fs.readFileSync(stateFile, 'utf8')).toBe(before);
   });
 });

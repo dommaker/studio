@@ -37,7 +37,7 @@ import {
 } from '../workunit/index.js';
 import { MANUAL_GATE_TYPES } from '../workunit/index.js';
 import { postWuSystemMessage } from '../workunit/index.js';
-import { parseWuMetadata, clearSessionBookkeeping } from '../workunit/index.js';
+import { parseSnapshotMetadata, clearSessionBookkeeping, parseWuMetadata } from '../workunit/index.js';
 import { channelConfigReadPort, resolveOrNotice } from '../channels/index.js';
 import { dispatchMonitorAlerts } from '../ops/index.js';
 import { isSystemRole } from '../../core/system-role.js';
@@ -199,7 +199,7 @@ export class ReviewDispatcher {
     const parent = snapshotToData(context.workUnit);
     const snapshots = await (await workUnitSnapshotReader()).list();
     const existing = snapshots.find(snapshot => snapshot.parentId === parent.id && snapshot.type === 'review'
-      && parseWuMetadata(snapshot.metadata).effectId === effect.id);
+      && parseSnapshotMetadata(snapshot).effectId === effect.id);
     if (existing) {
       if (recovery) await this.notifyRecovered(parent, existing.id);
       return { reviewWorkUnitId: existing.id, duplicatePrevented: true };
@@ -218,7 +218,7 @@ export class ReviewDispatcher {
     // createGuarded 拒绝后复读：同 Effect 已建单或旧链路的在途子单都可认养，绝不补建第二个。
     const latest = await (await workUnitSnapshotReader()).list();
     const adopted = latest.find(snapshot => snapshot.parentId === parent.id && snapshot.type === 'review'
-      && (parseWuMetadata(snapshot.metadata).effectId === effect.id
+      && (parseSnapshotMetadata(snapshot).effectId === effect.id
         || (snapshot.status !== 'done' && snapshot.status !== 'closed')));
     if (adopted) {
       if (recovery) await this.notifyRecovered(parent, adopted.id);

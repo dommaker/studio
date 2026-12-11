@@ -32,7 +32,7 @@
 
 import { type FileStore } from '@dommaker/studio-shared';
 import { WorkUnitService, type WorkUnitData, type WorkUnitMetadata } from '../workunit/index.js';
-import { parseWuMetadata } from '../workunit/index.js';
+import { DerivationLedger, parseWuMetadata } from '../workunit/index.js';
 import { ChannelMessageService } from '../channels/index.js';
 import { projectService, type PmoMap, type ProjectData } from './project.service.js';
 import { createKeyedEnqueue } from './keyed-enqueue.js';
@@ -133,11 +133,9 @@ export class MapOpening {
     // 与 analysis-handoff 同一 done 事件写同一 WU metadata（它落 analysisTasksSpawnedAt）——
     // 写入前重读合并，防 read-modify-write 丢更新（#115 e2e 实测两哨兵互覆）
     const latest = await this.workUnitService.getById(wu.id);
-    const latestMeta = latest ? parseWuMetadata(latest.metadata) : meta;
-    if (latestMeta.mapOpenedAt) return; // 重读后哨兵已落（并发/重发）
-    await this.workUnitService.update(wu.id, {
-      metadata: { ...latestMeta, mapOpenedAt: new Date().toISOString() },
-    });
+    if (!latest) return;
+    if (parseWuMetadata(latest.metadata).mapOpenedAt) return; // 重读后哨兵已落（并发/重发）
+    await new DerivationLedger().markMapOpened(wu.id, new Date().toISOString());
 
     // 初始化 map 台账（#471：fog[].wuId 恒 null——不再逐条建 decision 单，不互挂）
     const map: PmoMap = {

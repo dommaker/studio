@@ -45,15 +45,9 @@ afterEach(() => {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
-/** 读取 workunits/events.jsonl 事件流 */
-function readEvents(): WorkUnitEvent[] {
-  const file = path.join(tmpDir, 'workunits', 'events.jsonl');
-  if (!fs.existsSync(file)) return [];
-  return fs
-    .readFileSync(file, 'utf-8')
-    .split('\n')
-    .filter(Boolean)
-    .map(l => JSON.parse(l) as WorkUnitEvent);
+function readRunState(id: string): { revision: number; snapshot: WorkUnitSnapshot; outbox: Array<{ kind: string; processedAt?: string }> } | null {
+  const file = path.join(tmpDir, 'workunits', 'runs', id, 'state.json');
+  return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf-8')) : null;
 }
 
 async function findSnapshot(id: string): Promise<WorkUnitSnapshot | undefined> {
@@ -243,11 +237,11 @@ describe('create', () => {
     try {
       const wu = await service.create({ scope: '事件验证', type: 'task', channelId: 'ch-1', status: 'unassigned' }); // #126：task 默认落 pending，本用例断言快照 unassigned，显式置 status
 
-      // 事件流
-      const events = readEvents();
-      const createdEvt = events.find(e => e.type === 'created' && e.wuId === wu.id);
-      expect(createdEvt).toBeDefined();
-      expect((createdEvt!.data as Record<string, unknown>).scope).toBe('事件验证');
+      // v12 单文件 state.json（不再写 events.jsonl）
+      const state = readRunState(wu.id);
+      expect(state?.snapshot.scope).toBe('事件验证');
+      expect(state?.outbox.some(entry => entry.kind === 'workunit.created' && entry.processedAt)).toBe(true);
+      expect(fs.existsSync(path.join(tmpDir, 'workunits', 'events.jsonl'))).toBe(false);
 
       // index 快照
       const snap = await findSnapshot(wu.id);
@@ -483,9 +477,9 @@ describe('update', () => {
     expect(JSON.parse(updated.metadata!)).toEqual({ priority: 'low' });
     expect(updated.updatedAt.getTime()).toBeGreaterThan(wu.createdAt.getTime());
 
-    // 事件流追加了 updated 事件
-    const events = readEvents();
-    expect(events.some(e => e.type === 'updated' && e.wuId === wu.id)).toBe(true);
+    // v12 state.json 提交推进 revision 与业务快照
+    expect(readRunState(wu.id)?.snapshot.scope).toBe('新 scope');
+    expect(readRunState(wu.id)!.revision).toBeGreaterThan(1);
   });
 
   it('显式 null 清空可空字段；undefined 不动既有值', async () => {
@@ -539,23 +533,43 @@ describe('update', () => {
 describe('updateMetadata', () => {
   it('patch 浅并入既有 metadata：既有键保留、同名键被 patch 覆盖，返回更新后 WorkUnitData', async () => {
     const wu = await service.create({
-      scope: 'metadata 增量', metadata: { priority: 'low', blockReason: 'stuck' },
+      scope: 'metadata 增量', metadata: { priority: 'low', description: 'stuck' },
     });
     await new Promise(r => setTimeout(r, 10));
 
-    const updated = await service.updateMetadata(wu.id, { priority: 'high', resumeAfterRetry: true });
+    const updated = await service.updateMetadata(wu.id, { priority: 'high', tag: 'x' });
 
     expect(updated).not.toBeNull();
     expect(JSON.parse(updated!.metadata!)).toEqual({
-      priority: 'high',       // 同名键被 patch 覆盖
-      blockReason: 'stuck',   // 既有键保留（不整写覆盖）
-      resumeAfterRetry: true, // 新键并入
+      priority: 'high',     // 同名键被 patch 覆盖
+      description: 'stuck', // 既有键保留（不整写覆盖）
+      tag: 'x',             // 新键并入
     });
-    // 索引落盘值一致 + 事件流追加 updated 事件 + updatedAt 前进
+    // state.json 落盘值一致 + revision 前进 + updatedAt 前进
     const snap = (await findSnapshot(wu.id))!;
-    expect(JSON.parse(snap.metadata!)).toEqual({ priority: 'high', blockReason: 'stuck', resumeAfterRetry: true });
-    expect(readEvents().some(e => e.type === 'updated' && e.wuId === wu.id)).toBe(true);
+    expect(JSON.parse(snap.metadata!)).toEqual({ priority: 'high', description: 'stuck', tag: 'x' });
+    expect(readRunState(wu.id)!.revision).toBeGreaterThan(1);
     expect(updated!.updatedAt.getTime()).toBeGreaterThan(wu.createdAt.getTime());
+  });
+
+  it.each([
+    ['waitingForInput', { waitingForInput: false }],
+    ['mergeReceipt', { mergeReceipt: { id: 'm', merged: true } }],
+    ['attestations', { attestations: { l1: { verdict: 'approved' } } }],
+    ['stepCount', { stepCount: 3 }],
+    ['resumeAfterRetry', { resumeAfterRetry: true }],
+    ['blockReason', { blockReason: undefined }],
+  ])('开放 updateMetadata / update 拒绝领域键 %s（含变量与 undefined 清除）', async (_label, domainPatch) => {
+    const wu = await service.create({ scope: '领域键拒绝', status: 'unassigned' });
+    const patch = domainPatch as Parameters<typeof service.updateMetadata>[1];
+    await expect(service.updateMetadata(wu.id, patch)).rejects.toThrow(/domain state keys/);
+    await expect(service.update(wu.id, { metadata: patch })).rejects.toThrow(/domain state keys/);
+    const snap = (await findSnapshot(wu.id))!;
+    expect(snap.metadata).toBeNull();
+    expect(snap.execution).toBeUndefined();
+    expect(snap.wait).toBeUndefined();
+    expect(snap.approval).toBeUndefined();
+    expect(snap.delivery).toBeUndefined();
   });
 
   it('metadata 为 null / 损坏 JSON 时按 {} 起评并入（FileStore 原语口径透传）', async () => {
@@ -566,11 +580,11 @@ describe('updateMetadata', () => {
     expect(JSON.parse(updated!.metadata!)).toEqual({ tag: 'x' });
   });
 
-  it('WorkUnit 不存在 → 返回 null（不抛错、不产生事件）', async () => {
+  it('WorkUnit 不存在 → 返回 null（不抛错、不生成 state.json）', async () => {
     const result = await service.updateMetadata('wu-missing', { tag: 'x' });
 
     expect(result).toBeNull();
-    expect(readEvents().filter(e => e.wuId === 'wu-missing')).toHaveLength(0);
+    expect(readRunState('wu-missing')).toBeNull();
   });
 });
 
@@ -581,19 +595,16 @@ describe('delete', () => {
     await expect(service.delete('wu-missing')).rejects.toThrow('WorkUnit not found: wu-missing');
   });
 
-  it('成功：index 移除快照 + 事件流追加 closed 事件', async () => {
+  it('成功：内存索引与 runs/<runId>/state.json 同步移除', async () => {
     const wu = await service.create({ scope: '待删除' });
 
     await service.delete(wu.id);
 
     expect(await findSnapshot(wu.id)).toBeUndefined();
-    const events = readEvents();
-    const closedEvt = events.find(e => e.type === 'closed' && e.wuId === wu.id);
-    expect(closedEvt).toBeDefined();
+    expect(readRunState(wu.id)).toBeNull();
   });
 
-  // #538（ADR 2026-09-15 决策 3/4/5）：delete 加 reason + 墓碑单点构造 + 发 workunit:removed
-  it('reason 落墓碑事件行 + 发布 workunit:removed（负载 id + channelId）', async () => {
+  it('发布 workunit:removed（负载 id + channelId）并移除 state.json', async () => {
     const removed: Array<{ id: string; channelId: string | null }> = [];
     const removedHandler = (payload: { id: string; channelId: string | null }) => { removed.push(payload); };
     eventBus.subscribe('workunit:removed', removedHandler);
@@ -602,15 +613,14 @@ describe('delete', () => {
 
       await service.delete(wu.id, { reason: 'TTL: WorkUnit older than 90 days' });
 
-      const tombstone = readEvents().find(e => e.type === 'closed' && e.wuId === wu.id);
-      expect(tombstone?.data).toMatchObject({ deleted: true, reason: 'TTL: WorkUnit older than 90 days' });
+      expect(readRunState(wu.id)).toBeNull();
       expect(removed).toEqual([{ id: wu.id, channelId: 'ch-1' }]);
     } finally {
       eventBus.unsubscribe('workunit:removed', removedHandler);
     }
   });
 
-  it('缺省 reason：墓碑仅 deleted:true，workunit:removed 仍发（channelId 缺省 null 透传）', async () => {
+  it('缺省 reason：workunit:removed 仍发（channelId 缺省 null 透传）', async () => {
     const removed: Array<{ id: string; channelId: string | null }> = [];
     const removedHandler = (payload: { id: string; channelId: string | null }) => { removed.push(payload); };
     eventBus.subscribe('workunit:removed', removedHandler);
@@ -619,8 +629,7 @@ describe('delete', () => {
 
       await service.delete(wu.id);
 
-      const tombstone = readEvents().find(e => e.type === 'closed' && e.wuId === wu.id);
-      expect(tombstone?.data).toEqual({ deleted: true });
+      expect(readRunState(wu.id)).toBeNull();
       expect(removed).toEqual([{ id: wu.id, channelId: null }]);
     } finally {
       eventBus.unsubscribe('workunit:removed', removedHandler);
@@ -858,9 +867,9 @@ describe('unclaim', () => {
     expect(evt).toBeDefined();
     expect(evt!.assigneeId).toBeNull();
 
-    // 事件流追加了 updated 事件
-    const events = readEvents();
-    expect(events.some(e => e.type === 'updated' && e.wuId === wu.id)).toBe(true);
+    // v12 state.json 记录 unassigned 快照并推进 revision
+    expect(readRunState(wu.id)?.snapshot.status).toBe('unassigned');
+    expect(readRunState(wu.id)!.revision).toBeGreaterThan(2);
   });
 
   it('unclaim 连带清 assigneeRoleId 认领快照', async () => {

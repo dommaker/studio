@@ -9,7 +9,7 @@ import express, { Router, Request, Response } from 'express';
 
 import { logger } from '../../utils/logger.js';
 import { studioPath } from '@dommaker/studio-shared/studio-dir';
-import { WorkUnitService, workUnitSnapshotReader, type WorkUnitSnapshot } from '../workunit/index.js';
+import { ExecutionJournal, WorkUnitService, workUnitSnapshotReader, type WorkUnitSnapshot } from '../workunit/index.js';
 import { getStore } from '../../core/store.js';
 import { createLazyService } from '../../utils/services.js';
 import { ReplayGuard, REPLAY_TTL_MS } from '../../core/replay-guard.js';
@@ -383,12 +383,11 @@ async function closeWorkUnit(wuId: string, reason: string): Promise<{ closed: bo
 
 /**
  * 重置 WorkUnit 回池重试（#538，ADR 2026-09-15 决策 2）：unclaim 回 unassigned
- * （清 assignee + 发 status_changed）+ 重试标记经 updateMetadata 语义口锁内合并
- * （#554：patch 基于锁内最新 metadata 并入，既有键保留——旧实现整写覆盖摧毁它们）。
+ * （清 assignee + 发 status_changed）+ 重试标记经 ExecutionJournal typed 命令锁内落档。
  */
-async function resetForRetry(wuId: string, retryMeta: Record<string, unknown>): Promise<void> {
+async function resetForRetry(wuId: string, retry: { extraRounds?: number; freshPrompt?: boolean }): Promise<void> {
   await getWorkUnitService().unclaim(wuId);
-  await getWorkUnitService().updateMetadata(wuId, { resumeAfterRetry: true, ...retryMeta });
+  await new ExecutionJournal().markRetry(wuId, retry);
 }
 
 export default router;

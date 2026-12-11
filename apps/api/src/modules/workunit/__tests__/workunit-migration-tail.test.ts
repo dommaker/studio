@@ -12,7 +12,7 @@ import { getWorkUnitStore, initStore } from '../../../core/store.js';
 import type { WorkUnitSnapshot } from '../persistence-types.js';
 import { WorkUnitService } from '../workunit-review.js';
 import type { WorkUnitData } from '../workunit-crud.js';
-import { parseWuMetadata } from '../wu-metadata.js';
+import { parseSnapshotMetadata } from '../run-partitions.js';
 import { registerWorkUnitPorts, resetWorkUnitPorts, workUnitPort } from '../workunit-ports.js';
 
 let tmpDir: string;
@@ -57,7 +57,7 @@ async function expectClosedInvariants(wuId: string) {
 async function expectBlockedInvariants(wuId: string) {
   const snap = await snapshotOf(wuId);
   expect(snap.status).toBe('blocked');
-  expect(typeof parseWuMetadata(snap.metadata).blockedAt).toBe('string');
+  expect(typeof parseSnapshotMetadata(snap).blockedAt).toBe('string');
   expect(statusEvents.some(e => e.id === wuId && e.status === 'blocked')).toBe(true);
 }
 
@@ -88,7 +88,7 @@ describe('迁移类写路径统一尾部（#550）：不变式一处断言，全
     statusEvents.length = 0;
     await wuService.blockForMergeFailure(wu.id, ['a.ts', 'b.ts']);
     await expectBlockedInvariants(wu.id);
-    const meta = parseWuMetadata((await snapshotOf(wu.id)).metadata);
+    const meta = parseSnapshotMetadata(await snapshotOf(wu.id));
     expect(meta.mergeConflict).toBe(true);
     expect(meta.conflictFiles).toEqual(['a.ts', 'b.ts']);
   });
@@ -102,7 +102,7 @@ describe('迁移类写路径统一尾部（#550）：不变式一处断言，全
     const snap = await snapshotOf(wu.id);
     expect(snap.assigneeId).toBeNull();
     expect(snap.claimedAt).toBeNull();
-    expect(parseWuMetadata(snap.metadata).manualRelease).toBe(true);
+    expect(parseSnapshotMetadata(snap).manualRelease).toBe(true);
   });
 
   it('blockForAllUnfit → blocked：blockedAt 落锚', async () => {

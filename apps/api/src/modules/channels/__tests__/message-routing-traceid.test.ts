@@ -14,7 +14,7 @@ import os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
 import { routeMessage } from '../message-routing.js';
 import { getChannelMessageService } from '../channel-message.service.js';
-import { workUnitSnapshotReader } from '../../workunit/index.js';
+import { ExecutionJournal, parseSnapshotMetadata, workUnitSnapshotReader } from '../../workunit/index.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
 import { getChannelConfigStore, getChannelMessageStore, getWorkUnitStore, initStore } from '../../../core/store.js';
 
@@ -26,7 +26,7 @@ async function findWuMeta(id: string): Promise<Record<string, unknown>> {
   const snapshots = await (await workUnitSnapshotReader()).list();
   const wu = snapshots.find(s => s.id === id);
   if (!wu) throw new Error(`WorkUnit ${id} not found`);
-  return wu.metadata ? JSON.parse(wu.metadata) : {};
+  return parseSnapshotMetadata(wu);
 }
 
 describe('message-routing traceId (P0 修复 6)', () => {
@@ -142,8 +142,11 @@ describe('message-routing traceId (P0 修复 6)', () => {
         scope: '挂起任务', channelId, type: 'task', status: 'active', assigneeId: 'i-1',
       });
       await wuService.transitionStatus(wu.id, 'blocked');
-      await wuService.update(wu.id, {
-        metadata: { waitingForInput: true, waitingQuestion: '继续吗？', waitingSince: new Date().toISOString() },
+      await new ExecutionJournal().recordStepResult({
+        wu, metadata: {}, action: 'need_input',
+        result: { action: 'need_input', summary: '继续吗？' },
+        guardUpdates: {}, freshnessUpdates: {},
+        bookkeeping: { stepCount: 1, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
       });
       await getChannelMessageStore().appendMessage(channelId, {
         id: `m-${wu.id}`, channelId, authorType: 'human', agentName: null,
@@ -153,16 +156,16 @@ describe('message-routing traceId (P0 修复 6)', () => {
       return wu;
     }
 
-    it('线程回复 blocked WU：复活 + traceId 一次锁内写（原 resume 写 + 独立 refresh 两次）', async () => {
+    it('线程回复 blocked WU：复活 + traceId 折叠进 WaitingGate 原子写', async () => {
       const wu = await seedBlockedWuWithMessage();
-      const spy = vi.spyOn(getWorkUnitStore(), 'updateMetadata');
+      const spy = vi.spyOn(getWorkUnitStore(), 'mutateSnapshot');
 
       const reply = await routeMessage(channelId, '继续，用方案 B', `m-${wu.id}`, { fs: fileStore,
         traceId: 'trace-fold-reply',
       });
 
       expect(reply.workUnitId).toBe(wu.id);
-      expect(spy).toHaveBeenCalledTimes(1); // transitionStatus 不走 updateMetadata
+      expect(spy).toHaveBeenCalledTimes(2); // WaitingGate.resume + ExecutionJournal.resumeWaiting
       const meta = await findWuMeta(wu.id);
       expect(meta.traceId).toBe('trace-fold-reply');
       expect(meta.pendingReplies).toEqual(['继续，用方案 B']);
@@ -171,21 +174,21 @@ describe('message-routing traceId (P0 修复 6)', () => {
 
     it('合并窗口 blocked WU：复活 + traceId 一次锁内写', async () => {
       const wu = await seedBlockedWuWithMessage();
-      const spy = vi.spyOn(getWorkUnitStore(), 'updateMetadata');
+      const spy = vi.spyOn(getWorkUnitStore(), 'mutateSnapshot');
 
       const merged = await routeMessage(channelId, '窗口内补充', undefined, { fs: fileStore,
         traceId: 'trace-fold-merge',
       });
 
       expect(merged.workUnitId).toBe(wu.id);
-      expect(spy).toHaveBeenCalledTimes(1);
+      expect(spy).toHaveBeenCalledTimes(2);
       const meta = await findWuMeta(wu.id);
       expect(meta.traceId).toBe('trace-fold-merge');
       expect(meta.pendingReplies).toEqual(['窗口内补充']);
       spy.mockRestore();
     });
 
-    it('合并窗口未消费分支（unassigned）：pendingReplies + traceId 并成一次 updateMetadata（原两次）', async () => {
+    it('合并窗口未消费分支（unassigned）：pendingReplies + traceId 并成一次原子写（原两次）', async () => {
       const wuService = new WorkUnitService(fileStore);
       const wu = await wuService.create({
         scope: '在途任务', channelId, type: 'task', status: 'unassigned', assigneeId: null,
@@ -195,7 +198,7 @@ describe('message-routing traceId (P0 修复 6)', () => {
         content: '关于在途任务的消息', replyToId: null, meta: '{}', workUnitId: wu.id,
         createdAt: new Date().toISOString(),
       });
-      const spy = vi.spyOn(getWorkUnitStore(), 'updateMetadata');
+      const spy = vi.spyOn(getWorkUnitStore(), 'mutateSnapshot');
 
       const merged = await routeMessage(channelId, '窗口内第二条', undefined, { fs: fileStore,
         traceId: 'trace-fold-pending',

@@ -1,6 +1,6 @@
 import { createSettledTracker, type FileStore } from '@dommaker/studio-shared';
 import { logger } from '@dommaker/studio-shared/node';
-import { EffectService, parseWuMetadata, workUnitSnapshotReader, type EffectRecord, type WorkUnitSnapshot } from '../workunit/index.js';
+import { EffectService, parseSnapshotMetadata, workUnitSnapshotReader, type EffectRecord, type WorkUnitSnapshot } from '../workunit/index.js';
 import { consumeTranscript, reconcileTranscriptAssignments } from '../transcripts/index.js';
 import { knowledgePorts } from './knowledge-service.js';
 import type { ConversationExtractionCtx } from './knowledge-types.js';
@@ -83,7 +83,7 @@ export class KnowledgeExtractionEffects {
     const idempotencyKey = knowledgeExtractionIdempotencyKey(snapshot.id, assignment.id);
     if ((snapshot.effects ?? []).some(effect => effect.idempotencyKey === idempotencyKey)) return;
 
-    const metadata = parseWuMetadata(snapshot.metadata);
+    const metadata = parseSnapshotMetadata(snapshot);
     const stepRecord = [...(snapshot.stepRecords ?? [])].reverse().find(item => item.assignmentId === assignment.id);
     const repo = metadata.worktreeBaseRepo ?? metadata.workspaceRoot ?? snapshot.projectPath ?? undefined;
     const scope = repo ? { kind: 'repo' as const, id: repo }

@@ -36,7 +36,7 @@ describe('ARCH-03 写口检测夹具', () => {
 
   it.each([
     'svc.updateMetadata(id, { priority: "high" })',
-    'getWorkUnitService().updateMetadata(id, { resumeAfterRetry: true })',
+    'getWorkUnitService().updateMetadata(id, { priority: "high" })',
     'workUnitService.updateMetadata(id, patch)',
     'getWorkUnitService().updateMetadata(id, metadata as WorkUnitMetadata)',
     'const serviceAlias = getWorkUnitService(); serviceAlias.updateMetadata(id, patch)',
@@ -46,17 +46,21 @@ describe('ARCH-03 写口检测夹具', () => {
   });
 
   it.each([
-    'execution-journal.ts',
     'derivation-ledger.ts',
     'trace-link.ts',
-    'waiting-gate.ts',
-    'mandate.ts',
-    'effects.ts',
-    'legacy-migration.ts',
-  ])('仅语义命令允许 repository 通用 mutator：%s', file => {
+  ])('仅业务标记语义命令允许开放 metadata mutator：%s', file => {
     const fileName = `modules/workunit/${file}`;
     expect(findSemanticWriteViolations('this.repository.mutate(id, latest => latest)', fileName)).toEqual([]);
-    expect(findSemanticWriteViolations('this.repository.mutateSnapshot(id, latest => latest)', fileName)).toEqual([]);
+  });
+
+  it.each([
+    'svc.updateMetadata(id, { waitingForInput: false })',
+    'getWorkUnitService().updateMetadata(id, { mergeReceipt: receipt })',
+    'workUnitService.updateMetadata(id, { attestations, stepCount: 2 })',
+    'workUnitService.update(id, { metadata: { mergeReceipt: receipt } })',
+    'applyMetadataToSnapshot(snapshot, { waitingForInput: true })',
+  ])('开放 metadata 或分区 mutator 不能绕过领域状态机：%s', source => {
+    expect(findSemanticWriteViolations(source, 'modules/channels/fake.ts').length).toBeGreaterThan(0);
   });
 });
 

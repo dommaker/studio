@@ -7,7 +7,7 @@
  * ARCH-05：输入为显式 StepContext，执行 id 由本类独占，依赖限 StepDeps。
  */
 import type { ExecutionResult } from '@dommaker/studio-agent';
-import { parseWuMetadata, type WorkUnitData, type WorkUnitMetadata } from '../../workunit/index.js';
+import { ExecutionJournal, parseWuMetadata, type WorkUnitData, type WorkUnitMetadata } from '../../workunit/index.js';
 import { resolveStudioEventsFile } from '@dommaker/studio-shared';
 import { knowledgePorts } from '../../knowledge/index.js';
 import { runStepGuards } from '../step-guards.js';
@@ -39,7 +39,7 @@ export class StepRunner {
     // C3 日 token 预算 / #162 WU 级 tokenBudget / #471 plan 步数额度五段「该不该跑这一步」
     // 前置判定抽到 ./step-guards.js（顺序即优先级，首个命中短路）。命中即返回（skipped/need_input），放行继续。
     const guardOutcome = await runStepGuards({ wu, metadata }, {
-      updateWuMetadata: (wuId, m) => deps.workUnits.update(wuId, { metadata: m }),
+      markTestWorkUnitGuard: (wuId, reason) => new ExecutionJournal().markTestWorkUnitGuard(wuId, reason),
       closeWu: wuId => deps.workUnits.transitionStatus(wuId, 'closed', { id: context.instance?.id ?? deps.role.id, type: 'agent' }),
       postNotice: (wuId, text) => deps.discussion.postToDiscussionSpace(wuId, text),
       eventsFilePath: resolveStudioEventsFile,

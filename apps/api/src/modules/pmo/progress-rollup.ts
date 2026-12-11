@@ -70,7 +70,7 @@ import {
   matchWuToLeg,
   type EvidenceWuInput,
 } from './evidence-summary.js';
-import { parseWuMetadata, workUnitSnapshotReader } from '../workunit/index.js';
+import { parseSnapshotMetadata, projectSnapshotMetadata, workUnitSnapshotReader } from '../workunit/index.js';
 import { parseSpecTasks } from './spec-materialization.js';
 import { postProjectMilestone } from './delivery-notify.js';
 import { createKeyedEnqueue } from './keyed-enqueue.js';
@@ -229,7 +229,7 @@ async function resourceMemo(projectId: string, fileStore?: FileStore): Promise<P
   const index = await (await workUnitSnapshotReader()).list();
   const wus = new Map<string, EvidenceWuInput>();
   for (const s of selectProjectSnapshots(projectId, requirements, index)) {
-    wus.set(s.id, { id: s.id, status: s.status, type: s.type, metadata: s.metadata });
+    wus.set(s.id, { id: s.id, status: s.status, type: s.type, metadata: projectSnapshotMetadata(s) });
     wuProject.set(s.id, projectId);
   }
   const memo: ProjectRollupMemo = { wus, cold: false };
@@ -308,7 +308,7 @@ export function derivationPending(project: ProjectData, snapshots: EvidenceWuInp
   if (project.map && !project.map.specSpawnedAt && project.map.fog.some(f => !!f.wuId)) return true;
   return snapshots.some(s => {
     if (!TERMINAL_WORKUNIT_STATUSES.includes(s.status)) return false;
-    const meta = parseWuMetadata(s.metadata);
+    const meta = parseSnapshotMetadata(s);
     // ② analysis/plan 接力/开图未处理（analysis-handoff 对 done 恒落哨兵；#471 起 plan 同口径）
     if ((s.type === 'analysis' || s.type === 'plan') && !meta.analysisTasksSpawnedAt) return true;
     // ③ spec 交稿物化未处理。#463 起 spec-materialization 哨兵改「无 TASK 行不落档」：

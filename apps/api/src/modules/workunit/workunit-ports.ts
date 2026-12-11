@@ -94,22 +94,14 @@ export interface WorkUnitVerificationPort {
   run(wu: WorkUnitData, metadata: WorkUnitMetadata, cwd: string, options?: { cwdProvenance: 'merge-target' }): Promise<WuVerifyOutcome>;
 }
 
-export interface WorkUnitPlanRulingItem { question: string; action: 'accept' | 'reopen'; conclusion?: string }
-export interface WorkUnitPlanDirectionPick { choice: string; note?: string }
 export interface WorkUnitReviewPort {
   dispatchReviewNow(workUnitId: string): Promise<{ id: string }>;
   validatePlanConfirm(workUnit: WorkUnitData, tasks: NonNullable<WorkUnitMetadata['analysisTaskDetails']>): Promise<unknown>;
   isPlanTaskLegError(error: unknown): boolean;
-  validateRulingItems(raw: unknown): WorkUnitPlanRulingItem[];
-  applyPlanRuling(workUnitId: string, items: WorkUnitPlanRulingItem[], fileStore: FileStore): Promise<WorkUnitData>;
-  isPlanRulingError(error: unknown): boolean;
-  validateDirectionPick(raw: unknown, directions: NonNullable<WorkUnitMetadata['planDirections']>): WorkUnitPlanDirectionPick;
-  applyPlanDirection(workUnitId: string, pick: WorkUnitPlanDirectionPick, fileStore: FileStore): Promise<WorkUnitData>;
-  isPlanDirectionError(error: unknown): boolean;
 }
 
 export interface WorkUnitExecutionPort {
-  run(prompt: string, options: { systemPrompt: string; cwd: string; gitCommonDir?: string; eventSource: 'merge-conflict-resolution' }): Promise<{ output: string; durationMs: number }>;
+  run(prompt: string, options: { systemPrompt: string; cwd: string; gitCommonDir?: string; eventSource: 'merge-conflict-resolution'; sandboxProfile?: 'conflict-resolution' }): Promise<{ output: string; durationMs: number }>;
 }
 
 export interface WorkUnitReadPort {

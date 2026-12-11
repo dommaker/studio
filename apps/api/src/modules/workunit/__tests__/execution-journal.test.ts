@@ -7,6 +7,7 @@ import type { WorkUnitStore } from '../persistence.js';
 import { ExecutionJournal } from '../execution-journal.js';
 import { TraceLink } from '../trace-link.js';
 import { snapshotToData } from '../workunit-crud.js';
+import { parseSnapshotMetadata } from '../run-partitions.js';
 import { WorkUnitMetadataRepository } from '../persistence/metadata-repository.js';
 import type { WorkUnitSnapshot } from '../persistence-types.js';
 
@@ -68,7 +69,7 @@ describe('ExecutionJournal.recordStepResult', () => {
     ]);
 
     const [current] = await store.getIndex({ id: snapshot.id });
-    const metadata = JSON.parse(current.metadata!);
+    const metadata = parseSnapshotMetadata(current);
     expect(metadata.stepCount).toBe(2);
     expect(metadata.traceId).toBe('trace-new');
     expect(metadata.keep).toBe(true);
@@ -76,14 +77,15 @@ describe('ExecutionJournal.recordStepResult', () => {
     expect(metadata.progressLog).toHaveLength(1);
   });
 
-  it('WU 不存在时返回 null 且不追加执行事件', async () => {
+  it('WU 不存在时返回 null 且不写 state.json', async () => {
     const snapshot = await createWu();
-    const before = fs.readFileSync(path.join(tmpDir, 'workunits/events.jsonl'), 'utf8');
+    const before = fs.readFileSync(path.join(tmpDir, 'workunits/runs', snapshot.id, 'state.json'), 'utf8');
     const result = await new ExecutionJournal(repository).recordStepResult({
       ...recordInput(snapshot),
       wu: { ...snapshotToData(snapshot), id: 'missing' },
     });
     expect(result).toBeNull();
-    expect(fs.readFileSync(path.join(tmpDir, 'workunits/events.jsonl'), 'utf8')).toBe(before);
+    expect(fs.existsSync(path.join(tmpDir, 'workunits/runs/missing/state.json'))).toBe(false);
+    expect(fs.readFileSync(path.join(tmpDir, 'workunits/runs', snapshot.id, 'state.json'), 'utf8')).toBe(before);
   });
 });

@@ -6,7 +6,7 @@ import { FileStore, readStudioEvents } from '@dommaker/studio-shared';
 import { readTranscript } from '../../transcripts/index.js';
 import type { AgentTask, ExecutionResult } from '@dommaker/studio-agent';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
-import { workUnitSnapshotReader } from '../../workunit/index.js';
+import { ExecutionJournal, parseSnapshotMetadata, workUnitSnapshotReader } from '../../workunit/index.js';
 import { initStore } from '../../../core/store.js';
 import { resumeWaitingWorkUnit } from '../../workunit/waiting-input.js';
 import type { Executor } from '../executor.js';
@@ -21,6 +21,7 @@ vi.mock('../../knowledge/index', () => {
   return {
     knowledgeService,
     knowledgePorts: { consume: knowledgeService, produce: knowledgeService, track: knowledgeService },
+    recordStepLearning: vi.fn().mockResolvedValue(undefined),
   };
 });
 
@@ -100,9 +101,10 @@ describe('AgentLoop Assignment 执行轮次', () => {
     expect(snapshot.stepRecords![0].transcriptRefs[0]).toContain(`#step=1`);
   });
 
-  it('成功结果在 StepRecord 持久化后只记录一次 final outcome', async () => {
-    const recordOutcome = vi.mocked(knowledgePorts.track.recordOutcome);
-    recordOutcome.mockClear();
+  it('成功结果在 StepRecord 持久化后委托知识域处理器记录一次 final outcome', async () => {
+    const { recordStepLearning } = await import('../../knowledge/index.js');
+    const learn = vi.mocked(recordStepLearning);
+    learn.mockClear();
     vi.mocked(knowledgePorts.consume.injectContext).mockResolvedValueOnce({
       prompt: '## 系统约束\n- test rule',
       injectedIds: ['rule-1'],
@@ -117,21 +119,18 @@ describe('AgentLoop Assignment 执行轮次', () => {
     loop.ensureLease(claimed);
 
     const result = await loop.agentStep({ workUnit: claimed });
-    expect(recordOutcome).not.toHaveBeenCalled();
+    expect(learn).not.toHaveBeenCalled();
 
     await loop.recordResult({ workUnit: claimed }, result);
     const snapshot = (await (await workUnitSnapshotReader()).list({ id: claimed.id }))[0];
-    expect(recordOutcome).toHaveBeenCalledTimes(1);
-    expect(recordOutcome).toHaveBeenCalledWith(expect.objectContaining({
-      executionId: claimed.id,
-      workUnitId: claimed.id,
+    expect(learn).toHaveBeenCalledTimes(1);
+    expect(learn).toHaveBeenCalledWith(expect.objectContaining({
+      snapshot: expect.objectContaining({ id: claimed.id, stepRecords: snapshot.stepRecords }),
+      action: 'complete',
       assignmentId: result.assignmentId,
-      stepRecordId: snapshot.stepRecords![0].id,
-      verification: 'not-run',
-      final: true,
-      success: true,
+      executionResult: result.executionResult,
       consumedKnowledge: ['rule-1'],
-    }));
+    }), expect.anything());
   });
 
   it('执行异常保留非 final failure，outcome 写失败不阻断结果', async () => {
@@ -175,9 +174,9 @@ describe('AgentLoop Assignment 执行轮次', () => {
     loop = createLoop(vi.fn());
     const claimed = await createClaimed();
     const waitingId = claimed.execution?.current?.id;
-    await loop.recordResult({ workUnit: claimed }, { action: 'need_input', summary: '预算到线' });
-    await service.updateMetadata(claimed.id, {
-      waitingReason: 'wu-token-budget', tokenBudget: 10, _cumulativeTokens: 10,
+    await loop.recordResult({ workUnit: claimed }, {
+      action: 'need_input', summary: '预算到线',
+      metadataUpdates: { waitingReason: 'wu-token-budget', tokenBudget: 10, _cumulativeTokens: 10 },
     });
 
     await expect(resumeWaitingWorkUnit(claimed.id, '继续', store)).resolves.toBe(true);
@@ -214,7 +213,12 @@ describe('AgentLoop Assignment 执行轮次', () => {
     loop = createLoop(execute);
     const claimed = await createClaimed();
     const oldAssignmentId = claimed.execution?.current?.id;
-    await service.updateMetadata(claimed.id, { sessionId: 'sess-old', sessionCount: 1 });
+    await new ExecutionJournal().recordStepResult({
+      wu: claimed, metadata: {}, action: 'progress',
+      result: { action: 'progress', summary: 'seed session', assignmentId: oldAssignmentId, metadataUpdates: { sessionId: 'sess-old', sessionCount: 1 } },
+      guardUpdates: {}, freshnessUpdates: {},
+      bookkeeping: { stepCount: 1, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
+    });
     const resumable = (await service.getById(claimed.id))!;
     loop.ensureLease(resumable);
 
@@ -239,8 +243,8 @@ describe('AgentLoop Assignment 执行轮次', () => {
     });
     const afterLateResult = await service.getById(claimed.id);
     expect(afterLateResult?.status).toBe('active');
-    expect(afterLateResult?.metadata).not.toContain('staleWrite');
-    expect(afterLateResult?.metadata).not.toContain('stepCount');
+    expect(parseSnapshotMetadata(afterLateResult!)).toMatchObject({ sessionId: 'sess-old', stepCount: 1 });
+    expect(parseSnapshotMetadata(afterLateResult!)).not.toHaveProperty('staleWrite');
     expect(afterLateResult?.execution?.current?.id).toBe(result.assignmentId);
   });
 

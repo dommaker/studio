@@ -3,8 +3,8 @@
 import { FileStore } from '@dommaker/studio-shared';
 import type { TriggerAction, TriggerExecuteHandler } from './trigger.types.js';
 import { triggerAgentProfileReadPort } from './trigger-agent-profile-port.js';
-import { WorkUnitService, workUnitSnapshotReader } from '../workunit/index.js';
-import type { WorkUnitMetadata } from '../workunit/index.js';
+import { WorkUnitService, workUnitSnapshotReader, assertNoDomainMetadataKeys } from '../workunit/index.js';
+import type { UpdateWorkUnitInput } from '../workunit/index.js';
 import { getStore } from '../../core/store.js';
 import { logger } from '@dommaker/studio-shared/node';
 
@@ -252,6 +252,7 @@ export async function executeUpdateAction(
 
   // Only support workunit entity for MVP
   if (action.target === 'workunit') {
+    // 先完整校验 update，再执行任何写入：避免 fields 已落盘、metadata 才 fail-closed 的半次动作。
     if ('status' in update) {
       throw new Error('UPDATE action must not modify workunit status (state machine owned by WorkUnitService)');
     }
@@ -259,9 +260,23 @@ export async function executeUpdateAction(
     if (metadata !== undefined && (metadata === null || typeof metadata !== 'object' || Array.isArray(metadata))) {
       throw new Error('UPDATE action metadata must be an object (merged via updateMetadata)');
     }
+    if (metadata !== undefined) {
+      assertNoDomainMetadataKeys(metadata as Record<string, unknown>, 'updateMetadata');
+    }
     const unknownKeys = Object.keys(fields).filter(k => !(UPDATE_FIELD_WHITELIST as readonly string[]).includes(k));
     if (unknownKeys.length > 0) {
       logger.warn(`[TriggerAction] UPDATE workunit: dropping non-whitelisted fields: ${unknownKeys.join(', ')}`);
+    }
+
+    const input: UpdateWorkUnitInput = {};
+    for (const key of UPDATE_FIELD_WHITELIST) {
+      if (!(key in fields)) continue;
+      const raw = (fields as Record<string, unknown>)[key];
+      const value = (key === 'timeoutAt' || key === 'completedAt') ? coerceDateField(raw) : raw;
+      if ((key === 'timeoutAt' || key === 'completedAt') && value !== null && !(value instanceof Date && Number.isFinite(value.getTime()))) {
+        throw new Error(`UPDATE action ${key} must be a valid ISO date or null`);
+      }
+      (input as Record<string, unknown>)[key] = value;
     }
 
     const snapshots = await (await workUnitSnapshotReader()).list();
@@ -279,18 +294,12 @@ export async function executeUpdateAction(
       }
       if (!matches) continue;
 
-      const input: Record<string, unknown> = {};
-      for (const key of UPDATE_FIELD_WHITELIST) {
-        if (!(key in fields)) continue;
-        const raw = (fields as Record<string, unknown>)[key];
-        input[key] = (key === 'timeoutAt' || key === 'completedAt') ? coerceDateField(raw) : raw;
-      }
       if (Object.keys(input).length > 0) {
         await getWorkUnitService().update(s.id, input);
       }
       if (metadata !== undefined) {
-        // metadata 增量合并（#554：走 service 语义口，锁内基于最新 metadata 并入，既有键保留）
-        await getWorkUnitService().updateMetadata(s.id, metadata as WorkUnitMetadata);
+        // 仅静态/业务域 metadata 增量合并；领域状态键已在循环前 fail-closed 拒绝。
+        await getWorkUnitService().updateMetadata(s.id, metadata as Record<string, unknown>);
       }
     }
   } else {

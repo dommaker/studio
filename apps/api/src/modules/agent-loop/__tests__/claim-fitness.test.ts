@@ -18,7 +18,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
-import { workUnitSnapshotReader } from '../../workunit/index.js';
+import { ExecutionJournal, workUnitSnapshotReader } from '../../workunit/index.js';
 import type { WorkUnitData } from '../../workunit/workunit-crud.js';
 import { parseWuMetadata } from '../../workunit/wu-metadata.js';
 
@@ -373,7 +373,7 @@ describe('ensureClaimFit（认领前闸门）', () => {
   it('落档失败（FileStore 故障）→ 从宽放行（宁可误抢，不每轮空烧判断）', async () => {
     mockRun.mockResolvedValue({ output: 'FIT: no: 做不了' });
     const wu = await createUnassignedWu('普通单');
-    const updateSpy = vi.spyOn(WorkUnitService.prototype, 'update').mockRejectedValue(new Error('fs broken'));
+    const updateSpy = vi.spyOn(ExecutionJournal.prototype, 'markUnfitRoles').mockRejectedValue(new Error('fs broken'));
     try {
       expect(await ensureClaimFit(wu)).toBe(true);
     } finally {

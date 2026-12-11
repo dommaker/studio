@@ -10,6 +10,7 @@ import { FileStore } from '@dommaker/studio-shared';
 import type { ChannelMessageData } from '../../channels/persistence-types.js';
 import { trustedAgentGitArgs } from '@dommaker/studio-shared/node';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { ExecutionJournal } from '../../workunit/index.js';
 import { getChannelConfigStore, getChannelMessageStore, initStore } from '../../../core/store.js';
 import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
 
@@ -210,7 +211,13 @@ describe('B3b-i: 每 WU worktree 隔离 + 自动验证', () => {
         // 遗留自定义字段只作篡改夹具；固定 test 模板用于证明它不会成为执行定义。
         fs.writeFileSync(path.join(WT(), 'package.json'), JSON.stringify({ scripts: { test: 'x' } }));
       }
-      wu = await wuService.update(wu.id, { metadata: { ...metadata, worktreePath: WT() } });
+      await new ExecutionJournal().recordStepResult({
+        wu, metadata: {}, action: 'progress',
+        result: { action: 'progress', summary: 'seed worktree', metadataUpdates: { ...metadata, worktreePath: WT() } },
+        guardUpdates: {}, freshnessUpdates: {},
+        bookkeeping: { stepCount: 1, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
+      });
+      wu = (await wuService.getById(wu.id))!;
     }
     const anchor: ChannelMessageData = {
       id: uuidv4(), channelId, authorType: 'human', agentName: null,

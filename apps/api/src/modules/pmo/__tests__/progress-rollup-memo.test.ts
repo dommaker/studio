@@ -22,7 +22,7 @@ import { eventBus, FileStore } from '@dommaker/studio-shared';
 import { initPmoProgressRollup, waitForPmoProgressRollupSettled, rollupTiming } from '../progress-rollup.js';
 import { projectService, PROJECT_STATUS, type ProjectData } from '../project.service.js';
 import { RequirementService } from '../../requirements/requirement.service.js';
-import { workUnitSnapshotReader } from '../../workunit/index.js';
+import { ExecutionJournal, workUnitSnapshotReader } from '../../workunit/index.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
 import { initStore, resetStoreForTesting } from '../../../core/store.js';
 
@@ -192,8 +192,11 @@ describe('#410 memo 存储读收口', () => {
     expect(after!.progress).toBe(100);
 
     // 哨兵经 update 落档（不发事件），memo 中 w1 仍滞后为「未落定」
-    await wuService.update(w1.id, {
-      metadata: { attestations: { l3: att('human-confirm') }, analysisTasksSpawnedAt: '2026-08-31T00:00:00Z' },
+    await new ExecutionJournal().recordStepResult({
+      wu: (await wuService.getById(w1.id))!, metadata: {}, action: 'progress',
+      result: { action: 'progress', summary: 'seed sentinel', metadataUpdates: { attestations: { l3: att('human-confirm') }, analysisTasksSpawnedAt: '2026-08-31T00:00:00Z' } },
+      guardUpdates: {}, freshnessUpdates: {},
+      bookkeeping: { stepCount: 1, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
     });
 
     // 兄弟事件再触发：memo 判未落定 → 回源复核一次 → 按新鲜存储翻 completed

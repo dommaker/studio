@@ -24,7 +24,7 @@
  */
 import { deriveDisplayState } from '@dommaker/studio-shared';
 import { parseWuPmoId } from '../requirements/index.js';
-import { hasCompleteMergeReceipt, MANUAL_GATE_TYPES, parseWuMetadata, type WorkUnitSnapshot } from '../workunit/index.js';
+import { hasCompleteMergeReceipt, MANUAL_GATE_TYPES, parseSnapshotMetadata, projectSnapshotMetadata, type WorkUnitSnapshot } from '../workunit/index.js';
 import type { DeliveryLeg } from './model.js';
 import { matchWuToLeg } from './project-read.js';
 
@@ -116,7 +116,7 @@ export function selectProjectSnapshots(
   const reqProjectById = buildReqProjectMap(requirements);
   return index.filter(s => resolveWuProjectId(s, reqProjectById) === projectId
     // #720：整体评审是候选裁决，不是新的实现工作；保留血缘但不计入交付证据。
-    && !parseWuMetadata(s.metadata).pmoCandidateReview);
+    && !parseSnapshotMetadata(s).pmoCandidateReview);
 }
 
 /**
@@ -124,7 +124,7 @@ export function selectProjectSnapshots(
  * 当前腿分支由 expectedMergeTarget 注入（有项目当前腿信息时必传）。任一存在且不匹配即 false。
  */
 function mergeTargetMismatch(
-  meta: ReturnType<typeof parseWuMetadata>,
+  meta: ReturnType<typeof parseSnapshotMetadata>,
   wu: EvidenceWuInput,
   expectedMergeTarget?: ExpectedMergeTarget,
 ): boolean {
@@ -162,14 +162,14 @@ export function summarizeEvidence(
     else if (s.status === 'in_review') byStatus.inReview++;
     else if (s.status === 'blocked') byStatus.blocked++;
 
-    const d = deriveDisplayState({ status: s.status, metadata: s.metadata });
+    const d = deriveDisplayState({ status: s.status, metadata: projectSnapshotMetadata(s) });
     if (!d.workFinished) continue;
     finished++;
     if (CODE_TYPES.has(s.type)) {
-      const meta = parseWuMetadata(s.metadata);
+      const meta = parseSnapshotMetadata(s);
       const verification = meta.mergeReceipt?.verification?.status;
       if (!d.evidence.l1 && verification !== 'unavailable') l1Missing.push(s.id);
-      if (!hasCompleteMergeReceipt(s.metadata)) {
+      if (!hasCompleteMergeReceipt(projectSnapshotMetadata(s))) {
         mergeMissing.push(s.id);
       } else if (mergeTargetMismatch(meta, s, expectedMergeTarget)) {
         // #768：receipt.targetBranch 必须同时等于任务记录目标与当前腿分支（存在才校验）
@@ -223,7 +223,7 @@ export function partitionSnapshotsByLeg<T extends EvidenceWuInput>(
   const perLeg: T[][] = legs.map(() => []);
   const shared: T[] = [];
   for (const s of snapshots) {
-    const matches = legs.flatMap((leg, index) => matchWuToLeg(s.metadata, leg) ? [index] : []);
+    const matches = legs.flatMap((leg, index) => matchWuToLeg(projectSnapshotMetadata(s), leg) ? [index] : []);
     if (matches.length === 1) perLeg[matches[0]].push(s);
     else shared.push(s);
   }

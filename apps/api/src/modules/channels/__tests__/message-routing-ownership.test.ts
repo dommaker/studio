@@ -20,7 +20,7 @@ import { FileStore } from '@dommaker/studio-shared';
 import { routeMessage } from '../message-routing.js';
 import { getChannelMessageService } from '../channel-message.service.js';
 import { RequirementService } from '../../requirements/requirement.service.js';
-import { workUnitSnapshotReader } from '../../workunit/index.js';
+import { parseSnapshotMetadata, workUnitSnapshotReader } from '../../workunit/index.js';
 import { projectService, type ProjectData } from '../../pmo/project.service.js';
 import { getChannelConfigStore, getChannelMessageStore, initStore, resetStoreForTesting } from '../../../core/store.js';
 
@@ -47,7 +47,7 @@ async function findWu(id: string) {
 }
 
 function metaOf(snapshot: { metadata: string | null }) {
-  return snapshot.metadata ? JSON.parse(snapshot.metadata) : {};
+  return parseSnapshotMetadata(snapshot);
 }
 
 /** 建真实 PMO 项目（afterEach 统一删除） */

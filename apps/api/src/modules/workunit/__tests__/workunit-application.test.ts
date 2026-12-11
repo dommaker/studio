@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   getWorkUnitTreeTokens,
   listClaimableWorkUnits,
-  submitPlanRuling,
+  validatePlanConfirmation,
   WorkUnitApplicationError,
 } from '../workunit-application.js';
 import { validWorkUnit } from './route-fixtures.js';
@@ -51,25 +51,16 @@ describe('WorkUnit application use cases（ARCH-06）', () => {
     expect(result.rootId).toBe('root');
   });
 
-  it('ruling 在 validate/apply 前统一执行存在、blocked、待裁守卫', async () => {
+  it('plan 确认经 review 窄端口校验腿归属，PMO 腿错误转 ConfirmPayloadError', async () => {
+    const { ConfirmPayloadError } = await import('../confirm-payload.js');
+    const legError = new Error('未知腿');
     const review = {
-      validateRulingItems: vi.fn().mockReturnValue([{ question: 'q', action: 'accept', conclusion: 'c' }]),
-      applyPlanRuling: vi.fn().mockResolvedValue(validWorkUnit({ status: 'active' })),
-      isPlanRulingError: vi.fn().mockReturnValue(false),
+      validatePlanConfirm: vi.fn().mockRejectedValue(legError),
+      isPlanTaskLegError: vi.fn().mockReturnValue(true),
     };
-    const service = { getById: vi.fn().mockResolvedValue(validWorkUnit({ status: 'active', metadata: JSON.stringify({ planRulings: [{ question: 'q' }] }) })) };
-
-    await expect(submitPlanRuling('wu-1', [{ question: 'q', action: 'accept', conclusion: 'c' }], {
-      service: service as any, fileStore, review: review as any,
-    })).rejects.toMatchObject<Partial<WorkUnitApplicationError>>({ code: 'NOT_BLOCKED' });
-    expect(review.validateRulingItems).not.toHaveBeenCalled();
-    expect(review.applyPlanRuling).not.toHaveBeenCalled();
-
-    service.getById.mockResolvedValue(validWorkUnit({ status: 'blocked', metadata: JSON.stringify({ planRulings: [{ question: 'q' }] }) }));
-    await submitPlanRuling('wu-1', [{ question: 'q', action: 'accept', conclusion: 'c' }], {
-      service: service as any, fileStore, review: review as any,
-    });
-    expect(review.validateRulingItems).toHaveBeenCalledOnce();
-    expect(review.applyPlanRuling).toHaveBeenCalledWith('wu-1', [{ question: 'q', action: 'accept', conclusion: 'c' }], fileStore);
+    await expect(validatePlanConfirmation(validWorkUnit(), [{ title: 't', ac: [], blockedBy: [], leg: 'x' }], {
+      review: review as any,
+    })).rejects.toBeInstanceOf(ConfirmPayloadError);
+    expect(review.validatePlanConfirm).toHaveBeenCalledOnce();
   });
 });

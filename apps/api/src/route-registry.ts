@@ -211,6 +211,7 @@ export async function buildRouteTable(): Promise<RouteEntry[]> {
 
   // WorkUnit routes (AS-025 §3.28c-1)
   const { workunitOpenRoutes, workunitWriteRoutes } = await import('./modules/workunit/workunit.routes.js');
+  const { pmoPlanDecisionWriteRoutes } = await import('./modules/pmo/plan-decision.routes.js');
 
   // Requirement routes (REQ 需求编号体系, vision §5.3)
   const { requirementOpenRoutes, requirementWriteRoutes } = await import('./modules/requirements/requirement.routes.js');
@@ -258,6 +259,7 @@ export async function buildRouteTable(): Promise<RouteEntry[]> {
     { path: '/api/v1/pmo', router: pmoRouters.pmoAdminRoutes, middleware: admin },
     { path: '/api/v1/companies', router: companyRoutes, middleware: auth, comment: '公司 CRUD（FileStore 存储；008912d 误删后恢复）' },
     { path: '/api/v1/workunits', router: workunitOpenRoutes, comment: 'AS-025 §3.28c-1: WorkUnit CRUD + Claim + State machine（读开放）' },
+    { path: '/api/v1/workunits', router: pmoPlanDecisionWriteRoutes, middleware: authNotGuest, comment: 'M4: PMO 裁决轮/方向锁定用例（/workunits/:id/ruling|direction）' },
     { path: '/api/v1/workunits', router: workunitWriteRoutes, middleware: authNotGuest },
     { path: '/api/v1/requirements', router: requirementOpenRoutes, comment: 'REQ 需求编号体系 (vision §5.3；读开放)' },
     { path: '/api/v1/requirements', router: requirementWriteRoutes, middleware: authNotGuest },

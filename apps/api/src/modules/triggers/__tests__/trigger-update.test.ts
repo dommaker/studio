@@ -153,4 +153,42 @@ describe('Trigger UPDATE action', () => {
     expect(JSON.parse(updated.metadata!)).toEqual({ a: 1, b: 2 });
     expect(updated.scope).toBe('update-test');
   });
+
+  it.each([
+    ['waitingForInput', { waitingForInput: false, waitingReason: 'forged' }],
+    ['mergeReceipt', { mergeReceipt: { id: 'forged', merged: true } }],
+    ['attestations', { attestations: { l3: { verdict: 'approved' } } }],
+    ['stepCount', { stepCount: 99 }],
+  ])('变量形式领域 metadata 键（%s）fail-closed：fields + metadata 混合更新零副作用', async (_label, domainPatch) => {
+    await getWorkUnitStore().upsertSnapshot(seedSnapshot({ metadata: '{"a":1}' }));
+    const domainMetadata: Record<string, unknown> = { priority: 'high', ...domainPatch };
+
+    const action: TriggerAction = {
+      type: 'UPDATE',
+      target: 'workunit',
+      config: {
+        query: { id: 'test-wu-1' },
+        update: { scope: '不应落盘', metadata: domainMetadata as never },
+      },
+    };
+
+    await expect(executeUpdateAction(action, {})).rejects.toThrow(/domain state keys/);
+    expect(mockFileStore.commitSnapshot).not.toHaveBeenCalled();
+    expect(mockFileStore.updateMetadata).not.toHaveBeenCalled();
+    const after = (await (await workUnitSnapshotReader()).list({ id: 'test-wu-1' }))[0];
+    expect(after.scope).toBe('update-test');
+    expect(JSON.parse(after.metadata!)).toEqual({ a: 1 });
+  });
+
+  it('静态/任务 metadata 变量更新保留兼容', async () => {
+    const taskMetadata: Record<string, unknown> = { priority: 'high', description: 'updated' };
+    const action: TriggerAction = {
+      type: 'UPDATE',
+      target: 'workunit',
+      config: { query: { id: 'test-wu-1' }, update: { metadata: taskMetadata as never } },
+    };
+    await executeUpdateAction(action, {});
+    const updated = (await (await workUnitSnapshotReader()).list({ id: 'test-wu-1' }))[0];
+    expect(JSON.parse(updated.metadata!)).toEqual({ priority: 'high', description: 'updated' });
+  });
 });

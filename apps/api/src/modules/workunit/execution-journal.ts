@@ -5,6 +5,7 @@ import { WorkUnitMetadataRepository } from './persistence/metadata-repository.js
 import type { AssignmentRecord, PresentedContextCursor, StepRecord, StepRecordDetails, WorkUnitSnapshot } from './persistence-types.js';
 import { cancelUnresolvedAssignments, verificationFromMetadata, type WorkUnitData } from './workunit-crud.js';
 import type { WorkUnitMetadata } from './workunit.types.js';
+import { applyMetadataToSnapshot, parseSnapshotMetadata, readRunExecution, readRunWait, writeRunPartition } from './run-partitions.js';
 import { parseWuMetadata } from './wu-metadata.js';
 import { assertExecutionMandate } from './mandate.js';
 
@@ -219,11 +220,59 @@ export class ExecutionJournal {
     });
   }
 
+  /** Discord retry 标记：经 typed 执行分区落档，不经开放 metadata patch。 */
+  markRetry(wuId: string, retry: { extraRounds?: number; freshPrompt?: boolean }): Promise<WorkUnitSnapshot | null> {
+    return this.repository.mutatePartition(wuId, 'execution', current => ({
+      ...current,
+      resumeAfterRetry: true,
+      ...(retry.extraRounds !== undefined ? { extraRounds: retry.extraRounds } : {}),
+      ...(retry.freshPrompt !== undefined ? { freshPrompt: retry.freshPrompt } : {}),
+    }), { commandType: 'attempt' });
+  }
+
+  /** 认领前适任判断结果落档：仅更新 unfitRoles 约束，不整写 legacy metadata。 */
+  markUnfitRoles(wuId: string, unfitRoles: NonNullable<WorkUnitMetadata['unfitRoles']>): Promise<WorkUnitSnapshot | null> {
+    return this.repository.mutateSnapshot(wuId, current => ({
+      ...current,
+      metadata: JSON.stringify({ ...parseWuMetadata(current.metadata), unfitRoles }),
+    }), 'attempt');
+  }
+
+  /** B2 测试特征 WU 守卫留痕：同事务写 execution.testWorkUnitGuard 与 wait.blockReason。 */
+  markTestWorkUnitGuard(wuId: string, reason: string): Promise<WorkUnitSnapshot | null> {
+    return this.repository.mutateSnapshot(wuId, current => {
+      const withExecution = writeRunPartition(current, 'execution', {
+        ...readRunExecution(current),
+        testWorkUnitGuard: true,
+      });
+      return writeRunPartition(withExecution, 'wait', {
+        ...readRunWait(withExecution),
+        blockReason: reason,
+      });
+    }, 'attempt');
+  }
+
+  /** 超时/实例死亡释放计数：原子递增 timeoutReleaseCount、落 timeoutReleasedAt、清 timeoutAt 并列可选阻塞原因。 */
+  recordTimeoutRelease(wuId: string, opts: { blockReason?: string } = {}): Promise<WorkUnitSnapshot | null> {
+    const at = new Date().toISOString();
+    return this.repository.mutateSnapshot(wuId, current => {
+      const execution = readRunExecution(current);
+      const withExecution = writeRunPartition(current, 'execution', {
+        ...execution,
+        timeoutReleasedAt: at,
+        timeoutReleaseCount: (execution.timeoutReleaseCount ?? 0) + 1,
+      });
+      const withWait = opts.blockReason !== undefined
+        ? writeRunPartition(withExecution, 'wait', { ...readRunWait(withExecution), blockReason: opts.blockReason })
+        : withExecution;
+      return { ...withWait, timeoutAt: null };
+    }, 'attempt');
+  }
+
   recordStepResult(input: RecordStepResultInput): Promise<WorkUnitSnapshot | null> {
     const { wu, action, result, guardUpdates, freshnessUpdates, bookkeeping } = input;
     const stepUpdates = result.metadataUpdates ?? {};
-    const persistedMeta = parseWuMetadata(wu.metadata);
-    const stepStartReplyCount = Array.isArray(persistedMeta.pendingReplies) ? persistedMeta.pendingReplies.length : 0;
+    const stepStartReplyCount = parseWuMetadata(wu.metadata).pendingReplies?.length ?? 0;
     const consumedPending = 'pendingReplies' in stepUpdates && stepUpdates.pendingReplies === undefined;
     const freshnessHeld = Array.isArray(freshnessUpdates.pendingReplies) ? freshnessUpdates.pendingReplies : [];
     const assignmentId = result.assignmentId ?? wu.execution?.current?.id;
@@ -239,12 +288,10 @@ export class ExecutionJournal {
         || !['queued', 'running'].includes(assignment.status)
       )) return null;
 
-      const latestRaw = parseMetadata(current.metadata);
-      const latest = latestRaw as WorkUnitMetadata;
+      const latest = parseSnapshotMetadata(current);
       const nextStepCount = (latest.stepCount ?? 0) + 1;
       const at = new Date().toISOString();
-      const next: WorkUnitMetadata = {
-        ...latest,
+      const patch: WorkUnitMetadata = {
         ...stepUpdates,
         ...bookkeeping.waitingUpdates,
         ...guardUpdates,
@@ -262,29 +309,32 @@ export class ExecutionJournal {
       } : null;
       if (progress) {
         const prevLog = Array.isArray(latest.progressLog) ? latest.progressLog : [];
-        next.progressLog = [...prevLog, progress].slice(-PROGRESS_LOG_MAX_ENTRIES);
+        patch.progressLog = [...prevLog, progress].slice(-PROGRESS_LOG_MAX_ENTRIES);
       }
-      let replies = Array.isArray(latest.pendingReplies) ? [...latest.pendingReplies] : [];
+      const currentWait = readRunWait(current);
+      let replies = Array.isArray(currentWait.pendingReplies) ? [...currentWait.pendingReplies] : [];
       if (consumedPending) replies = replies.slice(stepStartReplyCount);
       if (freshnessHeld.length > 0) replies.push(...freshnessHeld);
-      if (replies.length > 0) next.pendingReplies = replies;
-      else delete next.pendingReplies;
+      if (replies.length > 0) patch.pendingReplies = replies;
+      else patch.pendingReplies = undefined;
+      const next = applyMetadataToSnapshot(current, patch);
 
       let assignments = current.assignments;
       let stepRecords = current.stepRecords;
       if (assignment) {
+        const nextMeta = parseSnapshotMetadata(next);
         const status = action === 'complete' ? 'succeeded'
           : action === 'need_input' ? 'waiting'
             : action === 'failed' ? 'failed'
               : assignment.status === 'queued' ? 'running' : assignment.status;
         const priorEvidence = assignment.evidence ?? [];
-        const nextEvidence = evidenceFromMetadata(next).filter(entry =>
+        const nextEvidence = evidenceFromMetadata(nextMeta).filter(entry =>
           !priorEvidence.some(old => old.level === entry.level && old.at === entry.at)
         );
-        const cliSessionId = typeof next.cliSessionId === 'string'
-          ? next.cliSessionId
-          : assignment.provider === 'claude' && typeof next.sessionId === 'string'
-            ? next.sessionId
+        const cliSessionId = typeof nextMeta.cliSessionId === 'string'
+          ? nextMeta.cliSessionId
+          : assignment.provider === 'claude' && typeof nextMeta.sessionId === 'string'
+            ? nextMeta.sessionId
             : assignment.cliSessionId;
         const updated: AssignmentRecord = {
           ...assignment,
@@ -317,7 +367,7 @@ export class ExecutionJournal {
           acProgress: details.acProgress ?? [],
           modifiedFiles: details.modifiedFiles ?? [],
           commands: details.commands ?? [],
-          verification: stepVerification(latest, next, details),
+          verification: stepVerification(latest, nextMeta, details),
           decisions: details.decisions ?? [],
           artifacts: details.artifacts ?? [],
           nextStep: details.nextStep ?? null,
@@ -326,8 +376,7 @@ export class ExecutionJournal {
         stepRecords = [...(current.stepRecords ?? []), record];
       }
       return {
-        ...current,
-        metadata: JSON.stringify(next),
+        ...next,
         ...(assignments ? { assignments } : {}),
         ...(stepRecords ? { stepRecords } : {}),
       };
@@ -345,14 +394,4 @@ function stepVerification(
   const after = parseAttestations(afterMetadata)?.l1;
   if (!after || JSON.stringify(before) === JSON.stringify(after)) return null;
   return verificationFromMetadata(afterMetadata);
-}
-
-function parseMetadata(raw: string | null): Record<string, unknown> {
-  if (!raw) return {};
-  try {
-    const value: unknown = JSON.parse(raw);
-    return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {};
-  } catch {
-    return {};
-  }
 }

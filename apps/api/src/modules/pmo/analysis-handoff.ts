@@ -24,7 +24,7 @@
 
 import { type FileStore, type SpecTaskSpec } from '@dommaker/studio-shared';
 import { WorkUnitService, DerivationLedger, ANALYSIS_TASKS_MAX, requestDocUpdate, type WorkUnitData, type WorkUnitMetadata } from '../workunit/index.js';
-import { parseWuMetadata } from '../workunit/index.js';
+import { parseSnapshotMetadata, parseWuMetadata } from '../workunit/index.js';
 import { ChannelMessageService } from '../channels/index.js';
 import { resolveStageRouting, resolveOrNotice } from '../channels/index.js';
 import { WuStatusChangedSubscription } from './wu-status-subscription.js';
@@ -245,7 +245,7 @@ export class AnalysisHandoff {
     const stamp = new Date().toISOString();
     const sentinel = await this.derivationLedger.claim(fresh.id, stamp);
     if (!sentinel) return;
-    if (parseWuMetadata(sentinel.metadata).analysisTasksSpawnedAt !== stamp) return;
+    if (parseSnapshotMetadata(sentinel).analysisTasksSpawnedAt !== stamp) return;
 
     if (tasks.length === 0) {
       await this.post(fresh, `${fresh.type === 'plan' ? '规划' : '分析'}结论已确认。未输出 TASK 拆分行，不自动派生任务——可在频道里转任务或手动创建 WorkUnit`);

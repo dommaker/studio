@@ -3,6 +3,7 @@ import type { WorkUnitStore } from './persistence.js';
 import { WorkUnitMetadataRepository } from './persistence/metadata-repository.js';
 import type { MandatePrincipal, MandateRecord, MandateSource, WorkUnitSnapshot } from './persistence-types.js';
 import type { WorkUnitMetadata } from './workunit.types.js';
+import { applyMetadataToSnapshot, parseSnapshotMetadata } from './run-partitions.js';
 import { parseWuMetadata } from './wu-metadata.js';
 
 export interface MandateAuthorization {
@@ -118,7 +119,7 @@ export function assertMandateScope(
 /** claim、会话替换与回复恢复共用：撤销、策略版本和当前执行根均须有效。 */
 export function assertExecutionMandate(snapshot: WorkUnitSnapshot): MandateRecord {
   const mandate = assertMandateActive(snapshot);
-  const metadata = parseWuMetadata(snapshot.metadata);
+  const metadata = parseSnapshotMetadata(snapshot);
   if (metadata.workspaceRoot) {
     assertMandateScope(snapshot, {
       repo: metadata.workspaceRoot,
@@ -183,14 +184,14 @@ export class MandateService {
           ...(patch.reason ? { reason: patch.reason } : {}),
         }],
       };
-      const metadata = parseWuMetadata(current.metadata);
+      const metadataPatch: Record<string, unknown> = {};
       if (patch.repositories?.length) {
-        metadata.workspaceRoot = patch.repositories[0].repo;
-        metadata.pmoBranch = patch.repositories[0].leg ?? undefined;
+        metadataPatch.workspaceRoot = patch.repositories[0].repo;
+        metadataPatch.pmoBranch = patch.repositories[0].leg ?? undefined;
       }
-      if (patch.budget && 'tokens' in patch.budget) metadata.tokenBudget = next.budget.tokens ?? undefined;
-      if (patch.budget && 'planSteps' in patch.budget) metadata.planStepAllowance = next.budget.planSteps ?? undefined;
-      return { ...current, metadata: JSON.stringify(metadata), mandate: next };
+      if (patch.budget && 'tokens' in patch.budget) metadataPatch.tokenBudget = next.budget.tokens ?? undefined;
+      if (patch.budget && 'planSteps' in patch.budget) metadataPatch.planStepAllowance = next.budget.planSteps ?? undefined;
+      return { ...applyMetadataToSnapshot(current, metadataPatch), mandate: next };
     });
     if (!updated) throw new Error('WorkUnit not found');
     return updated;

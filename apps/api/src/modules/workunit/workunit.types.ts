@@ -14,6 +14,8 @@ export interface WorkUnitMergeIntent {
   startedAt?: string;
   sourceBranch: string;
   targetBranch: string;
+  /** M5：首次 merge 冲突后由 Delivery 在腿锁内确定性 rebase 得到的新来源提交（仅 rebase 重试路径记录）。 */
+  rebasedSourceHead?: string;
 }
 
 export interface WorkUnitMergeReceipt {
@@ -23,6 +25,8 @@ export interface WorkUnitMergeReceipt {
   legacy?: boolean;
   mergedAt?: string;
   mergeCommit?: string;
+  /** M5：实际合入的来源提交；缺省为任务分支 HEAD，确定性 rebase 重试时为 rebasedSourceHead。 */
+  sourceCommit?: string;
   targetBranch: string;
   verification: {
     status: 'not-run' | 'passed' | 'failed' | 'unavailable';
@@ -267,17 +271,23 @@ export interface WorkUnitMetadata {
   mergedAt?: string;          // task 分支合并回 base 分支完成时间；#704 起仅作 Git 事实，不再代表 verify/cleanup 已完成
   mergeCommit?: string;       // 本任务真实 merge commit 全哈希
   mergeCleanedAt?: string;    // worktree/task 分支幂等清理完成时间；done 后崩溃恢复哨兵
-  mergeConflict?: boolean;    // 自动合并（含 rebase 重试）仍冲突，已转人工（WU 置 blocked）
+  mergeConflict?: boolean;    // 自动合并冲突且提案未通过确定性核验，已转人工（WU 置 blocked）
   conflictFiles?: string[];   // 合并冲突文件清单（diff-filter=U）
-  mergeResolution?: {         // 合并冲突 LLM 解审计（merge/rebase 冲突现场交 LLM 解时落档，仿 distill runs 审计思路）
+  mergeResolution?: {         // 合并冲突 LLM 提案审计（一次性冲突工作区交 LLM 解时落档，仿 distill runs 审计思路）
     attemptedAt: string;      // 尝试开始时间 ISO 8601
-    ok: boolean;              // 是否解完（确定性校验：冲突标记清零；rebase 现场含重放 merge 成功）
-    state: 'merge' | 'rebase';// 冲突现场类型（merge = 合并目标目录；rebase = worktree）
-    cwd: string;              // 冲突现场目录（LLM 会话 cwd）
-    conflictFiles: string[];  // 交给 LLM 时的冲突文件清单
+    ok: boolean;              // 是否解完且经 Delivery 核验（冲突标记清零、tree/父提交/任务身份匹配）
+    state: 'merge' | 'rebase';// 冲突现场类型（M5 起恒为一次性 detached worktree 内的 merge）
+    cwd: string;              // 一次性冲突工作区目录（LLM 会话 cwd；验证/清理完成后移除）
+    conflictFiles: string[];  // 交给 LLM 时的冲突文件清单（同时作为允许修改的路径边界）
     durationMs: number;       // LLM 会话耗时
     summary?: string;         // LLM 输出摘要（截断，成功时落）
-    error?: string;           // 失败原因（spawn 失败/超时/仍有残留冲突/重放 merge 失败）
+    error?: string;           // 失败原因（spawn 失败/超时/仍有残留冲突/目标前进/tree 或父提交不符）
+    intentId?: string;        // 绑定的本轮 mergeIntent.id（拒绝跨任务/跨轮次提案）
+    expectedTargetHead?: string; // LLM 启动前的目标分支 HEAD（返回后必须未前进）
+    expectedSourceHead?: string; // LLM 启动前的来源分支 HEAD（返回后必须未变化）
+    proposalCommit?: string;  // LLM 在一次性工作区产出的 merge commit（父提交为 expectedSourceHead + expectedTargetHead）
+    ownerPid?: number;        // 启动锁外 LLM 的进程 pid；用于区分真实在途会话与进程死亡后的陈旧现场
+    ownerStartedAt?: string;  // 属主进程启动时间（ISO 8601，结合 /proc starttime 防 pid 复用）
   };
   memoryExtractedAt?: string;    // #99: WU 收尾角色记忆批量提取成功时间戳（区别于 legacy knowledgeExtractedAt）
   matchedSkills?: string[];   // 决策 7: step 时域匹配命中并实际注入的 skill 名（agent-loop 落盘，度量用）

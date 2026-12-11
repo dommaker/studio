@@ -477,7 +477,9 @@ describe('#471 plan WU 接力（确认闸 + TASK 派工）', () => {
     const ok = await waitFor(async () =>
       (await (await workUnitSnapshotReader()).list()).filter(s => s.parentId === wu.id).length === 2);
     expect(ok).toBe(true);
-    const children = (await (await workUnitSnapshotReader()).list()).filter(s => s.parentId === wu.id);
+    const children = (await (await workUnitSnapshotReader()).list())
+      .filter(s => s.parentId === wu.id)
+      .sort((a, b) => (metaOf(a.metadata).analysisTaskIndex ?? 0) - (metaOf(b.metadata).analysisTaskIndex ?? 0));
     expect(children.map(child => metaOf(child.metadata).ac)).toEqual([['第一条验收'], ['第二条验收']]);
 
     // 对账补建也不能把第二个同名 TASK 错认成第一条子 WU。

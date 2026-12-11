@@ -8,11 +8,12 @@
  */
 
 import { type FileStore } from '@dommaker/studio-shared';
-import type { WorkUnitStore } from './persistence.js';
+import type { WorkUnitCommitNotification, WorkUnitStore } from './persistence.js';
 import type { WorkUnitSnapshot, WorkUnitEvent } from './persistence-types.js';
 import { getWorkUnitStore } from '../../core/store.js';
 import { parseWuMetadata } from './wu-metadata.js';
 import { isAcceptedMergeReceipt, resolveValidTransitions, WORKUNIT_CLOSED_EVENT_TYPE, type WorkUnitMetadata, type CloseWorkUnitOptions } from './workunit.types.js';
+import { parseSnapshotMetadata, replaceMetadataOnSnapshot, writeRunPartition } from './run-partitions.js';
 import { cancelUnresolvedAssignments, snapshotToData, syncCurrentAssignmentEvidence, type WorkUnitData, type WorkUnitLifecycleRepository } from './workunit-crud.js';
 import { withPmoReviewResultIntent, withReviewDispatchIntent } from './effects.js';
 import { postWuSystemMessage } from './wu-messenger.js';
@@ -47,6 +48,7 @@ export interface WorkUnitSnapshotTransition {
   /** #705：Assignment 换代后，旧执行不得再迁移 WU。 */
   expectedAssignmentId?: string;
   commandType?: RunCommandType;
+  notify?: WorkUnitCommitNotification | false;
 }
 
 export class WorkUnitLifecycleService implements WorkUnitLifecycle, WorkUnitLifecyclePersistence {
@@ -81,7 +83,7 @@ export class WorkUnitLifecycleService implements WorkUnitLifecycle, WorkUnitLife
     }
 
     if (newStatus === 'done' && ['task', 'bug', 'feature', 'refactor'].includes(current.type)) {
-      const metadata = parseWuMetadata(current.metadata);
+      const metadata = parseSnapshotMetadata(current);
       if (metadata.worktreeBranch && metadata.worktreeBaseRepo && metadata.worktreeBaseBranch
         && !isAcceptedMergeReceipt(metadata)) {
         throw new Error('Cannot complete code WorkUnit without an accepted merge receipt');
@@ -92,11 +94,11 @@ export class WorkUnitLifecycleService implements WorkUnitLifecycle, WorkUnitLife
       newStatus === 'done' || newStatus === 'closed' ? 'completed' :
       newStatus === 'blocked' ? 'blocked' : 'updated';
 
-    // #176（决策 #57 D4）：转入 blocked 统一落死信计时基准 metadata.blockedAt
+    // #176（决策 #57 D4）：转入 blocked 统一落死信计时基准 wait.blockedAt
     // （24h 自动关闭与 30min 提醒均以此为锚；复活后再次 blocked 刷新）；
     // 非 blocked 迁移不动 metadata（原串透传，见 persistSnapshot 口径）
     const metadata: WorkUnitMetadata | string | null = newStatus === 'blocked'
-      ? { ...parseWuMetadata(current.metadata), blockedAt: new Date().toISOString() }
+      ? { ...parseSnapshotMetadata(current), blockedAt: new Date().toISOString() }
       : current.metadata;
 
     // #550：closedAt/completedAt 落锚、status_changed 发布、父聚合、reopen thaw 全在统一尾部
@@ -173,7 +175,7 @@ export class WorkUnitLifecycleService implements WorkUnitLifecycle, WorkUnitLife
     closedAt: string,
   ): Promise<void> {
     try {
-      const blockedAt = parseWuMetadata(snapshot.metadata).blockedAt;
+      const blockedAt = parseSnapshotMetadata(snapshot).blockedAt;
       await writeStudioEvent(WORKUNIT_CLOSED_EVENT_TYPE, {
         workUnitId: snapshot.id,
         reason: opts.reason,
@@ -190,8 +192,8 @@ export class WorkUnitLifecycleService implements WorkUnitLifecycle, WorkUnitLife
    * 迁移类写路径的唯一落库尾部（#550 扩面：原仅评审/验证路径，现覆盖 transitionStatus /
    * close / blockForMergeFailure / blockForManualRelease / blockForAllUnfit 全部迁移类写）：
    * 构建 updated 快照（updatedAt=now；可选 status 覆盖 / markCompleted 置 completedAt=同一此刻 /
-   * closedAt 落锚规则 / patch 额外字段覆盖）→ commitSnapshot（#170：appendEvent +
-   * upsertSnapshot 同锁成对）→ publishStatusChanged → 父状态聚合（status ∈
+   * closedAt 落锚规则 / patch 额外字段覆盖）→ commitSnapshot（v12 单文件原子提交 state.json +
+   * outbox）→ publishStatusChanged → 父状态聚合（status ∈
    * active/blocked/done/closed 且未显式关闭时，fire-and-forget 同原 transitionStatus 先例）→
    * reopen（closed → unassigned）thaw 解冻。
    * 各调用方只保留自身策略：状态机/业务守卫、metadata 变更、事件类型、特有级联
@@ -206,19 +208,16 @@ export class WorkUnitLifecycleService implements WorkUnitLifecycle, WorkUnitLife
     const isoNow = new Date().toISOString();
     const nextStatus = opts.status ?? current.status;
     // string/null 原样透传（调用方未动 metadata 时保持原字节，null 不归一为 '{}'）；
-    // 对象形态由调用方做过策略变更，序列化落盘
-    const metadataRaw: string | null = metadata === null
-      ? null
-      : typeof metadata === 'string'
-        ? metadata
-        : JSON.stringify(metadata);
+    // 对象形态由调用方做过策略变更，按字段归属拆入 typed 分区与剩余 legacy metadata
+    const withMetadata = metadata !== null && typeof metadata !== 'string'
+      ? replaceMetadataOnSnapshot(current, metadata)
+      : { ...current, ...(metadata === null ? { metadata: null } : { metadata }) };
     const transitioned: WorkUnitSnapshot = {
-      ...current,
+      ...withMetadata,
       ...(nextStatus === 'closed' ? cancelUnresolvedAssignments(current, isoNow) : {}),
-      ...(metadata && typeof metadata !== 'string' ? syncCurrentAssignmentEvidence(current, metadata, isoNow) : {}),
+      ...(metadata && typeof metadata !== 'string' ? syncCurrentAssignmentEvidence(current, parseSnapshotMetadata(withMetadata), isoNow) : {}),
       ...(opts.status !== undefined ? { status: opts.status } : {}),
       ...opts.patch,
-      metadata: metadataRaw,
       ...(opts.markCompleted ? { completedAt: isoNow } : {}),
       // #327：closedAt 是归档计龄锚点——转入 closed 落锚；从 closed 迁出（reopen，状态机唯一
       // 出口 closed→unassigned）清除，活 WU 的消息不按陈旧锚点被归档；其余迁移保持原值
@@ -232,15 +231,18 @@ export class WorkUnitLifecycleService implements WorkUnitLifecycle, WorkUnitLife
       timestamp: isoNow,
       data: updated as unknown as Record<string, unknown>,
     };
+    const notify = opts.notify ?? (opts.commandType === 'approval' ? 'status_changed' : undefined);
+    const commitOpts = {
+      ...(opts.expectedUpdatedAt !== undefined ? { expectedUpdatedAt: opts.expectedUpdatedAt } : {}),
+      ...(opts.expectedAssignmentId !== undefined ? { expectedAssignmentId: opts.expectedAssignmentId } : {}),
+      ...(notify ? { notify } : {}),
+    };
     await this.commands.execute({
       type: opts.commandType ?? 'transition',
       runId: current.id,
-      commit: store => opts.expectedUpdatedAt === undefined && opts.expectedAssignmentId === undefined
+      commit: store => Object.keys(commitOpts).length === 0
         ? store.commitSnapshot(event, updated)
-        : store.commitSnapshot(event, updated, {
-            expectedUpdatedAt: opts.expectedUpdatedAt,
-            expectedAssignmentId: opts.expectedAssignmentId,
-          }),
+        : store.commitSnapshot(event, updated, commitOpts),
     });
     await this.repository.publishStatusChanged(updated, current.status);
 
@@ -259,7 +261,7 @@ export class WorkUnitLifecycleService implements WorkUnitLifecycle, WorkUnitLife
         resourceId: current.id,
         actor,
         details: { from: current.status, to: opts.status, eventType: opts.eventType },
-        requestId: parseWuMetadata(metadataRaw).traceId,
+        requestId: parseSnapshotMetadata(updated).traceId,
       });
     }
 

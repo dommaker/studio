@@ -10,6 +10,7 @@ import type { WorkUnitSnapshot } from '../persistence-types.js';
 import { migrateLegacyWorkUnits } from '../legacy-migration.js';
 import { WorkUnitService } from '../workunit-review.js';
 import { parseWuMetadata } from '../wu-metadata.js';
+import { parseSnapshotMetadata } from '../run-partitions.js';
 import { summarizeEvidence } from '../../pmo/evidence-summary.js';
 import type { WorkUnitVerificationPort } from '../workunit-ports.js';
 
@@ -219,7 +220,7 @@ describe('历史完成代码 WU 的真实 Git 对账', () => {
     });
     expect(metadata.legacyEvidence).toMatchObject({ status: 'reconciled' });
     expect(metadata.attestations?.l1).toMatchObject({ verdict: 'approved', ref: mergeCommit });
-    expect((await store.getIndex()).filter(s => parseWuMetadata(s.metadata).legacyRepairOf === original.id)).toEqual([]);
+    expect((await store.getIndex()).filter(s => parseSnapshotMetadata(s).legacyRepairOf === original.id)).toEqual([]);
     expect(summarizeEvidence([(await store.getIndex({ id: original.id }))[0]!]).deliverable).toBe(true);
   });
 
@@ -235,13 +236,13 @@ describe('历史完成代码 WU 的真实 Git 对账', () => {
 
     const snapshots = await store.getIndex();
     const historical = snapshots.find(s => s.id === original.id)!;
-    const repairs = snapshots.filter(s => parseWuMetadata(s.metadata).legacyRepairOf === original.id);
+    const repairs = snapshots.filter(s => parseSnapshotMetadata(s).legacyRepairOf === original.id);
     expect(historical.status).toBe('done');
     expect(historical.completedAt).toBe(COMPLETED);
-    expect(parseWuMetadata(historical.metadata)).toMatchObject({
+    expect(parseSnapshotMetadata(historical)).toMatchObject({
       legacyEvidence: { status: 'legacy-unverified', repairWorkUnitId: repairs[0]?.id },
     });
-    expect(parseWuMetadata(historical.metadata).mergeReceipt).toBeUndefined();
+    expect(parseSnapshotMetadata(historical).mergeReceipt).toBeUndefined();
     expect(repairs).toHaveLength(1);
     expect(repairs[0]).toMatchObject({ type: 'bug', status: 'unassigned', reqId: 'REQ-0002' });
     expect(repairs[0].mandate).toMatchObject({
@@ -265,11 +266,11 @@ describe('历史完成代码 WU 的真实 Git 对账', () => {
 
     const snapshots = await store.getIndex();
     const historical = snapshots.find(s => s.id === original.id)!;
-    expect(parseWuMetadata(historical.metadata).legacyEvidence).toMatchObject({
+    expect(parseSnapshotMetadata(historical).legacyEvidence).toMatchObject({
       status: 'legacy-unverified', reason: expect.stringContaining('无法判定'),
     });
-    expect(parseWuMetadata(historical.metadata).mergeReceipt).toBeUndefined();
-    expect(snapshots.filter(s => parseWuMetadata(s.metadata).legacyRepairOf === original.id)).toHaveLength(1);
+    expect(parseSnapshotMetadata(historical).mergeReceipt).toBeUndefined();
+    expect(snapshots.filter(s => parseSnapshotMetadata(s).legacyRepairOf === original.id)).toHaveLength(1);
     expect(verify).not.toHaveBeenCalled();
   });
 
@@ -287,6 +288,6 @@ describe('历史完成代码 WU 的真实 Git 对账', () => {
     const historical = (await service.getById(original.id))!;
     expect(parseWuMetadata(historical.metadata).mergeReceipt).toBeUndefined();
     expect(parseWuMetadata(historical.metadata).legacyEvidence).toMatchObject({ status: 'legacy-unverified' });
-    expect((await store.getIndex()).filter(s => parseWuMetadata(s.metadata).legacyRepairOf === original.id)).toHaveLength(1);
+    expect((await store.getIndex()).filter(s => parseSnapshotMetadata(s).legacyRepairOf === original.id)).toHaveLength(1);
   });
 });

@@ -30,7 +30,30 @@ export { WaitingGate } from './waiting-gate.js';
 export type { WaitingGateCommand } from './waiting-gate.js';
 export { resumeWaitingWorkUnit, scanWaitingForInputReminders } from './waiting-input.js';
 export { snapshotToData, toWorkUnitWire } from './workunit-crud.js';
-export type { WorkUnitData } from './workunit-crud.js';
+export type { CreateWorkUnitInput, UpdateWorkUnitInput, WorkUnitData } from './workunit-crud.js';
+export {
+  assertNoDomainMetadataKeys,
+  DOMAIN_METADATA_WRITE_FORBIDDEN,
+  findDomainMetadataKeys,
+  hasRunPartitions,
+  parseSnapshotMetadata,
+  projectSnapshotMetadata,
+  readRunApproval,
+  readRunDelivery,
+  readRunExecution,
+  readRunTask,
+  readRunWait,
+  WorkUnitDomainMetadataWriteError,
+} from './run-partitions.js';
+export type {
+  RunApprovalState,
+  RunDeliveryState,
+  RunExecutionState,
+  RunPartitionMap,
+  RunPartitionName,
+  RunTaskState,
+  RunWaitState,
+} from './run-partitions.js';
 export { recoverWorktreeMerges } from './merge-on-review-pass.js';
 export { getRunCommandHandler } from './run-command-handler.js';
 export type { RunCommand, RunCommandHandler, RunCommandType } from './run-command-handler.js';

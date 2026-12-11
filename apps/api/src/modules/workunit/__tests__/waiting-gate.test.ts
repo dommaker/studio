@@ -6,6 +6,7 @@ import { getWorkUnitStore, initStore } from '../../../core/store.js';
 import type { WorkUnitStore } from '../persistence.js';
 import { WorkUnitMetadataRepository } from '../persistence/metadata-repository.js';
 import type { WorkUnitSnapshot } from '../persistence-types.js';
+import { parseSnapshotMetadata } from '../run-partitions.js';
 import { WaitingGate } from '../waiting-gate.js';
 
 let tmpDir: string;
@@ -36,11 +37,11 @@ describe('WaitingGate.apply/renew', () => {
     await createWu({ waitingForInput: true, waitingReminded: true, blockReason: 'wait', consecutiveStuck: 3, resumeCount: 2, timeoutReleaseCount: 4 });
     await gate.apply('wu-1', { kind: 'resume', replyText: '继续', traceId: 'trace-1' });
     const [current] = await store.getIndex({ id: 'wu-1' });
-    expect(JSON.parse(current.metadata!)).toMatchObject({
+    expect(parseSnapshotMetadata(current)).toMatchObject({
       waitingForInput: false, waitingReminded: false, consecutiveStuck: 0,
       resumeCount: 3, timeoutReleaseCount: 4, pendingReplies: ['继续'], traceId: 'trace-1',
     });
-    expect(JSON.parse(current.metadata!)).not.toHaveProperty('blockReason');
+    expect(parseSnapshotMetadata(current)).not.toHaveProperty('blockReason');
   });
 
   it('renew 基于锁内最新额度续期，并发回复不丢', async () => {
@@ -50,6 +51,6 @@ describe('WaitingGate.apply/renew', () => {
       gate.apply('wu-1', { kind: 'buffer-reply', replyText: '新约束' }),
     ]);
     const [current] = await store.getIndex({ id: 'wu-1' });
-    expect(JSON.parse(current.metadata!)).toMatchObject({ planStepAllowance: 120, pendingReplies: ['新约束'] });
+    expect(parseSnapshotMetadata(current)).toMatchObject({ planStepAllowance: 120, pendingReplies: ['新约束'] });
   });
 });

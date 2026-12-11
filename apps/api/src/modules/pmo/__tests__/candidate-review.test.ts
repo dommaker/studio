@@ -8,7 +8,7 @@ import { stringifyChannels } from '../../../core/persistence/string-array-codec.
 import type { AgentProfileData } from '../agents/persistence-types.js';
 import { ReviewDispatcher } from '../../agent-loop/review-dispatcher.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
-import { parseWuMetadata, EffectService, workUnitSnapshotReader } from '../../workunit/index.js';
+import { parseWuMetadata, EffectService, ExecutionJournal, workUnitSnapshotReader } from '../../workunit/index.js';
 import { buildPmoCandidate, CandidateReviewService, parsePmoCandidateReview } from '../candidate-review.js';
 import type { ProjectData } from '../model.js';
 import { getAgentStore, getChannelConfigStore, initStore } from '../../../core/store.js';
@@ -178,7 +178,12 @@ describe('PMO 候选整体评审（#720）', () => {
     const dispatched = await reviewService.ensureReview(current, await (await workUnitSnapshotReader()).list());
     const review = (await (await workUnitSnapshotReader()).list()).find(wu => parsePmoCandidateReview(wu.metadata)?.candidate.id === dispatched.candidate.id)!;
     await service.update(review.id, { assigneeId: 'reviewer' });
-    await service.updateMetadata(review.id, { reviewReport: { approved: true, reason: '跨仓接口一致' } });
+    await new ExecutionJournal().recordStepResult({
+      wu: (await service.getById(review.id))!, metadata: {}, action: 'progress',
+      result: { action: 'progress', summary: 'seed review', metadataUpdates: { reviewReport: { approved: true, reason: '跨仓接口一致' } } },
+      guardUpdates: {}, freshnessUpdates: {},
+      bookkeeping: { stepCount: 1, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
+    });
 
     await service.transitionStatus(review.id, 'active');
     await service.transitionStatus(review.id, 'in_review');
@@ -271,9 +276,7 @@ describe('PMO 候选整体评审（#720）', () => {
     expect(afterHead.status).toBe('pending');
 
     await reviewService.submitHumanReview(current.id, 'operator-1', { verdict: 'pass' });
-    await service.updateMetadata(implementation.id, {
-      attestations: { l3: { verdict: 'approved', by: 'operator-1', at: new Date().toISOString(), kind: 'human-confirm' } },
-    });
+    await service.reviewPassed(implementation.id, { kind: 'human-confirm', by: 'operator-1' });
     const afterEvidence = await reviewService.ensureReview(projects.get(current.id)!, await (await workUnitSnapshotReader()).list());
     expect(afterEvidence.candidate.id).not.toBe(afterHead.candidate.id);
     expect(afterEvidence.status).toBe('pending');
@@ -298,7 +301,12 @@ describe('PMO 候选整体评审（#720）', () => {
     const dispatched = await reviewService.ensureReview(current, await (await workUnitSnapshotReader()).list());
     const review = (await (await workUnitSnapshotReader()).list()).find(wu => parsePmoCandidateReview(wu.metadata)?.candidate.id === dispatched.candidate.id)!;
     await service.update(review.id, { assigneeId: 'implementer-a' });
-    await service.updateMetadata(review.id, { reviewReport: { approved: true, reason: '自评通过' } });
+    await new ExecutionJournal().recordStepResult({
+      wu: (await service.getById(review.id))!, metadata: {}, action: 'progress',
+      result: { action: 'progress', summary: 'seed self review', metadataUpdates: { reviewReport: { approved: true, reason: '自评通过' } } },
+      guardUpdates: {}, freshnessUpdates: {},
+      bookkeeping: { stepCount: 1, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
+    });
     await service.transitionStatus(review.id, 'active');
     await service.transitionStatus(review.id, 'in_review');
     await service.transitionStatus(review.id, 'done');

@@ -16,6 +16,7 @@ import fs from 'node:fs';
 import { FileStore } from '@dommaker/studio-shared';
 import { WorkUnitService } from './workunit-review.js';
 import { ExecutionJournal } from './execution-journal.js';
+import { parseSnapshotMetadata } from './run-partitions.js';
 import type { WorkUnitMetadata } from './workunit.types.js';
 import { postWuSystemMessage } from './wu-messenger.js';
 import { parseWuMetadata } from './wu-metadata.js';
@@ -107,22 +108,16 @@ export async function scanTimedOutWorkUnits(fs?: FileStore, now: Date = new Date
     try {
       const metadata = parseWuMetadata(wu.metadata);
       const releases = (metadata.timeoutReleaseCount ?? 0) + 1;
-      const isoNow = now.toISOString();
       const title = (metadata.title ?? wu.scope).slice(0, 50);
-      const nextMetadata: WorkUnitMetadata = {
-        ...metadata,
-        timeoutReleasedAt: isoNow,
-        timeoutReleaseCount: releases,
-        // B4: blocked 原因落盘（2026-08-03 token-burn issue P0-2）
-        ...(releases >= MAX_TIMEOUT_RELEASES
-          ? { blockReason: `timeout: ${releases} 次执行超时释放，不再回池` }
-          : {}),
-      };
+      const blockReason = releases >= MAX_TIMEOUT_RELEASES
+        ? `timeout: ${releases} 次执行超时释放，不再回池`
+        : undefined;
+      const released = await new ExecutionJournal().recordTimeoutRelease(wu.id, { blockReason });
+      const nextMetadata = released ? parseSnapshotMetadata(released) : metadata;
 
       if (releases >= MAX_TIMEOUT_RELEASES) {
         // 释放次数用尽 → blocked，不再自动回池（清 timeoutAt 避免重复命中）
         await new ExecutionJournal().cancelUnresolved(wu.id);
-        await wuService.update(wu.id, { timeoutAt: null, metadata: nextMetadata });
         await wuService.transitionStatus(wu.id, 'blocked');
         // 2026-07 PMO-flow UX（§6-3）：blocked 转人工里程碑 —— meta 带 pmoId（可解析时）+ atHuman
         // wu 参数带 nextMetadata 视图（pmoId 解析以最新落档为准）
@@ -136,9 +131,8 @@ export async function scanTimedOutWorkUnits(fs?: FileStore, now: Date = new Date
           { milestone: true, fileStore },
         );
       } else {
-        // 释放回 unassigned（unclaim 清 assigneeId/claimedAt），清 timeoutAt 等待重新认领后重写
+        // 释放回 unassigned（unclaim 清 assigneeId/claimedAt），timeoutAt 已由 recordTimeoutRelease 清除
         await wuService.unclaim(wu.id);
-        await wuService.update(wu.id, { timeoutAt: null, metadata: nextMetadata });
         await postWuSystemMessage(
           wu,
           `任务「${title}」执行超时（第 ${releases} 次），已释放回任务池等待重新认领`,

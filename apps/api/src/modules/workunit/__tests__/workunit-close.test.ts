@@ -11,6 +11,7 @@ import { FileStore, eventBus } from '@dommaker/studio-shared';
 import type { ChannelMessageData } from '../../channels/persistence-types.js';
 import { getChannelConfigStore, getChannelMessageStore, getWorkUnitStore, initStore } from '../../../core/store.js';
 import { WorkUnitService } from '../workunit-review.js';
+import { ExecutionJournal } from '../execution-journal.js';
 import type { WorkUnitData } from '../workunit-crud.js';
 import { buildDeadLetterNotice } from '../blocked-cta.js';
 
@@ -52,8 +53,11 @@ async function createBlockedWu() {
     metadata: { title: '死信任务' },
   });
   await wuService.transitionStatus(wu.id, 'blocked');
-  await wuService.update(wu.id, {
-    metadata: { title: '死信任务', blockReason: 'stuck: 连续 3 步无进展', blockedAt: new Date().toISOString() },
+  await new ExecutionJournal().recordStepResult({
+    wu, metadata: {}, action: 'need_input',
+    result: { action: 'need_input', summary: '卡住', metadataUpdates: { blockReason: 'stuck: 连续 3 步无进展', blockedAt: new Date().toISOString() } },
+    guardUpdates: {}, freshnessUpdates: {},
+    bookkeeping: { stepCount: 1, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
   });
   const anchor: ChannelMessageData = {
     id: uuidv4(), channelId, authorType: 'human', agentName: null,

@@ -22,7 +22,7 @@ import {
   deriveDisplayState,
   type FileStore,
 } from '@dommaker/studio-shared';
-import { workUnitSnapshotReader, type WorkUnitSnapshot } from '../workunit/index.js';
+import { projectSnapshotMetadata, workUnitSnapshotReader, type WorkUnitSnapshot } from '../workunit/index.js';
 import { logger } from '@dommaker/studio-shared/node';
 import { projectReadPort, type ProjectReadData } from './project-read-port.js';
 import { parseWuPmoId } from './wu-pmo-attribution.js';
@@ -329,7 +329,7 @@ export class RequirementService {
         status: s.status,
         assigneeId: s.assigneeId,
         assigneeRoleId: s.assigneeRoleId ?? null,
-        metadata: s.metadata,
+        metadata: projectSnapshotMetadata(s),
         type: s.type,
         createdAt: s.createdAt,
         claimedAt: s.claimedAt,
@@ -362,7 +362,7 @@ export class RequirementService {
         if (!exists) continue;
       }
       result[reqId] = {
-        finished: own.filter(s => deriveDisplayState({ status: s.status, metadata: s.metadata }).workFinished).length,
+        finished: own.filter(s => deriveDisplayState({ status: s.status, metadata: projectSnapshotMetadata(s) }).workFinished).length,
         total: own.length,
       };
     }

@@ -21,6 +21,7 @@ import { initPmoProgressRollup, syncProjectProgress, syncProjectProgressByReqId,
 import { projectService, PROJECT_STATUS, type ProjectData } from '../project.service.js';
 import { RequirementService } from '../../requirements/requirement.service.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { ExecutionJournal } from '../../workunit/index.js';
 import { getChannelMessageStore, initStore, resetStoreForTesting } from '../../../core/store.js';
 
 /** 三层证据齐全的 metadata（l1 自动验证 / l2 agent 评审 / l3 人工确认 + #768 清理哨兵） */
@@ -166,7 +167,12 @@ describe('syncProjectProgress（B3a 进度回写）', () => {
     expect((await projectService.get(project.id))!.status).toBe(PROJECT_STATUS.IN_REVIEW);
 
     // 测试经显式同步验证证据补齐后的对账纠偏
-    await wuService.update(wu.id, { metadata: fullEvidence });
+    await new ExecutionJournal().recordStepResult({
+      wu: (await wuService.getById(wu.id))!, metadata: {}, action: 'progress',
+      result: { action: 'progress', summary: 'seed evidence', metadataUpdates: fullEvidence },
+      guardUpdates: {}, freshnessUpdates: {},
+      bookkeeping: { stepCount: 1, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
+    });
     await syncProjectProgress(project.id, fileStore);
 
     const after = await projectService.get(project.id);

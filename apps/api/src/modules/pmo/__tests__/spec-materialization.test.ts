@@ -18,7 +18,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { FileStore, eventBus } from '@dommaker/studio-shared';
-import { workUnitSnapshotReader } from '../../workunit/index.js';
+import { ExecutionJournal, workUnitSnapshotReader } from '../../workunit/index.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
 import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
 import type { WorkUnitData } from '../../workunit/workunit-crud.js';
@@ -212,15 +212,17 @@ describe('SpecMaterialization（#115 交稿物化）', () => {
     // → 哨兵未烧，物化照常触发（消除旧「一键通过即永远烧掉」）
     const fresh = await wuService.getById(wu.id);
     const meta = metaOf(fresh!.metadata);
-    await wuService.update(wu.id, {
-      metadata: {
-        ...meta,
+    await new ExecutionJournal().recordStepResult({
+      wu: fresh!, metadata: {}, action: 'progress',
+      result: { action: 'progress', summary: 'seed l3', metadataUpdates: {
         attestations: {
           ...meta.attestations,
           l3: { verdict: 'approved', by: 'tester', at: new Date().toISOString(), kind: 'human-confirm',
             summary: `TASK: 补物化任务 | LEG: ${REPO_A}` },
         },
-      },
+      } },
+      guardUpdates: {}, freshnessUpdates: {},
+      bookkeeping: { stepCount: 1, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
     });
     await emitDone((await wuService.getById(wu.id))!);
     const ok = await waitFor(async () => (await taskWus()).length === 1);

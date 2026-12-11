@@ -14,6 +14,7 @@ import os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
 import type { ChannelMessageData } from '../../channels/persistence-types.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { ExecutionJournal } from '../../workunit/index.js';
 import { getAgentStore, getChannelConfigStore, getChannelMessageStore, initStore } from '../../../core/store.js';
 import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
 import type { AgentTask } from '@dommaker/studio-agent';
@@ -236,8 +237,11 @@ describe('#94: 会话号 per-WU 化与续用降级', () => {
     expect(typeof step1.metadataUpdates?.sessionId).toBe('string');
 
     // 同一 WU 第二步：档案有 CLI 会话号 → 点名续用（cli-adapter 侧转 --session <id>）
-    await wuService.update(wu.id, {
-      metadata: { sessionId: step1.metadataUpdates!.sessionId!, sessionCount: 1, cliSessionId: 'session_6bc14e1d' },
+    await new ExecutionJournal().recordStepResult({
+      wu, metadata: {}, action: 'progress',
+      result: { action: 'progress', summary: 'seed cli session', metadataUpdates: { sessionId: step1.metadataUpdates!.sessionId!, sessionCount: 1, cliSessionId: 'session_6bc14e1d' } },
+      guardUpdates: {}, freshnessUpdates: {},
+      bookkeeping: { stepCount: 1, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
     });
     const wu2 = (await wuService.getById(wu.id))!;
     const step2 = await (kimiLoop).agentStep({ workUnit: wu2 });

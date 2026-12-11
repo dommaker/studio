@@ -30,6 +30,7 @@ import { FileStore } from '@dommaker/studio-shared';
 import type { ChannelMessageData } from '../../channels/persistence-types.js';
 import { WorkUnitService } from '../workunit-review.js';
 import type { WorkUnitMetadata } from '../workunit.types.js';
+import { parseSnapshotMetadata } from '../run-partitions.js';
 import { resumeWaitingWorkUnit } from '../waiting-input.js';
 import {
   matchProjectByReply,
@@ -49,7 +50,7 @@ let savedProjectsRoot: string | undefined;
 const createdProjectIds: string[] = [];
 
 function metaOf(snapshot: { metadata: string | null }): WorkUnitMetadata {
-  return snapshot.metadata ? JSON.parse(snapshot.metadata) : {};
+  return parseSnapshotMetadata(snapshot);
 }
 
 async function findWu(id: string) {

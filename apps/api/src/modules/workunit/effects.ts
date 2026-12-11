@@ -5,7 +5,7 @@ import { WorkUnitMetadataRepository } from './persistence/metadata-repository.js
 import type { EffectReceipt, EffectRecord, WorkUnitSnapshot } from './persistence-types.js';
 import { assertMandateActive } from './mandate.js';
 import { MANUAL_GATE_TYPES } from './workunit.types.js';
-import { parseWuMetadata } from './wu-metadata.js';
+import { parseSnapshotMetadata } from './run-partitions.js';
 
 export const EFFECT_MAX_ATTEMPTS = 3;
 export const EFFECT_RETRY_DELAY_MS = 30_000;
@@ -93,7 +93,7 @@ export function withPmoReviewResultIntent(
   updated: WorkUnitSnapshot,
 ): WorkUnitSnapshot {
   if (current.status === 'done' || updated.status !== 'done') return updated;
-  const metadata = parseWuMetadata(updated.metadata);
+  const metadata = parseSnapshotMetadata(updated);
   const candidateReview = metadata.pmoCandidateReview;
   if (typeof candidateReview !== 'object' || candidateReview === null || Array.isArray(candidateReview)) return updated;
   const { projectId, candidate } = candidateReview as { projectId?: unknown; candidate?: unknown };

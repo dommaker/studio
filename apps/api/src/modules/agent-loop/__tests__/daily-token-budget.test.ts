@@ -73,6 +73,7 @@ import {
   tokenBudgetGuardEnabled,
 } from '../daily-token-budget';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { WaitingGate } from '../../workunit/index.js';
 import { initStore } from '../../../core/store.js';
 import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
 import type { WorkUnitData } from '../../workunit/workunit-crud.js';
@@ -426,9 +427,7 @@ describe('#162（T8-E1）: WU 级 tokenBudget 熔断（与日预算无关，字�
     await wuService.authorizeMandate(wu.id, { id: 'operator-1', type: 'Operator' }, {
       budget: { tokens: 3000 },
     });
-    await wuService.update(wu.id, {
-      metadata: { ...meta, waitingForInput: false, waitingReason: undefined },
-    });
+    await new WaitingGate().apply(wu.id, { kind: 'clear-wait' });
     const resumed = (await wuService.getById(wu.id))!;
     const next = await stepOf(agentLoop)({ workUnit: resumed });
 

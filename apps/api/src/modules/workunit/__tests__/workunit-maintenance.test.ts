@@ -4,6 +4,7 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { getWorkUnitStore, initStore, resetStoreForTesting } from '../../../core/store.js';
 import { markStaleWorkUnitClaim } from '../workunit-maintenance.js';
+import { parseSnapshotMetadata } from '../run-partitions.js';
 import type { WorkUnitSnapshot } from '../persistence-types.js';
 
 describe('WorkUnit maintenance commands', () => {
@@ -35,6 +36,6 @@ describe('WorkUnit maintenance commands', () => {
     const updated = await markStaleWorkUnitClaim(snapshot.id, timestamp);
 
     expect(updated?.updatedAt).toBe(timestamp);
-    expect(JSON.parse(updated?.metadata ?? '{}')).toEqual({ staleGuardBlockedAt: timestamp });
+    expect(parseSnapshotMetadata(updated!)).toEqual({ staleGuardBlockedAt: timestamp });
   });
 });

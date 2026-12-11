@@ -48,6 +48,7 @@ vi.mock('@dommaker/studio-shared', async (importOriginal) => {
 vi.mock('../../workunit/index.js', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../workunit/index.js')>(),
   WorkUnitService: vi.fn(function () { return { unclaim: mockUnclaim, close: mockClose, updateMetadata: mockUpdateMetadata }; }),
+  ExecutionJournal: vi.fn(function () { return { markRetry: mockUpdateMetadata }; }),
   workUnitSnapshotReader: async () => ({
     list: mockFileStore.getIndex,
     listCurrent: vi.fn().mockResolvedValue([]),
@@ -266,7 +267,7 @@ describe('discord interactions 路由（#538 写路径收口）', () => {
     expect(mockUpdateMetadata).toHaveBeenCalledTimes(1);
   });
 
-  it('retry 按钮 → unclaim 回池 + updateMetadata 语义口合并（resumeAfterRetry + extraRounds），零直写', async () => {
+  it('retry 按钮 → unclaim 回池 + ExecutionJournal.markRetry 命名命令落档，零直写', async () => {
     const res = await postInteraction(button('retry:wu-1:3'));
     expect(res.status).toBe(200);
     const body = await res.json();
@@ -274,9 +275,8 @@ describe('discord interactions 路由（#538 写路径收口）', () => {
     expect(body.data.content).toContain('3');
 
     expect(mockUnclaim).toHaveBeenCalledWith('wu-1');
-    // #554：重试标记走 service 语义口（patch 并入，锁内合并语义由 service/FileStore 层测试钉住）
     expect(mockUpdateMetadata).toHaveBeenCalledTimes(1);
-    expect(mockUpdateMetadata).toHaveBeenCalledWith('wu-1', { resumeAfterRetry: true, extraRounds: 3 });
+    expect(mockUpdateMetadata).toHaveBeenCalledWith('wu-1', { extraRounds: 3 });
     // 不直摸 FileStore 写原语（含 updateMetadata）
     expect(mockFileStore.updateMetadata).not.toHaveBeenCalled();
     expect(mockFileStore.commitSnapshot).not.toHaveBeenCalled();
@@ -392,14 +392,14 @@ describe('discord interactions 路由（#538 写路径收口）', () => {
     expect(mockAgentStop).toHaveBeenCalledTimes(1);
   });
 
-  it('retry-new 按钮 → unclaim + updateMetadata 语义口合并（resumeAfterRetry + freshPrompt）', async () => {
+  it('retry-new 按钮 → unclaim + ExecutionJournal.markRetry 命名命令落档（freshPrompt）', async () => {
     const res = await postInteraction(button('retry-new:wu-1'));
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body.data.content).toContain('🔄');
 
     expect(mockUnclaim).toHaveBeenCalledWith('wu-1');
-    expect(mockUpdateMetadata).toHaveBeenCalledWith('wu-1', { resumeAfterRetry: true, freshPrompt: true });
+    expect(mockUpdateMetadata).toHaveBeenCalledWith('wu-1', { freshPrompt: true });
     expect(mockFileStore.updateMetadata).not.toHaveBeenCalled();
   });
 

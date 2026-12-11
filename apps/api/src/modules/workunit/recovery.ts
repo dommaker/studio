@@ -9,7 +9,7 @@ import type { WorkUnitSnapshotReader } from './workunit-read-ports.js';
 import { withDirectoryCapability } from '@dommaker/studio-shared/node';
 import { execTrustedAgentGitAsync } from '../../core/exec-async.js';
 import { verificationFromMetadata, type WorkUnitData } from './workunit-crud.js';
-import { parseWuMetadata } from './wu-metadata.js';
+import { parseSnapshotMetadata } from './run-partitions.js';
 import { consumeTranscript, parseTranscriptStepRef, reconcileTranscriptAssignments, transcriptStepRef } from '../transcripts/index.js';
 
 export interface RecoveryRepositoryState {
@@ -67,7 +67,7 @@ export function createRecoveryPacket(
   snapshot: WorkUnitSnapshot,
   repository: RecoveryRepositoryState | null,
 ): RecoveryPacket {
-  const metadata = parseWuMetadata(snapshot.metadata);
+  const metadata = parseSnapshotMetadata(snapshot);
   const steps = snapshot.stepRecords ?? [];
   const latestAc = new Map<string, StepAcProgress>();
   for (const step of steps) {
@@ -113,7 +113,7 @@ export async function loadRecoveryPacket(
 ): Promise<RecoveryPacket | null> {
   const snapshot = (await reader.list({ id: wu.id }))[0];
   if (!snapshot) return null;
-  const metadata = parseWuMetadata(snapshot.metadata);
+  const metadata = parseSnapshotMetadata(snapshot);
   const assignment = (snapshot.assignments ?? []).find(item => item.id === snapshot.currentAssignmentId);
   const root = assignment?.worktreePath
     ?? metadata.worktreePath

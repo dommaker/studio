@@ -8,6 +8,7 @@ import * as os from 'node:os';
 import { eventBus, FileStore } from '@dommaker/studio-shared';
 import { getChannelConfigStore, getChannelMessageStore, initStore } from '../../../core/store.js';
 import { WorkUnitService } from '../workunit-review.js';
+import { ExecutionJournal } from '../execution-journal.js';
 import { getChannelMessageService } from '../../channels/channel-message.service.js';
 
 const { mockHostExecFile, mockExecSh, mockPrepareVerificationSandbox } = vi.hoisted(() => {
@@ -698,7 +699,12 @@ describe('WorkUnit API service', () => {
       if (scripts) {
         fs.writeFileSync(path.join(worktreePath, 'package.json'), JSON.stringify({ scripts }));
       }
-      await service.update(wuId, { metadata: { worktreePath } });
+      await new ExecutionJournal().recordStepResult({
+        wu: (await service.getById(wuId))!, metadata: {}, action: 'progress',
+        result: { action: 'progress', summary: 'seed worktree', metadataUpdates: { worktreePath } },
+        guardUpdates: {}, freshnessUpdates: {},
+        bookkeeping: { stepCount: 1, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
+      });
       return worktreePath;
     }
 

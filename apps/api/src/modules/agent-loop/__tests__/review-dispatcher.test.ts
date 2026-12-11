@@ -19,7 +19,7 @@ import { FileStore, eventBus } from '@dommaker/studio-shared';
 import { stringifyChannels } from '../../../core/persistence/string-array-codec.js';
 import type { AgentProfileData } from '../../agents/persistence-types.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
-import { EffectService, workUnitSnapshotReader } from '../../workunit/index.js';
+import { EffectService, ExecutionJournal, workUnitSnapshotReader } from '../../workunit/index.js';
 import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
 import { ReviewDispatcher, REVIEW_DISPATCH_RETRY_DELAY_MS } from '../review-dispatcher.js';
 import { getAgentStore, getChannelConfigStore, getChannelMessageStore, getWorkUnitStore, initStore } from '../../../core/store.js';
@@ -375,7 +375,12 @@ describe('ReviewDispatcher (AC-4.1 ~ AC-4.5 + F4)', () => {
     await wuService.transitionStatus(child!.id, 'in_review');
     const childMeta = metaOf(child!.metadata);
     childMeta.reviewReport = { approved: true, reason: '代码质量良好' };
-    await wuService.update(child!.id, { metadata: childMeta });
+    await new ExecutionJournal().recordStepResult({
+      wu: child!, metadata: {}, action: 'progress',
+      result: { action: 'progress', summary: 'seed review report', metadataUpdates: { reviewReport: childMeta.reviewReport } },
+      guardUpdates: {}, freshnessUpdates: {},
+      bookkeeping: { stepCount: 1, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
+    });
     await wuService.transitionStatus(child!.id, 'done');
     await dispatcher.waitForSettled();
 
@@ -393,7 +398,12 @@ describe('ReviewDispatcher (AC-4.1 ~ AC-4.5 + F4)', () => {
     await wuService.transitionStatus(child!.id, 'in_review');
     const childMeta = metaOf((await wuService.getById(child!.id))!.metadata);
     childMeta.reviewReport = { approved: true, reason: '代码质量良好' };
-    await wuService.update(child!.id, { metadata: childMeta });
+    await new ExecutionJournal().recordStepResult({
+      wu: child!, metadata: {}, action: 'progress',
+      result: { action: 'progress', summary: 'seed review report', metadataUpdates: { reviewReport: childMeta.reviewReport } },
+      guardUpdates: {}, freshnessUpdates: {},
+      bookkeeping: { stepCount: 1, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
+    });
     await wuService.transitionStatus(child!.id, 'done');
     await dispatcher.waitForSettled();
 
@@ -418,7 +428,12 @@ describe('ReviewDispatcher (AC-4.1 ~ AC-4.5 + F4)', () => {
     await wuService.transitionStatus(child!.id, 'in_review');
     const childMeta = metaOf((await wuService.getById(child!.id))!.metadata);
     childMeta.reviewReport = { approved: true };
-    await wuService.update(child!.id, { metadata: childMeta });
+    await new ExecutionJournal().recordStepResult({
+      wu: child!, metadata: {}, action: 'progress',
+      result: { action: 'progress', summary: 'seed review report', metadataUpdates: { reviewReport: childMeta.reviewReport } },
+      guardUpdates: {}, freshnessUpdates: {},
+      bookkeeping: { stepCount: 1, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
+    });
     await wuService.transitionStatus(child!.id, 'done');
     await dispatcher.waitForSettled();
 
@@ -436,7 +451,12 @@ describe('ReviewDispatcher (AC-4.1 ~ AC-4.5 + F4)', () => {
     await wuService.transitionStatus(child!.id, 'in_review');
     const childMeta = metaOf(child!.metadata);
     childMeta.reviewReport = { approved: false, reason: '缺少错误处理' };
-    await wuService.update(child!.id, { metadata: childMeta });
+    await new ExecutionJournal().recordStepResult({
+      wu: child!, metadata: {}, action: 'progress',
+      result: { action: 'progress', summary: 'seed review report', metadataUpdates: { reviewReport: childMeta.reviewReport } },
+      guardUpdates: {}, freshnessUpdates: {},
+      bookkeeping: { stepCount: 1, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
+    });
     await wuService.transitionStatus(child!.id, 'done');
     await dispatcher.waitForSettled();
 
@@ -704,7 +724,12 @@ describe('ReviewDispatcher (AC-4.1 ~ AC-4.5 + F4)', () => {
     await wuService.transitionStatus(child.id, 'in_review');
     const childMeta = metaOf((await wuService.getById(child.id))!.metadata);
     childMeta.reviewReport = { approved: true, reason: '迟到但通过' };
-    await wuService.update(child.id, { metadata: childMeta });
+    await new ExecutionJournal().recordStepResult({
+      wu: child, metadata: {}, action: 'progress',
+      result: { action: 'progress', summary: 'seed review report', metadataUpdates: { reviewReport: childMeta.reviewReport } },
+      guardUpdates: {}, freshnessUpdates: {},
+      bookkeeping: { stepCount: 1, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
+    });
     await wuService.transitionStatus(child.id, 'done');
 
     await dispatcher.waitForSettled();
@@ -741,7 +766,12 @@ describe('ReviewDispatcher (AC-4.1 ~ AC-4.5 + F4)', () => {
     await wuService.transitionStatus(child.id, 'in_review');
     const childMeta = metaOf((await wuService.getById(child.id))!.metadata);
     childMeta.reviewReport = { approved: false, reason: '缺少错误处理' };
-    await wuService.update(child.id, { metadata: childMeta });
+    await new ExecutionJournal().recordStepResult({
+      wu: child, metadata: {}, action: 'progress',
+      result: { action: 'progress', summary: 'seed review report', metadataUpdates: { reviewReport: childMeta.reviewReport } },
+      guardUpdates: {}, freshnessUpdates: {},
+      bookkeeping: { stepCount: 1, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
+    });
     await wuService.transitionStatus(child.id, 'done');
 
     await dispatcher.waitForSettled();
@@ -768,7 +798,12 @@ describe('ReviewDispatcher (AC-4.1 ~ AC-4.5 + F4)', () => {
     await wuService.transitionStatus(child.id, 'in_review');
     const childMeta = metaOf((await wuService.getById(child.id))!.metadata);
     childMeta.reviewReport = { approved: true, reason: '重复结论' };
-    await wuService.update(child.id, { metadata: childMeta });
+    await new ExecutionJournal().recordStepResult({
+      wu: child, metadata: {}, action: 'progress',
+      result: { action: 'progress', summary: 'seed review report', metadataUpdates: { reviewReport: childMeta.reviewReport } },
+      guardUpdates: {}, freshnessUpdates: {},
+      bookkeeping: { stepCount: 1, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
+    });
     await wuService.transitionStatus(child.id, 'done');
     // 「不发生」断言：settled 后事件链已落定，比定长 sleep 窗口更强
     await dispatcher.waitForSettled();

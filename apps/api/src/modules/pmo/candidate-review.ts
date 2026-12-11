@@ -10,7 +10,8 @@ import { withExecutionRepo } from '../../utils/execution-repo-policy.js';
 import {
   EffectService,
   WorkUnitService,
-  parseWuMetadata,
+  parseSnapshotMetadata,
+  projectSnapshotMetadata,
   workUnitSnapshotReader,
   type EffectRecord,
   type WorkUnitMetadata,
@@ -43,7 +44,7 @@ export function parsePmoCandidateReview(metadata: unknown): {
   projectId: string;
   candidate: PmoCandidate;
 } | null {
-  const value = parseWuMetadata(typeof metadata === 'string' ? metadata : null).pmoCandidateReview;
+  const value = parseSnapshotMetadata({ metadata: typeof metadata === 'string' ? metadata : null }).pmoCandidateReview;
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
   return typeof record.projectId === 'string' && typeof record.candidate === 'object' && record.candidate !== null
@@ -56,12 +57,12 @@ function hash(value: unknown): string {
 }
 
 function isCandidateReview(snapshot: WorkUnitSnapshot): boolean {
-  return parsePmoCandidateReview(snapshot.metadata) !== null;
+  return parsePmoCandidateReview(projectSnapshotMetadata(snapshot)) !== null;
 }
 
 function evidenceRevision(snapshots: WorkUnitSnapshot[]): string {
   return hash(snapshots.filter(snapshot => !isCandidateReview(snapshot)).map(snapshot => {
-    const metadata = parseWuMetadata(snapshot.metadata);
+    const metadata = parseSnapshotMetadata(snapshot);
     return {
       id: snapshot.id,
       status: snapshot.status,
@@ -311,7 +312,7 @@ export class CandidateReviewService {
     });
     if (issues.length === 0) issues.push({ message: typeof summary === 'string' && summary ? summary : '修复整体评审拒绝的问题' });
     const snapshots = await (await workUnitSnapshotReader()).list();
-    const anchor = snapshots.find(snapshot => snapshot.type === 'plan' && parseWuMetadata(snapshot.metadata).pmoId === project.id)
+    const anchor = snapshots.find(snapshot => snapshot.type === 'plan' && parseSnapshotMetadata(snapshot).pmoId === project.id)
       ?? (resultAnchor.parentId ? snapshots.find(snapshot => snapshot.id === resultAnchor.parentId) : resultAnchor)
       ?? resultAnchor;
     const repairIds: string[] = [];
@@ -334,7 +335,7 @@ export class CandidateReviewService {
           pmoCandidateRepair: { projectId: project.id, candidateId: candidate.id, gitRepo: leg.gitRepo },
         },
       }, current => !current.some(snapshot => {
-        const marker = parseWuMetadata(snapshot.metadata).pmoCandidateRepair;
+        const marker = parseSnapshotMetadata(snapshot).pmoCandidateRepair;
         if (typeof marker !== 'object' || marker === null) return false;
         const value = marker as Record<string, unknown>;
         return value.candidateId === candidate.id && value.gitRepo === leg.gitRepo;
@@ -342,7 +343,7 @@ export class CandidateReviewService {
       if (repair) repairIds.push(repair.id);
       else {
         const existing = (await (await workUnitSnapshotReader()).list()).find(snapshot => {
-          const marker = parseWuMetadata(snapshot.metadata).pmoCandidateRepair;
+          const marker = parseSnapshotMetadata(snapshot).pmoCandidateRepair;
           if (typeof marker !== 'object' || marker === null) return false;
           const value = marker as Record<string, unknown>;
           return value.candidateId === candidate.id && value.gitRepo === leg.gitRepo;
@@ -362,7 +363,7 @@ export class CandidateReviewService {
     const snapshots = await this.loadProjectSnapshots(projectId);
     const project = await this.deps.getProject(projectId);
     if (!project) throw new Error(`Project ${projectId} not found`);
-    const existing = allSnapshots.find(snapshot => parsePmoCandidateReview(snapshot.metadata)?.candidate.id === candidate.id);
+    const existing = allSnapshots.find(snapshot => parsePmoCandidateReview(projectSnapshotMetadata(snapshot))?.candidate.id === candidate.id);
     if (existing) {
       if (project.candidateReview?.candidate.id === candidate.id && !project.candidateReview.reviewWorkUnitId) {
         await this.deps.updateProject(projectId, {
@@ -399,9 +400,9 @@ export class CandidateReviewService {
     const review = await this.workUnitService.createGuarded({
       type: 'review', scope, status: 'unassigned', channelId, parentId: anchor.id,
       reqId: anchor.reqId ?? project.reqAlias ?? null, metadata,
-    }, current => !current.some(snapshot => parsePmoCandidateReview(snapshot.metadata)?.candidate.id === candidate.id));
+    }, current => !current.some(snapshot => parsePmoCandidateReview(projectSnapshotMetadata(snapshot))?.candidate.id === candidate.id));
     if (!review) {
-      const adopted = (await (await workUnitSnapshotReader()).list()).find(snapshot => parsePmoCandidateReview(snapshot.metadata)?.candidate.id === candidate.id);
+      const adopted = (await (await workUnitSnapshotReader()).list()).find(snapshot => parsePmoCandidateReview(projectSnapshotMetadata(snapshot))?.candidate.id === candidate.id);
       if (adopted) return { reviewWorkUnitId: adopted.id, duplicatePrevented: true };
       throw new Error('整体评审建单被并发守卫拒绝且找不到既有评审');
     }
@@ -414,12 +415,12 @@ export class CandidateReviewService {
   }
 
   private reviewScope(project: ProjectData, candidate: PmoCandidate, snapshots: WorkUnitSnapshot[]): string {
-    const acceptance = snapshots.flatMap(snapshot => parseWuMetadata(snapshot.metadata).ac ?? []);
+    const acceptance = snapshots.flatMap(snapshot => parseSnapshotMetadata(snapshot).ac ?? []);
     const legs = candidate.legs.map(leg => {
-      const evidence = snapshots.filter(snapshot => matchWuToLeg(snapshot.metadata, leg)
-        || !candidate.legs.some(other => matchWuToLeg(snapshot.metadata, other)))
+      const evidence = snapshots.filter(snapshot => matchWuToLeg(projectSnapshotMetadata(snapshot), leg)
+        || !candidate.legs.some(other => matchWuToLeg(projectSnapshotMetadata(snapshot), other)))
         .map(snapshot => {
-          const metadata = parseWuMetadata(snapshot.metadata);
+          const metadata = parseSnapshotMetadata(snapshot);
           return {
             id: snapshot.id,
             status: snapshot.status,

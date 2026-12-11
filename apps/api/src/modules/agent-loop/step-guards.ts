@@ -34,8 +34,8 @@ export interface StepGuardCtx {
 /** 守卫链外部依赖。前四项为编排层绑定（agent-loop 注入），无默认实现；
  *  其余为开关/数据源，默认 = 生产实现，单测整体注入伪实现。 */
 export interface StepGuardDeps {
-  /** B2: WU metadata 写盘留痕（agent-loop 注入 workUnitService.update(id, { metadata })） */
-  updateWuMetadata: (wuId: string, metadata: WorkUnitMetadata) => Promise<unknown>;
+  /** B2: 测试特征 WU 守卫留痕（agent-loop 注入 ExecutionJournal.markTestWorkUnitGuard） */
+  markTestWorkUnitGuard: (wuId: string, reason: string) => Promise<unknown>;
   /** B2: 关闭 WU（agent-loop 注入 workUnitService.transitionStatus(id, 'closed')） */
   closeWu: (wuId: string) => Promise<unknown>;
   /** B2: 频道留痕（agent-loop 注入 postToDiscussionSpace） */
@@ -112,9 +112,8 @@ export async function runStepGuards(
     logger.warn('[AgentLoop] Test-like WorkUnit guarded — closing without execution', {
       workUnitId: wu.id, scope: wu.scope,
     });
-    await deps.updateWuMetadata(wu.id, {
-      ...metadata, testWorkUnitGuard: true, blockReason: 'test-wu-guard: 测试特征任务，守卫关闭',
-    }).catch(err => logger.warn('[AgentLoop] test-wu guard metadata write failed', { workUnitId: wu.id, error: String(err) }));
+    await deps.markTestWorkUnitGuard(wu.id, 'test-wu-guard: 测试特征任务，守卫关闭')
+      .catch(err => logger.warn('[AgentLoop] test-wu guard metadata write failed', { workUnitId: wu.id, error: String(err) }));
     if (wu.status !== 'closed') {
       await deps.closeWu(wu.id)
         .catch(err => logger.warn('[AgentLoop] test-wu guard close failed', { workUnitId: wu.id, error: String(err) }));

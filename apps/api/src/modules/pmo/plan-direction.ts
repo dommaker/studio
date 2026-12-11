@@ -25,7 +25,7 @@
  */
 
 import { FileStore } from '@dommaker/studio-shared';
-import { WorkUnitService, WaitingGate, type WorkUnitData } from '../workunit/index.js';
+import { WorkUnitService, type WorkUnitData } from '../workunit/index.js';
 import { parseWuMetadata } from '../workunit/index.js';
 import { resumeWaitingWorkUnit } from '../workunit/index.js';
 import { postWuSystemMessage } from '../workunit/index.js';
@@ -34,8 +34,15 @@ import { createKeyedEnqueue } from './keyed-enqueue.js';
 import { getStore } from '../../core/store.js';
 import { logger } from '@dommaker/studio-shared/node';
 
-/** 载荷校验失败（路由转 400） */
-export class PlanDirectionError extends Error {}
+export type PlanDirectionErrorCode = 'NOT_FOUND' | 'NOT_BLOCKED' | 'NO_PENDING_DIRECTION' | 'INVALID_DIRECTION';
+
+/** 方向锁定用例/载荷错误（路由按 code 映射 404/409/400） */
+export class PlanDirectionError extends Error {
+  constructor(message: string, readonly code: PlanDirectionErrorCode = 'INVALID_DIRECTION') {
+    super(message);
+    this.name = 'PlanDirectionError';
+  }
+}
 
 /** 方向提交形态：选定的候选方向名 + 可选补充说明 */
 export interface PlanDirectionPickInput {
@@ -73,8 +80,29 @@ export function validateDirectionPick(raw: unknown, planDirections: PlanDirectio
   };
 }
 
+/** PMO 方向锁定提交用例：存在性 → blocked → 待选守卫 → 载荷校验 → 落账复活。 */
+export async function submitPlanDirection(
+  workUnitId: string,
+  rawBody: unknown,
+  deps: { service?: Pick<WorkUnitService, 'getById'>; fileStore?: FileStore } = {},
+): Promise<WorkUnitData> {
+  const fileStore = deps.fileStore ?? getStore();
+  const service = deps.service ?? new WorkUnitService(fileStore);
+  const wu = await service.getById(workUnitId);
+  if (!wu) throw new PlanDirectionError(`WorkUnit ${workUnitId} not found`, 'NOT_FOUND');
+  if (wu.status !== 'blocked') {
+    throw new PlanDirectionError(`WorkUnit 当前状态为 ${wu.status}，仅 blocked（方向锁定挂起）可提交方向选定`, 'NOT_BLOCKED');
+  }
+  const meta = parseWuMetadata(wu.metadata);
+  if (!meta.planDirections || !Array.isArray(meta.planDirections.options) || meta.planDirections.options.length === 0) {
+    throw new PlanDirectionError('该任务无待选的方向锁定（planDirections 为空）', 'NO_PENDING_DIRECTION');
+  }
+  const pick = validateDirectionPick(rawBody, meta.planDirections);
+  return applyPlanDirection(workUnitId, pick, fileStore);
+}
+
 /**
- * 应用方向选定：落账（有 pmoId 时）→ 清方向标记 → 组合选定文本复活同会话 → 频道里程碑。
+ * 应用方向选定：落账（有 pmoId 时）→ 组合选定文本复活同会话（同事务清方向等待事实）→ 频道里程碑。
  * @throws Error WU 不存在 / 非 blocked / 无待选 planDirections（路由按文案映射 404/409）
  */
 export async function applyPlanDirection(
@@ -101,10 +129,8 @@ export async function applyPlanDirection(
     await enqueue(pmoId, () => writeDirectionToMap(pmoId, workUnitId, planDirections, selected));
   }
 
-  // 清方向标记（waitingReason/planDirections；waitingForInput 由复活原语清除）
-  await new WaitingGate().apply(workUnitId, { kind: 'clear-plan-direction' });
-
-  // 同会话复活：选定方向文本进 pendingReplies 注入下一步 prompt（sessionId 不动）
+  // 同会话复活：选定方向文本进 pendingReplies 注入下一步 prompt（sessionId 不动）；
+  // waitingReason/planDirections 由 WaitingGate.resume 在同一锁内清除
   const replyText = composeDirectionReply(pick, planDirections, selected);
   const resumed = await resumeWaitingWorkUnit(workUnitId, replyText, fileStore);
   if (!resumed) {

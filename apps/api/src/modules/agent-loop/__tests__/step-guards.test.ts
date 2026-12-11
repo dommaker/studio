@@ -25,7 +25,7 @@ function makeWu(overrides: Partial<WorkUnitData> = {}): WorkUnitData {
 
 /** 默认伪依赖：全部守卫放行（B2 关 / 需求守卫关 / 日预算充足 / 无 WU 预算 / 非 plan） */
 function makeDeps(overrides: Partial<StepGuardDeps> = {}): StepGuardDeps & {
-  updateWuMetadata: ReturnType<typeof vi.fn>;
+  markTestWorkUnitGuard: ReturnType<typeof vi.fn>;
   closeWu: ReturnType<typeof vi.fn>;
   postNotice: ReturnType<typeof vi.fn>;
   eventsFilePath: ReturnType<typeof vi.fn>;
@@ -38,7 +38,7 @@ function makeDeps(overrides: Partial<StepGuardDeps> = {}): StepGuardDeps & {
   notifyBudgetTripped: ReturnType<typeof vi.fn>;
 } {
   return {
-    updateWuMetadata: vi.fn().mockResolvedValue(undefined),
+    markTestWorkUnitGuard: vi.fn().mockResolvedValue(undefined),
     closeWu: vi.fn().mockResolvedValue(undefined),
     postNotice: vi.fn().mockResolvedValue(undefined),
     eventsFilePath: vi.fn().mockReturnValue('/tmp/studio-events.jsonl'),
@@ -63,12 +63,10 @@ describe('step-guards: B2 测试特征 WU 守卫', () => {
     const out = await runStepGuards({ wu: makeWu({ scope: 'tree-tokens test' }), metadata }, deps);
 
     expect(out.result).toEqual({ action: 'skipped', summary: '' });
-    expect(deps.updateWuMetadata).toHaveBeenCalledTimes(1);
-    const [wuId, written] = deps.updateWuMetadata.mock.calls[0] as [string, WorkUnitMetadata];
+    expect(deps.markTestWorkUnitGuard).toHaveBeenCalledTimes(1);
+    const [wuId, reason] = deps.markTestWorkUnitGuard.mock.calls[0] as [string, string];
     expect(wuId).toBe('wu-1');
-    expect(written.triggerId).toBe('t-1'); // 原 metadata 字段保留
-    expect(written.testWorkUnitGuard).toBe(true);
-    expect(written.blockReason).toContain('test-wu-guard');
+    expect(reason).toContain('test-wu-guard');
     expect(deps.closeWu).toHaveBeenCalledWith('wu-1');
     expect(deps.postNotice).toHaveBeenCalledTimes(1);
     expect((deps.postNotice.mock.calls[0] as [string, string])[1]).toContain('测试特征任务');
@@ -81,7 +79,7 @@ describe('step-guards: B2 测试特征 WU 守卫', () => {
     ]) {
       const out = await runStepGuards({ wu: makeWu(), metadata: {} }, deps);
       expect(out.result).toBeNull();
-      expect(deps.updateWuMetadata).not.toHaveBeenCalled();
+      expect(deps.markTestWorkUnitGuard).not.toHaveBeenCalled();
       expect(deps.closeWu).not.toHaveBeenCalled();
       expect(deps.postNotice).not.toHaveBeenCalled();
     }
@@ -96,7 +94,7 @@ describe('step-guards: B2 测试特征 WU 守卫', () => {
 
     expect(out.result?.action).toBe('skipped');
     expect(deps.closeWu).not.toHaveBeenCalled();
-    expect(deps.updateWuMetadata).toHaveBeenCalledTimes(1);
+    expect(deps.markTestWorkUnitGuard).toHaveBeenCalledTimes(1);
     expect(deps.postNotice).toHaveBeenCalledTimes(1);
   });
 
@@ -104,7 +102,7 @@ describe('step-guards: B2 测试特征 WU 守卫', () => {
     const deps = makeDeps({
       testWuGuardEnabled: vi.fn().mockReturnValue(true),
       isTestLikeWorkUnit: vi.fn().mockReturnValue(true),
-      updateWuMetadata: vi.fn().mockRejectedValue(new Error('disk full')),
+      markTestWorkUnitGuard: vi.fn().mockRejectedValue(new Error('disk full')),
       closeWu: vi.fn().mockRejectedValue(new Error('transition failed')),
     });
     const out = await runStepGuards({ wu: makeWu(), metadata: {} }, deps);

@@ -7,7 +7,7 @@ import { FileStore } from '@dommaker/studio-shared';
 import type { RuntimeStateData } from '../persistence-types.js';
 
 import { AgentInstanceService, summarizeRoleStates } from '../agent-instance.service';
-import { WorkUnitService, workUnitSnapshotReader } from '../../workunit/index.js';
+import { parseSnapshotMetadata, WorkUnitService, workUnitSnapshotReader } from '../../workunit/index.js';
 import { getAgentStore, getWorkUnitStore, initStore } from '../../../core/store.js';
 import type { AgentStore } from '../persistence.js';
 
@@ -182,7 +182,7 @@ describe('AgentInstanceService', () => {
       expect(wu!.assigneeId).toBeNull();
       expect(wu!.claimedAt).toBeNull();
       expect(wu!.status).toBe('blocked');
-      const meta = JSON.parse(wu!.metadata!) as { manualRelease?: boolean; manualReleaseReason?: string };
+      const meta = parseSnapshotMetadata(wu!) as { manualRelease?: boolean; manualReleaseReason?: string };
       expect(meta.manualRelease).toBe(true);
       expect(meta.manualReleaseReason).toBe('terminate instance inst-1');
 
