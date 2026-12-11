@@ -1,0 +1,23 @@
+{
+  "web-workunit-metadata": {
+    "apps/web/src/components/channel/ChannelWorkBar.tsx": 2,
+    "apps/web/src/components/channel/WuDetail.tsx": 2,
+    "apps/web/src/components/pmo/pipelineUtils.ts": 2,
+    "apps/web/src/components/workunit/BlockedActions.tsx": 2,
+    "apps/web/src/components/workunit/EvidenceLedger.tsx": 2,
+    "apps/web/src/components/workunit/ExecutionFlow.tsx": 2,
+    "apps/web/src/components/workunit/ExecutionSteps.tsx": 2,
+    "apps/web/src/components/workunit/WuGateActions.tsx": 2,
+    "apps/web/src/pages/WorkUnitDetailPage.tsx": 2,
+    "apps/web/src/utils/wuPmo.ts": 3
+  },
+  "agent-profile-channels": {
+    "apps/web/src/api/channel.ts": 2,
+    "apps/web/src/components/channel/ChannelMemberManager.tsx": 1,
+    "apps/api/src/modules/agents/agent-profile.service.ts": 9,
+    "packages/studio-contract/src/agent-profiles.ts": 3
+  },
+  "workunit-open-metadata-write": {
+    "apps/api/src/modules/triggers/trigger-action.ts": 1
+  }
+}
