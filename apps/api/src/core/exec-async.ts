@@ -40,7 +40,7 @@ export const execAsync = (
     }),
   );
 
-interface ExecFileAsyncOptions { cwd?: string; timeout?: number; maxBuffer?: number }
+interface ExecFileAsyncOptions { cwd?: string; timeout?: number; maxBuffer?: number; allowExitCodes?: readonly number[] }
 
 export const execFileAsync = (
   cmd: string,
@@ -59,10 +59,15 @@ export const execTrustedAgentGitAsync = async (
   opts: ExecFileAsyncOptions = {}
 ): Promise<string> => {
   await assertTrustedAgentGitConfig(args, opts.cwd);
+  const { allowExitCodes, ...execOpts } = opts;
   return runSegmentSpan('exec', execSpanName(['git', ...args].join(' ')), () =>
     new Promise<string>((resolve, reject) => {
-      execFile('git', trustedAgentGitArgs(args), { ...opts, env: trustedAgentGitEnv() },
-        (err, stdout) => (err ? reject(err) : resolve(String(stdout))));
+      execFile('git', trustedAgentGitArgs(args), { ...execOpts, env: trustedAgentGitEnv() },
+        (err, stdout) => {
+          const code = (err as NodeJS.ErrnoException | null)?.code;
+          if (err && !(typeof code === 'number' && allowExitCodes?.includes(code))) return reject(err);
+          resolve(String(stdout));
+        });
     }),
   );
 };

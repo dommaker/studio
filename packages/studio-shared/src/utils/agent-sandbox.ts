@@ -27,6 +27,11 @@ export interface AgentSandboxOptions {
   knowledgeDir?: string;
   /** #767：文档工单的写白名单（worktree 相对路径）；提供后其余工作区只读。 */
   writeScope?: { files: string[]; directories: string[] };
+  /**
+   * 冲突解决专用 profile：仅允许在一次性 linked worktree 内编辑源码并写入 objects 与私有 gitDir；
+   * 共享 common-dir 的 refs/packed-refs/logs 保持只读，不能推进最终目标分支或任何共享 ref。
+   */
+  profile?: 'conflict-resolution';
   ttlMs?: number;
   platform?: NodeJS.Platform;
   /** Deterministic failure seam for rollback tests; production callers omit it. */
@@ -315,21 +320,27 @@ function resolveGitLayout(worktree: string, trustedCommonDir?: string): GitLayou
   return { commonDir: resolved, gitDir, linked: true };
 }
 
-function gitCommitWriteTargets(layout: GitLayout): string[] {
+function gitCommitWriteTargets(layout: GitLayout, conflictResolutionOnly = false): string[] {
   return [
     path.join(layout.commonDir, 'objects'),
-    path.join(layout.commonDir, 'refs'),
-    path.join(layout.commonDir, 'logs'),
+    ...(conflictResolutionOnly ? [] : [
+      path.join(layout.commonDir, 'refs'),
+      path.join(layout.commonDir, 'logs'),
+    ]),
     layout.gitDir,
   ].filter(target => fs.existsSync(target));
 }
 
-async function prepareSandboxPermissions(worktree: string, layout: GitLayout | null): Promise<() => Promise<void>> {
+async function prepareSandboxPermissions(
+  worktree: string,
+  layout: GitLayout | null,
+  conflictResolutionOnly = false,
+): Promise<() => Promise<void>> {
   const restoreWorktree = prepareWorktreePermissions(worktree);
   if (!layout?.linked) return async () => restoreWorktree();
   let releaseCommon: (() => Promise<void>) | undefined;
   try {
-    releaseCommon = await acquireSharedGitPermissions(layout.commonDir, gitCommitWriteTargets(layout));
+    releaseCommon = await acquireSharedGitPermissions(layout.commonDir, gitCommitWriteTargets(layout, conflictResolutionOnly));
   } catch (error) {
     restoreWorktree();
     throw error;
@@ -689,11 +700,18 @@ function prepareWriteScope(worktree: string, scope: AgentSandboxOptions['writeSc
 
 export async function prepareAgentSandbox(opts: AgentSandboxOptions): Promise<AgentSandboxHandle> {
   const worktree = assertSupported(opts);
+  const conflictResolutionOnly = opts.profile === 'conflict-resolution';
+  if (conflictResolutionOnly && opts.writeScope) {
+    throw new Error('conflict-resolution profile requires full disposable worktree edit access, not writeScope');
+  }
   const gitLayout = resolveGitLayout(worktree, opts.gitCommonDir);
+  if (conflictResolutionOnly && !gitLayout?.linked) {
+    throw new Error('conflict-resolution profile requires a linked worktree with trusted gitCommonDir');
+  }
   const writeScope = prepareWriteScope(worktree, opts.writeScope);
   const sandboxHome = path.join(worktree, '.daemon', 'home');
   fs.mkdirSync(sandboxHome, { recursive: true });
-  const restorePermissions = await prepareSandboxPermissions(worktree, gitLayout);
+  const restorePermissions = await prepareSandboxPermissions(worktree, gitLayout, conflictResolutionOnly);
   let identity: ReturnType<typeof issueAgentServiceIdentity> | undefined;
   let broker: Broker | undefined;
   let knowledgeSnapshot: KnowledgeSnapshot | undefined;
@@ -713,6 +731,7 @@ export async function prepareAgentSandbox(opts: AgentSandboxOptions): Promise<Ag
       ['core.fsmonitor', 'false'],
       ['gc.auto', '0'],
       ['credential.helper', ''],
+      ...(conflictResolutionOnly ? [['core.editor', 'true']] : []),
     ];
     const env: NodeJS.ProcessEnv = {
       ...opts.env,
@@ -759,7 +778,7 @@ export async function prepareAgentSandbox(opts: AgentSandboxOptions): Promise<Ag
     }
     if (gitLayout?.linked) {
       args.push('--ro-bind', gitLayout.commonDir, gitLayout.commonDir);
-      for (const target of gitCommitWriteTargets(gitLayout)) args.push('--bind', target, target);
+      for (const target of gitCommitWriteTargets(gitLayout, conflictResolutionOnly)) args.push('--bind', target, target);
       for (const config of ['config', 'config.worktree']) {
         const target = path.join(gitLayout.gitDir, config);
         // 即使宿主尚未创建 config.worktree，也用空文件占住挂载点，禁止 Agent 新建。

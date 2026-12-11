@@ -380,6 +380,75 @@ describe('Linux Agent runner boundary', () => {
     expect(fs.readFileSync(path.join(worktree, '.studio/research/doc.md'), 'utf8')).toBe('review');
   }, 20_000);
 
+  it.skipIf(!hasLinuxSandbox)('conflict-resolution profile allows proposal commits on a disposable worktree without final ref write capability', async () => {
+    const repo = path.join(root, 'repo');
+    const commonDir = path.join(repo, '.git');
+    const conflictWorktree = path.join(root, 'conflict-wt');
+    fs.mkdirSync(repo);
+    const git = (args: string[], cwd = repo) => execFileSync('git', args, { cwd, encoding: 'utf-8' }).trim();
+    git(['init', '-q', '-b', 'main']);
+    git(['config', 'user.email', 'e2e@studio.local']);
+    git(['config', 'user.name', 'E2E']);
+    fs.writeFileSync(path.join(repo, 'shared.txt'), 'base\n');
+    git(['add', 'shared.txt']);
+    git(['commit', '-q', '-m', 'base']);
+    git(['checkout', '-qb', 'task']);
+    fs.writeFileSync(path.join(repo, 'shared.txt'), 'base\ntask\n');
+    git(['commit', '-qam', 'task']);
+    const sourceCommit = git(['rev-parse', 'HEAD']);
+    git(['checkout', '-q', 'main']);
+    fs.writeFileSync(path.join(repo, 'shared.txt'), 'base\nmain\n');
+    git(['commit', '-qam', 'main']);
+    const targetCommit = git(['rev-parse', 'main']);
+    git(['worktree', 'add', '-q', '--detach', conflictWorktree, sourceCommit]);
+    expect(() => git(['merge', '--no-ff', '--no-commit', 'main'], conflictWorktree)).toThrow();
+
+    const refsDir = path.join(commonDir, 'refs');
+    const logsDir = path.join(commonDir, 'logs');
+    const gitConfig = path.join(commonDir, 'config');
+    const beforeRefs = fs.statSync(refsDir);
+    const beforeLogs = fs.statSync(logsDir);
+
+    handle = await prepareAgentSandbox({
+      command: [
+        'printf "base\\nresolved\\n" > shared.txt && git add -- shared.txt',
+        'git commit -q --no-edit',
+        `! git update-ref refs/heads/main HEAD`,
+        `! git branch rogue-branch`,
+        `! git update-ref refs/heads/task HEAD`,
+        `! printf '# agent-write\\n' >> ${JSON.stringify(gitConfig)}`,
+      ].join(' && '),
+      worktree: conflictWorktree,
+      gitCommonDir: commonDir,
+      provider: 'claude',
+      executionId: 'exec-conflict-resolution-profile',
+      env: { PATH: process.env.PATH },
+      egress: [],
+      profile: 'conflict-resolution',
+    });
+    await expect(execSh(handle.command, {
+      cwd: conflictWorktree, env: handle.env, inheritProcessEnv: false, timeoutMs: 10_000,
+    })).resolves.toBeDefined();
+
+    expect(git(['rev-parse', 'main'])).toBe(targetCommit);
+    expect(git(['status', '--porcelain', '--untracked-files=all', '--', '.', ':!.daemon'], conflictWorktree)).toBe('');
+    expect(git(['diff'], conflictWorktree)).toBe('');
+    expect(git(['diff', '--cached'], conflictWorktree)).toBe('');
+    const parents = git(['log', '-1', '--format=%P'], conflictWorktree).split(' ');
+    expect(parents).toEqual([sourceCommit, targetCommit]);
+    expect(fs.statSync(refsDir).gid).toBe(beforeRefs.gid);
+    expect(fs.statSync(refsDir).mode & 0o7777).toBe(beforeRefs.mode & 0o7777);
+    expect(fs.statSync(logsDir).gid).toBe(beforeLogs.gid);
+    expect(fs.statSync(logsDir).mode & 0o7777).toBe(beforeLogs.mode & 0o7777);
+  }, 20_000);
+
+  it.skipIf(!hasLinuxSandbox)('conflict-resolution profile rejects non-linked worktrees fail-closed', async () => {
+    await expect(prepareAgentSandbox({
+      command: 'true', worktree, provider: 'claude', executionId: 'exec-conflict-plain',
+      env: { PATH: process.env.PATH }, egress: [], profile: 'conflict-resolution',
+    })).rejects.toThrow(/conflict-resolution/);
+  });
+
   it('rejects write-scope paths escaping the worktree', async () => {
     await expect(prepareAgentSandbox({
       command: 'true', worktree, provider: 'claude', executionId: 'exec-doc-scope-escape', env: {}, egress: [],

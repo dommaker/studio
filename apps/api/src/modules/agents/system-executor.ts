@@ -33,6 +33,8 @@ export interface SystemExecutorOptions {
   timeoutMs?: number;
   /** 输出缓冲（默认 5MB） */
   maxBuffer?: number;
+  /** 冲突解决专用沙箱 profile：一次性 linked worktree 可提交提案，但共享 refs 只读。 */
+  sandboxProfile?: 'conflict-resolution';
   /** system:tokens 事件的 source 标记（默认 'system-executor'；调用方传入可按任务聚合成本，如 'knowledge-maintenance'）。
    *  同时作为按源默认超时注册表（DEFAULT_TIMEOUT_BY_EVENT_SOURCE）的键。 */
   eventSource?: string;
@@ -136,6 +138,7 @@ export class SystemExecutor {
         IS_SANDBOX: process.env.IS_SANDBOX ?? '1',
         ...(opts.allowedTools ? { CLAUDE_ALLOWED_TOOLS: opts.allowedTools } : {}),
       },
+      ...(opts.sandboxProfile ? { profile: opts.sandboxProfile } : {}),
     });
     let stdout: string;
     try {

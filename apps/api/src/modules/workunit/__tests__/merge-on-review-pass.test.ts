@@ -10,6 +10,8 @@ import { eventBus, FileStore } from '@dommaker/studio-shared';
 import { WorkUnitSnapshotConflictError } from '../persistence.js';
 import { trustedAgentGitArgs } from '@dommaker/studio-shared/node';
 import { WorkUnitService, waitForReviewPassSettled } from '../workunit-review.js';
+import { ExecutionJournal } from '../execution-journal.js';
+import { parseSnapshotMetadata } from '../run-partitions.js';
 import type { WorkUnitMetadata } from '../workunit.types.js';
 import type { WorkUnitData } from '../workunit-crud.js';
 import { mergeWorktreeBranchOnReviewPass, recoverWorktreeMerges, cleanupPrototypeWorktreeOnReviewPass } from '../merge-on-review-pass.js';
@@ -109,7 +111,15 @@ async function createWu(metadata: WorkUnitMetadata, status = 'in_review', type =
   if (!metadata.pmoBranch || metadata.worktreeBranch !== BRANCH) return created;
   const normalized = { ...metadata, worktreeBranch: `task/${created.id}` };
   if (sourceCheckout === null) sourceCheckout = normalized.worktreeBranch!;
-  await wuService.update(created.id, { metadata: normalized });
+  await new ExecutionJournal().recordStepResult({
+    wu: created,
+    metadata,
+    action: 'progress',
+    result: { action: 'progress', summary: 'seed worktree', metadataUpdates: normalized },
+    guardUpdates: {},
+    freshnessUpdates: {},
+    bookkeeping: { stepCount: 1, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
+  });
   return (await wuService.getById(created.id))!;
 }
 
@@ -118,6 +128,7 @@ function mockGit(): void {
   mockExecSh.mockImplementation(async (cmd: string) => {
     if (cmd.includes('--git-common-dir')) return { stdout: `${REPO}/.git\n`, stderr: '' };
     if (cmd.includes('rev-parse --abbrev-ref HEAD')) return { stdout: `${BASE}\n`, stderr: '' };
+    if (cmd.includes('rev-parse refs/heads/')) return { stdout: `${HEAD}\n`, stderr: '' };
     if (cmd.includes('rev-parse HEAD')) return { stdout: `${HEAD}\n`, stderr: '' };
     return { stdout: '', stderr: '' };
   });
@@ -141,6 +152,9 @@ function mockGit(): void {
       for (const file of ['package.json', 'pnpm-lock.yaml']) {
         if (fs.existsSync(path.join(REPO, file))) fs.copyFileSync(path.join(REPO, file), path.join(gitArgs[3], file));
       }
+    }
+    if (gitArgs.includes('worktree') && gitArgs.includes('remove') && gitArgs.at(-1)!.includes('conflict-resolution')) {
+      fs.rmSync(gitArgs.at(-1)!, { recursive: true, force: true });
     }
     mockExecSh(`git ${gitArgs.join(' ')}`, { cwd: opts.cwd, timeoutMs: opts.timeout }).then(
       (result: { stdout: string; stderr: string }) => cb(null, result.stdout, result.stderr),
@@ -266,7 +280,12 @@ describe('B3b-ii: 评审通过后自动合并', () => {
     await wuService.authorizeMandate(wu.id, { id: 'operator-1', type: 'Operator' }, {
       repositories: [{ repo: REPO, leg: BASE }, { repo: REPO, leg: 'pmo/other' }],
     });
-    await wuService.update(wu.id, { metadata: worktreeMeta({ pmoBranch: 'pmo/other' }) });
+    await new ExecutionJournal().recordStepResult({
+      wu, metadata: worktreeMeta(), action: 'progress',
+      result: { action: 'progress', summary: 'switch leg', metadataUpdates: { pmoBranch: 'pmo/other' } },
+      guardUpdates: {}, freshnessUpdates: {},
+      bookkeeping: { stepCount: 1, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
+    });
 
     const outcome = await mergeWorktreeBranchOnReviewPass(wuService, wu, fileStore);
 
@@ -277,6 +296,7 @@ describe('B3b-ii: 评审通过后自动合并', () => {
   it('数据防丢闸：worktree 有未提交改动 → 不合并不强删，WU blocked + 频道列清单转人工', async () => {
     mockExecSh.mockImplementation(async (cmd: string) => {
       if (cmd.includes('status --porcelain')) return { stdout: ' M README.md\n?? .studio/AGENTS.generated.md\n', stderr: '' };
+      if (cmd.includes('rev-parse refs/heads/')) return { stdout: `${HEAD}\n`, stderr: '' };
       if (cmd.includes('rev-parse HEAD')) return { stdout: `${HEAD}\n`, stderr: '' };
       return { stdout: '', stderr: '' };
     });
@@ -395,6 +415,7 @@ describe('B3b-ii: 评审通过后自动合并', () => {
     mockExecSh.mockImplementation(async (command: string) => {
       if (command.includes('worktree remove') && command.includes('pmo-proj-1')) throw new Error('integration busy');
       if (command.includes('--git-common-dir')) return { stdout: `${REPO}/.git\n`, stderr: '' };
+      if (command.includes('rev-parse refs/heads/')) return { stdout: `${HEAD}\n`, stderr: '' };
       if (command.includes('rev-parse HEAD')) return { stdout: `${HEAD}\n`, stderr: '' };
       return { stdout: '', stderr: '' };
     });
@@ -463,6 +484,7 @@ describe('B3b-ii: 评审通过后自动合并', () => {
       if (cmd.includes('worktree add') && cmd.includes('pmo-proj-1')) {
         throw new Error('PMO-11 is already checked out at /elsewhere');
       }
+      if (cmd.includes('rev-parse refs/heads/')) return { stdout: `${HEAD}\n`, stderr: '' };
       if (cmd.includes('rev-parse HEAD')) return { stdout: `${HEAD}\n`, stderr: '' };
       return { stdout: '', stderr: '' };
     });
@@ -599,282 +621,296 @@ describe('B3b-ii: 评审通过后自动合并', () => {
     );
   });
 
-  it('冲突重试成功：首次 merge 失败 → abort → worktree rebase 到 base → 再 merge 成功', async () => {
-    let mergeAttempts = 0;
+  const SOURCE_HEAD = 'a'.repeat(40);
+  const TARGET_HEAD = 'b'.repeat(40);
+  const PROPOSAL_HEAD = 'c'.repeat(40);
+  const AUTO_TREE = 'd'.repeat(40);
+  const PROPOSAL_TREE = 'e'.repeat(40);
+
+  function mockConflictProposalGit(options: {
+    conflictFiles?: string[];
+    llmLeavesConflicts?: boolean;
+    llmLeavesDirty?: boolean;
+    proposalParents?: string;
+    changedPaths?: string[];
+    targetAdvancesDuringLlm?: boolean;
+    sourceChangesDuringLlm?: boolean;
+    llmResult?: { output: string; durationMs: number };
+    proposalFileContent?: string;
+  } = {}): { conflictPath: () => string | null } {
+    const conflicts = options.conflictFiles ?? ['src/a.ts'];
+    let llmCalled = false;
+    let conflictPath: string | null = null;
+    let targetHead = TARGET_HEAD;
+    let sourceHead = SOURCE_HEAD;
+    mockSystemExecRun.mockImplementation(async (_prompt: string, opts: { cwd: string }) => {
+      llmCalled = true;
+      if (opts.cwd !== conflictPath) throw new Error('LLM must run in disposable conflict worktree');
+      if (options.targetAdvancesDuringLlm) targetHead = 'f'.repeat(40);
+      if (options.sourceChangesDuringLlm) sourceHead = '0'.repeat(40);
+      return { output: options.llmResult?.output ?? 'resolved', usage: undefined, durationMs: options.llmResult?.durationMs ?? 100 };
+    });
     mockExecSh.mockImplementation(async (cmd: string) => {
-      if (cmd.includes('merge --no-ff')) {
-        mergeAttempts++;
-        if (mergeAttempts === 1) throw new Error('CONFLICT: content');
+      if (cmd.includes('--git-common-dir')) return { stdout: `${REPO}/.git\n`, stderr: '' };
+      if (cmd.includes('rev-parse --abbrev-ref HEAD')) return { stdout: `${BASE}\n`, stderr: '' };
+      if (cmd.includes(`rev-parse refs/heads/${BASE}`)) return { stdout: `${targetHead}\n`, stderr: '' };
+      if (cmd.includes('rev-parse refs/heads/task/')) return { stdout: `${sourceHead}\n`, stderr: '' };
+      if (cmd.includes('rev-parse HEAD')) {
+        if (conflictPath && cmd.includes(`-C ${conflictPath}`)) return { stdout: `${llmCalled ? PROPOSAL_HEAD : SOURCE_HEAD}\n`, stderr: '' };
+        return { stdout: `${llmCalled ? targetHead : HEAD}\n`, stderr: '' };
+      }
+      if (cmd.includes('worktree add')) {
+        conflictPath = cmd.split(' ').find(part => part.includes('conflict-resolution')) ?? null;
+        if (conflictPath) fs.mkdirSync(conflictPath, { recursive: true });
         return { stdout: '', stderr: '' };
       }
-      if (cmd.includes('rev-parse HEAD')) return { stdout: `${HEAD}\n`, stderr: '' };
+      if (cmd.includes(' rebase -- ')) throw new Error('rebase conflict');
+      if (cmd.includes('merge --no-ff --no-commit')) throw new Error('CONFLICT: content');
+      if (cmd.includes('merge --no-ff')) {
+        if (conflictPath && cmd.includes(`-C ${conflictPath}`)) return { stdout: '', stderr: '' };
+        if (!llmCalled) throw new Error('CONFLICT: content');
+        targetHead = HEAD;
+        return { stdout: '', stderr: '' };
+      }
+      if (cmd.includes('diff --name-only --diff-filter=U')) {
+        return { stdout: llmCalled && !options.llmLeavesConflicts ? '' : `${conflicts.join('\n')}\n`, stderr: '' };
+      }
+      if (cmd.includes('status --porcelain')) {
+        return { stdout: conflictPath && cmd.includes(`-C ${conflictPath}`) && llmCalled && options.llmLeavesDirty ? ' M src/a.ts\n' : '', stderr: '' };
+      }
+      if (cmd.includes('rev-parse --git-path')) return { stdout: path.join(REPO, '.git', 'nonexistent'), stderr: '' };
+      if (cmd.includes('log -1 --format=%P')) {
+        return { stdout: `${options.proposalParents ?? `${SOURCE_HEAD} ${TARGET_HEAD}`}\n`, stderr: '' };
+      }
+      if (cmd.includes('merge-tree --write-tree')) return { stdout: `${AUTO_TREE}\n`, stderr: '' };
+      if (cmd.includes('rev-parse') && cmd.includes('^{tree}')) return { stdout: `${PROPOSAL_TREE}\n`, stderr: '' };
+      if (cmd.includes('diff --name-only')) return { stdout: `${(options.changedPaths ?? conflicts).join('\n')}\n`, stderr: '' };
+      if (cmd.includes(`show ${PROPOSAL_HEAD}:`)) return { stdout: options.proposalFileContent ?? 'resolved\n', stderr: '' };
       return { stdout: '', stderr: '' };
+    });
+    return { conflictPath: () => conflictPath };
+  }
+
+  it('冲突成功解决：真实目标 abort 后由一次性工作区交 LLM 提案，Delivery 重新取锁核验并执行最终 merge', async () => {
+    const scene = mockConflictProposalGit({
+      conflictFiles: ['src/a.ts', 'src/b.ts'],
+      llmResult: { output: 'resolved src/a.ts src/b.ts; green', durationMs: 5678 },
     });
     const wu = await createWu(worktreeMeta());
 
     const outcome = await mergeWorktreeBranchOnReviewPass(wuService, wu, fileStore);
 
     expect(outcome).toEqual({ attempted: true, merged: true, mergeCommit: HEAD });
-    expect(mergeAttempts).toBe(2);
-    const cmds = calledCommands();
-    const rebaseCmd = cmds.find(c => c.includes(`rebase -- ${BASE}`));
-    expect(rebaseCmd).toBeDefined();
-    expect(rebaseCmd).toContain(WT);
-    // 命令顺序：merge → abort → rebase → merge
-    const mergeIdx = cmds.map((c, i) => c.includes('merge --no-ff') ? i : -1).filter(i => i >= 0);
-    const abortIdx = cmds.findIndex(c => c.includes('merge --abort'));
-    const rebaseIdx = cmds.findIndex(c => c.includes(`rebase -- ${BASE}`));
-    expect(mergeIdx).toHaveLength(2);
-    expect(abortIdx).toBeGreaterThan(mergeIdx[0]);
-    expect(rebaseIdx).toBeGreaterThan(abortIdx);
-    expect(mergeIdx[1]).toBeGreaterThan(rebaseIdx);
-
-    const updated = await wuService.getById(wu.id);
-    expect(updated!.status).not.toBe('blocked');
-    const meta = JSON.parse(updated!.metadata!) as WorkUnitMetadata;
-    expect(meta.mergedAt).toBeDefined();
-  });
-
-  it('冲突兜底转人工（rebase 冲突，LLM 解后仍有残留冲突）：LLM 尝试过 → 清理现场 → WU blocked + 频道转人工', async () => {
-    mockExecSh.mockImplementation(async (cmd: string) => {
-      if (cmd.includes('merge --no-ff')) throw new Error('CONFLICT: content');
-      if (cmd.includes(`rebase -- ${BASE}`)) throw new Error('rebase conflict');
-      if (cmd.includes('diff --name-only --diff-filter=U')) {
-        return { stdout: 'src/a.ts\nsrc/b.ts\n', stderr: '' };
-      }
-      return { stdout: '', stderr: '' };
-    });
-    const wu = await createWu(worktreeMeta());
-
-    const outcome = await mergeWorktreeBranchOnReviewPass(wuService, wu, fileStore);
-
-    expect(outcome).toEqual({ attempted: true, merged: false, conflictFiles: ['src/a.ts', 'src/b.ts'] });
-    // LLM 解冲突已尝试（spawn cwd = rebase 现场 worktree），但 mock 下冲突清单不变 → 判定未解完 → 兜底
-    expect(mockLoadSingleSkill).toHaveBeenCalledWith('resolving-merge-conflicts');
-    expect(mockSystemExecRun).toHaveBeenCalledTimes(1);
-    expect(mockSystemExecRun.mock.calls[0][1]).toEqual(expect.objectContaining({ cwd: WT, eventSource: 'merge-conflict-resolution' }));
-    const cmds = calledCommands();
-    // 现场清理：LLM 兜底后 rebase --abort 执行过；不清理 worktree/分支（留人工）
-    expect(cmds.some(c => c.includes('rebase --abort'))).toBe(true);
-    expect(cmds.some(c => c.includes('worktree remove'))).toBe(false);
-    expect(cmds.some(c => c.includes('branch -d'))).toBe(false);
-
-    const updated = await wuService.getById(wu.id);
-    expect(updated!.status).toBe('blocked');
-    const meta = JSON.parse(updated!.metadata!) as WorkUnitMetadata;
-    expect(meta.mergeConflict).toBe(true);
-    expect(meta.conflictFiles).toEqual(['src/a.ts', 'src/b.ts']);
-    expect(meta.mergedAt).toBeUndefined();
-    // LLM 解冲突审计落档：未解完（仍有残留冲突）
-    expect(meta.mergeResolution).toEqual(expect.objectContaining({ ok: false, state: 'rebase', cwd: WT }));
-    expect(meta.mergeResolution!.error).toContain('仍有 2 个冲突文件');
-
-    const msgs = await studioMessages(wu.id);
-    expect(msgs).toHaveLength(1);
-    expect(msgs[0].content).toContain('转人工');
-    expect(msgs[0].content).toContain('src/a.ts');
-    expect(msgs[0].content).toContain('src/b.ts');
-    // 2026-07 PMO-flow UX（§6-3）：blocked 转人工 → 以里程碑消息委托 wu-messenger
-    expect(mockPostWuSystemMessage).toHaveBeenCalledWith(
-      expect.objectContaining({ id: wu.id }),
-      expect.stringContaining('转人工'),
-      expect.objectContaining({ milestone: true, fileStore }),
-    );
-  });
-
-  it('冲突兜底转人工（rebase 成功但二次 merge 仍冲突，LLM 解后仍有残留）：冲突文件取自合并目标现场', async () => {
-    let mergeAttempts = 0;
-    mockExecSh.mockImplementation(async (cmd: string) => {
-      if (cmd.includes('merge --no-ff')) {
-        mergeAttempts++;
-        throw new Error('CONFLICT: content');
-      }
-      if (cmd.includes('diff --name-only --diff-filter=U')) {
-        return { stdout: 'src/x.ts\n', stderr: '' };
-      }
-      return { stdout: '', stderr: '' };
-    });
-    const wu = await createWu(worktreeMeta());
-
-    const outcome = await mergeWorktreeBranchOnReviewPass(wuService, wu, fileStore);
-
-    expect(outcome).toEqual({ attempted: true, merged: false, conflictFiles: ['src/x.ts'] });
-    expect(mergeAttempts).toBe(2);
-    const cmds = calledCommands();
-    expect(cmds.some(c => c.includes(`rebase -- ${BASE}`))).toBe(true);
-    expect(cmds.filter(c => c.includes('merge --abort'))).not.toHaveLength(0);
-
-    const updated = await wuService.getById(wu.id);
-    expect(updated!.status).toBe('blocked');
-    const msgs = await studioMessages(wu.id);
-    expect(msgs[0].content).toContain('src/x.ts');
-  });
-
-  it('冲突保留现场交 LLM 解（rebase 冲突）：不先 abort；LLM 解完 rebase → 重放 merge 成功 → verify 绿 → merged', async () => {
-    let mergeAttempts = 0;
-    let llmCalled = false;
-    mockSystemExecRun.mockImplementation(async () => {
-      llmCalled = true;
-      return { output: 'resolved src/a.ts src/b.ts; typecheck+test green', usage: undefined, durationMs: 5678 };
-    });
-    mockExecSh.mockImplementation(async (cmd: string) => {
-      if (cmd.includes('merge --no-ff')) {
-        mergeAttempts++;
-        if (mergeAttempts === 1) throw new Error('CONFLICT: content');
-        return { stdout: '', stderr: '' }; // LLM 解完 rebase 后重放成功
-      }
-      if (cmd.includes(`rebase -- ${BASE}`)) throw new Error('rebase conflict');
-      if (cmd.includes('diff --name-only --diff-filter=U')) {
-        // LLM 调用前：rebase 现场有冲突；LLM 调用后：已解清
-        return { stdout: llmCalled ? '' : 'src/a.ts\nsrc/b.ts\n', stderr: '' };
-      }
-      if (cmd.includes('rev-parse HEAD')) return { stdout: `${HEAD}\n`, stderr: '' };
-      return { stdout: '', stderr: '' };
-    });
-    const wu = await createWu(worktreeMeta());
-
-    const outcome = await mergeWorktreeBranchOnReviewPass(wuService, wu, fileStore);
-
-    expect(outcome).toEqual({ attempted: true, merged: true, mergeCommit: HEAD });
-    expect(mergeAttempts).toBe(2); // 首次失败 + LLM 解完 rebase 后重放
-    // spawn 一次性解冲突会话：skill 全文作 systemPrompt，cwd = rebase 现场（worktree）
+    const disposablePath = scene.conflictPath()!;
+    expect(disposablePath).toContain(`conflict-resolution/${wu.id}-`);
     expect(mockLoadSingleSkill).toHaveBeenCalledWith('resolving-merge-conflicts');
     expect(mockSystemExecRun).toHaveBeenCalledTimes(1);
     const [prompt, spawnOpts] = mockSystemExecRun.mock.calls[0] as [string, Record<string, unknown>];
     expect(spawnOpts).toEqual(expect.objectContaining({
-      cwd: WT,
+      cwd: disposablePath,
       systemPrompt: 'SKILL 流程卡全文',
       eventSource: 'merge-conflict-resolution',
+      sandboxProfile: 'conflict-resolution',
     }));
-    expect(prompt).toContain(`cwd: ${WT}`);
-    expect(prompt).toContain('rebase 进行中');
-    expect(prompt).toContain(`目标分支: ${BASE}`);
-    expect(prompt).toContain(`来源分支: ${BRANCH}`);
-    expect(prompt).toContain('src/a.ts');
-    const cmds = calledCommands();
-    // 现场保留：rebase --abort 从未执行（LLM 解成功，无需兜底清理）
-    expect(cmds.some(c => c.includes('rebase --abort'))).toBe(false);
+    expect(prompt).toContain(`cwd: ${disposablePath}`);
+    expect(prompt).toContain(`目标提交 ${TARGET_HEAD}`);
+    expect(prompt).toContain(`来源提交 ${SOURCE_HEAD}`);
+    expect(prompt).not.toContain(WT);
 
-    const updated = await wuService.getById(wu.id);
-    expect(updated!.status).not.toBe('blocked');
-    const meta = JSON.parse(updated!.metadata!) as WorkUnitMetadata;
-    expect(meta.mergedAt).toBeDefined();
-    // LLM 解冲突审计落档：成功 + 输出摘要
+    const cmds = calledCommands();
+    expect(cmds.some(c => c.includes(`git -C ${disposablePath} merge --no-ff --no-commit`))).toBe(true);
+    expect(cmds.some(c => c.includes(`merge --no-ff -m merge: ${wu.id} 实现登录接口 -- ${PROPOSAL_HEAD}`))).toBe(true);
+    expect(cmds.some(c => c.includes('worktree remove') && c.includes(disposablePath))).toBe(true);
+    expect(cmds.some(c => c.includes(`rebase -- ${BASE}`))).toBe(false);
+    expect(fs.existsSync(disposablePath)).toBe(false);
+
+    const meta = JSON.parse((await wuService.getById(wu.id))!.metadata!) as WorkUnitMetadata;
     expect(meta.mergeResolution).toEqual(expect.objectContaining({
-      ok: true, state: 'rebase', cwd: WT, durationMs: 5678,
-      conflictFiles: ['src/a.ts', 'src/b.ts'],
+      ok: true, state: 'merge', cwd: disposablePath, durationMs: 5678,
+      conflictFiles: ['src/a.ts', 'src/b.ts'], proposalCommit: PROPOSAL_HEAD,
+      expectedTargetHead: TARGET_HEAD, expectedSourceHead: SOURCE_HEAD,
     }));
     expect(meta.mergeResolution!.summary).toContain('resolved src/a.ts');
   });
 
-  it('冲突保留现场交 LLM 解（二次 merge 冲突）：LLM 在合并目标目录解 merge → merged', async () => {
-    let mergeAttempts = 0;
-    let llmCalled = false;
-    mockSystemExecRun.mockImplementation(async () => {
-      llmCalled = true;
-      return { output: 'merge committed', usage: undefined, durationMs: 100 };
-    });
-    mockExecSh.mockImplementation(async (cmd: string) => {
-      if (cmd.includes('merge --no-ff')) {
-        mergeAttempts++;
-        throw new Error('CONFLICT: content'); // 首次 + 二次均冲突；LLM 自己 commit merge（无第三次）
-      }
-      if (cmd.includes('diff --name-only --diff-filter=U')) {
-        return { stdout: llmCalled ? '' : 'src/x.ts\n', stderr: '' };
-      }
-      if (cmd.includes('rev-parse HEAD')) return { stdout: `${HEAD}\n`, stderr: '' };
-      return { stdout: '', stderr: '' };
-    });
+  it('冲突兜底转人工（LLM 解后仍有残留冲突）：不执行最终 merge，清理一次性工作区并保留任务 worktree/分支', async () => {
+    const scene = mockConflictProposalGit({ conflictFiles: ['src/a.ts', 'src/b.ts'], llmLeavesConflicts: true });
+    const wu = await createWu(worktreeMeta());
+
+    const outcome = await mergeWorktreeBranchOnReviewPass(wuService, wu, fileStore);
+
+    expect(outcome).toEqual({ attempted: true, merged: false, conflictFiles: ['src/a.ts', 'src/b.ts'], reason: 'conflict' });
+    expect(mockSystemExecRun).toHaveBeenCalledTimes(1);
+    expect(mockSystemExecRun.mock.calls[0][1]).toEqual(expect.objectContaining({
+      cwd: scene.conflictPath(), eventSource: 'merge-conflict-resolution', sandboxProfile: 'conflict-resolution',
+    }));
+    const cmds = calledCommands();
+    expect(cmds.some(c => c.includes(`-- ${PROPOSAL_HEAD}`))).toBe(false);
+    expect(cmds.some(c => c.includes('worktree remove') && c.includes(scene.conflictPath()!))).toBe(true);
+    expect(cmds.some(c => c.includes('worktree remove') && c.includes(WT))).toBe(false);
+    expect(cmds.some(c => c.includes('branch -d'))).toBe(false);
+
+    const meta = JSON.parse((await wuService.getById(wu.id))!.metadata!) as WorkUnitMetadata;
+    expect(meta.mergedAt).toBeUndefined();
+    expect(meta.mergeResolution).toEqual(expect.objectContaining({ ok: false, state: 'merge', cwd: scene.conflictPath() }));
+    expect(meta.mergeResolution!.error).toContain('仍有 2 个未解决冲突文件');
+    expect((await studioMessages(wu.id))[0].content).toContain('转人工');
+  });
+
+  it('冲突提案改动了非冲突文件 → 拒绝并转人工', async () => {
+    mockConflictProposalGit({ conflictFiles: ['src/a.ts'], changedPaths: ['src/a.ts', 'src/unrelated.ts'] });
+    const wu = await createWu(worktreeMeta());
+
+    const outcome = await mergeWorktreeBranchOnReviewPass(wuService, wu, fileStore);
+
+    expect(outcome.merged).toBe(false);
+    const meta = JSON.parse((await wuService.getById(wu.id))!.metadata!) as WorkUnitMetadata;
+    expect(meta.mergedAt).toBeUndefined();
+    expect(meta.mergeResolution!.error).toContain('非冲突文件');
+    expect((await wuService.getById(wu.id))!.status).toBe('blocked');
+  });
+
+  it.each([
+    ['普通冲突块', '<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> task\n'],
+    ['diff3 冲突块', '<<<<<<< HEAD\nours\n||||||| base\nbase\n=======\ntheirs\n>>>>>>> task\n'],
+    ['未闭合起始标记', '<<<<<<< HEAD\nours\n'],
+  ])('冲突提案残留冲突标记（%s）→ 拒绝并转人工', async (_label, content) => {
+    mockConflictProposalGit({ proposalFileContent: content });
+    const wu = await createWu(worktreeMeta());
+
+    const outcome = await mergeWorktreeBranchOnReviewPass(wuService, wu, fileStore);
+
+    expect(outcome.merged).toBe(false);
+    const meta = JSON.parse((await wuService.getById(wu.id))!.metadata!) as WorkUnitMetadata;
+    expect(meta.mergeResolution!.error).toContain('仍残留冲突标记');
+  });
+
+  it('冲突提案含合法 Markdown Setext 标题下划线 → 不误判为冲突标记', async () => {
+    mockConflictProposalGit({ proposalFileContent: '# Title\n=======\n\nBody\n---\n' });
     const wu = await createWu(worktreeMeta());
 
     const outcome = await mergeWorktreeBranchOnReviewPass(wuService, wu, fileStore);
 
     expect(outcome).toEqual({ attempted: true, merged: true, mergeCommit: HEAD });
-    expect(mergeAttempts).toBe(2); // LLM 解 merge 现场后无重放（merge 由 LLM commit）
-    // spawn cwd = 合并目标目录（baseRepo），prompt 指明 merge 现场
-    const [prompt, spawnOpts] = mockSystemExecRun.mock.calls[0] as [string, Record<string, unknown>];
-    expect(spawnOpts).toEqual(expect.objectContaining({ cwd: expect.stringMatching(/^\/proc\/\d+\/fd\/\d+$/) }));
-    expect(prompt).toContain('merge 进行中');
-    const cmds = calledCommands();
-    // 现场保留：LLM 调用后不再有 merge --abort（仅 rebase 重试前清首次现场那一次）
-    expect(cmds.filter(c => c.includes('merge --abort'))).toHaveLength(1);
-
-    const meta = JSON.parse((await wuService.getById(wu.id))!.metadata!) as WorkUnitMetadata;
-    expect(meta.mergedAt).toBeDefined();
-    expect(meta.mergeResolution).toEqual(expect.objectContaining({ ok: true, state: 'merge', cwd: expect.stringMatching(/^\/proc\/\d+\/fd\/\d+$/) }));
   });
 
-  it('LLM 仅清掉冲突文件但源分支未进入目标 HEAD → 不记 merged，回退人工', async () => {
-    let llmCalled = false;
-    mockSystemExecRun.mockImplementation(async () => {
-      llmCalled = true;
-      return { output: 'conflict markers removed, no commit', usage: undefined, durationMs: 100 };
+  it('冲突提案父提交与预期来源/目标 HEAD 不符 → 拒绝并转人工', async () => {
+    mockConflictProposalGit({ proposalParents: `${SOURCE_HEAD} ${'9'.repeat(40)}` });
+    const wu = await createWu(worktreeMeta());
+
+    const outcome = await mergeWorktreeBranchOnReviewPass(wuService, wu, fileStore);
+
+    expect(outcome.merged).toBe(false);
+    const meta = JSON.parse((await wuService.getById(wu.id))!.metadata!) as WorkUnitMetadata;
+    expect(meta.mergedAt).toBeUndefined();
+    expect(meta.mergeResolution!.error).toContain('父提交与本次预期来源/目标 HEAD 不一致');
+  });
+
+  it('LLM 返回前目标分支已前进 → fail-closed，不冒认后续 HEAD', async () => {
+    mockConflictProposalGit({ targetAdvancesDuringLlm: true });
+    const wu = await createWu(worktreeMeta());
+
+    const outcome = await mergeWorktreeBranchOnReviewPass(wuService, wu, fileStore);
+
+    expect(outcome.merged).toBe(false);
+    const updated = await wuService.getById(wu.id);
+    const meta = JSON.parse(updated!.metadata!) as WorkUnitMetadata;
+    expect(updated!.status).toBe('blocked');
+    expect(meta.mergedAt).toBeUndefined();
+    expect(meta.blockReason).toContain('merge-target-advanced');
+    expect(calledCommands().some(c => c.includes(`-- ${PROPOSAL_HEAD}`))).toBe(false);
+  });
+
+  it('LLM 返回前来源分支已变化 → fail-closed，不采用旧提案', async () => {
+    mockConflictProposalGit({ sourceChangesDuringLlm: true });
+    const wu = await createWu(worktreeMeta());
+
+    const outcome = await mergeWorktreeBranchOnReviewPass(wuService, wu, fileStore);
+
+    expect(outcome.merged).toBe(false);
+    const meta = JSON.parse((await wuService.getById(wu.id))!.metadata!) as WorkUnitMetadata;
+    expect(meta.mergedAt).toBeUndefined();
+    expect(meta.blockReason).toContain('merge-source-changed');
+  });
+
+  it('陈旧提案属主 pid 存活但启动时间不符（pid 复用）时不误判为在途，直接重建恢复', async () => {
+    const scene = mockConflictProposalGit();
+    const wu = await createWu(worktreeMeta());
+    await wuService.recordMergeProgress(wu.id, {
+      id: `merge:${wu.id}`, state: 'running', requestedAt: new Date().toISOString(),
+      sourceBranch: BRANCH, targetBranch: BASE,
     });
-    mockExecSh.mockImplementation(async (cmd: string) => {
-      if (cmd.includes('merge --no-ff')) throw new Error('CONFLICT: content');
-      if (cmd.includes(`rebase -- ${BASE}`)) throw new Error('rebase conflict');
-      if (cmd.includes('diff --name-only --diff-filter=U')) return { stdout: llmCalled ? '' : 'src/a.ts\n', stderr: '' };
-      if (cmd.includes('merge-base --is-ancestor')) throw new Error('source is not ancestor');
-      return { stdout: '', stderr: '' };
+    const staleDir = path.join(process.env.WORKTREES_DIR!, 'conflict-resolution', `${wu.id}-stale`);
+    fs.mkdirSync(staleDir, { recursive: true });
+    await wuService.recordMergeResolution(wu.id, {
+      attemptedAt: new Date().toISOString(),
+      ok: false,
+      state: 'merge',
+      cwd: staleDir,
+      conflictFiles: ['src/a.ts'],
+      durationMs: 0,
+      intentId: `merge:${wu.id}`,
+      expectedTargetHead: TARGET_HEAD,
+      expectedSourceHead: SOURCE_HEAD,
+      ownerPid: process.pid,
+      ownerStartedAt: '2000-01-01T00:00:00.000Z',
     });
+    mockSystemExecRun.mockClear();
+
+    const outcome = await mergeWorktreeBranchOnReviewPass(wuService, (await wuService.getById(wu.id))!, fileStore);
+
+    expect(outcome).toEqual({ attempted: true, merged: true, mergeCommit: HEAD });
+    expect(mockSystemExecRun).toHaveBeenCalledTimes(1);
+    expect(mockSystemExecRun.mock.calls[0][1].cwd).not.toBe(staleDir);
+    expect(scene.conflictPath()).not.toBe(staleDir);
+  });
+
+  it('LLM 仅清掉冲突文件但未提交（工作区有未提交杂质）→ 不记 merged，回退人工', async () => {
+    mockConflictProposalGit({ llmLeavesDirty: true });
     const wu = await createWu(worktreeMeta({ worktreePath: undefined }));
 
     const outcome = await mergeWorktreeBranchOnReviewPass(wuService, wu, fileStore);
 
     expect(outcome.merged).toBe(false);
     const updated = await wuService.getById(wu.id);
-    expect(updated!.status).toBe('blocked');
     const meta = JSON.parse(updated!.metadata!) as WorkUnitMetadata;
+    expect(updated!.status).toBe('blocked');
     expect(meta.mergedAt).toBeUndefined();
     expect(meta.mergeResolution).toEqual(expect.objectContaining({ ok: false }));
-    expect(meta.mergeResolution!.error).toContain('未进入目标 HEAD');
+    expect(meta.mergeResolution!.error).toContain('未提交改动');
   });
 
   it('LLM 解冲突失败/超时 → 回退现有 abort + blockForMergeFailure 转人工（兜底不变）', async () => {
+    mockConflictProposalGit();
     mockSystemExecRun.mockRejectedValue(new Error('LLM session timeout'));
-    mockExecSh.mockImplementation(async (cmd: string) => {
-      if (cmd.includes('merge --no-ff')) throw new Error('CONFLICT: content');
-      if (cmd.includes(`rebase -- ${BASE}`)) throw new Error('rebase conflict');
-      if (cmd.includes('diff --name-only --diff-filter=U')) return { stdout: 'src/a.ts\n', stderr: '' };
-      return { stdout: '', stderr: '' };
-    });
     const wu = await createWu(worktreeMeta());
 
     const outcome = await mergeWorktreeBranchOnReviewPass(wuService, wu, fileStore);
 
-    expect(outcome).toEqual({ attempted: true, merged: false, conflictFiles: ['src/a.ts'] });
-    const cmds = calledCommands();
-    // 兜底清理：rebase --abort 执行过；worktree/分支保留
-    expect(cmds.some(c => c.includes('rebase --abort'))).toBe(true);
-    expect(cmds.some(c => c.includes('worktree remove'))).toBe(false);
-    expect(cmds.some(c => c.includes('branch -d'))).toBe(false);
+    expect(outcome).toEqual({ attempted: true, merged: false, conflictFiles: ['src/a.ts'], reason: 'conflict' });
+    expect(calledCommands().some(c => c.includes('worktree remove') && c.includes(WT))).toBe(false);
+    expect(calledCommands().some(c => c.includes('branch -d'))).toBe(false);
 
     const updated = await wuService.getById(wu.id);
-    expect(updated!.status).toBe('blocked');
     const meta = JSON.parse(updated!.metadata!) as WorkUnitMetadata;
+    expect(updated!.status).toBe('blocked');
     expect(meta.mergeConflict).toBe(true);
     expect(meta.mergedAt).toBeUndefined();
-    expect(meta.mergeResolution).toEqual(expect.objectContaining({ ok: false, state: 'rebase' }));
+    expect(meta.mergeResolution).toEqual(expect.objectContaining({ ok: false, state: 'merge' }));
     expect(meta.mergeResolution!.error).toContain('LLM session timeout');
-    const msgs = await studioMessages(wu.id);
-    expect(msgs.some(m => m.content.includes('转人工'))).toBe(true);
+    expect((await studioMessages(wu.id)).some(m => m.content.includes('转人工'))).toBe(true);
   });
 
   it('skill 不可用 → 不 spawn LLM，直接回退 abort + 转人工', async () => {
     mockLoadSingleSkill.mockReturnValue(null);
-    mockExecSh.mockImplementation(async (cmd: string) => {
-      if (cmd.includes('merge --no-ff')) throw new Error('CONFLICT: content');
-      if (cmd.includes(`rebase -- ${BASE}`)) throw new Error('rebase conflict');
-      if (cmd.includes('diff --name-only --diff-filter=U')) return { stdout: 'src/a.ts\n', stderr: '' };
-      return { stdout: '', stderr: '' };
-    });
+    mockConflictProposalGit();
     const wu = await createWu(worktreeMeta());
 
     const outcome = await mergeWorktreeBranchOnReviewPass(wuService, wu, fileStore);
 
     expect(outcome.merged).toBe(false);
     expect(mockSystemExecRun).not.toHaveBeenCalled();
-    expect(calledCommands().some(c => c.includes('rebase --abort'))).toBe(true);
+    expect(calledCommands().some(c => c.includes('merge --abort'))).toBe(true);
     const meta = JSON.parse((await wuService.getById(wu.id))!.metadata!) as WorkUnitMetadata;
     expect(meta.mergeResolution!.ok).toBe(false);
     expect(meta.mergeResolution!.error).toContain('resolving-merge-conflicts 不可用');
@@ -886,6 +922,7 @@ describe('B3b-ii: 评审通过后自动合并', () => {
     fs.writeFileSync(path.join(REPO, 'pnpm-lock.yaml'), '');
     mockExecSh.mockImplementation(async (cmd: string) => {
       if (cmd === 'pnpm exec tsc --noEmit') throw Object.assign(new Error('exit 1'), { stderr: 'TS2322: type mismatch in merged code' });
+      if (cmd.includes('rev-parse refs/heads/')) return { stdout: `${HEAD}\n`, stderr: '' };
       if (cmd.includes('rev-parse HEAD')) return { stdout: `${HEAD}\n`, stderr: '' };
       return { stdout: '', stderr: '' };
     });
@@ -965,6 +1002,7 @@ describe('B3b-ii: 评审通过后自动合并', () => {
     fs.writeFileSync(path.join(REPO, 'pnpm-lock.yaml'), '');
     mockExecSh.mockImplementation(async (cmd: string) => {
       if (cmd.includes('worktree remove')) throw new Error('permission denied');
+      if (cmd.includes('rev-parse refs/heads/')) return { stdout: `${HEAD}\n`, stderr: '' };
       if (cmd.includes('rev-parse HEAD')) return { stdout: `${HEAD}\n`, stderr: '' };
       return { stdout: '', stderr: '' };
     });
@@ -982,6 +1020,7 @@ describe('B3b-ii: 评审通过后自动合并', () => {
     fs.writeFileSync(path.join(REPO, 'pnpm-lock.yaml'), '');
     mockExecSh.mockImplementation(async (cmd: string) => {
       if (cmd.includes('worktree remove')) throw new Error('permission denied');
+      if (cmd.includes('rev-parse refs/heads/')) return { stdout: `${HEAD}\n`, stderr: '' };
       if (cmd.includes('rev-parse HEAD')) return { stdout: `${HEAD}\n`, stderr: '' };
       return { stdout: '', stderr: '' };
     });
@@ -1006,7 +1045,7 @@ describe('B3b-ii: 评审通过后自动合并', () => {
     const commitSnapshot = getWorkUnitStore().commitSnapshot.bind(getWorkUnitStore());
     let failed = false;
     vi.spyOn(getWorkUnitStore(), 'commitSnapshot').mockImplementation(async (event, snapshot, options) => {
-      const metadata = JSON.parse(snapshot.metadata ?? '{}') as WorkUnitMetadata;
+      const metadata = parseSnapshotMetadata(snapshot);
       if (!failed && metadata.mergeReceipt?.merged && metadata.mergeReceipt.verification.status === 'not-run') {
         failed = true;
         throw new Error('receipt store unavailable');
@@ -1035,7 +1074,7 @@ describe('B3b-ii: 评审通过后自动合并', () => {
       const wu = await createWu(worktreeMeta());
       const commitSnapshot = getWorkUnitStore().commitSnapshot.bind(getWorkUnitStore());
       vi.spyOn(getWorkUnitStore(), 'commitSnapshot').mockImplementation(async (event, snapshot, options) => {
-        const metadata = JSON.parse(snapshot.metadata ?? '{}') as WorkUnitMetadata;
+        const metadata = parseSnapshotMetadata(snapshot);
         if (metadata.mergeReceipt?.merged && metadata.mergeReceipt.verification.status === 'not-run') {
           throw new Error('receipt store unavailable');
         }
@@ -1079,6 +1118,7 @@ describe('B3b-ii: 评审通过后自动合并', () => {
         fs.symlinkSync(outside, REPO);
         fs.writeFileSync(path.join(opts.cwd, 'capability-marker'), 'safe');
       }
+      if (cmd.includes('rev-parse refs/heads/')) return { stdout: `${HEAD}\n`, stderr: '' };
       if (cmd.includes('rev-parse HEAD')) return { stdout: `${HEAD}\n`, stderr: '' };
       return { stdout: '', stderr: '' };
     });
@@ -1167,6 +1207,7 @@ describe('B3b-ii: 评审通过后自动合并', () => {
     fs.writeFileSync(path.join(REPO, 'pnpm-lock.yaml'), '');
     mockExecSh.mockImplementation(async (cmd: string) => {
       if (cmd === 'pnpm exec tsc --noEmit') throw Object.assign(new Error('exit 1'), { stderr: 'TS2322: type mismatch' });
+      if (cmd.includes('rev-parse refs/heads/')) return { stdout: `${HEAD}\n`, stderr: '' };
       if (cmd.includes('rev-parse HEAD')) return { stdout: `${HEAD}\n`, stderr: '' };
       return { stdout: '', stderr: '' };
     });
@@ -1201,17 +1242,13 @@ describe('B3b-ii: 评审通过后自动合并', () => {
   it('合并冲突修复后再次评审创建新轮合并，旧冲突回执保留在历史', async () => {
     fs.writeFileSync(path.join(REPO, 'package.json'), JSON.stringify({ scripts: { typecheck: 'tsc' } }));
     fs.writeFileSync(path.join(REPO, 'pnpm-lock.yaml'), '');
-    mockExecSh.mockImplementation(async (cmd: string) => {
-      if (cmd.includes('merge --no-ff') || cmd.includes('rebase --')) throw new Error('CONFLICT: content');
-      if (cmd.includes('diff --name-only --diff-filter=U')) return { stdout: 'src/a.ts\n', stderr: '' };
-      return { stdout: '', stderr: '' };
-    });
+    mockConflictProposalGit({ llmLeavesConflicts: true });
     currentCheckout = 'pmo/feature';
     const wu = await createWu(worktreeMeta({ pmoId: 'pmo-1', pmoBranch: 'pmo/feature' }));
     await wuService.reviewPassed(wu.id);
     await waitForReviewPassSettled();
     const failed = await wuService.getById(wu.id);
-    expect(failed!.status).toBe('blocked');
+    expect(failed!.status, `${failed!.metadata} effects=${JSON.stringify(failed!.effectReceipts)}`).toBe('blocked');
     const failedReceipt = JSON.parse(failed!.metadata!).mergeReceipt as WorkUnitMetadata['mergeReceipt'];
     expect(failedReceipt?.failure?.kind).toBe('conflict');
 
@@ -1230,7 +1267,7 @@ describe('B3b-ii: 评审通过后自动合并', () => {
     }));
     expect(metadata.mergeReceiptHistory).toEqual([failedReceipt]);
     expect(metadata.mergeCleanedAt).toEqual(expect.any(String));
-    expect(calledCommands().filter(command => command.includes('merge --no-ff'))).toHaveLength(2);
+    expect(calledCommands().filter(command => command.includes('merge --no-ff -m'))).toHaveLength(2);
   });
 
   it('并发 reviewPassed 单飞：同一 WU 只执行一次 Git merge', async () => {

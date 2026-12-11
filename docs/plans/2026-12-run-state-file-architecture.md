@@ -1,7 +1,7 @@
 # 运行态单文件提交与 WorkUnit 领域拆分实施计划
 
 日期：2026-12-10
-状态：M0、M1 已完成，M2–M5 待实施
+状态：M0、M1、M2、M3、M4、M5 已完成
 范围：Studio 运行态持久化、WorkUnit 内部领域边界、执行与交付边界
 
 ## 1. 背景与问题
@@ -181,6 +181,14 @@ Studio 继续以 npm 单包分发，用户安装后即可运行，不引入数�
 - 半行 events、legacy pending、缺失或损坏 projection 按现行恢复语义处理后迁移。
 - 不经过全局 events/index/current/manifest 多文件提交即可完成一次新 Run 更新。
 
+#### M2 落地记录（2026-12-11）
+
+- 契约先行修订 `docs/architecture/data-directory-contract.md`（§2①、§4、§5）：登记 `data/workunits/runs/<runId>/state.json`、单文件原子提交协议（tmp + 文件 fsync + rename + 目录 fsync）、派生索引定位、v12 迁移顺序、旧 `events.jsonl`/`index.json`/`current/` 只读遗产与回滚纪律。
+- 新增共享 `@dommaker/studio-shared/run-state`：`RunStateStore<TSnapshot>`（严格 schema 校验、`schemaVersion/runId/revision/updatedAt`、revision CAS、Attempt fencing、启动扫描、内存索引、损坏 fail-closed）与纯恢复 codec（v11 index 双格式 fold、events 归约、半行 fail-closed、legacy-pending 恢复）；`WorkUnitStore` 委托同一 codec，不复制恢复语义。
+- `FileStoreBase` 新增 `writeJsonAtomic`（同目录临时文件 + 文件 fsync + rename + 父目录 fsync，新建 run 目录时连带 fsync `runs/`）与 `syncDirectory`；迁移 runner 的 manifest 写入同样升级为文件+目录 fsync，并支持 `MigrationHooks` 注入故障。
+- `packages/studio-shared/src/migrations/` 接入 v12（`v12-workunit-run-state`，`CURRENT_SCHEMA_VERSION = 12`）：持 `workunits/lock` 先处理 legacy pending/index 再 fold events，逐 Run 原子写并对账 Run 数/ID 集/业务快照（含终态、Attempt、Effect/Receipt、Delivery metadata），通过后才抬 manifest；已有一致 state 跳过重写，删除墓碑不生成 Run，重复迁移字节一致；API 组合根 `core/store.ts` 暴露 `getRunStateStore()`，正常读写仍保留 v11 待 M3 切换。
+- 验证：新增 27 个 RunStateStore 测试（含 4 个真实子进程 `SIGKILL` 中断恢复）、15 个 v12 迁移测试（含 4 个写入故障点、manifest 故障点、对账篡改拦截、真实子进程 `SIGKILL` 续跑）与 API 侧语料等价测试；M0/M1 边界、持久化回归、`pnpm typecheck`、`pnpm lint:cycles` 通过；存储层 `perf/bench.ts` 达标。`pnpm perf:gate` 在基线 `scripts/perf/scale.ts` 父进程未注册 `agentStates` 端口处失败（#770 既有问题，与 M2 无关）。
+
 ### M3：切换读模型、outbox 与恢复
 
 **改动**
@@ -197,6 +205,17 @@ Studio 继续以 npm 单包分发，用户安装后即可运行，不引入数�
 - 删除全部派生索引后重启，列表和点查结果一致。
 - 多角色并发执行、Web 审批和 Delivery 回写不存在丢失更新。
 - 提交后通知在进程重启后可按稳定 ID 恢复，不重复触发已完成副作用。
+
+#### M3 落地记录（2026-12-11）
+
+- 切换读写模型：`WorkUnitStore` 以 `RunStateStore<WorkUnitSnapshot>` 为物理提交引擎，`core/store.ts` 中 `getWorkUnitStore()` 与 `getRunStateStore()` 共享同一实例；正常写只原子提交 `data/workunits/runs/<runId>/state.json`，点查直读目标 state，列表/AgentLoop 观察协调器/恢复包/Effect 与 Delivery 启动恢复统一读内存索引或快照读口，不再以全局 events fold 为恢复前提。旧 v11 协议实现保留在 `persistence/legacy-v11-store.ts` 供迁移等价性测试参照，正常路径不再写 `events.jsonl`/`index.json`/`current/`/`manifest.json`。
+- CAS 与 fencing 兼容：`RunStateStore` 支持锁内 `guard`、`preserveSnapshotUpdatedAt` 与可选 `expectedRevision`；`commitSnapshot` 继续兑现 `expectedUpdatedAt` / `expectedAssignmentId` 冲突语义（抛 `WorkUnitSnapshotConflictError`），多角色并发认领、审批与 Delivery 竞争重试、迟到 Attempt 回写拒绝均保持原行为。
+- Outbox：状态迁移与评审证据写在同一 `state.json` 提交中追加稳定 ID outbox；提交后锁外经 `eventBus` 即时派发（REST/SSE 契约不变），成功后经命令队列 `ackOutbox` 标记 `processedAt`（不改业务 `snapshot.updatedAt`），按 7 天/每 Run 50 条压缩；启动 `reconcileWorkUnitIndex()` 扫描 state 重建索引并续投未处理通知，已完成 Effect 由 Receipt 幂等跳过。删除 Run 直接移除 state 并 best-effort 发 `workunit:removed`。
+- 竞态修复：`RunStateStore.scan()` 只清理属主 pid 已死或超 60s 的孤儿 `.tmp-*`，修复并发读扫描误删活写者临时文件导致 `rename ENOENT` 的问题；跨进程列表经 `workunits/`+`runs/` 目录代际戳自动重扫。
+- 终审修复（6 项持久化竞态与保留纪律）：① `withWriteLock` 在跨进程锁内取样代际，代际戳改为 `runs/` + 各 Run 目录 mtime/ctime，消除放锁后他进程写入被误标新鲜的间隙及 lock 建删自失效；② v12 迁移重入遇已存在损坏 `state.json` 直接拒启不洗白；③ 新增 `RunStateStore.upsert` 锁内原子 check-and-write，`commitSnapshot`/`upsertSnapshot` 消除锁外预读与 `remove` 夹入竞态，`commitRemoval` 去掉多余预读 revision；`upsert` 的 `expectedAssignmentId` fencing 对称校验（含显式 `null`），目标已被并发删除时迟到 Attempt 回写抛冲突，绝不重建 Run/reset revision；④ `scan()` 连续 3 次代际不稳抛带 `runsDir` 错误拒启，不返回空索引；⑤ `remove()` 走 `unlinkFileAtomic` fsync 父目录（含 `afterUnlink` 故障注入与 SIGKILL 恢复测试）；⑥ 30 天窗口内 `activity` 摘要不受 200 条 cap 截断（cap 只作用于无 activity 的普通已处理条目），高频 >200 活动删投影重建完整且重启水位零重复。
+- 评审修复（Overview 指标与启动拒启）：`FileWorkUnitEventLogReader` 升级为 legacy `events.jsonl` + v12 outbox `activity` 摘要的复合已提交事件读口（`WorkUnitEventLogPosition.v12` 按 Run revision 去重，ack 时剥离大快照并保留 30 天/200 条活动摘要），纯 v12 与迁移根的 Overview 新建/认领/NEED_INPUT 统计、重启水位与投影重建均保持原口径；`reconcileWorkUnitIndex()` 移除 non-blocking 吞错，RunState 扫描/校验/恢复失败向上抛错由 `bootstrap()` `exit(1)` 拒启。
+- 测试夹具适配：`skill-demotion.test.ts`、`token-usage.service.test.ts` 与 `scripts/perf/scale.ts` 原先绕过启动迁移直接手写 v11 `index.json` 种子；切换后改为写入等价的 v12 `runs/<id>/state.json`，全部业务断言不变。`scale.ts` 独立 harness 未注册 `ChannelMessageReadPort` / `agentStates` 等端口的既有问题保持原样，未在本票修复。
+- 验证：新增 `run-state-protocol.test.ts`（独立 state 恢复全要素、删派生物重启一致、并发认领/审批/Delivery/迟到 Attempt、outbox 崩溃续投与子进程重启、损坏 fail-closed、真实 REST/SSE）与 `RunStateStore` outbox/并发扫描单测；workunit/agent-loop/events/bootstrap/core/ops/channels/triggers/requirements/pmo/shared run-state/migrations 定向回归 3437 项通过；`pnpm typecheck`、`pnpm lint:cycles`、`pnpm verify` 通过；`pnpm perf:gate` 的 scale 阶段仍停在独立 harness 端口未装配（见交付记录）。
 
 ### M4：拆 WorkUnit 内部领域模型并收敛 metadata
 
@@ -217,6 +236,16 @@ Studio 继续以 npm 单包分发，用户安装后即可运行，不引入数�
 - 既有客户端仍读到相同公开数据；不兼容字段退役单独走契约版本。
 - `pnpm lint:cycles` 不新增豁免。
 
+#### M4 落地记录（2026-12-11）
+
+- **Run 内部 typed 分区与兼容适配**：新增 `workunit/run-partitions.ts`，在同一 `WorkUnitSnapshot`/`state.json` 内定义 `RunTaskState`（列字段 + 静态任务定义视图）、`RunExecutionState`、`RunWaitState`、`RunApprovalState`、`RunDeliveryState`；Attempt 复用 `assignments/currentAssignmentId`，Effect/Receipt 复用 `effects/effectReceipts` 与通用 outbox envelope。不新增持久化文件、不改 `runId`/Assignment ID、不抬 `state.json` `schemaVersion`（additive 可选分区，旧 v12 state 无分区时只读回退 `metadata`）。`projectSnapshotMetadata`/`parseSnapshotMetadata` 作为唯一兼容适配器组合公开 `metadata` JSON（无分区时原串透传），REST/SSE 与内部读口形状和值保持一致。
+- **metadata 普查与写口收编**：完整字段普查表落 `docs/architecture/run-state-writer-inventory.md` §9。`WaitingGate`、`ExecutionJournal`、`WorkUnitLifecycleService.persistSnapshot`、`WorkUnitCrudService.update`、`MandateService`、`legacy-migration.ts` 全部经 `mutatePartition`/`applyMetadataToSnapshot`/`replaceMetadataOnSnapshot` 写入 typed 分区并清除 legacy 同名键。Discord retry、ops trigger-pending 自动关闭留痕、role-memory `memoryExtractedAt`、巡检 opportunity 流转分别收编为 `ExecutionJournal.markRetry`、`DerivationLedger.markAutoClosed/markMemoryExtracted/resolveOpportunity`；`WorkUnitService.updateMetadata` 标 `@deprecated legacy`。AST 边界扫描新增 `domain-metadata-patch` 与分区 mutator 越域检测，开放 `repository.mutate` 白名单仅剩 `derivation-ledger.ts`、`trace-link.ts`。
+- **plan ruling/direction 归 PMO**：`WorkUnitReviewPort` 移除 `validateRulingItems/applyPlanRuling/isPlanRulingError/validateDirectionPick/applyPlanDirection/isPlanDirectionError`；PMO 新增 `submitPlanRuling`/`submitPlanDirection` 用例（404/409/400 守卫与原文案不变）与 `pmo/plan-decision.routes.ts`，由 `route-registry.ts` 挂在 `/api/v1/workunits`（`authNotGuest`），公开 URL/契约/客户端行为不变。`WaitingGate` 删除 `clear-plan-ruling/clear-plan-direction`，`resume` 在同一锁内清等待事实并注入结论回复，WorkUnit 不依赖 PMO 裁决结构。
+- **知识学习组装归知识域**：新增 `knowledge/execution-learning.ts`（`recordStepLearning`/`buildStepLearningSource`），承接原 `loop-record-result.ts` 的 outcome/evidence 派生、`recordOutcome`、`extractFromExecution` 与 `knowledge-extraction` Effect 入队；agent-loop 只传通用步结果，Run 仅持有通用可恢复 Effect envelope 与稳定幂等键。
+- **结构钉线替换为行为契约**：删除 `workunit-service-split.test.ts`、`knowledge-service-structure.test.ts` 及 `knowledge-service.test.ts` 的 prototype 数量钉线，改造 `dependsOn-cleanup.test.ts`；新增 `workunit-service-contract.test.ts`（owner 独立注入 + 门面组合）、`run-domain-partitions.test.ts`（四分区并发/legacy 只读/独立恢复/REST+SSE wire）、`execution-learning.test.ts`、`knowledge-ports-contract.test.ts`、`pmo/__tests__/plan-{ruling,direction}.routes.test.ts`。
+- **运行时防绕过加固（复审）**：`WorkUnitService.update`/`updateMetadata` 运行时统一调用 `assertNoDomainMetadataKeys` 拒绝四分区领域键（含变量/断言/别名/`undefined` 清除，抛 `DOMAIN_METADATA_WRITE_FORBIDDEN`）；分区 mutator 移出公共 barrel；`Trigger executeUpdateAction` 先完整校验再写入；超时释放（`ExecutionJournal.recordTimeoutRelease`）、B2 守卫（`markTestWorkUnitGuard`）、合并清理与冲突审计（`markMergeCleaned`/`recordMergeResolution`）全部收编为命名命令，并补变量形式 patch 运行时拒绝与 Trigger 零副作用测试。
+- **边界与验证**：未改治理手写段，未实施 M5 沙箱/交付权限改造；`pnpm lint:cycles` 零新增豁免。
+
 ### M5：隔离 Agent 执行与最终交付权限
 
 **改动**
@@ -232,6 +261,14 @@ Studio 继续以 npm 单包分发，用户安装后即可运行，不引入数�
 - 使用真实临时 Git 仓库覆盖冲突、冲突解决失败、重复恢复、目标分支已前进和验证失败。
 - LLM 工作区不能直接推进最终目标分支；只有 Delivery 能生成被系统接受的 merge Receipt。
 - 崩溃恢复不会重复合并、冒认后续 HEAD 或清理仍有用途的现场。
+
+#### M5 落地记录（2026-12-11）
+
+- **沙箱最小权限收敛（复用 SEC-05 机制）**：`packages/studio-shared/src/utils/agent-sandbox.ts` 新增可选 `profile: 'conflict-resolution'`（缺省 profile 与普通 Agent、WU verification 权限完全不变）。该 profile 要求标准 linked worktree + 可信 `gitCommonDir`，仅将 `objects/` 与当前一次性 worktree 私有 `gitDir` 挂为可写，共享 `refs/`、`packed-refs`、`logs/` 继承 common-dir 只读挂载；宿主侧 `acquireSharedGitPermissions` 同步只放宽 `objects` 与私有 `gitDir`，不触碰共享 `refs/`、`logs/` 属组与权限。detached HEAD 下 LLM 可正常编辑、暂存、提交候选 merge commit，但 `update-ref`/`branch` 写共享引用被文件系统只读直接拒绝。`SystemExecutorOptions` 与 WorkUnit `execution` 端口透传 `sandboxProfile`。
+- **冲突提案与最终交付两阶段分离**：`merge-on-review-pass.ts` 第一阶段在腿锁内尝试确定性 `git merge --no-ff`；冲突则立即 `merge --abort` 恢复真实目标 checkout，由 Delivery 在 `worktrees/conflict-resolution/<wuId>-<uuid>` 一次性 detached 工作区内先做一次确定性 rebase 重试（k3 复审恢复项）：rebase 成功则记录 `mergeIntent.rebasedSourceHead` 并直接由 Delivery 合入（全程零 LLM，Receipt 记录 `sourceCommit` 供恢复与分支清理核验）；rebase 仍冲突则安全中止并复现 merge 冲突现场，持久化 `mergeResolution`（绑定 `intentId`、预期 `sourceHead`/`targetHead` 与属主 `ownerPid`/`ownerStartedAt`）后释放腿锁。真实任务 worktree 与任务分支在最终合入前均不被改写。LLM 在锁外经 `conflict-resolution` profile 只写该一次性工作区；LLM 返回后重新获取腿锁、重读 WU/Mandate/mergeIntent 与真实分支 HEAD：目标已前进或来源已变化即 fail-closed 转人工，不冒认后续 HEAD。
+- **确定性提案核验与最终 merge**：新增 `merge-conflict-proposal.ts`，在最终写目标前核验工作区无未提交杂质（仅忽略沙箱自身 `.daemon/` HOME）、无进行中 merge/rebase、候选 commit 双父提交精确绑定预期来源/目标 HEAD、相对 `git merge-tree --write-tree --name-only` 自动合并树的改动严格限于冲突文件集合；冲突标记按完整冲突块/未闭合 7 字符标记识别（含 diff3 `|||||||`），单独 `=======` 的 Markdown Setext 标题不误判。全部通过后才由 Delivery 在真实目标 checkout 执行最终 `git merge --no-ff <proposalCommit>`，复核合并树一致、HEAD 与 ancestry 后，经 M4 typed Delivery 命令 `settleMerge` 与持久 Effect/Receipt 落账；`settleMerge` 同步增加回执 `id` 与当前任务/`mergeIntent.id` 绑定（`merge-receipt-mismatch`），拒绝跨任务/跨轮次回执。合并上下文收敛为命名 `ProposalApplyContext`。
+- **恢复、属主判活与清理**：最终 merge 的第二父提交为已核验提案或 rebase commit，`findMergeCommitFromHistory` 按预期第二父提交定位真实 merge commit，崩溃恢复不重复 merge、不冒认后续 HEAD。冲突工作区属主经 `ownerPid` + `/proc` 启动时间判活：属主仍存活时并发非恢复调用返回 `lock-busy`，不清理在用现场、不重复起会话；属主已死或属主缺失时，后续非 recovery 重试即可直接认养合规提案或清理陈旧现场重建，不再依赖 `options.recovery` 才能解开。Phase 2 应用前复核目标 checkout 干净且 HEAD 未偏离；验证/失败/恢复完成后清理一次性冲突工作区，rebase 路径在原分支 tip 未直接合入时经已核验 `sourceCommit` 安全删除任务分支。`core/exec-async.ts` 为 `execTrustedAgentGitAsync` 增加可选 `allowExitCodes`，供 `git merge-tree` 冲突退出码 1 时读取 stdout 树 OID。
+- **测试**：新增 `agent-sandbox.test.ts` 冲突 profile 行为测试、`merge-conflict-delivery.test.ts`（14 项真实临时 Git 仓库测试，含真实沙箱内越权推进拒绝、确定性 rebase 零 LLM 合入/崩溃恢复/rebase 冲突不丢现场、冲突成功/失败、目标前进、目标未提交改动保护、并发在途提案保护、验证失败、两种中断恢复、伪造/跨轮次 Receipt 拒绝、PMO 集成分支冲突）、`merge-on-review-pass-process.test.ts`（锁外提案提交后崩溃恢复、非 recovery 重试认养死属主已提交提案、非 recovery 重试重建未提交死属主现场）及 `merge-on-review-pass.test.ts`（含普通冲突块、diff3 块、未闭合标记与合法 Markdown Setext 标题用例）。`pnpm typecheck`、`pnpm lint:cycles` 零新增豁免通过。
 
 ## 5. 验证策略
 
