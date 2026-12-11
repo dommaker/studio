@@ -59,9 +59,13 @@ function makeWu(id: string, status: string, matchedSkills?: string[]): WorkUnitS
 }
 
 function writeIndex(wus: WorkUnitSnapshot[]): void {
-  const dir = path.join(tmpDir, 'workunits');
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, 'index.json'), JSON.stringify(wus), 'utf-8');
+  for (const wu of wus) {
+    const dir = path.join(tmpDir, 'workunits', 'runs', wu.id);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({
+      schemaVersion: 1, runId: wu.id, revision: 1, updatedAt: wu.updatedAt, snapshot: wu, outbox: [],
+    }), 'utf-8');
+  }
 }
 
 function skillUsedEvent(skillName: string, createdAt: string): string {

@@ -1,5 +1,7 @@
 /** WorkUnit 聚合与事件溯源持久化类型（自 file-store-types.ts 机械迁移）。 */
 
+import type { RunApprovalState, RunDeliveryState, RunExecutionState, RunWaitState } from './run-partitions.js';
+
 export type WorkUnitEventType = 'created' | 'claimed' | 'updated' | 'completed' | 'closed' | 'blocked';
 
 export type AssignmentStatus = 'queued' | 'running' | 'waiting' | 'succeeded' | 'failed' | 'superseded' | 'cancelled';
@@ -203,6 +205,14 @@ export interface WorkUnitSnapshot {
   /** #707：副作用意图与回执随 WU 同一事件流提交；旧事件缺省为空。 */
   effects?: EffectRecord[];
   effectReceipts?: EffectReceipt[];
+  /** M4：typed 执行簿记分区；旧 state 缺省时只读回退 metadata，新写只落本分区。 */
+  execution?: RunExecutionState;
+  /** M4：typed 等待人输入/阻塞事实分区；旧 state 缺省时只读回退 metadata。 */
+  wait?: RunWaitState;
+  /** M4：typed 评审与分层证据分区；旧 state 缺省时只读回退 metadata。 */
+  approval?: RunApprovalState;
+  /** M4：typed 合并意图/回执/冲突解决与清理分区；旧 state 缺省时只读回退 metadata。 */
+  delivery?: RunDeliveryState;
   /** #327: 关闭时刻（ISO 8601，可选——旧快照无此字段仍可加载）。频道消息归档的计龄锚点：
       仅 status=closed 时有值，reopen（closed→unassigned）清除为 null */
   closedAt?: string | null;

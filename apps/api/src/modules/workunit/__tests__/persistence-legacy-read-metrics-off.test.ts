@@ -16,7 +16,7 @@ vi.mock('@dommaker/studio-shared/read-metrics', () => ({
 }));
 
 import { createFileStoreCore } from '@dommaker/studio-shared/file-io';
-import { WorkUnitStore } from '../persistence.js';
+import { LegacyV11WorkUnitStore as WorkUnitStore } from '../persistence/legacy-v11-store.js';
 
 let tmpDir: string;
 

@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { WorkUnitMetadataRepository } from '../metadata-repository.js';
+import { parseSnapshotMetadata } from '../../run-partitions.js';
 import type { WorkUnitSnapshot } from '../../persistence-types.js';
 
 describe('WorkUnitMetadataRepository', () => {
@@ -17,14 +18,14 @@ describe('WorkUnitMetadataRepository', () => {
   });
 
   it('stale-claim 标记保留 updatedAt，并只修改本域标记字段', async () => {
-    const updateMetadata = vi.fn().mockImplementation(async (_id, mutator, opts) => {
+    const mutateSnapshot = vi.fn().mockImplementation(async (_id, mutator, opts) => {
       expect(opts).toEqual({ touchUpdatedAt: false });
-      return { metadata: JSON.stringify(mutator({ keep: 'yes' })) } as WorkUnitSnapshot;
+      return mutator({ id: 'wu-1', metadata: JSON.stringify({ keep: 'yes' }) } as WorkUnitSnapshot);
     });
-    const repository = new WorkUnitMetadataRepository({ updateMetadata });
+    const repository = new WorkUnitMetadataRepository({ mutateSnapshot });
 
     const result = await repository.markStaleClaim('wu-1', '2026-10-01T00:00:00.000Z');
-    expect(JSON.parse(result!.metadata!)).toEqual({
+    expect(parseSnapshotMetadata(result!)).toEqual({
       keep: 'yes',
       staleGuardBlockedAt: '2026-10-01T00:00:00.000Z',
     });

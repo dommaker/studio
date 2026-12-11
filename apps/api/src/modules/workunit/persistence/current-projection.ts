@@ -1,6 +1,6 @@
 /**
- * PERF-02：WorkUnit per-WU 当前态投影的落盘格式与代际校验。
- * events.jsonl 是唯一真源；本模块只做纯编解码，不写盘、不持锁。
+ * PERF-02：legacy v11 WorkUnit per-WU 当前态投影的落盘格式与代际校验。
+ * 仅用于旧协议迁移与回归参照；v11 events.jsonl 是真源，本模块只做纯编解码，不写盘、不持锁。
  */
 
 import { createHash } from 'node:crypto';

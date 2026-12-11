@@ -1,7 +1,8 @@
 // ── 启动编排装配入口 ──
 // P2-a：自 apps/api/src/index.ts（590 行）拆出。步骤语义：
 //   - 数据区迁移失败 = 拒启（MigrationError → 本层 catch → process.exit(1)）；
-//   - reconcile / seed / warmup / bridges / agent-loop 等失败只 log 不阻断；
+//   - RunState 启动扫描/恢复失败同样 fail-closed 拒启（reconcileWorkUnitIndex 向上抛错 → exit(1)）；
+//   - seed / warmup / bridges / agent-loop 等失败只 log 不阻断；
 //   - 迁移必须先于 reconcile（迁移后的布局才是对账正本）；
 //   - warmup 分两段：registerRoutes 前 / 后，保持原相对位置；
 //   - 2026-10-03 冷启动修复：listen 前移到 registerRoutes 之后（端口可服务/全量就绪

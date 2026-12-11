@@ -7,7 +7,7 @@ import {
   setReadMetricsSink,
   type ReadMetricEvent,
 } from '@dommaker/studio-shared/read-metrics';
-import { WorkUnitStore } from '../persistence.js';
+import { LegacyV11WorkUnitStore as WorkUnitStore } from '../persistence/legacy-v11-store.js';
 
 let tmpDir: string;
 let store: WorkUnitStore;

@@ -37,6 +37,10 @@
       "types": "./dist/read-metrics.d.ts",
       "default": "./src/read-metrics.ts"
     },
+    "./run-state": {
+      "types": "./dist/run-state/index.d.ts",
+      "default": "./src/run-state/index.ts"
+    },
     "./constants": {
       "types": "./dist/constants/levels.d.ts",
       "default": "./src/constants/levels.ts"

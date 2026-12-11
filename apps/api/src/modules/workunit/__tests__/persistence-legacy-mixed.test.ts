@@ -5,12 +5,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createFileStoreCore, type FileStoreCore } from '@dommaker/studio-shared/file-io';
-import { WorkUnitStore } from '../persistence.js';
+import { LegacyV11WorkUnitStore as WorkUnitStore } from '../persistence/legacy-v11-store.js';
 import type { WorkUnitEvent, WorkUnitSnapshot } from '../persistence-types.js';
 
 const REPO_ROOT = path.resolve(__dirname, '../../../../../..');
 const TSX_BIN = path.join(REPO_ROOT, 'node_modules', '.bin', 'tsx');
-const PERSISTENCE_TS = pathToFileURL(path.resolve(__dirname, '..', 'persistence.ts')).href;
+const PERSISTENCE_TS = pathToFileURL(path.resolve(__dirname, '..', 'persistence', 'legacy-v11-store.ts')).href;
 const PERSISTENCE_TYPES_TS = pathToFileURL(path.resolve(__dirname, '..', 'persistence-types.ts')).href;
 
 function makeSnapshot(id: string, overrides?: Partial<WorkUnitSnapshot>): WorkUnitSnapshot {
@@ -296,7 +296,7 @@ describe('WorkUnit legacy mixed behavior', () => {
       const workerPath = path.join(tmpDir, 't6-worker.ts');
       fs.writeFileSync(workerPath, `
 import { createFileStoreCore } from '@dommaker/studio-shared/file-io';
-import { WorkUnitStore } from ${JSON.stringify(PERSISTENCE_TS)};
+import { LegacyV11WorkUnitStore as WorkUnitStore } from ${JSON.stringify(PERSISTENCE_TS)};
 import type { WorkUnitSnapshot } from ${JSON.stringify(PERSISTENCE_TYPES_TS)};
 
 const [baseDir, mode, workerId, countStr] = process.argv.slice(2);

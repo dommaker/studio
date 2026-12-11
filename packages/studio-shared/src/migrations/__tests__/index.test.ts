@@ -67,11 +67,11 @@ describe('数据区默认迁移链', () => {
     const root = mkRoot();
     const result = await runMigrations(root);
     expect(result.fromVersion).toBe(0);
-    expect(result.toVersion).toBe(11);
-    expect(result.applied).toEqual(['v1-empty-manifest', 'v2-webhook-replay-ledger', 'v3-workunit-current-projection', 'v4-read-model-projections', 'v5-delivery-leg-locks', 'v6-effect-receipts', 'v7-role-memory-maintenance', 'v8-pmo-candidate-review', 'v9-knowledge-outcomes', 'v10-retrieval-evals', 'v11-retrieval-eval-proposals']);
-    expect(readManifest(root).schemaVersion).toBe(11);
-    expect(CURRENT_SCHEMA_VERSION).toBe(11);
-    expect(MIGRATIONS).toHaveLength(11);
+    expect(result.toVersion).toBe(12);
+    expect(result.applied).toEqual(['v1-empty-manifest', 'v2-webhook-replay-ledger', 'v3-workunit-current-projection', 'v4-read-model-projections', 'v5-delivery-leg-locks', 'v6-effect-receipts', 'v7-role-memory-maintenance', 'v8-pmo-candidate-review', 'v9-knowledge-outcomes', 'v10-retrieval-evals', 'v11-retrieval-eval-proposals', 'v12-workunit-run-state']);
+    expect(readManifest(root).schemaVersion).toBe(12);
+    expect(CURRENT_SCHEMA_VERSION).toBe(12);
+    expect(MIGRATIONS).toHaveLength(12);
     const ledger = path.join(root, 'data', 'webhook-replays.json');
     expect(JSON.parse(fs.readFileSync(ledger, 'utf8'))).toEqual({ version: 1, entries: {} });
     expect(fs.statSync(ledger).mode & 0o777).toBe(0o600);
@@ -96,8 +96,8 @@ describe('数据区默认迁移链', () => {
     expect(second.applied).toEqual([]);
     expect(second.skipped).toEqual([]);
     expect(second.backupPaths).toEqual([]);
-    expect(second.fromVersion).toBe(11);
-    expect(second.toVersion).toBe(11);
+    expect(second.fromVersion).toBe(12);
+    expect(second.toVersion).toBe(12);
     expect(fs.readFileSync(manifestPath(root), 'utf-8')).toBe(before);
     expect(rootEntries(root)).toEqual(entriesBefore);
   });
@@ -122,8 +122,8 @@ describe('数据区默认迁移链', () => {
 
 describe('失败拒启 + 备份（契约 §5 四性质）', () => {
   const failingV12: Migration = {
-    version: 12,
-    name: 'v12-boom',
+    version: 13,
+    name: 'v13-boom',
     isApplied: () => false,
     apply: async () => {
       throw new Error('boom');
@@ -151,7 +151,7 @@ describe('失败拒启 + 备份（契约 §5 四性质）', () => {
 
     const err = await runMigrations(root, { migrations: [...MIGRATIONS, failingV12] }).catch((e) => e);
     expect(err).toBeInstanceOf(MigrationError);
-    expect(err.message).toContain('v12-boom');
+    expect(err.message).toContain('v13-boom');
     expect(err.message).toContain('boom');
     expect(err.message).toContain('回滚');
     expect(err.backupPaths.length).toBeGreaterThan(0);
@@ -160,7 +160,7 @@ describe('失败拒启 + 备份（契约 §5 四性质）', () => {
       expect(err.message).toContain(p);
     }
     // 不留半迁移态：manifest 仍是当前版本
-    expect(readManifest(root).schemaVersion).toBe(11);
+    expect(readManifest(root).schemaVersion).toBe(12);
   });
 
   it('备份范围：只备 data/ 与根级 JSON/jsonl；logs/、worktrees/、既有 .bak-* 不备', async () => {
@@ -199,44 +199,44 @@ describe('幂等 / 可重入', () => {
     await runMigrations(root);
 
     let applyCalls = 0;
-    const markerV12: Migration = {
-      version: 12,
-      name: 'v12-marker',
-      isApplied: (rootDir) => fs.existsSync(path.join(rootDir, 'data', 'v12-marker')),
+    const markerV13: Migration = {
+      version: 13,
+      name: 'v13-marker',
+      isApplied: (rootDir) => fs.existsSync(path.join(rootDir, 'data', 'v13-marker')),
       apply: async (rootDir) => {
         applyCalls++;
-        fs.writeFileSync(path.join(rootDir, 'data', 'v12-marker'), '1');
+        fs.writeFileSync(path.join(rootDir, 'data', 'v13-marker'), '1');
       },
     };
 
-    // 模拟中断现场：v12 的 apply 效果已落盘，manifest 仍是当前版本
-    fs.writeFileSync(path.join(root, 'data', 'v12-marker'), '1');
+    // 模拟中断现场：v13 的 apply 效果已落盘，manifest 仍是当前版本
+    fs.writeFileSync(path.join(root, 'data', 'v13-marker'), '1');
 
-    const result = await runMigrations(root, { migrations: [...MIGRATIONS, markerV12] });
+    const result = await runMigrations(root, { migrations: [...MIGRATIONS, markerV13] });
     expect(applyCalls).toBe(0); // 探针命中，不重复执行
-    expect(result.skipped).toEqual(['v12-marker']);
+    expect(result.skipped).toEqual(['v13-marker']);
     expect(result.applied).toEqual([]);
-    expect(readManifest(root).schemaVersion).toBe(12);
+    expect(readManifest(root).schemaVersion).toBe(13);
   });
 
   it('正常执行新迁移：apply 恰执行一次，重复运行整体 no-op', async () => {
     const root = mkRoot();
     let applyCalls = 0;
-    const markerV12: Migration = {
-      version: 12,
-      name: 'v12-marker',
-      isApplied: (rootDir) => fs.existsSync(path.join(rootDir, 'data', 'v12-marker')),
+    const markerV13: Migration = {
+      version: 13,
+      name: 'v13-marker',
+      isApplied: (rootDir) => fs.existsSync(path.join(rootDir, 'data', 'v13-marker')),
       apply: async (rootDir) => {
         applyCalls++;
-        fs.writeFileSync(path.join(rootDir, 'data', 'v12-marker'), '1');
+        fs.writeFileSync(path.join(rootDir, 'data', 'v13-marker'), '1');
       },
     };
-    const chain = [...MIGRATIONS, markerV12];
+    const chain = [...MIGRATIONS, markerV13];
 
     const first = await runMigrations(root, { migrations: chain });
-    expect(first.applied).toEqual(['v1-empty-manifest', 'v2-webhook-replay-ledger', 'v3-workunit-current-projection', 'v4-read-model-projections', 'v5-delivery-leg-locks', 'v6-effect-receipts', 'v7-role-memory-maintenance', 'v8-pmo-candidate-review', 'v9-knowledge-outcomes', 'v10-retrieval-evals', 'v11-retrieval-eval-proposals', 'v12-marker']);
+    expect(first.applied).toEqual(['v1-empty-manifest', 'v2-webhook-replay-ledger', 'v3-workunit-current-projection', 'v4-read-model-projections', 'v5-delivery-leg-locks', 'v6-effect-receipts', 'v7-role-memory-maintenance', 'v8-pmo-candidate-review', 'v9-knowledge-outcomes', 'v10-retrieval-evals', 'v11-retrieval-eval-proposals', 'v12-workunit-run-state', 'v13-marker']);
     expect(applyCalls).toBe(1);
-    expect(readManifest(root).schemaVersion).toBe(12);
+    expect(readManifest(root).schemaVersion).toBe(13);
 
     const second = await runMigrations(root, { migrations: chain });
     expect(second.applied).toEqual([]);

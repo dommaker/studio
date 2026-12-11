@@ -28,6 +28,26 @@ export interface FileStoreLockOptions {
   mutexTimeoutMs?: number;
 }
 
+/** 原子写各阶段钩子：测试注入真实故障点或子进程 SIGKILL 中断。 */
+export interface AtomicWriteHooks {
+  /** 临时文件写入并 chmod 后、文件 fsync 前 */
+  afterTempWrite?(tmpPath: string, targetPath: string): void | Promise<void>;
+  /** 文件 fsync 后、原子 rename 前 */
+  afterFileSync?(tmpPath: string, targetPath: string): void | Promise<void>;
+  /** 原子 rename 后、目录 fsync 前 */
+  afterRename?(targetPath: string): void | Promise<void>;
+  /** 父目录（及新建目录的祖父目录）fsync 后 */
+  afterDirSync?(dir: string): void | Promise<void>;
+  /** unlink 完成后、父目录 fsync 前（删除提交点故障注入） */
+  afterUnlink?(targetPath: string): void | Promise<void>;
+}
+
+export interface AtomicWriteOptions {
+  /** rename 后是否 fsync 父目录；提交点默认 true，可重建派生文件可传 false */
+  fsyncDir?: boolean;
+  hooks?: AtomicWriteHooks;
+}
+
 // ─── 常量 ───
 
 const LOCK_RETRY_INTERVAL_MS = 10;
@@ -175,6 +195,71 @@ export class FileStoreBase {
       await fs.promises.unlink(tmpPath).catch(() => {});
       throw err;
     }
+  }
+
+  /** fsync 目录项本身：rename 的持久化依赖父目录落盘。 */
+  public async syncDirectory(dir: string): Promise<void> {
+    const fh = await fs.promises.open(dir, 'r');
+    try {
+      await fh.sync();
+    } finally {
+      await fh.close();
+    }
+  }
+
+  /**
+   * 提交点级原子 JSON 写：同目录 tmp → 文件 fsync → rename → 父目录 fsync（新建子目录时连带祖父目录）。
+   * 崩溃或并发读只能看到完整旧文件或完整新文件；失败清理临时文件。
+   */
+  public async writeJsonAtomic(filePath: string, data: unknown, options: AtomicWriteOptions = {}): Promise<void> {
+    const dir = path.dirname(filePath);
+    let dirCreated = false;
+    try {
+      await fs.promises.mkdir(dir);
+      dirCreated = true;
+      await fs.promises.chmod(dir, 0o700);
+    } catch (err) {
+      if (isErrnoError(err) && err.code === 'ENOENT') {
+        await this.ensureDir(dir);
+      } else if (isErrnoError(err) && err.code === 'EEXIST') {
+        await fs.promises.chmod(dir, 0o700);
+      } else {
+        throw err;
+      }
+    }
+
+    const tmpPath = `${filePath}.tmp-${process.pid}-${randomUUID()}`;
+    try {
+      const fh = await fs.promises.open(tmpPath, 'w', 0o600);
+      try {
+        await fh.writeFile(JSON.stringify(data, null, 2), 'utf-8');
+        await fh.chmod(0o600);
+        await options.hooks?.afterTempWrite?.(tmpPath, filePath);
+        await fh.sync();
+        await options.hooks?.afterFileSync?.(tmpPath, filePath);
+      } finally {
+        await fh.close();
+      }
+      await fs.promises.rename(tmpPath, filePath);
+      await options.hooks?.afterRename?.(filePath);
+      if (options.fsyncDir !== false) {
+        await this.syncDirectory(dir);
+        if (dirCreated) await this.syncDirectory(path.dirname(dir));
+        await options.hooks?.afterDirSync?.(dir);
+      }
+    } catch (err) {
+      await fs.promises.unlink(tmpPath).catch(() => {});
+      throw err;
+    }
+  }
+
+  /** 删除提交点：unlink 后 fsync 父目录，确保崩溃后删除不复活。 */
+  public async unlinkFileAtomic(filePath: string, hooks?: AtomicWriteHooks): Promise<void> {
+    await fs.promises.unlink(filePath);
+    await hooks?.afterUnlink?.(filePath);
+    const dir = path.dirname(filePath);
+    await this.syncDirectory(dir);
+    await hooks?.afterDirSync?.(dir);
   }
 
   /** 追加一行 JSONL；历史崩溃半行先补换行隔离，禁止粘连下一条完整记录。 */

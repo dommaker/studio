@@ -10,6 +10,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 const calls = vi.hoisted(() => [] as string[]);
 const state = vi.hoisted(() => ({
   migrationsError: null as Error | null,
+  reconcileError: null as Error | null,
   fakeServer: { fake: true },
 }));
 
@@ -23,7 +24,10 @@ vi.mock('../migrations.js', () => ({
     calls.push('runDataMigrations');
     if (state.migrationsError) throw state.migrationsError;
   }),
-  reconcileWorkUnitIndex: vi.fn(async () => { calls.push('reconcileWorkUnitIndex'); }),
+  reconcileWorkUnitIndex: vi.fn(async () => {
+    calls.push('reconcileWorkUnitIndex');
+    if (state.reconcileError) throw state.reconcileError;
+  }),
 }));
 vi.mock('../seed.js', () => ({
   seedBuiltinSkillsStep: vi.fn(async () => { calls.push('seedBuiltinSkillsStep'); }),
@@ -77,6 +81,7 @@ let consoleErrorSpy: ReturnType<typeof vi.spyOn>;
 beforeEach(() => {
   calls.length = 0;
   state.migrationsError = null;
+  state.reconcileError = null;
   vi.clearAllMocks();
   processExitSpy = vi.spyOn(process, 'exit').mockImplementation((() => {}) as any);
   consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -121,5 +126,12 @@ describe('bootstrap 装配', () => {
     expect(calls).toEqual(['initConfig', 'registerKnowledgeAdapters', 'registerModuleSinks', 'runDataMigrations']);
     expect(processExitSpy).toHaveBeenCalledWith(1);
     expect(runDataMigrations).toHaveBeenCalledOnce();
+  });
+
+  it('RunState 启动扫描/恢复失败 = 拒启：exit(1)，不注册路由、不 listen、不开放写', async () => {
+    state.reconcileError = new Error('[WorkUnit] RunState 启动扫描/恢复失败，拒绝启动: corrupt state.json');
+    await bootstrap();
+    expect(calls).toEqual(['initConfig', 'registerKnowledgeAdapters', 'registerModuleSinks', 'runDataMigrations', 'reconcileWorkUnitIndex']);
+    expect(processExitSpy).toHaveBeenCalledWith(1);
   });
 });

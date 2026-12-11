@@ -1,6 +1,6 @@
 # 数据目录契约（`~/.studio`）
 
-日期：2026-09-16　状态：冻结（方案 §7 人审通过，2026-09-16）　来源：#570（设计定稿），依据历史参考 `docs/plans/_archive/2026-09-npm-local-form.md` §3.2–3.4 + `docs/research/2026-09-npm-local-form-survey.md` 摸底事实。
+日期：2026-09-16（2026-12-11 修订 v12 RunState 单文件提交、迁移、M3 读写切换与 M4 同文件 typed 分区）　状态：冻结（方案 §7 人审通过，2026-09-16；v12 布局修订随 M2 落地，M3 切换正常读写，M4 additive 分区不抬 schemaVersion）　来源：#570（设计定稿），依据历史参考 `docs/plans/_archive/2026-09-npm-local-form.md` §3.2–3.4 + `docs/research/2026-09-npm-local-form-survey.md` 摸底事实 + `docs/plans/2026-12-run-state-file-architecture.md` M2–M4。
 
 本文是 `~/.studio` 数据区的唯一权威契约：位置、内容清单、可改纪律、变更纪律、版本迁移框架、网络面与首启/端口策略。`packages/studio-shared/src/file-store.ts` 头注释与根 `AGENTS.md` 仅挂指针，不再各自维护布局描述。
 
@@ -32,12 +32,14 @@ data/
     messages.lock    # 消息写/压实/归档互斥锁目录（#319/#327）
     archive/messages-YYYY-MM.jsonl  # 超龄消息冷文件（#327，按消息 createdAt 归月）
   workunits/
-    lock             # flock 文件锁目录
-    events.jsonl     # 事件流 (append-only，唯一真源)
-    index.json       # append-only 历史索引（派生物，仅供全量查询/fold）
-    current/         # 可重建 per-WU 当前态投影（PERF-02，v3）
+    lock             # flock 文件锁目录（v12 正常写与迁移共用同一把跨进程锁）
+    runs/<runId>/    # v12 运行态单文件目录（0700；M3 起正常读写唯一落点）
+      state.json     # v12 Run 当前态唯一正本（0600，schemaVersion/runId/revision/updatedAt/snapshot/outbox）
+    events.jsonl     # v11 事件流（只读遗产，供审计回查/回滚；M3 起正常路径不写、不作恢复前提）
+    index.json       # v11 append-only 历史索引（只读遗产，正常路径不写）
+    current/         # v11 可重建 per-WU 当前态投影（PERF-02，v3；只读遗产，正常路径不写）
       manifest.json  # 全局完整提交 head、projection 文件数
-      legacy-pending.json  # legacy 无 events 直写 intent；index 写前存在，恢复成功后删除
+      legacy-pending.json  # legacy 无 events 直写 intent（仅 v12 迁移读取）
       <sha256-wu-id>.json  # { version, log, snapshot }；log 精确等于该 WU 提交 head
       heads/<sha256-wu-id>.json  # per-WU 完整提交 head；其他 WU append 不使其失效
   requirements/      # REQ 需求编号体系 (vision §5.3)
@@ -59,7 +61,7 @@ data/
 
 ### ③ 可再生产物
 
-`logs/`（统一事件流 `studio-events.jsonl`、`audit.jsonl`、`notifications.jsonl`、`incidents.jsonl`、`tasks-*.jsonl` 及轮转归档；`logs/projections/` 为 PERF-05 overview 按日窗口与 notifications 当前态/unreadCount 可重建投影，记录 source `dev/ino/offset`，损坏或代际失配从真源重建）、`worktrees/`（sub-agent git worktree；`worktrees/.delivery-locks/` 为 #704 同腿 Git 跨进程锁，owner/heartbeat 与 stale 回收均可重建，不备份）、`events/`（语义迁移中，见 §8）、各 `*.bak-*` / `*-backup-*` 备份。迁移备份（§5）不覆盖本类。
+`logs/`（统一事件流 `studio-events.jsonl`、`audit.jsonl`、`notifications.jsonl`、`incidents.jsonl`、`tasks-*.jsonl` 及轮转归档；`logs/projections/` 为 PERF-05 overview 按日窗口与 notifications 当前态/unreadCount 可重建投影，记录 source `dev/ino/offset`，损坏或代际失配从真源重建）、`worktrees/`（sub-agent git worktree；`worktrees/.delivery-locks/` 为 #704 同腿 Git 跨进程锁，owner/heartbeat 与 stale 回收均可重建，不备份；`worktrees/conflict-resolution/` 为 M5 评审合并冲突的一次性 detached 提案工作区，验证/失败/恢复后由 Delivery 清理）、`events/`（语义迁移中，见 §8）、各 `*.bak-*` / `*-backup-*` 备份。迁移备份（§5）不覆盖本类。
 
 ## 3. 可改纪律
 
@@ -72,8 +74,12 @@ data/
 - 布局新增/改名/删条目 = **契约文档先行修订** + 版本标记（§5）配套抬升；契约修订走 review，迁移代码与契约同 commit 落地。
 - 新代码向数据根写入契约外条目而未先修订本契约 = 违规。
 - 遗产条目只登记不归位（§8）；清理由专门工单执行，不夹带在功能票里。
-- **WU 当前态投影协议（PERF-02）**：`commitSnapshot`/`commitRemoval`/claim/updateMetadata/guarded create/lease flush 等正常事件写仍在同一把 `workunits/lock` 内按 `events.jsonl → index.json → current/<id>.json → current/heads/<id>.json → current/manifest.json` 提交，全局 manifest 最后落盘，协议不变。legacy `upsertSnapshot`/`removeSnapshot` **不写 events**：index 写前先追加持久 pending intent，随后仍走增量 `finalizeCurrentLocked(rows)`，成功后清 pending；正常路径不全量 replace。统一 `recoverLegacyPendingLocked` 在 ensure/rebuild/reconcile/append 最先执行：仅从**当前 index fold** 全量恢复，replace 全程保留 pending，完整提交后清除。pending 后的 rebuild 返回恢复结果且不再按 events 覆盖；reconcile 返回本次恢复一致的安全报告；appendEvent 恢复后 fail-closed 零事件，下一事件改走 `commitSnapshot`，避免只写事件契约与 legacy current 冲突。remove 不存在保持 no-op，撕裂 index 抛错不洗白。
-- **提交 head 与恢复**：projection.log 必须与对应 per-WU head 的 byte offset + `dev:ino` **精确一致**，不得接受同代旧 offset；其他 WU 的后续 append 不改变本 WU head。全局 manifest 与 events 当前完整 head 不符、projection/head 损坏或缺失、projection 文件数不符均自动从 events 重建。events 尾部非换行 = 未提交半行，所有 events/RMW 写 fail-closed 且零副作用，禁止提交或粘连 append；截断该未提交半行后可恢复。锁内点查只读全局 manifest + 目标 projection/head，禁止 fold 历史 index 或使用 mtime cache；guarded create 枚举全当前 projection，也不得 fold index。所有投影写入与重建持锁，旧进程/读者不得锁外回写旧快照。projection/head 是可重建派生物，采用原子 tmp+rename 但不逐个 fsync；全局 manifest 仍 fsync 作为提交点，崩溃由 events head 或 legacy pending 驱动恢复。
+- **RunState 单文件提交协议（v12，2026-12-11 M2/M3）**：`data/workunits/runs/<runId>/state.json` 是 Run 当前态与恢复的唯一正本，目录 0700、文件 0600。文件字段：`schemaVersion`（文档版本，当前为 1）、`runId`（安全单段 ID，禁止 `/`、`\\`、`..`）、`revision`（正整数，每次提交 +1）、`updatedAt`（ISO 8601）、`snapshot`（Task/Run 业务字段、当前与历史 Attempt、`currentAssignmentId`、Mandate、StepRecord、Effect/Receipt，以及 M4 起可选 typed 分区 `execution`/`wait`/`approval`/`delivery`——领域状态新写只落对应分区，旧无分区 state 只读回退 `metadata`，公开 `WorkUnitData.metadata` 由兼容适配器组合输出；`snapshot.id === runId`；领域提交同步维护 `snapshot.updatedAt`，outbox ack 与 `touchUpdatedAt:false` 簿记写只推进 envelope `revision`/`updatedAt`，不改写业务 `snapshot.updatedAt`，避免扰动等待水位、租约与 CAS 锚点）与 `outbox`（可靠内部通知数组，条目含 `id`（稳定 ID）、`kind`、`payload`、`createdAt`、可选 `processedAt`/`attempts`）。M4 分区为同文件 additive 可选字段，不抬 `schemaVersion`（仍为 1），不新增持久化文件，v12 迁移对账与恢复协议不变。提交点唯一，顺序固定：在写者串行队列（`RunCommandHandler`）与跨进程锁（`workunits/lock`）内读取最新 state → 校验 schema、`expectedRevision` CAS、`expectedUpdatedAt` 与 `expectedAssignmentId` Attempt fencing → 计算完整新 state 并再次校验 → 同目录写 `state.json.tmp-<pid>-<uuid>`、`chmod 0600`、文件 `fsync` → 原子 `rename` 覆盖 `state.json` → `fsync` 父目录（首次创建 `<runId>/` 时同时 `fsync` `runs/`）→ **仍在锁内**更新内存索引与代际戳，放锁后才在锁外投递 outbox。读侧只能看到完整旧版或完整新版；残留的 `.tmp-*` 不是提交点，扫描时忽略，且仅当文件名中的 pid 已死（或无法解析 pid 且 mtime 超 60s）才清理，绝不删除活进程的临时文件。`scan()` 连续 3 次目录代际不稳时抛带 `runsDir` 的校验错误拒启，禁止返回空索引；v12 迁移重入时遇已存在但损坏的 `state.json` 一律拒启，禁止当不存在洗白覆盖。
+- **Outbox 投递与保留纪律（M3）**：状态迁移与评审证据写（`workunit.created` / `workunit.status_changed`）随 `state.json` 同一原子提交写入 outbox；提交返回后在写锁外经 `eventBus` 即时派发（SSE 桥与既有订阅方行为不变），派发成功后经命令队列 `ackOutbox` 标记 `processedAt`（已完成 Effect 由同快照 Effect/Receipt 稳定幂等键去重，不重复执行）。进程在提交后、派发前崩溃时，下次启动 `reconcileWorkUnitIndex()` 扫描未处理 outbox 续投。ack 时通过 `compactProcessedOutbox` 剥离大快照，仅保留紧凑 `payload.activity`（`revision/type/timestamp/assigneeId/waitingForInput/waitingReason`），按「保留 30 天」压缩（覆盖 Overview 30d 指标窗口；窗口内的 `activity` 条目不受条数 cap 截断，cap 仅约束无 activity 的普通已处理条目；通用缺省为 7 天/50 条），未处理记录永不压缩；删除 Run（`commitRemoval`）经 `unlinkFileAtomic` 在锁内 unlink `state.json` 并 fsync 父目录，提交后 best-effort 发布 `workunit:removed`。best-effort 频道系统消息不强行事务化。
+- **Overview 活动指标读口（M3）**：`FileWorkUnitEventLogReader` 合并只读遗产 `events.jsonl`（`dev/ino/offset`）与 v12 `state.json` outbox 的 `activity` 摘要（按 Run revision 游标 `WorkUnitEventLogPosition.v12` 去重），`sourceId` 保持原路径哈希以原位复用 `logs/projections/overview-<hash>.json`；读口只读 state，不触发写或新 revision，重启、ack 压缩与投影删除重建均不丢 24h/30d 增量。
+- **启动 fail-closed（M3）**：`reconcileWorkUnitIndex()` 扫描/校验/恢复 `runs/*/state.json` 或续投 outbox 失败时向上抛错，`bootstrap()` 捕获后 `exit(1)` 拒绝启动，禁止以空/旧内存索引开放新写或覆盖损坏文件。
+- **派生索引与旧文件定位（v12）**：查询索引、列表投影、SSE 通知与缓存均为可重建派生物，不进入 `state.json` 提交点；启动扫描 `runs/*/state.json` 重建内存索引，点查直读目标 `state.json`、列表读内存索引（同进程写后即时更新；跨进程经 `workunits/` + `runs/` 目录纳秒级 mtime/ctime 代际变化触发重扫）。M3 起正常读写由 `RunStateStore` 独立承担，旧 `workunits/events.jsonl`、`workunits/index.json`、`workunits/current/` 保留为**只读遗产**，不删除、不进入新写路径、不再作为当前态恢复前提。损坏的 `state.json` 启动扫描与点查一律 fail-closed 抛错，禁止当作不存在覆盖。
+- **v11 当前态投影协议（历史参考，M3 起退出正常路径）**：M2 及以前 `commitSnapshot` 按 `events.jsonl → index.json → current/<id>.json → current/heads/<id>.json → current/manifest.json` 多文件顺序提交，靠 `legacy-pending.json` 与 events head 对账恢复。M3 切换后该实现仅保留在 `persistence/legacy-v11-store.ts` 供 v12 迁移等价性测试与旧协议回归参照，生产启动与业务读写不再调用。
 
 ## 5. 版本标记与迁移框架（冻结：方案 A，人审 2026-09-16）
 
@@ -95,6 +101,14 @@ data/
 - **v9（#722）**：WU Effect kind 增加 `knowledge-outcome`，payload 固定终局学习 eventId/kind/workUnitIds；知识条目仍在既有 `sourceReferences[].learning` 追加 outcome/revision，条目级 eventId 保证部分写入后的恢复幂等。既有 WU 与知识条目不重写，不新增目录，迁移仅抬版本。
 - **v10（#613）**：幂等建立根级 `retrieval-evals/`（0700）；`cases.json` 由维护者提供，`runs.jsonl` 首次评测时懒追加，迁移不预填考卷或成绩。
 - **v11（#775）**：`proposals.jsonl` / `generation-runs.jsonl` 首次生成时懒追加，`cases.lock` 仅审批期间持有；考卷在锁内重读、去重合并后经同目录 `cases.json.tmp-*` + rename 原子替换。迁移仅抬版本，不预填提案、生成记录或锁，不重写 `cases.json` / `runs.jsonl`。
+- **v12（M2 RunState 单文件正本，2026-12-11）**：
+  - **备份**：runner 在任何写盘前按本节四性质备份 `data/` 与根级 `*.json`/`*.jsonl`；失败抛 `MigrationError`（含备份路径与回滚指引）并拒绝启动。
+  - **恢复与迁移顺序**：在 `workunits/lock` 内先处理 `current/legacy-pending.json`（存在时按现行协议以 `index.json` fold 为准，保留无事件直写、应用 index 删除墓碑，不假设状态只在 events），再校验 `events.jsonl` 尾部无未提交半行并 fold events（`closed + deleted:true` 墓碑不生成 Run）；无 events 时回退 index bootstrap（与 v11 `rebuildCurrentLocked` 同口径），缺失/损坏 projection 一律视为可重建派生物不参与真源判定。恢复与 fold 复用 `studio-shared/run-state` 纯 codec，与 v11 `WorkUnitStore` 同一实现。
+  - **逐 Run 原子写与对账**：每个 Run 独立写 `runs/<runId>/state.json`（临时文件 + fsync + rename + 目录 fsync），已存在合法且业务快照一致的 state 直接复用（中断续跑与重复迁移结果字节一致）。全部写完后逐项对账：Run 数与 ID 集、终态（`done`/`closed`）、当前 Attempt 与历史 Assignment、Effect/Receipt、Delivery（mergeIntent/mergeReceipt 等 metadata 事实）、Mandate 与关键业务字段；任一不一致拒绝抬版。
+  - **抬版**：对账全部通过后才原子更新 `data/manifest.json` 至 v12。旧 `events.jsonl`/`index.json`/`current/` 保留只读，不删除。
+  - **幂等与可重入**：重复执行 v12 迁移幂等（manifest 已为 v12 直接跳过；manifest 停在 v11 但部分 `state.json` 已写时跳过一致项续跑）；`legacy-pending.json` 由迁移在锁内按 index fold 读取并保留原文件，不制造新 events。
+  - **M3 切换**：`reconcileWorkUnitIndex()` 改为扫描 `runs/*/state.json` 重建内存索引并续投未处理 outbox；后续 `migrateLegacyWorkUnits`、`recoverWorktreeMerges`、`EffectService.recover` 等恢复例程统一经快照读口读 Run 当前态，只处理未完成 Attempt/Effect/Delivery。
+  - **回滚**：v12 迁移尚未抬 manifest 时失败，保留 v11 原文件与备份，拒绝启动；抬版前可停服删除半成品 `data/workunits/runs/` 并以 `data.bak-*` 还原。一旦 M3 切换新写者并接受 v12 写入，不支持静默降级回 v11（需显式导出/逆向迁移工具或停服还原备份，禁止新旧写者混跑）。
 
 ## 6. 网络面（回环纪律）
 

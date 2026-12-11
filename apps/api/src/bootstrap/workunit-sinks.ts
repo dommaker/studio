@@ -4,16 +4,10 @@ import { ChannelMessageService, getExternalReplyService, resolveOrNotice } from 
 import { registerWorkUnitPorts } from '../modules/workunit/index.js';
 import { RequirementService, resolvePmoBranchForWU, resolvePmoProjectIdForWU } from '../modules/requirements/index.js';
 import {
-  applyPlanDirection,
-  applyPlanRuling,
-  PlanDirectionError,
-  PlanRulingError,
   PlanTaskLegError,
   projectService,
   selectProjectSnapshots,
-  validateDirectionPick,
   validatePlanConfirm,
-  validateRulingItems,
 } from '../modules/pmo/index.js';
 import { getReviewDispatcher } from '../modules/agent-loop/index.js';
 import { aggregateTreeTokens, getSystemExecutor } from '../modules/agents/index.js';
@@ -115,12 +109,6 @@ export function registerWorkUnitSinks(): void {
       dispatchReviewNow: id => getReviewDispatcher().dispatchReviewNow(id),
       validatePlanConfirm,
       isPlanTaskLegError: error => error instanceof PlanTaskLegError,
-      validateRulingItems,
-      applyPlanRuling,
-      isPlanRulingError: error => error instanceof PlanRulingError,
-      validateDirectionPick,
-      applyPlanDirection,
-      isPlanDirectionError: error => error instanceof PlanDirectionError,
     },
     execution: {
       run: (prompt, options) => getSystemExecutor().run(prompt, options),

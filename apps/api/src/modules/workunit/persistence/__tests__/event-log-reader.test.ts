@@ -90,3 +90,63 @@ describe('FileWorkUnitEventLogReader', () => {
     });
   });
 });
+
+describe('FileWorkUnitEventLogReader v12 outbox 活动读口', () => {
+  it('纯 v12 根按 revision 游标增量返回 created/claimed/blocked，重启与 ack 压缩后不重复不丢窗口', async () => {
+    const { WorkUnitStore } = await import('../../persistence.js');
+    const { getWorkUnitStore, initStore, resetStoreForTesting } = await import('../../../../core/store.js');
+    const v12Root = fs.mkdtempSync(path.join(os.tmpdir(), 'wu-v12-event-reader-'));
+    try {
+      resetStoreForTesting();
+      initStore(v12Root);
+      const serviceStore = getWorkUnitStore();
+      const baseTime = Date.now();
+      const base = {
+        id: 'wu-v12', parentId: null, type: 'task', scope: 'v12', assigneeId: null,
+        status: 'unassigned', failureType: null, retryCount: 0, timeoutAt: null, channelId: null,
+        projectPath: null, metadata: null,
+        createdAt: new Date(baseTime).toISOString(), updatedAt: new Date(baseTime).toISOString(),
+        claimedAt: null, completedAt: null,
+      };
+      await serviceStore.commitSnapshot(
+        { type: 'created', wuId: base.id, timestamp: base.createdAt, data: base },
+        base,
+      );
+      await serviceStore.claimWorkUnit(base.id, 'inst-1');
+      const blockedAt = new Date(baseTime + 2000).toISOString();
+      await serviceStore.commitSnapshot(
+        { type: 'blocked', wuId: base.id, timestamp: blockedAt },
+        {
+          ...base, status: 'blocked', assigneeId: 'inst-1',
+          updatedAt: blockedAt, claimedAt: blockedAt,
+          metadata: JSON.stringify({ waitingForInput: true, waitingReason: 'clarify' }),
+        },
+        { notify: 'status_changed' },
+      );
+      const state = JSON.parse(fs.readFileSync(serviceStore.runStates.statePath(base.id), 'utf8'));
+      state.outbox = state.outbox.map((entry: { id: string; payload: Record<string, unknown> }) => ({
+        ...entry, processedAt: blockedAt, payload: { activity: entry.payload.activity },
+      }));
+      fs.writeFileSync(serviceStore.runStates.statePath(base.id), JSON.stringify(state));
+
+      const v12Reader = new FileWorkUnitEventLogReader(createFileStoreCore(v12Root), { runStates: serviceStore.runStates });
+      const first = await v12Reader.readCommitted(null);
+      expect(first.reset).toBe(false);
+      expect(first.events.map(e => e.type)).toEqual(['created', 'claimed', 'blocked']);
+      expect(first.events[1].data?.assigneeId).toBe('inst-1');
+
+      const restartedStore = new WorkUnitStore(createFileStoreCore(v12Root));
+      const restartedReader = new FileWorkUnitEventLogReader(createFileStoreCore(v12Root), { runStates: restartedStore.runStates });
+      const second = await restartedReader.readCommitted(first.head);
+      expect(second.events).toEqual([]);
+      expect(second.reset).toBe(false);
+
+      await serviceStore.updateMetadata(base.id, latest => ({ ...latest, touched: true }));
+      const third = await restartedReader.readCommitted(second.head);
+      expect(third.events).toEqual([]);
+    } finally {
+      resetStoreForTesting();
+      fs.rmSync(v12Root, { recursive: true, force: true });
+    }
+  });
+});

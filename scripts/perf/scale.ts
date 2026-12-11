@@ -268,7 +268,13 @@ async function runScale(opts: ScaleOptions): Promise<ScaleReport> {
       snapshots.push(snap);
       wuEvents.push({ type: 'created', wuId: snap.id, timestamp: snap.createdAt, data: snap });
     }
-    fs.writeFileSync(path.join(wuDir, 'index.json'), `${snapshots.map(row => JSON.stringify(row)).join('\n')}\n`);
+    for (const snap of snapshots) {
+      const runDir = path.join(wuDir, 'runs', snap.id);
+      fs.mkdirSync(runDir, { recursive: true });
+      fs.writeFileSync(path.join(runDir, 'state.json'), JSON.stringify({
+        schemaVersion: 1, runId: snap.id, revision: 1, updatedAt: snap.updatedAt, snapshot: snap, outbox: [],
+      }));
+    }
     fs.writeFileSync(path.join(wuDir, 'events.jsonl'), `${wuEvents.map(row => JSON.stringify(row)).join('\n')}\n`);
 
     const channelDir = path.join(dataDir, 'channels', channelId);

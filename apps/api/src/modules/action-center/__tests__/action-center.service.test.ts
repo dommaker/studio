@@ -2,11 +2,12 @@
 // 覆盖：三种 kind 同池共存、waitingSince 缺失回退 updatedAt、通知面按 userId 隔离。
 import { describe, it, expect, vi } from 'vitest';
 import fs from 'node:fs';
+import path from 'node:path';
 import { FileStore } from '@dommaker/studio-shared';
 import { NotificationService } from '../../notifications/index.js';
 import { WorkUnitService, workUnitSnapshotReader } from '../../workunit/index.js';
 import { ActionCenterService } from '../action-center.service.js';
-import { getChannelMessageStore } from '../../../core/store.js';
+import { getChannelMessageStore, getWorkUnitStore } from '../../../core/store.js';
 
 describe('ActionCenterService（#468）', () => {
   it('waitingSince 缺失时 since 回退 updatedAt', async () => {
@@ -65,25 +66,20 @@ describe('ActionCenterService（#468）', () => {
     const list = vi.spyOn(reader, 'list');
     const listCurrent = vi.spyOn(reader, 'listCurrent');
     const originalRead = fs.promises.readFile.bind(fs.promises);
-    const originalStat = fs.promises.stat.bind(fs.promises);
-    let indexReads = 0;
-    let indexStats = 0;
+    let stateReads = 0;
+    const scanSpy = vi.spyOn(getWorkUnitStore().runStates, 'scan');
     vi.spyOn(fs.promises, 'readFile').mockImplementation((async (file: fs.PathLike | fs.promises.FileHandle, options?: unknown) => {
-      if (String(file).endsWith('workunits/index.json')) indexReads++;
+      if (String(file).includes(`${path.sep}workunits${path.sep}runs${path.sep}`) && String(file).endsWith('state.json')) stateReads++;
       return originalRead(file as fs.PathLike, options as { encoding?: BufferEncoding | null });
     }) as typeof fs.promises.readFile);
-    vi.spyOn(fs.promises, 'stat').mockImplementation((async (file: fs.PathLike, options?: unknown) => {
-      if (String(file).endsWith('workunits/index.json')) indexStats++;
-      return originalStat(file, options as never);
-    }) as typeof fs.promises.stat);
     const service = new ActionCenterService(fileStore);
 
     const results = await Promise.all(Array.from({ length: 10 }, () => service.getActionCenter('local')));
 
     expect(list).toHaveBeenCalledTimes(10);
     expect(list.mock.calls.every(([filter]) => filter && Object.keys(filter).length === 1 && 'statuses' in filter)).toBe(true);
-    expect(indexStats).toBe(10);
-    expect(indexReads).toBe(1);
+    expect(stateReads).toBe(0);
+    expect(scanSpy).not.toHaveBeenCalled();
     expect(listCurrent).not.toHaveBeenCalled();
     for (const result of results) {
       expect(result.stateItems.filter(item => [blocked.id, review.id, pending.id].includes(item.wuId)).map(item => item.kind).sort()).toEqual(['confirm', 'reply', 'review']);

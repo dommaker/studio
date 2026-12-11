@@ -25,25 +25,25 @@ export async function runDataMigrations(): Promise<void> {
 }
 
 export async function reconcileWorkUnitIndex(): Promise<void> {
-  // #170（决策 #65-3）：启动对账 WorkUnit events vs index —— 不一致即按事件流重建索引
-  // 并走告警频道（#62 决议出口：dispatchMonitorAlerts 既有管线，warning 级）。
-  // 历史数据可能已分叉，不对账永远不可知；失败不阻断启动。
+  // M3（v12）：启动只扫描 runs/*/state.json 重建内存索引，并续投未处理 outbox；
+  // state.json 是唯一正本，扫描/校验/恢复失败必须向上抛错拒启（bootstrap 外层 exit(1)），
+  // 禁止以空/旧索引继续开放写入或覆盖损坏文件。
   try {
     const store = getWorkUnitStore();
     const recon = await getRunCommandHandler(store).execute({
       type: 'recovery', runId: '*',
       commit: current => current.reconcileIndex(),
     });
-    if (recon.rebuilt) {
-      logger.warn('[WorkUnit] Startup reconcile: events/index diverged — index rebuilt from events', recon);
-      const { dispatchMonitorAlerts } = await import('../modules/ops/index.js');
-      dispatchMonitorAlerts([{
-        source: 'wu_index_reconcile',
-        level: 'warning',
-        message: `WorkUnit 启动对账发现 events/index 分叉，已按事件流重建索引（missing=${recon.missingInIndex} stale=${recon.staleInIndex} diverged=${recon.diverged}，events=${recon.eventCount}）`,
-      }]);
-    } else {
-      logger.info('[WorkUnit] Startup reconcile: events/index consistent', { eventCount: recon.eventCount, indexCount: recon.indexCount });
-    }
-  } catch (e) { logger.warn('[WorkUnit] Startup reconcile failed (non-blocking)', { error: String(e) }); }
+    const { dispatchAllPendingOutbox } = await import('../modules/workunit/run-outbox-dispatcher.js');
+    const redelivered = await dispatchAllPendingOutbox(store);
+    logger.info('[WorkUnit] Startup reconcile: run-state index rebuilt', {
+      indexCount: recon.indexCount,
+      redelivered,
+    });
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : String(error);
+    const wrapped = new Error(`[WorkUnit] RunState 启动扫描/恢复失败，拒绝启动: ${detail}`);
+    (wrapped as Error & { cause?: unknown }).cause = error;
+    throw wrapped;
+  }
 }

@@ -20,6 +20,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { studioDir } from '../config/studio-dir';
+import type { AtomicWriteHooks } from '../file-io';
+import { createFileStoreCore } from '../file-io';
+import { applyV12RunStateMigration, type MigrationHooks } from './v12-run-state';
+
+export type { MigrationHooks } from './v12-run-state';
 
 export interface DataManifest {
   schemaVersion: number;
@@ -33,7 +38,11 @@ export interface Migration {
   name: string;
   /** 幂等探针：迁移效果已落盘（含中断残留）返回 true，runner 跳过 apply 只抬版本 */
   isApplied(rootDir: string): boolean | Promise<boolean>;
-  apply(rootDir: string): Promise<void>;
+  apply(rootDir: string, context?: MigrationContext): Promise<void>;
+}
+
+export interface MigrationContext {
+  hooks?: MigrationHooks;
 }
 
 export interface MigrationResult {
@@ -89,15 +98,11 @@ export async function readSchemaVersion(rootDir: string): Promise<number> {
   return v;
 }
 
-/** manifest 原子写：临时文件 + rename（可重入性质的正身示范）。 */
-async function writeManifestAtomic(rootDir: string, version: number): Promise<void> {
+/** manifest 原子写：同目录临时文件 + 文件 fsync + rename + 目录 fsync（可重入性质的正身示范）。 */
+async function writeManifestAtomic(rootDir: string, version: number, hooks?: AtomicWriteHooks): Promise<void> {
   const dir = dataDir(rootDir);
-  await fs.promises.mkdir(dir, { recursive: true });
-  const target = manifestPath(rootDir);
-  const tmp = `${target}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
   const manifest: DataManifest = { schemaVersion: version, updatedAt: new Date().toISOString() };
-  await fs.promises.writeFile(tmp, JSON.stringify(manifest, null, 2) + '\n', 'utf-8');
-  await fs.promises.rename(tmp, target);
+  await createFileStoreCore(dir).base.writeJsonAtomic(manifestPath(rootDir), manifest, { hooks });
 }
 
 /** 备份时间戳：.bak-<YYYYMMDD-HHMMSS>（沿用数据区既有备份命名先例，本地时区）。 */
@@ -264,14 +269,24 @@ const v11RetrievalEvalProposals: Migration = {
   apply: async () => {},
 };
 
-/** 迁移链（升序）。真实迁移随首次布局变更进，与契约修订同 commit（契约 §4）。 */
-export const MIGRATIONS: Migration[] = [v1EmptyManifest, v2WebhookReplayLedger, v3WorkUnitCurrentProjection, v4ReadModelProjections, v5DeliveryLegLocks, v6EffectReceipts, v7RoleMemoryMaintenance, v8PmoCandidateReview, v9KnowledgeOutcomes, v10RetrievalEvals, v11RetrievalEvalProposals];
+/** v12（M2）：每个 Run 独立写 runs/<runId>/state.json 并对账通过后才抬版；旧 events/index/current 保留只读。 */
+const v12WorkUnitRunState: Migration = {
+  version: 12,
+  name: 'v12-workunit-run-state',
+  isApplied: async (rootDir) => (await readSchemaVersion(rootDir)) >= 12,
+  apply: async (rootDir, context) => applyV12RunStateMigration(rootDir, context?.hooks),
+};
 
-export const CURRENT_SCHEMA_VERSION = 11;
+/** 迁移链（升序）。真实迁移随首次布局变更进，与契约修订同 commit（契约 §4）。 */
+export const MIGRATIONS: Migration[] = [v1EmptyManifest, v2WebhookReplayLedger, v3WorkUnitCurrentProjection, v4ReadModelProjections, v5DeliveryLegLocks, v6EffectReceipts, v7RoleMemoryMaintenance, v8PmoCandidateReview, v9KnowledgeOutcomes, v10RetrievalEvals, v11RetrievalEvalProposals, v12WorkUnitRunState];
+
+export const CURRENT_SCHEMA_VERSION = 12;
 
 export interface RunMigrationsOptions {
   /** 测试注入用；缺省 = MIGRATIONS */
   migrations?: Migration[];
+  /** 故障注入钩子：逐 Run state 原子写与 manifest 原子写 */
+  hooks?: MigrationHooks;
 }
 
 /**
@@ -303,7 +318,7 @@ export async function runMigrations(
 
   if (todo.length === 0) {
     // 纯探针命中（中断续跑）：把 manifest 抬到探针确认的版本，收尾中断现场
-    if (toVersion > fromVersion) await writeManifestAtomic(rootDir, toVersion);
+    if (toVersion > fromVersion) await writeManifestAtomic(rootDir, toVersion, opts.hooks?.manifest);
     return { fromVersion, toVersion, applied, skipped, backupPaths };
   }
 
@@ -311,8 +326,8 @@ export async function runMigrations(
 
   for (const m of todo) {
     try {
-      await m.apply(rootDir);
-      await writeManifestAtomic(rootDir, m.version);
+      await m.apply(rootDir, { hooks: opts.hooks });
+      await writeManifestAtomic(rootDir, m.version, opts.hooks?.manifest);
     } catch (e) {
       throw new MigrationError(
         `[Migration] 迁移 ${m.name}（v${m.version}）失败，已拒绝启动：${e instanceof Error ? e.message : String(e)}\n`

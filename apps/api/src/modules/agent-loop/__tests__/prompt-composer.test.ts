@@ -1933,9 +1933,13 @@ describe('#713: 按执行用途组装上下文', () => {
       commands: [], verification: null, decisions: [], artifacts: [],
       nextStep: '实现登录处理器', transcriptRefs: [],
     };
+    const nowIso = new Date().toISOString();
     const snapshot = {
-      ...wu, metadata: JSON.stringify(metadata), stepRecords: [step], currentAssignmentId: 'assignment-1',
-      createdAt: new Date(), updatedAt: new Date(),
+      ...wu,
+      parentId: null, assigneeId: null, status: 'active', failureType: null, retryCount: 0,
+      timeoutAt: null, projectPath: null, claimedAt: null, completedAt: null,
+      metadata: JSON.stringify(metadata), stepRecords: [step], currentAssignmentId: 'assignment-1',
+      createdAt: nowIso, updatedAt: nowIso,
     };
     await getWorkUnitStore().commitSnapshot({
       type: 'created', wuId: wu.id, timestamp: '2026-11-15T00:00:00Z', data: snapshot,

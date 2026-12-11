@@ -25,18 +25,25 @@ import {
   setDefaultFileIo,
   type FileStoreCore,
 } from '@dommaker/studio-shared/file-io';
+import { RunStateStore } from '@dommaker/studio-shared/run-state';
+import type { WorkUnitSnapshot } from '../modules/workunit/index.js';
 import { studioPath } from '@dommaker/studio-shared/studio-dir';
 import { RequirementStore } from '../modules/requirements/persistence.js';
 import { EvolutionProposalStore } from '../modules/evolution/persistence.js';
 import { AgentStore } from '../modules/agents/persistence.js';
 import { ChannelConfigStore, ChannelMessageStore } from '../modules/channels/persistence.js';
 import type { WorkUnitArchiveAnchorReader } from '../modules/channels/persistence-types.js';
-import { FileWorkUnitEventLogReader, WorkUnitStore } from '../modules/workunit/persistence.js';
+import {
+  FileWorkUnitEventLogReader,
+  WorkUnitStore,
+  workUnitRunStateStoreOptions,
+} from '../modules/workunit/persistence.js';
 
 interface StoreEntry {
   readonly core: FileStoreCore;
   readonly store: FileStore;
   readonly workUnitStore: WorkUnitStore;
+  readonly runStateStore: RunStateStore<WorkUnitSnapshot>;
   readonly workUnitEventLogReader: FileWorkUnitEventLogReader;
   readonly archiveAnchorReader: WorkUnitArchiveAnchorReader;
 }
@@ -64,7 +71,8 @@ function resolveDefaultRoot(): string {
 
 function createEntry(root: string): StoreEntry {
   const core = createFileStoreCore(root);
-  const workUnitStore = new WorkUnitStore(core);
+  const runStateStore = new RunStateStore<WorkUnitSnapshot>(workUnitRunStateStoreOptions(core));
+  const workUnitStore = new WorkUnitStore(core, { runStateStore });
   const archiveAnchorReader = {
     listArchiveAnchors: async () => (await workUnitStore.getIndex()).map(
       ({ id, status, closedAt, updatedAt }) => ({ id, status, closedAt, updatedAt }),
@@ -73,7 +81,8 @@ function createEntry(root: string): StoreEntry {
   return {
     core,
     workUnitStore,
-    workUnitEventLogReader: new FileWorkUnitEventLogReader(core),
+    runStateStore,
+    workUnitEventLogReader: new FileWorkUnitEventLogReader(core, { runStates: runStateStore }),
     archiveAnchorReader,
     store: new FileStore(root, core),
   };
@@ -151,6 +160,11 @@ export function getChannelMessageStore(): ChannelMessageStore {
 /** WorkUnit owner 与 bootstrap 专用；跨域消费只能经 provider-owned ports。 */
 export function getWorkUnitStore(): WorkUnitStore {
   return getEntry().workUnitStore;
+}
+
+/** RunState 单文件 Store（v12）；与 getWorkUnitStore() 共享同一物理引擎与内存索引。 */
+export function getRunStateStore(): RunStateStore<WorkUnitSnapshot> {
+  return getEntry().workUnitStore.runStates;
 }
 
 /** Ops event reader 的 bootstrap 专用组合口；业务消费方经 WorkUnitEventLogReader。 */

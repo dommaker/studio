@@ -65,9 +65,13 @@ function writeState(instanceId: string, roleId: string): void {
 }
 
 function writeIndex(wus: WorkUnitSnapshot[]): void {
-  const dir = path.join(tmpDir, 'workunits');
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, 'index.json'), JSON.stringify(wus), 'utf-8');
+  for (const wu of wus) {
+    const dir = path.join(tmpDir, 'workunits', 'runs', wu.id);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({
+      schemaVersion: 1, runId: wu.id, revision: 1, updatedAt: wu.updatedAt, snapshot: wu, outbox: [],
+    }), 'utf-8');
+  }
 }
 
 function tokenEvent(wuId: string, tokens: { injected: number; execution: number | null }, createdAt: string): string {
@@ -234,10 +238,13 @@ describe('§10.5 getAgentTokenUsage', () => {
         createdAt: '2026-07-01T00:00:00Z',
         updatedAt: '2026-07-01T00:00:00Z',
       });
-      fs.mkdirSync(path.join(otherDir, 'workunits'), { recursive: true });
+      const otherWu = makeWu('wu-other', PROFILE_B);
+      fs.mkdirSync(path.join(otherDir, 'workunits', 'runs', otherWu.id), { recursive: true });
       fs.writeFileSync(
-        path.join(otherDir, 'workunits', 'index.json'),
-        JSON.stringify([makeWu('wu-other', PROFILE_B)]),
+        path.join(otherDir, 'workunits', 'runs', otherWu.id, 'state.json'),
+        JSON.stringify({
+          schemaVersion: 1, runId: otherWu.id, revision: 1, updatedAt: otherWu.updatedAt, snapshot: otherWu, outbox: [],
+        }),
         'utf8',
       );
       const now = Date.now();

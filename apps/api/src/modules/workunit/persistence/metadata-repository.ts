@@ -1,5 +1,14 @@
 import type { WorkUnitSnapshot } from '../persistence-types.js';
 import { getRunCommandHandler, type RunCommandHandler, type RunCommandType } from '../run-command-handler.js';
+import {
+  readRunApproval,
+  readRunDelivery,
+  readRunExecution,
+  readRunWait,
+  writeRunPartition,
+  type RunPartitionMap,
+  type RunPartitionName,
+} from '../run-partitions.js';
 
 export interface WorkUnitMetadataWritePort {
   updateMetadata(
@@ -14,9 +23,16 @@ export interface WorkUnitMetadataWritePort {
   ): Promise<WorkUnitSnapshot | null>;
 }
 
+const PARTITION_READERS = {
+  execution: readRunExecution,
+  wait: readRunWait,
+  approval: readRunApproval,
+  delivery: readRunDelivery,
+} as const;
+
 /**
- * WorkUnit metadata 的域内窄 repository。WorkUnitStore 的物理锁、事件与索引写保持不变；
- * 通用 mutator 只在本 repository 与 WorkUnit 语义命令内部出现。
+ * WorkUnit typed 分区的域内窄 repository。物理锁与原子提交经 RunCommandHandler → WorkUnitStore；
+ * 领域状态只能经 mutatePartition / mutateSnapshot 写入，开放 metadata mutator 仅限 legacy/业务标记命令。
  */
 export class WorkUnitMetadataRepository {
   private readonly commands: RunCommandHandler<WorkUnitMetadataWritePort>;
@@ -28,6 +44,24 @@ export class WorkUnitMetadataRepository {
     this.commands = getRunCommandHandler(store);
   }
 
+  mutatePartition<K extends RunPartitionName>(
+    wuId: string,
+    partition: K,
+    mutator: (current: RunPartitionMap[K]) => RunPartitionMap[K] | null,
+    opts?: { touchUpdatedAt?: boolean; commandType?: RunCommandType },
+  ): Promise<WorkUnitSnapshot | null> {
+    const read = PARTITION_READERS[partition] as (snapshot: WorkUnitSnapshot) => RunPartitionMap[K];
+    return this.commands.execute({
+      type: opts?.commandType ?? this.commandType,
+      runId: wuId,
+      commit: store => store.mutateSnapshot(wuId, current => {
+        const next = mutator(read(current));
+        return next === null ? null : writeRunPartition(current, partition, next);
+      }, { touchUpdatedAt: opts?.touchUpdatedAt }),
+    });
+  }
+
+  /** @deprecated 仅限 legacy/业务域标记命令；领域状态写请用 mutatePartition 或 mutateSnapshot。 */
   mutate(
     wuId: string,
     mutator: (current: Record<string, unknown>) => Record<string, unknown>,
@@ -54,18 +88,20 @@ export class WorkUnitMetadataRepository {
     wuId: string,
     mutator: (current: WorkUnitSnapshot) => WorkUnitSnapshot | null,
     commandType?: RunCommandType,
+    opts?: { touchUpdatedAt?: boolean },
   ): Promise<WorkUnitSnapshot | null> {
     return this.commands.execute({
       type: commandType ?? this.commandType,
       runId: wuId,
-      commit: store => store.mutateSnapshot(wuId, mutator),
+      commit: store => store.mutateSnapshot(wuId, mutator, opts),
     });
   }
 
   markStaleClaim(wuId: string, expectedUpdatedAt: string): Promise<WorkUnitSnapshot | null> {
-    return this.mutate(
+    return this.mutatePartition(
       wuId,
-      latest => ({ ...latest, staleGuardBlockedAt: expectedUpdatedAt }),
+      'execution',
+      current => ({ ...current, staleGuardBlockedAt: expectedUpdatedAt }),
       { touchUpdatedAt: false, commandType: 'maintenance' },
     );
   }

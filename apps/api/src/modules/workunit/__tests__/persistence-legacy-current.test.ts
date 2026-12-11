@@ -3,7 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createFileStoreCore } from '@dommaker/studio-shared/file-io';
-import { WorkUnitStore, parseWorkUnitIndexContent } from '../persistence.js';
+import { parseWorkUnitIndexContent } from '../persistence.js';
+import { LegacyV11WorkUnitStore as WorkUnitStore } from '../persistence/legacy-v11-store.js';
 import type { WorkUnitEvent, WorkUnitSnapshot } from '../persistence-types.js';
 import { workUnitProjectionFileName } from '../persistence/current-projection.js';
 

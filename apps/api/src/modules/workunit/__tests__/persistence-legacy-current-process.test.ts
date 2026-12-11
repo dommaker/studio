@@ -5,12 +5,12 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createFileStoreCore } from '@dommaker/studio-shared/file-io';
-import { WorkUnitStore } from '../persistence.js';
+import { LegacyV11WorkUnitStore as WorkUnitStore } from '../persistence/legacy-v11-store.js';
 import type { WorkUnitEvent, WorkUnitSnapshot } from '../persistence-types.js';
 
 const REPO_ROOT = path.resolve(__dirname, '../../../../../..');
 const TSX_BIN = path.join(REPO_ROOT, 'node_modules', '.bin', 'tsx');
-const PERSISTENCE_TS = pathToFileURL(path.resolve(__dirname, '..', 'persistence.ts')).href;
+const PERSISTENCE_TS = pathToFileURL(path.resolve(__dirname, '..', 'persistence', 'legacy-v11-store.ts')).href;
 
 function snapshot(id: string): WorkUnitSnapshot {
   const now = new Date().toISOString();
@@ -40,7 +40,7 @@ describe('PERF-02 跨进程当前态', () => {
     const worker = path.join(root, 'writer.ts');
     fs.writeFileSync(worker, `
 import { createFileStoreCore } from '@dommaker/studio-shared/file-io';
-import { WorkUnitStore } from ${JSON.stringify(PERSISTENCE_TS)};
+import { LegacyV11WorkUnitStore as WorkUnitStore } from ${JSON.stringify(PERSISTENCE_TS)};
 const [root, writer, mode] = process.argv.slice(2);
 const store = new WorkUnitStore(createFileStoreCore(root));
 async function main() {

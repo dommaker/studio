@@ -15,9 +15,12 @@ export interface WorkUnitObservationReader {
 }
 
 export interface WorkUnitEventLogPosition {
+  /** legacy events.jsonl 提交 head（纯 v12 数据根为 0） */
   dev: number;
   ino: number;
   offset: number;
+  /** v12 各 Run 已消费的活动摘要 revision 游标（runId -> 已读到的 state revision） */
+  v12?: Record<string, number>;
 }
 
 export interface WorkUnitCommittedEventDelta {
