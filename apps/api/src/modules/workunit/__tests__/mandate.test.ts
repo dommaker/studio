@@ -217,6 +217,8 @@ describe('WorkUnit Mandate 授权', () => {
     });
 
     await expect(service.claim(created.id, 'instance-1')).rejects.toThrow('Mandate scope exceeded');
-    expect((await service.getById(created.id))?.execution).toBeUndefined();
+    const execution = (await service.getById(created.id))?.execution;
+    expect(execution?.current).toBeNull();
+    expect(execution?.assignments).toEqual([]);
   });
 });

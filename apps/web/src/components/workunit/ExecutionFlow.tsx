@@ -18,17 +18,11 @@ import { IconX } from '../ui/icons';
 import { deriveDisplayState, WU_STATUS_COLORS, WU_STATUS_LABELS } from '@dommaker/studio-shared/web';
 import { useSseContext } from '../../api/sseHooks';
 import { formatShortTime } from '../../utils/datetime';
-import { parseWuMeta } from '../../utils/wuMeta';
 import { formatStepTokens, lastProgressEntry, mergeStepEvents } from '../../utils/executionSteps';
 
 // 步数预算：与 ExecutionSteps / agent-loop 同值（展示用）
 const STEP_LIMIT = 15;
 const REVIEW_STEP_LIMIT = 30;
-
-interface GlanceMeta {
-  stepCount?: number;
-  progressLog?: unknown;
-}
 
 /** 单步：号节点 + 标题行 + 失败详情 + 折叠思考 + 工具行 + 正文/skills */
 function FlowStep({ s }: { s: ExecutionStepEvent }) {
@@ -117,13 +111,12 @@ export function ExecutionFlow({ workUnitId, wu }: { workUnitId: string; wu: Work
   }, [workUnitId, refreshTick]);
 
   const shown = steps ?? [];
-  const meta = parseWuMeta<GlanceMeta>(wu.metadata);
   const currentStepNo = Math.max(
-    typeof meta.stepCount === 'number' ? meta.stepCount : 0,
+    wu.execution?.stepCount ?? 0,
     shown.reduce((m, s) => Math.max(m, s.step), 0),
   );
   const stepLimit = wu.type === 'review' ? REVIEW_STEP_LIMIT : STEP_LIMIT;
-  const progress = lastProgressEntry(meta.progressLog);
+  const progress = lastProgressEntry(wu.execution?.progressLog);
   const failedStep = [...shown].reverse().find(s => s.status === 'failed');
   const totalTokens = shown.reduce((sum, s) => sum + (s.usage ? s.usage.inputTokens + s.usage.outputTokens : 0), 0);
   // F6 铁律：展示状态一律过 deriveDisplayState，不自行解释 metadata

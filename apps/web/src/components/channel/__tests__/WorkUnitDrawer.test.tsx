@@ -645,7 +645,12 @@ describe('WorkUnitDrawer', () => {
   });
 
   it('#185（决策 #87 D3）：blocked NEED_INPUT 型不显示「继续执行」（维持引导回复），仅「关闭任务」', async () => {
-    mockWuGet.mockResolvedValue({ ...WU, status: 'blocked', metadata: JSON.stringify({ title: '方向稿', waitingForInput: true, waitingQuestion: '用 OAuth 吗？' }) });
+    mockWuGet.mockResolvedValue({
+      ...WU,
+      status: 'blocked',
+      metadata: JSON.stringify({ title: '方向稿', waitingForInput: true, waitingQuestion: '用 OAuth 吗？' }),
+      waiting: { waitingForInput: true, waitingQuestion: '用 OAuth 吗？' },
+    });
     renderDrawer({ kind: 'wu', id: 'WU-1017' });
     await screen.findByRole('button', { name: '关闭任务' });
     expect(screen.queryByRole('button', { name: '继续执行' })).toBeNull();

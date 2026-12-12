@@ -14,11 +14,13 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { FileStore, eventBus } from '@dommaker/studio-shared';
+import { workUnitSchema } from '@dommaker/studio-contract';
 import type { ChannelMessageData } from '../../channels/persistence-types.js';
 import type { WorkUnitEvent, WorkUnitSnapshot } from '../persistence-types.js';
 import {
   WorkUnitCrudService,
   snapshotToData,
+  toWorkUnitWire,
   type WorkUnitData,
 } from '../workunit-crud.js';
 import { WU_LEASE_TTL_MS } from '../workunit.types.js';
@@ -149,6 +151,71 @@ describe('snapshotToData 转换边界', () => {
     expect(data.updatedAt.toISOString()).toBe('2026-08-01T01:00:00.000Z');
     expect(data.claimedAt!.toISOString()).toBe('2026-08-01T01:30:00.000Z');
     expect(data.completedAt!.toISOString()).toBe('2026-08-01T03:00:00.000Z');
+  });
+
+  it('旧 metadata 投影为公开读模型，保留原始字段且不暴露内部执行状态', () => {
+    const metadata = {
+      title: '公开标题',
+      stepCount: 4,
+      progressLog: [{ step: 4, action: 'progress', summary: '完成投影', at: '2026-08-01T01:00:00.000Z' }],
+      worktreePath: '/workspace/task',
+      sessionId: 'internal-session',
+      waitingForInput: true,
+      waitingQuestion: '选择哪个方案？',
+      waitingSince: '2026-08-01T01:00:00.000Z',
+      waitingReason: 'plan-ruling',
+      waitingReminded: true,
+      planRulings: [{ question: '存储选型？', suggestion: '文件存储' }],
+      planDirections: {
+        question: '采用哪个方向？',
+        options: [{ name: '最小改动', summary: '复用现状', tradeoffs: '扩展有限', impact: '局部', recommended: true }],
+      },
+    };
+    const data = snapshotToData(makeSnapshot({ metadata: JSON.stringify(metadata) }));
+
+    expect(data.task).toEqual({ title: '公开标题' });
+    expect(data.execution).toMatchObject({
+      stepCount: 4,
+      progressLog: metadata.progressLog,
+      hasWorktree: true,
+    });
+    expect(data.execution).not.toHaveProperty('worktreePath');
+    expect(data.execution).not.toHaveProperty('sessionId');
+    expect(data.waiting).toEqual({
+      waitingForInput: true,
+      waitingQuestion: '选择哪个方案？',
+      waitingSince: '2026-08-01T01:00:00.000Z',
+      waitingReason: 'plan-ruling',
+      planRulings: metadata.planRulings,
+      planDirections: metadata.planDirections,
+    });
+    expect(data.metadata).toBe(JSON.stringify(metadata));
+    expect(workUnitSchema.parse(toWorkUnitWire(data))).toMatchObject({
+      task: { title: '公开标题' },
+      execution: { stepCount: 4, hasWorktree: true },
+      waiting: { waitingQuestion: '选择哪个方案？' },
+    });
+  });
+
+  it('typed 分区优先于旧 metadata，坏 JSON 回退为安全空读模型', () => {
+    const data = snapshotToData(makeSnapshot({
+      metadata: JSON.stringify({ title: '旧标题', stepCount: 2, waitingForInput: true, waitingQuestion: '旧问题' }),
+      execution: { stepCount: 6, worktreePath: '' },
+      wait: { waitingForInput: false, waitingQuestion: '新问题' },
+    }));
+
+    expect(data.task).toEqual({ title: '旧标题' });
+    expect(data.execution).toMatchObject({ stepCount: 6, hasWorktree: false });
+    expect(data.waiting).toEqual({ waitingForInput: false, waitingQuestion: '新问题' });
+
+    const malformed = snapshotToData(makeSnapshot({ metadata: '{broken' }));
+    expect(malformed.task).toEqual({ title: '快照转换' });
+    expect(malformed.waiting).toEqual({ waitingForInput: false });
+    expect(malformed.execution).toBeUndefined();
+    expect(workUnitSchema.parse(toWorkUnitWire(malformed))).toMatchObject({
+      task: { title: '快照转换' },
+      waiting: { waitingForInput: false },
+    });
   });
 
   it('空值边界：可空日期 null → null；缺省 reqId（旧快照）→ null', () => {

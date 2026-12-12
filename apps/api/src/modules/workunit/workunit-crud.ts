@@ -20,7 +20,7 @@ import { workUnitPort } from './workunit-ports.js';
 import { postWuSystemMessage } from './wu-messenger.js';
 import { resolveInitialStatus, WU_LEASE_TTL_MS } from './workunit.types.js';
 import { buildStatusById, parseBlockedBy, resolveClaimable } from './wu-dependencies.js';
-import { assertNoDomainMetadataKeys, projectSnapshotMetadata, replaceLegacyMetadataOnSnapshot } from './run-partitions.js';
+import { assertNoDomainMetadataKeys, projectSnapshotMetadata, readRunExecution, readRunTask, readRunWait, replaceLegacyMetadataOnSnapshot } from './run-partitions.js';
 import type { WorkUnitMetadata } from './workunit.types.js';
 import { getStore, getWorkUnitStore } from '../../core/store.js';
 import { logger } from '@dommaker/studio-shared/node';
@@ -90,7 +90,22 @@ export interface AssignmentSummary {
 export interface WorkUnitExecutionSummary {
   current: AssignmentSummary | null;
   assignments: AssignmentSummary[];
+  stepCount: number;
+  progressLog: Array<{ step: number; action: string; summary: string; at: string }>;
+  hasWorktree: boolean;
   totals: { tokenCount: number; transcriptCount: number; progressCount: number; evidenceCount: number };
+}
+
+export interface WorkUnitWaitingSummary {
+  waitingForInput: boolean;
+  waitingQuestion?: string;
+  waitingSince?: string;
+  waitingReason?: string;
+  planRulings?: Array<{ question: string; suggestion: string; default?: string }>;
+  planDirections?: {
+    question: string;
+    options: Array<{ name: string; summary: string; tradeoffs: string; impact: string; recommended: boolean }>;
+  };
 }
 
 export interface WorkUnitData {
@@ -117,6 +132,9 @@ export interface WorkUnitData {
   /** #318（additive，ADR D2）：可认领标记——仅事件负载（workunit.created/status_changed）与 GET / 列表项附带；
       unassigned 且无未了结依赖才 true，其余状态恒 false；snapshotToData 本体不产此字段 */
   claimable?: boolean;
+  /** M1：公开任务与等待读模型；原始 metadata 仅为兼容旧客户端保留。 */
+  task?: { title: string };
+  waiting?: WorkUnitWaitingSummary;
   /** #706：长期授权只读事实；扩权与撤销只能走 Mandate 语义命令。 */
   mandate?: MandateRecord;
   /** #705：跨 Assignment 的只读执行摘要，不暴露内部写口。 */
@@ -203,14 +221,31 @@ function toAssignmentSummary(assignment: AssignmentRecord): AssignmentSummary {
   };
 }
 
+function toPublicProgressLog(value: unknown): WorkUnitExecutionSummary['progressLog'] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap(entry => {
+    if (!entry || typeof entry !== 'object') return [];
+    const candidate = entry as Record<string, unknown>;
+    if (typeof candidate.step !== 'number' || typeof candidate.action !== 'string'
+      || typeof candidate.summary !== 'string' || typeof candidate.at !== 'string') return [];
+    return [{ step: candidate.step, action: candidate.action, summary: candidate.summary, at: candidate.at }];
+  });
+}
+
 function toExecutionSummary(snapshot: WorkUnitSnapshot): WorkUnitExecutionSummary | undefined {
   const assignments = snapshot.assignments ?? [];
-  if (assignments.length === 0) return undefined;
+  const state = readRunExecution(snapshot);
+  if (assignments.length === 0 && state.stepCount === undefined
+    && state.progressLog === undefined && state.worktreePath === undefined) return undefined;
   const summaries = assignments.map(toAssignmentSummary);
   const current = assignments.find(a => a.id === snapshot.currentAssignmentId) ?? assignments[assignments.length - 1];
   return {
     current: current ? toAssignmentSummary(current) : null,
     assignments: summaries,
+    stepCount: typeof state.stepCount === 'number' && Number.isInteger(state.stepCount) && state.stepCount >= 0
+      ? state.stepCount : 0,
+    progressLog: toPublicProgressLog(state.progressLog),
+    hasWorktree: typeof state.worktreePath === 'string' && state.worktreePath.length > 0,
     totals: summaries.reduce((totals, assignment) => ({
       tokenCount: totals.tokenCount + assignment.tokenCount,
       transcriptCount: totals.transcriptCount + assignment.transcriptCount,
@@ -220,8 +255,45 @@ function toExecutionSummary(snapshot: WorkUnitSnapshot): WorkUnitExecutionSummar
   };
 }
 
+function toWaitingSummary(snapshot: WorkUnitSnapshot): WorkUnitWaitingSummary {
+  const state = readRunWait(snapshot);
+  const waiting: WorkUnitWaitingSummary = { waitingForInput: state.waitingForInput === true };
+  if (typeof state.waitingQuestion === 'string') waiting.waitingQuestion = state.waitingQuestion;
+  if (typeof state.waitingSince === 'string') waiting.waitingSince = state.waitingSince;
+  if (typeof state.waitingReason === 'string') waiting.waitingReason = state.waitingReason;
+  if (Array.isArray(state.planRulings)) {
+    const rulings = state.planRulings.flatMap(row => {
+      if (!row || typeof row.question !== 'string' || typeof row.suggestion !== 'string') return [];
+      return [{
+        question: row.question,
+        suggestion: row.suggestion,
+        ...(typeof row.default === 'string' ? { default: row.default } : {}),
+      }];
+    });
+    if (rulings.length > 0) waiting.planRulings = rulings;
+  }
+  const directions = state.planDirections;
+  if (directions && typeof directions.question === 'string' && Array.isArray(directions.options)) {
+    const options = directions.options.flatMap(option => {
+      if (!option || typeof option.name !== 'string' || typeof option.summary !== 'string'
+        || typeof option.tradeoffs !== 'string' || typeof option.impact !== 'string'
+        || typeof option.recommended !== 'boolean') return [];
+      return [{
+        name: option.name,
+        summary: option.summary,
+        tradeoffs: option.tradeoffs,
+        impact: option.impact,
+        recommended: option.recommended,
+      }];
+    });
+    if (options.length > 0) waiting.planDirections = { question: directions.question, options };
+  }
+  return waiting;
+}
+
 export function snapshotToData(s: WorkUnitSnapshot): WorkUnitData {
   const execution = toExecutionSummary(s);
+  const task = readRunTask(s);
   return {
     id: s.id,
     parentId: s.parentId,
@@ -242,6 +314,8 @@ export function snapshotToData(s: WorkUnitSnapshot): WorkUnitData {
     claimedAt: s.claimedAt ? new Date(s.claimedAt) : null,
     completedAt: s.completedAt ? new Date(s.completedAt) : null,
     closedAt: s.closedAt ? new Date(s.closedAt) : null,
+    task: { title: typeof task.title === 'string' && task.title ? task.title : s.scope },
+    waiting: toWaitingSummary(s),
     ...(s.mandate ? { mandate: s.mandate } : {}),
     ...(execution ? { execution } : {}),
     ...(s.effects ? { effects: s.effects } : {}),

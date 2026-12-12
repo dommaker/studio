@@ -93,7 +93,12 @@ describe('桥事件 wire round-trip 过契约', () => {
       id: 'wu-1', parentId: null, type: 'task', scope: 's', assigneeId: null,
       status: 'in_progress', failureType: null, retryCount: 0, timeoutAt: null,
       channelId: 'ch-1', projectPath: null, reqId: null,
-      assigneeRoleId: null, metadata: null,
+      assigneeRoleId: null,
+      metadata: JSON.stringify({
+        title: '公开标题', stepCount: 3,
+        progressLog: [{ step: 3, action: 'progress', summary: '执行中', at: TS }],
+        waitingForInput: true, waitingQuestion: '继续吗？', waitingSince: TS,
+      }),
       createdAt: TS, updatedAt: TS, claimedAt: TS, completedAt: null,
     };
     // 与 workunit-crud.publishStatusChanged 同一构造：{ workunit: { ...snapshotToData(s), claimable } }
@@ -102,6 +107,9 @@ describe('桥事件 wire round-trip 过契约', () => {
     if (parsed.event_type !== 'workunit.status_changed') throw new Error('narrow failed');
     expect(parsed.data.workunit.id).toBe('wu-1');
     expect(parsed.data.workunit.claimedAt).toBe(TS); // Date → ISO string 的 wire 形态
+    expect(parsed.data.workunit.task).toEqual({ title: '公开标题' });
+    expect(parsed.data.workunit.execution).toMatchObject({ stepCount: 3, hasWorktree: false });
+    expect(parsed.data.workunit.waiting).toMatchObject({ waitingForInput: true, waitingQuestion: '继续吗？' });
   });
 
   it('workunit:removed：{ id, channelId } 过判别联合（channelId 可 null）', () => {

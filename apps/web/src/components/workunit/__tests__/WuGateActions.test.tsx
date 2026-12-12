@@ -352,7 +352,15 @@ describe('WuGateActions — #468 闸门动作成功 toast 说明后续', () => {
   it('有 worktree 的代码 WU 初次通过 → toast 改提示等待合并与目标验证', async () => {
     setup(makeWu({
       status: 'in_review', type: 'task',
-      metadata: JSON.stringify({ worktreePath: '/worktrees/wu-1' }),
+      metadata: null,
+      execution: {
+        current: null,
+        assignments: [],
+        stepCount: 0,
+        progressLog: [],
+        hasWorktree: true,
+        totals: { tokenCount: 0, transcriptCount: 0, progressCount: 0, evidenceCount: 0 },
+      },
     }));
     fireEvent.click(screen.getByText('通过验收'));
     await waitFor(() => expect(mockToast.success).toHaveBeenCalledWith('等待合并与目标验证'));

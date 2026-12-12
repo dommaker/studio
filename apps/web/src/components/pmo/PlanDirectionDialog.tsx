@@ -1,5 +1,5 @@
 // PlanDirectionDialog — #567：方向锁定结构化选定表单（复用 #467/#463 范式：人闸的价值是判断不是录入）。
-// 数据源 = metadata.planDirections（agent 方向锁定 NEED_INPUT 携 DIRECTION 行落档）：
+// 数据源 = WorkUnit.waiting.planDirections（agent 方向锁定 NEED_INPUT 携 DIRECTION 行落档）：
 //   候选方向卡片并排，每卡 name/summary/tradeoffs/impact，推荐卡带徽标；单选（默认选中推荐项）+
 //   可选补充说明；主键动态标签「锁定推荐方向」/「锁定所选方向」；「都不合适」= onCancel
 //   （关窗转自由文本回复，走通用复活路径，agent 收文本后重出方向或直接裁决轮）。
@@ -11,7 +11,7 @@ import { useState } from 'react';
 import { ApproveDialogShell, Button } from '../ui';
 import type { PlanDirectionPayload } from '../../api/workunit';
 
-/** 方向锁定候选（metadata.planDirections.options 条目镜像） */
+/** 方向锁定候选（WorkUnit.waiting.planDirections.options 条目镜像） */
 export interface PlanDirectionOption {
   name: string;
   summary: string;
@@ -20,7 +20,7 @@ export interface PlanDirectionOption {
   recommended: boolean;
 }
 
-/** 方向锁定待选集（metadata.planDirections 镜像；question = 抉择点） */
+/** 方向锁定待选集（WorkUnit.waiting.planDirections 镜像；question = 抉择点） */
 export interface PlanDirections {
   question: string;
   options: PlanDirectionOption[];

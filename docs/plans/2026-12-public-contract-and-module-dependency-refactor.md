@@ -1,7 +1,7 @@
 # 公开读模型收敛与模块依赖拆解实施计划
 
 日期：2026-12-11
-状态：M0 已完成，M1 待评审
+状态：M0、M1 已完成，M2 待实施
 范围：WorkUnit 公开读模型、AgentProfile 频道成员关系、模块循环依赖、legacy 升级边界与性能验证
 
 ## 1. 背景
@@ -158,6 +158,8 @@ Legacy 运行时兼容与数据迁移能力分开治理：
 回退：仅盘点和限制新增，无运行时行为变化。
 
 ### M1：公开读模型首个纵切片
+
+实施记录（2026-12-12）：`snapshotToData` 统一投影 additive `task.title`（`BlockedActions` 关闭确认所需）、`waiting` 与 `execution.stepCount/progressLog/hasWorktree`；typed 分区优先、旧 metadata 只读回退，坏 JSON 回退安全空值，原始 metadata 保留。REST 与 SSE 复用同一快照投影；`BlockedActions`、`WuGateActions`、`ExecutionFlow`、`ExecutionSteps` 已停止调用 `parseWuMeta`，公开 `worktreePath` 消费改为布尔 `hasWorktree`。确认表单 prefill 和 shared 展示派生仍按 M2 范围保留。
 
 工作内容：
 

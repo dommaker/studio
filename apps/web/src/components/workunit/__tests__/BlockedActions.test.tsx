@@ -22,7 +22,7 @@ vi.mock('../../../api/workunit', async () => {
 import { BlockedActions } from '../BlockedActions';
 import type { WorkUnit } from '../../../api/workunit';
 
-const blockedWu = (metadata: Record<string, unknown> = {}, overrides: Partial<WorkUnit> = {}): WorkUnit => ({
+const blockedWu = (fields: Record<string, unknown> = {}, overrides: Partial<WorkUnit> = {}): WorkUnit => ({
   id: 'WU-1',
   parentId: null,
   dependsOn: '',
@@ -34,7 +34,14 @@ const blockedWu = (metadata: Record<string, unknown> = {}, overrides: Partial<Wo
   retryCount: 0,
   timeoutAt: null,
   channelId: 'ch-1',
-  metadata: JSON.stringify({ title: '登录功能', ...metadata }),
+  metadata: null,
+  task: { title: typeof fields.title === 'string' ? fields.title : '登录功能' },
+  waiting: {
+    waitingForInput: fields.waitingForInput === true,
+    ...(typeof fields.waitingReason === 'string' ? { waitingReason: fields.waitingReason } : {}),
+    ...(Array.isArray(fields.planRulings) ? { planRulings: fields.planRulings as NonNullable<WorkUnit['waiting']>['planRulings'] } : {}),
+    ...(fields.planDirections ? { planDirections: fields.planDirections as NonNullable<WorkUnit['waiting']>['planDirections'] } : {}),
+  },
   createdAt: '2026-08-16T09:00:00Z',
   updatedAt: '2026-08-16T10:00:00Z',
   claimedAt: null,

@@ -397,6 +397,7 @@ describe('WorkUnitDetailPage', () => {
       status: 'blocked',
       completedAt: null,
       metadata: JSON.stringify({ title: '登录功能开发', waitingForInput: true, waitingQuestion: '用 OAuth 吗？' }),
+      waiting: { waitingForInput: true, waitingQuestion: '用 OAuth 吗？' },
     });
     render(<WorkUnitDetailPage />);
     await screen.findByRole('button', { name: '关闭任务' });

@@ -60,6 +60,34 @@ describe('workUnitSchema', () => {
     expect(workUnitSchema.safeParse(sparse).success).toBe(true);
   });
 
+  it('M1 additive 读模型与原始 metadata 可同时通过 wire 契约', () => {
+    const readModels = {
+      task: { title: '公开标题' },
+      waiting: {
+        waitingForInput: true,
+        waitingQuestion: '选择哪个方案？',
+        waitingReason: 'plan-ruling',
+        planRulings: [{ question: '存储选型？', suggestion: '文件存储' }],
+      },
+      execution: {
+        current: null,
+        assignments: [],
+        stepCount: 2,
+        progressLog: [{ step: 2, action: 'progress', summary: '执行中', at: '2026-09-01T00:00:00.000Z' }],
+        hasWorktree: true,
+        totals: { tokenCount: 0, transcriptCount: 0, progressCount: 1, evidenceCount: 0 },
+      },
+    };
+    const parsed = workUnitSchema.parse({ ...wuRow, metadata: '{"legacy":true}', ...readModels });
+
+    expect(parsed).toMatchObject(readModels);
+    expect(parsed.metadata).toBe('{"legacy":true}');
+    expect(workUnitSchema.safeParse({
+      ...wuRow,
+      execution: { ...readModels.execution, hasWorktree: '/private/path' },
+    }).success).toBe(false);
+  });
+
   it('legacy workspaceId 不进入实体或创建/更新输入的公开解析结果', () => {
     expect(workUnitSchema.parse({ ...wuRow, workspaceId: 'ws-legacy' })).not.toHaveProperty('workspaceId');
     expect(createWorkUnitBodySchema.parse({ scope: 'x', workspaceId: 'ws-legacy' })).not.toHaveProperty('workspaceId');

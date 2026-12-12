@@ -86,7 +86,7 @@
 
 ### 原始 JSON 消费面
 
-自动基线冻结 10 个 `parseWuMeta` 生产消费者文件，helper 的函数定义本身不计为消费者。除此之外，以下消费者也必须纳入 M2，不得因为未使用 `parseWuMeta` 而漏迁：
+M0 自动基线冻结 10 个 `parseWuMeta` 生产消费者文件；M1 已回收 `BlockedActions`、`WuGateActions`、`ExecutionFlow`、`ExecutionSteps` 四项，剩余 6 项，helper 的函数定义本身不计为消费者。除此之外，以下消费者也必须纳入 M2，不得因为未使用 `parseWuMeta` 而漏迁：
 
 - 手工 `JSON.parse(wu.metadata)`：`workunitStore`、`mapUtils`、`BlockedByList`、`StaleSleepBadge`、`SelfReviewBadge`、`execution-rows`。
 - shared 展示派生：`WorkUnitListPage`、`WorkUnitDetailPage`、`RequirementChainPanel`、`wuStatus`、`ProjectPipeline`、`pipelineUtils`、`WuDetail`、`ExecutionFlow`、`ExecutionSteps`、`ChannelWorkBar`、`WuGateActions`。
@@ -163,6 +163,6 @@ node scripts/check-public-contract-debt.mjs --json
 - 当前真实仓 `pnpm lint:contract-debt` 通过，基线与代码一致。
 - 检查器测试覆盖存量放行、新增拦截、helper 定义排除、普通频道表单不误报、下标/别名调用、域内实现和测试不误报、基线回收及真实 CLI 失败退出。
 - 每个当前 Web 展示字段均已在 §3 指定目标读模型。
-- M1 可从 `waiting` + `execution` 纵切片开始，不需要再做大范围架构调研。
-- M2 完成前不得以 M0 检查通过替代完整消费者验收。
+- M1 已完成 `waiting` + `execution` 纵切片，并为 `BlockedActions` 增加必要的 `task.title`；旧 metadata、坏 JSON、typed 分区优先和 REST/SSE round-trip 均有回归测试。
+- M2 完成前不得以 M0 检查通过替代完整消费者验收；下一入口是剩余 Web 消费者和 Trigger 开放写口。
 - M5 只能按 §5 的版本窗口执行，且保持磁盘格式不变。

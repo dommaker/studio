@@ -35,9 +35,43 @@ export const assignmentSummarySchema = z.object({
   evidenceCount: z.number().int().nonnegative(),
 });
 
+export const workUnitTaskSchema = z.object({
+  title: z.string(),
+});
+
+export const workUnitWaitingSchema = z.object({
+  waitingForInput: z.boolean(),
+  waitingQuestion: z.string().optional(),
+  waitingSince: z.string().optional(),
+  waitingReason: z.string().optional(),
+  planRulings: z.array(z.object({
+    question: z.string(),
+    suggestion: z.string(),
+    default: z.string().optional(),
+  })).optional(),
+  planDirections: z.object({
+    question: z.string(),
+    options: z.array(z.object({
+      name: z.string(),
+      summary: z.string(),
+      tradeoffs: z.string(),
+      impact: z.string(),
+      recommended: z.boolean(),
+    })),
+  }).optional(),
+});
+
 export const workUnitExecutionSchema = z.object({
   current: assignmentSummarySchema.nullable(),
   assignments: z.array(assignmentSummarySchema),
+  stepCount: z.number().int().nonnegative(),
+  progressLog: z.array(z.object({
+    step: z.number(),
+    action: z.string(),
+    summary: z.string(),
+    at: z.string(),
+  })),
+  hasWorktree: z.boolean(),
   totals: z.object({
     tokenCount: z.number(),
     transcriptCount: z.number().int().nonnegative(),
@@ -136,9 +170,13 @@ export const workUnitSchema = z.object({
   updatedAt: z.string(),
   claimedAt: z.string().nullable(),
   completedAt: z.string().nullable(),
+  /** M1：additive 公开任务读模型；旧响应可缺省。 */
+  task: workUnitTaskSchema.optional(),
+  /** M1：additive 公开等待读模型；旧响应可缺省。 */
+  waiting: workUnitWaitingSchema.optional(),
   /** #706：additive 长期授权只读事实；旧 WU 可缺省。 */
   mandate: mandateSchema.optional(),
-  /** #705：additive 执行轮次只读摘要；旧 WU 可缺省。 */
+  /** #705：additive 执行轮次只读摘要；M1 增加展示所需执行事实，旧响应可缺省。 */
   execution: workUnitExecutionSchema.optional(),
   /** #707：additive Effect/Receipt 只读投影；旧 WU 可缺省。 */
   effects: z.array(effectRecordSchema).optional(),
