@@ -505,8 +505,12 @@ describe('WuCompletionExtractor（#99 AC）', () => {
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('RoleMemoryTokenBudgetPort 未注册'));
     warn.mockRestore();
 
-    const fresh = await wuService.getById(wu.id);
-    expect(JSON.parse(fresh!.metadata ?? '{}').memoryExtractedAt).toBeTruthy();
+    // completed 事件先于哨兵落盘（emitEvent → markMemoryExtracted 顺序），轮询等哨兵落定再断言
+    const marked = await waitFor(async () => {
+      const fresh = await wuService.getById(wu.id);
+      return Boolean(JSON.parse(fresh!.metadata ?? '{}').memoryExtractedAt);
+    });
+    expect(marked).toBe(true);
   });
 
   it('done 上补证据（previousStatus=done）不重复触发学习提取', async () => {
