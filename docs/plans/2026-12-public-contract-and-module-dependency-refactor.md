@@ -1,7 +1,7 @@
 # 公开读模型收敛与模块依赖拆解实施计划
 
 日期：2026-12-11
-状态：M0、M1 已完成，M2 待实施
+状态：M0–M4、M6 已实现（未提交）；M5 遵守兼容窗口暂缓；M7 测量已实现，10k 完整 API/SSE 段受当前环境限制
 范围：WorkUnit 公开读模型、AgentProfile 频道成员关系、模块循环依赖、legacy 升级边界与性能验证
 
 ## 1. 背景
@@ -176,6 +176,20 @@ Legacy 运行时兼容与数据迁移能力分开治理：
 
 ### M2：迁移剩余消费者并收回开放写口
 
+实施记录（2026-12-12，Trigger 写口收口子项，未提交）：`trigger-action.ts` 不再调用 deprecated `WorkUnitService.updateMetadata`，生产域外开放写口搜索（`workunit-open-metadata-write` 规则）零命中。新增 workunit 域命名命令 `TriggerExtensionsLedger`（`trigger-extensions.ts`）：复用 WorkUnitMetadataRepository 锁内原子 patch 原语，`RunCommandType` 增 `'trigger-extensions'`；溯源键 triggerId/triggeredAt/triggerSource 顶层并入（保留既有行为），自定义扩展只进受校验 `triggerExtensions` 命名空间（单一保留键一层 JSON 对象，`assertValidTriggerMetadataPatch` fail-closed：命名空间外键拒绝不静默丢弃、非 JSON 安全值与内层领域键拒载）；仓内无真实 UPDATE 配置样例，不发明未确认业务键。`semantic-write-boundary` 白名单登记 trigger-extensions.ts；测试新增 `trigger-extensions.test.ts`（24 例）并改写 `trigger-update.test.ts`（16 例，旧「任意 metadata 增量合并」断言按 fail-closed 语义反转）；UPDATE 白名单字段路径与 CREATE/EXECUTE 行为不变。验证：triggers 套件 + workunit 直接相关测试全绿，`apps/api` tsc 无新增错误（存量 4 例均为并行在途文件）；`scripts/public-contract-debt-baseline.json` 的 trigger 条目由主会话统一回收（当前报 stale-baseline，预期内）。其余 M2 项（Web 消费者迁移等）不在本子项。
+
+**兼容断面（2026-12-12 登记，下轮发布说明必须点名）**：Trigger UPDATE 动作的 `metadata` 补丁从「未知命名空间外键任意增量合并进 WorkUnit metadata」收紧为 fail-closed——命名空间外键（含 Execution/Wait/Approval/Delivery 领域键与未确认业务键）现在整次动作拒绝执行，不再静默丢弃或透传。既有依赖「任意合并」行为的 Trigger 配置会在执行时抛错（动作零副作用：先完整校验再写入）。下轮发布说明必须点名此行为变化及迁移指引（自定义键迁入 `triggerExtensions` 受校验命名空间，溯源键 triggerId/triggeredAt/triggerSource 不变）。
+
+实施记录（2026-12-12，Web 剩余消费者批次）：
+
+- Web 全量改读 typed 公开读模型（contract `task/waiting/execution/approval/delivery/analysis` 分区）：`EvidenceLedger`（props 改 `approval`+`delivery`）、`BlockedByList`（props 改 `blockedBy` 清单）、`StaleSleepBadge`（`execution.staleSleeping`）、`SelfReviewBadge`（`approval.selfReview` + 台账 l2）、`WuDetail`/`WorkUnitDetailPage`/`ChannelWorkBar`/`WuGateActions`/`DeliveryPanel`/`OpportunitiesPanel`/`ProjectPipeline`/`RequirementChainPanel`/`WorkUnitListPage` 的 deriveDisplayState 调用点全部改 typed 输入；`mapUtils` 三个确认预填构建器改吃 `analysis` 分区；`wuPmo`/`workunitStore.isUnattributedWu`/`toNextActionCandidate` 改读 `task.pmoId`；`execution-rows.deriveLiveExecutions` 改读 `execution.stepCount`；`wuLifecycle.buildLifecycle` 挂起事件改读 `wu.waiting`。
+- `studio-shared` `deriveDisplayState` 输入 additive `approval/delivery` typed 分区（提供时任一即不再解析 metadata；未提供时回退旧 metadata 解析——服务端内部快照调用方语义不变，API 消费方零改动）；新增 `WuApprovalReadModel/WuDeliveryReadModel` 导出与 typed 路径单测。
+- 投影缺口补齐（复用 B1 形状，不另造 schema）：contract `requirementChainWorkUnitSchema` additive `task.{ac,blockedBy}`/`approval`/`delivery`；服务端 `getChain` 复用 `toTaskSummary/toApprovalSummary/toDeliverySummary` 同投影输出；`requirementChainStore` SSE 就地 patch 随快照直替 typed 分区（metadata 字段仅存量兼容写穿，Web 无消费方）。
+- SSE 不再透传原始 metadata 作为解析源：`parseLiveWuRef` 轻量引用删 `metadata` 字段；`useChannelLiveExecutions` active 集派生改 `{id, execution.stepCount}`。
+- 删除失去消费者的 `utils/wuMeta.ts`（parseWuMeta）+ 其测试、`mapUtils.parseBlockedBy`；约 20 个 Web 测试文件 fixtures 改 typed 分区（同机行为语义不变）。
+- `scripts/check-public-contract-debt.mjs` 的 `web-workunit-metadata` 规则扩展为「手工原始 metadata 消费」计数（parseWuMeta/parseBlockedBy 调用含命名空间下标形态 + `JSON.parse(...metadata...)` 实参），Web 基线条目全量回收（实际 0 命中）；trigger 写口基线随 Trigger 子项落地同步回收。`pnpm lint:contract-debt` 绿。
+- 退出条件达成：仓内无原始 WorkUnit metadata 的 Web 消费者（静态门 + grep 双证，`parseWuMeta`/`parseBlockedBy` 全仓零命中）；公开原始 metadata 字段保留（M5 再议删除）。
+
 工作内容：
 
 - 迁移 `EvidenceLedger`、`ChannelWorkBar`、`WuDetail`、`WorkUnitDetailPage`。
@@ -192,6 +206,8 @@ Legacy 运行时兼容与数据迁移能力分开治理：
 ### M3：AgentProfile.channels 退役
 
 本阶段可与 M1/M2 并行。
+
+实施记录（2026-12-12，停写阶段，未提交）：`agent-profile.service.ts` create/update 停读停写输入 `channels`（入参接口保留 deprecated 字段 = 兼容窗口「接受但忽略」；create 恒写 `'[]'` 保响应旧形状；update 不动存量磁盘值；`changedFields` 退出 channels 追踪）；Web `ChannelMemberManager` 创建角色不再传 `channels`、`channelApi.createAgent/updateAgent` 类型摘除；契约请求/响应 `channels` 字段保留（注释标注忽略语义）；`scripts/public-contract-debt-baseline.json` 的 agent-profile-channels 回收至真实兼容面（service 4 处 + contract 3 处）。成员命令、按频道过滤、空频道口径等只读 `channel.members` 行为不变。
 
 工作内容：
 
@@ -210,6 +226,21 @@ Legacy 运行时兼容与数据迁移能力分开治理：
 
 本阶段与公开读模型迁移解耦，但每票单独交付。
 
+**实施记录（2026-12-12，M4 全部完成，跨模块 SCC 清零）**：T1–T11 十一票全部落地，
+统一手法 = caller-owned 窄口注册 + `bootstrap/module-sinks.ts registerModuleSinks` 装配期注入，
+多票顺带退役躲循环的动态 import 临时招。逐票实测（SCC 成员 / 簇内边）：
+T1 triggers→audit-logs（16→14，55→44，agents 随唯一回路中断同步退出）、
+T2 triage→knowledge（14→13，44→41）、T3 agent-knowledge→knowledge（13→12，41→38）、
+T4 role-memory→agent-loop（12→10，38→30，agent-loop 同步退出）、T5 skills→channels（10→9，30→25）、
+T6 knowledge→channels（9→8，25→16）、T7 evolution→channels（8→6，16→12，harness 同步退出）、
+T8 audit-logs→agent-auditor（6→4，12→7，agent-auditor 同步退出）、T9 channels→pmo（4→3，7→4）、
+T10 mcp→pmo（3→2，4→2）、T11 pmo→ops（2→0，2→0）。
+`scripts/module-cycle-exemptions.mjs` 随每票精确缩减，终态 `sccs: []`——清单为空不等于门失效，
+实际图再出现 size>1 SCC 即 new-scc 违规。T9 删动态兜底前核对了全部生产调用方
+（channel.routes / message-routing 均不传 deps，兜底即生产路径）并显式装配。
+各票未注册语义按调用方既有口径分级：后台/非阻断路径 warn 一次+丢弃或空转，
+交互面（mcp tools）fail-fast throw。
+
 工作内容：
 
 - 第一票切 `triggers→audit-logs`。
@@ -226,6 +257,10 @@ Legacy 运行时兼容与数据迁移能力分开治理：
 
 前置条件：M0 确定的兼容窗口已结束，M2/M3 已完成，并核对外部消费者。
 
+本轮决策（2026-12-12）：typed 读模型尚未经过完整已发布 minor 的双读窗口，因此保留公开 `metadata` 与 `AgentProfile.channels`，M5 不在本轮删除；到 N+1 且完成已知外部消费者核对后再执行。
+
+兼容断面备忘（随 M5 执行前核清）：M2 登记的 **Trigger 未知命名空间外键从「任意合并」变为 fail-closed 拒绝**（`trigger-extensions.ts` 命名空间收口子项）是本窗口第一个对外可见行为变化——若下轮发布说明尚未点名，M5 删除公开字段前必须补上（含迁移指引：自定义键迁入 `triggerExtensions` 受校验命名空间）。
+
 工作内容：
 
 - 从公开 WorkUnit 响应和 SSE 负载删除原始 `metadata`。
@@ -241,6 +276,8 @@ Legacy 运行时兼容与数据迁移能力分开治理：
 
 ### M6：Legacy 升级收口
 
+实施记录（2026-12-12）：最低支持当前 v12；新增 `studio migrate` 显式升级入口。正常启动遇到任何旧 manifest 或 v11 遗产均 fail-closed，全新数据区和已迁移 v12 区不受影响；Overview 不再读取 v11 `events.jsonl`，旧 v3 投影首次加载升级为 v4 并一次性重建。固定语料覆盖在途 Run、缺失字段、畸形 JSON、重复迁移零副作用、写盘故障与真实子进程中断恢复；详细口径见 `docs/architecture/data-directory-contract.md` §5。
+
 工作内容：
 
 - 宣布最低支持 schema 和升级窗口。
@@ -252,6 +289,19 @@ Legacy 运行时兼容与数据迁移能力分开治理：
 退出条件：正常请求路径不再包含超出支持窗口的 legacy 分支，旧用户仍有文档化升级路径。
 
 ### M7：性能测量与按证据优化
+
+工作状态（2026-12-12）：**测量部分已落地，优化票零开**。测量工具 `pnpm perf:run-state`
+（`scripts/perf/run-state-scale.ts` + `lib/run-state-seed.ts`），数据为「真实形态合成数据」
+（固定种子可复现，**非实测真实历史**）；报告只诊断不判红，gate-thresholds 仅参照。
+1k 档全项完成（correctness 5/5）；10k 档进程内段完成（correctness 3/3），完整 API+SSE 段在
+4 vCPU/3.7 GiB 超订机（首测窗口 loadAvg 6–15）600 s 内未达到 health 200，**环境受限阻塞、规模档保留**
+（`--runs 10000 --skip-server` 可复现进程内段）。写盘字节统计口径修正（spy 与 `writeJsonAtomic`
+落盘序列化对齐）后已在近空闲窗口（loadAvg 0.5–1.6）重跑两档并更新全部观察值。观察值与「不优化」
+结论全文见 `docs/architecture/performance-baseline.md` §12；关键事实：整份快照重写**写放大 ×1196**
+（1k/10k 两档一致，旧值 ×820 系低估口径已修正）、list 热读 = directoryStamp + 全量
+structuredClone（10k 档 RSS 破 1.4 GiB）、启动恢复随 Run 数与未处理 outbox 线性增长、
+10k 档并发读 p95 64.4 s 内存天花板尾部尖刺（如实记录）。当前数据不能证明业务回归，按退出条件
+**不产生存储/调度重写票**；若日后空闲参考机重测仍超预算，再按下方流程对单项开优化票。
 
 工作内容：
 

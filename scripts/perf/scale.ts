@@ -9,6 +9,8 @@ import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
+import type { FileStoreCore } from '../../packages/studio-shared/src/file-io.js';
+import type { WorkUnitStore } from '../../apps/api/src/modules/workunit/persistence.js';
 import { summarize } from './lib/stats.js';
 import { measureScenarioAlternating, ResourceSampler, summarizeDiagnostics, type MeasurementDiagnostics } from './lib/measure.js';
 import { startServer, stopServer, waitReady, removeTempHome, readServerTelemetry, type ServerTelemetry } from './lib/server.js';
@@ -205,6 +207,44 @@ function initEnvironment(home: string): void {
   delete process.env.NODE_ENV;
 }
 
+/**
+ * 独立 harness 的 Channel Messages 只读口装配（标准路径，不绕过）：
+ * 与 bootstrap/channel-sinks.ts 同组合——真实 ChannelMessageStore + 机械 adapter，
+ * archiveAnchorReader 复用 core/store.ts 的 workUnitStore 派生式。
+ * LoopObserver.observe 经 channelMessageReadPort() 读消息增量（B5 字节水位），
+ * 未装配时 fail-fast，曾导致标准 perf scale 在角色惊群段即失败。
+ */
+export async function wireChannelMessageReadPort(
+  core: FileStoreCore,
+  workUnitStore: WorkUnitStore,
+): Promise<void> {
+  const { ChannelMessageStore } = await import('../../apps/api/src/modules/channels/persistence.js');
+  const { createChannelMessageReadAdapter } = await import('../../apps/api/src/bootstrap/persistence-adapters.js');
+  const { registerChannelMessageReadPort } = await import('../../apps/api/src/modules/channels/index.js');
+  const messageStore = new ChannelMessageStore(core, {
+    listArchiveAnchors: async () => (await workUnitStore.getIndex()).map(
+      ({ id, status, closedAt, updatedAt }) => ({ id, status, closedAt, updatedAt }),
+    ),
+  });
+  registerChannelMessageReadPort(createChannelMessageReadAdapter(messageStore));
+}
+
+/**
+ * 同类的第二处标准接线缺口：B6 指名校验起 claim 经 workUnitPort('agentStates') 取认领方
+ * roleId（bootstrap/agent-sinks.ts 装配）。独立 harness 用真实 AgentStore 补注册，
+ * 不造假 state、不改业务 fail-fast。
+ */
+export async function wireWorkUnitAgentPorts(core: FileStoreCore): Promise<void> {
+  const { AgentStore } = await import('../../apps/api/src/modules/agents/persistence.js');
+  const { createWorkUnitAgentProfileAdapter, createWorkUnitAgentStateAdapter } = await import('../../apps/api/src/bootstrap/persistence-adapters.js');
+  const { registerWorkUnitPorts } = await import('../../apps/api/src/modules/workunit/index.js');
+  const agentStore = new AgentStore(core);
+  registerWorkUnitPorts({
+    agentProfiles: createWorkUnitAgentProfileAdapter(agentStore),
+    agentStates: createWorkUnitAgentStateAdapter(agentStore),
+  });
+}
+
 async function runScale(opts: ScaleOptions): Promise<ScaleReport> {
   const expectedDirectSamples = opts.repeats * opts.runs;
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-perf-scale-'));
@@ -236,6 +276,8 @@ async function runScale(opts: ScaleOptions): Promise<ScaleReport> {
     const store = new FileStore(dataDir, core);
     const workUnitStore = new WorkUnitStore(core, { leaseFlushIntervalMs: 0 });
     const channelConfigStore = new ChannelConfigStore(core);
+    await wireChannelMessageReadPort(core, workUnitStore);
+    await wireWorkUnitAgentPorts(core);
     const channelId = 'perf-channel';
     const now = Date.now();
     const role = (id: string) => ({
@@ -250,32 +292,43 @@ async function runScale(opts: ScaleOptions): Promise<ScaleReport> {
     });
 
     log(`合成 ${JSON.stringify(opts.scale)}`);
+    // M6 起标准协议：先在空数据区跑完迁移链落 manifest，再经 WorkUnitStore 标准写路径落种子。
+    // 直接手写 runs/*/state.json 会在 v12 迁移（fresh 区必然 apply）被当作无 v11 来源的孤儿 Run 删除。
+    const { runMigrations } = await import('../../packages/studio-shared/src/migrations/index.js');
+    const { issueMandate } = await import('../../apps/api/src/modules/workunit/mandate.js');
+    await runMigrations(home);
     const wuDir = path.join(dataDir, 'workunits');
     fs.mkdirSync(wuDir, { recursive: true });
     const snapshots: any[] = [];
-    const wuEvents: any[] = [];
     for (let i = 0; i < opts.scale.workUnits; i++) {
       const status = i === 1 ? 'blocked' : i === 2 ? 'in_review' : i === 3 ? 'pending' : i % 5 === 0 ? 'done' : 'unassigned';
+      const id = `wu-${i}`;
+      const at = new Date(now - (opts.scale.workUnits - i) * 1000).toISOString();
+      // 真实形态：真实建单（WorkUnitService.create）会签发 Mandate；done 单有 mergeReceipt。
+      // 缺这两样会触发启动期 #710 legacy 迁移（在途单 unclaim+blocked 转人工 / done 单 spawn 修复单），
+      // 污染测量数据。
       const snap = {
-        id: `wu-${i}`, parentId: null, type: i === 2 ? 'analysis' : 'task', scope: `perf scale ${i}`, assigneeId: null,
+        id, parentId: null, type: i === 2 ? 'analysis' : 'task', scope: `perf scale ${i}`, assigneeId: null,
         status, failureType: null, retryCount: 0, timeoutAt: null,
         channelId, projectPath: null,
         metadata: i === 1 ? JSON.stringify({ count: 0, waitingForInput: true, waitingQuestion: 'perf waiting question', waitingSince: new Date(now).toISOString() }) : '{"count":0}',
-        createdAt: new Date(now - (opts.scale.workUnits - i) * 1000).toISOString(),
-        updatedAt: new Date(now - (opts.scale.workUnits - i) * 1000).toISOString(), claimedAt: null,
+        createdAt: at,
+        updatedAt: at, claimedAt: null,
         completedAt: status === 'done' ? new Date(now).toISOString() : null,
+        mandate: issueMandate({ workUnitId: id, metadata: {} }),
+        ...(status === 'done' ? { delivery: { mergeReceipt: {
+          id: `perf-merge:${id}`, merged: true, mergedAt: new Date(now).toISOString(),
+          targetBranch: 'master', verification: { status: 'passed', ran: ['perf:verify'] },
+        } } } : {}),
       };
       snapshots.push(snap);
-      wuEvents.push({ type: 'created', wuId: snap.id, timestamp: snap.createdAt, data: snap });
     }
     for (const snap of snapshots) {
-      const runDir = path.join(wuDir, 'runs', snap.id);
-      fs.mkdirSync(runDir, { recursive: true });
-      fs.writeFileSync(path.join(runDir, 'state.json'), JSON.stringify({
-        schemaVersion: 1, runId: snap.id, revision: 1, updatedAt: snap.updatedAt, snapshot: snap, outbox: [],
-      }));
+      await workUnitStore.commitSnapshot(
+        { type: 'created', wuId: snap.id, timestamp: snap.createdAt, data: snap },
+        snap,
+      );
     }
-    fs.writeFileSync(path.join(wuDir, 'events.jsonl'), `${wuEvents.map(row => JSON.stringify(row)).join('\n')}\n`);
 
     const channelDir = path.join(dataDir, 'channels', channelId);
     fs.mkdirSync(channelDir, { recursive: true });
@@ -302,7 +355,12 @@ async function runScale(opts: ScaleOptions): Promise<ScaleReport> {
         content: i === 0 ? 'PERF07-KNOWLEDGE-MARKER 真实注入结果' : `perf knowledge ${i}`,
         maturity: 'active', layer: 'project', created: new Date(now).toISOString(), lastReferenced: '',
         contributors: [], projects: [], tags: ['perf', 'signal'], applicablePhases: [],
-        sourceReferences: [{ source: 'perf:seed', timestamp: new Date(now).toISOString() }], referencedBy: [],
+        sourceReferences: [{ source: 'perf:seed', timestamp: new Date(now).toISOString(),
+          // #715 自动召回闸门：无 learning.scope 的条目一律不可注入（globalSourceRef 同口径）。
+          learning: {
+            scope: { kind: 'global' }, extractionVersion: 'perf-1', revision: 1,
+            outcome: { execution: 'succeeded', verification: 'not-run', delivery: 'not-required' },
+          } }], referencedBy: [],
         executionResults: [], consumptionMode: 'signal', origin: 'system',
       } as any);
     }
@@ -523,7 +581,7 @@ async function runScale(opts: ScaleOptions): Promise<ScaleReport> {
 
     log('真实 AgentLoop（假 Executor）');
     const loopRole = role('role-loop');
-    const { WorkUnitService, issueMandate } = await import('../../apps/api/src/modules/workunit/index.js');
+    const { WorkUnitService } = await import('../../apps/api/src/modules/workunit/index.js');
     const wu = await workUnitStore.createSnapshotGuarded({
       id: 'wu-agent-loop', parentId: null, type: 'task', scope: 'perf real AgentLoop', assigneeId: null,
       status: 'unassigned', failureType: null, retryCount: 0, timeoutAt: null, channelId: null,

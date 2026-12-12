@@ -35,6 +35,7 @@
     "perf:bench": "node node_modules/tsx/dist/cli.mjs scripts/perf/bench.ts",
     "perf:gate": "node node_modules/tsx/dist/cli.mjs scripts/perf/gate.ts",
     "perf:scale": "node node_modules/tsx/dist/cli.mjs scripts/perf/scale.ts",
+    "perf:run-state": "node node_modules/tsx/dist/cli.mjs scripts/perf/run-state-scale.ts",
     "perf:browser": "node node_modules/tsx/dist/cli.mjs scripts/perf/browser.ts",
     "perf:bundle": "node node_modules/tsx/dist/cli.mjs scripts/perf/bundle-budget.ts",
     "perf:lcp": "node node_modules/tsx/dist/cli.mjs scripts/perf/lcp.ts",

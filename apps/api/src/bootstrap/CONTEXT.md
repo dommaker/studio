@@ -9,7 +9,7 @@
 - `index.ts` — `bootstrap()` 装配入口；catch 兜底 = 拒启（logger.error + process.exit(1)）。P2-b 起首步为 `initConfig()` → `initStore()`（钉定进程级 FileStore，必须先于迁移等一切 store 消费，见 `../core/CONTEXT.md`）；ARCH-06 起随后 `registerKnowledgeAdapters()`，再经 `registerModuleSinks()` 注入跨模块 sink，均在路由流量前完成。2026-10-03 起 listen 前移到 registerRoutes 之后（见「注意事项」）
 - `knowledge.ts` — ARCH-06 Knowledge 显式组合根：启动时注册 knowledge 与 #775 knowledge-retrieval-eval 两个独立 review adapter，保证重启后存量 pending 提案可审批；后者只审考卷入卷，不复用条目 promote/demote；导入 `knowledge-service.ts` 不再隐式注册，重复调用仍沿用注册表后者生效语义。
 - `config.ts` — `initConfig()`（PORT/HOST 解析 → warnIfNonProdUsesProdRoot → loadConfig 注入 STUDIO_CONFIG_DIR .env）+ `getPort()/getHost()`
-- `migrations.ts` — `runDataMigrations()`（数据区 schema 迁移，失败抛 MigrationError = 拒启）+ `reconcileWorkUnitIndex()`（#170 启动对账，失败不阻断；#771 起直接使用组合根同一 `WorkUnitStore`，不再新建第二份 facade/store；M1 起对账物理写经该 Store 共享的 `RunCommandHandler` recovery 命令提交）
+- `migrations.ts` — `runDataMigrations()`（正常启动只接受当前 v12；旧 manifest/v11 遗产抛 MigrationError 并指向 `studio migrate` 显式升级）+ `reconcileWorkUnitIndex()`（#170 启动对账，失败不阻断；#771 起直接使用组合根同一 `WorkUnitStore`，不再新建第二份 facade/store；M1 起对账物理写经该 Store 共享的 `RunCommandHandler` recovery 命令提交）
 - `seed.ts` — `seedBuiltinSkillsStep()`（#223 内置 skill 播种，best-effort）
 - `soft-steps.ts` — 「失败只 log 不拒启」纪律唯一固化点（#686）：`runSoftSteps`（顺序执行，单项失败只 warn 不阻断）+ `mountSoftSteps`（fire-and-forget，加载/挂载失败只 warn）；bridges/services/handlers/warmup 四处装配表共用，新增步骤 = 对应表加一行
 - `warmup.ts` — `startWarmupTasks()`（冷启动异步任务表：GAP-16/RKB/真实 events SessionSummaryGenerator/#173/#213/#327/G-002/G-003/P1b；#716 起监听统一事件文件并启动补扫，退役 Git commit 伪 session summary）+ `startPostRoutesWarmup()`（AS-020 本地 workspace 注册）；#686 起两表走 mountSoftSteps 单循环
