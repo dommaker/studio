@@ -1,7 +1,7 @@
 # 公开读模型收敛与模块依赖拆解实施计划
 
 日期：2026-12-11
-状态：M0–M4、M6 已实现（未提交）；M5 遵守兼容窗口暂缓；M7 测量已实现，10k 完整 API/SSE 段受当前环境限制
+状态：M0–M4、M6 已实现；M5 遵守兼容窗口暂缓；M7 测量已实现，10k 完整 API/SSE 段受当前环境限制
 范围：WorkUnit 公开读模型、AgentProfile 频道成员关系、模块循环依赖、legacy 升级边界与性能验证
 
 ## 1. 背景
@@ -176,7 +176,7 @@ Legacy 运行时兼容与数据迁移能力分开治理：
 
 ### M2：迁移剩余消费者并收回开放写口
 
-实施记录（2026-12-12，Trigger 写口收口子项，未提交）：`trigger-action.ts` 不再调用 deprecated `WorkUnitService.updateMetadata`，生产域外开放写口搜索（`workunit-open-metadata-write` 规则）零命中。新增 workunit 域命名命令 `TriggerExtensionsLedger`（`trigger-extensions.ts`）：复用 WorkUnitMetadataRepository 锁内原子 patch 原语，`RunCommandType` 增 `'trigger-extensions'`；溯源键 triggerId/triggeredAt/triggerSource 顶层并入（保留既有行为），自定义扩展只进受校验 `triggerExtensions` 命名空间（单一保留键一层 JSON 对象，`assertValidTriggerMetadataPatch` fail-closed：命名空间外键拒绝不静默丢弃、非 JSON 安全值与内层领域键拒载）；仓内无真实 UPDATE 配置样例，不发明未确认业务键。`semantic-write-boundary` 白名单登记 trigger-extensions.ts；测试新增 `trigger-extensions.test.ts`（24 例）并改写 `trigger-update.test.ts`（16 例，旧「任意 metadata 增量合并」断言按 fail-closed 语义反转）；UPDATE 白名单字段路径与 CREATE/EXECUTE 行为不变。验证：triggers 套件 + workunit 直接相关测试全绿，`apps/api` tsc 无新增错误（存量 4 例均为并行在途文件）；`scripts/public-contract-debt-baseline.json` 的 trigger 条目由主会话统一回收（当前报 stale-baseline，预期内）。其余 M2 项（Web 消费者迁移等）不在本子项。
+实施记录（2026-12-12，Trigger 写口收口子项）：`trigger-action.ts` 不再调用 deprecated `WorkUnitService.updateMetadata`，生产域外开放写口搜索（`workunit-open-metadata-write` 规则）零命中。新增 workunit 域命名命令 `TriggerExtensionsLedger`（`trigger-extensions.ts`）：复用 WorkUnitMetadataRepository 锁内原子 patch 原语，`RunCommandType` 增 `'trigger-extensions'`；溯源键 triggerId/triggeredAt/triggerSource 顶层并入（保留既有行为），自定义扩展只进受校验 `triggerExtensions` 命名空间（单一保留键一层 JSON 对象，`assertValidTriggerMetadataPatch` fail-closed：命名空间外键拒绝不静默丢弃、非 JSON 安全值与内层领域键拒载）；仓内无真实 UPDATE 配置样例，不发明未确认业务键。`semantic-write-boundary` 白名单登记 trigger-extensions.ts；测试新增 `trigger-extensions.test.ts`（24 例）并改写 `trigger-update.test.ts`（16 例，旧「任意 metadata 增量合并」断言按 fail-closed 语义反转）；UPDATE 白名单字段路径与 CREATE/EXECUTE 行为不变。验证：triggers 套件 + workunit 直接相关测试全绿，`apps/api` tsc 无新增错误（存量 4 例均为并行在途文件）；`scripts/public-contract-debt-baseline.json` 的 trigger 条目已随本批回收。其余 M2 项（Web 消费者迁移等）不在本子项。
 
 **兼容断面（2026-12-12 登记，下轮发布说明必须点名）**：Trigger UPDATE 动作的 `metadata` 补丁从「未知命名空间外键任意增量合并进 WorkUnit metadata」收紧为 fail-closed——命名空间外键（含 Execution/Wait/Approval/Delivery 领域键与未确认业务键）现在整次动作拒绝执行，不再静默丢弃或透传。既有依赖「任意合并」行为的 Trigger 配置会在执行时抛错（动作零副作用：先完整校验再写入）。下轮发布说明必须点名此行为变化及迁移指引（自定义键迁入 `triggerExtensions` 受校验命名空间，溯源键 triggerId/triggeredAt/triggerSource 不变）。
 
@@ -207,7 +207,7 @@ Legacy 运行时兼容与数据迁移能力分开治理：
 
 本阶段可与 M1/M2 并行。
 
-实施记录（2026-12-12，停写阶段，未提交）：`agent-profile.service.ts` create/update 停读停写输入 `channels`（入参接口保留 deprecated 字段 = 兼容窗口「接受但忽略」；create 恒写 `'[]'` 保响应旧形状；update 不动存量磁盘值；`changedFields` 退出 channels 追踪）；Web `ChannelMemberManager` 创建角色不再传 `channels`、`channelApi.createAgent/updateAgent` 类型摘除；契约请求/响应 `channels` 字段保留（注释标注忽略语义）；`scripts/public-contract-debt-baseline.json` 的 agent-profile-channels 回收至真实兼容面（service 4 处 + contract 3 处）。成员命令、按频道过滤、空频道口径等只读 `channel.members` 行为不变。
+实施记录（2026-12-12，停写阶段）：`agent-profile.service.ts` create/update 停读停写输入 `channels`（入参接口保留 deprecated 字段 = 兼容窗口「接受但忽略」；create 恒写 `'[]'` 保响应旧形状；update 不动存量磁盘值；`changedFields` 退出 channels 追踪）；Web `ChannelMemberManager` 创建角色不再传 `channels`、`channelApi.createAgent/updateAgent` 类型摘除；契约请求/响应 `channels` 字段保留（注释标注忽略语义）；`scripts/public-contract-debt-baseline.json` 的 agent-profile-channels 回收至真实兼容面（service 4 处 + contract 3 处）。成员命令、按频道过滤、空频道口径等只读 `channel.members` 行为不变。
 
 工作内容：
 
