@@ -48,17 +48,19 @@ describe('AgentProfile CRUD', () => {
     expect(profile.status).toBe('active');
   });
 
-  it('create with all fields', async () => {
+  it('create 忽略输入 channels（M3 停写：成员关系唯一事实源 = channel.members）', async () => {
     const profile = await service.create({
       name: 'test-engineer',
       description: 'Writes code',
-      channels: ['ch-1', 'ch-2'],
+      channels: ['ch-1', 'ch-2'], // 兼容窗口内字段仍被接受，service 必须忽略
     });
     testProfileIds.push(profile.id);
 
     expect(profile.name).toBe('test-engineer');
     expect(profile.description).toBe('Writes code');
-    expect(profile.channels).toBe('["ch-1","ch-2"]');
+    expect(profile.channels).toBe('[]');
+    const onDisk = await service.getById(profile.id);
+    expect(onDisk!.channels).toBe('[]');
   });
 
   it('create duplicate name throws', async () => {
@@ -88,7 +90,7 @@ describe('AgentProfile CRUD', () => {
     expect(active.data.every(p => p.status === 'active')).toBe(true);
   });
 
-  it('update', async () => {
+  it('update 忽略输入 channels（M3 停写）', async () => {
     const created = await service.create({ name: 'test-update' });
     testProfileIds.push(created.id);
 
@@ -98,31 +100,46 @@ describe('AgentProfile CRUD', () => {
     });
 
     expect(updated.description).toBe('Updated description');
-    expect(updated.channels).toBe('["ch-new"]');
+    expect(updated.channels).toBe('[]');
   });
 
-  // ── F3: channels 写入端归一化（历史双编码 bug） ──
+  // ── M3：channels 输入停写（兼容窗口内接受但忽略，存量磁盘值不动不迁移） ──
 
-  it('create normalizes legacy string-encoded channels input', async () => {
+  it('create 忽略旧客户端发来的字符串编码 channels 输入', async () => {
     const profile = await service.create({
-      name: 'test-normalize-create',
-      // 旧 web 客户端会发送已 JSON 编码的字符串（而非数组）
+      name: 'test-ignore-legacy-create',
+      // 旧 web 客户端会发送已 JSON 编码的字符串（而非数组）——停写阶段整体忽略
       channels: JSON.stringify(['ch-1']) as unknown as string[],
     });
     testProfileIds.push(profile.id);
-    expect(profile.channels).toBe('["ch-1"]');
+    expect(profile.channels).toBe('[]');
     const onDisk = await service.getById(profile.id);
-    expect(onDisk!.channels).toBe('["ch-1"]');
+    expect(onDisk!.channels).toBe('[]');
   });
 
-  it('update 对双重编码的 channels 输入落 []（#696：双层解码容错已退役）', async () => {
-    const created = await service.create({ name: 'test-normalize-update' });
+  it('update 忽略双重编码 channels 输入（#696 解码容错退役后输入链整体停写）', async () => {
+    const created = await service.create({ name: 'test-ignore-legacy-update' });
     testProfileIds.push(created.id);
 
     const updated = await service.update(created.id, {
       channels: JSON.stringify(JSON.stringify(['ch-2'])) as unknown as string[],
     });
     expect(updated.channels).toBe('[]');
+  });
+
+  it('update 其他字段不动存量 channels 磁盘值（不做迁移/清空）', async () => {
+    const now = new Date().toISOString();
+    await getAgentStore().createProfile({
+      id: 'legacy-channels-profile', name: 'legacy-channels', description: null,
+      channels: '["legacy-ch"]', provider: 'claude', status: 'active',
+      createdAt: now, updatedAt: now,
+    });
+
+    const updated = await service.update('legacy-channels-profile', { description: '改名描述' });
+    expect(updated.description).toBe('改名描述');
+    expect(updated.channels).toBe('["legacy-ch"]');
+    const onDisk = await getAgentStore().getProfile('legacy-channels-profile');
+    expect(onDisk!.channels).toBe('["legacy-ch"]');
   });
 
   it('delete', async () => {
@@ -1071,6 +1088,17 @@ describe('#634: update 发布 agent-profile.updated（changedFields）', () => {
     const events = collectUpdated();
     try {
       await service.update(profile.id, { provider: 'claude' });
+      expect(events).toHaveLength(0);
+    } finally {
+      eventBus.clear();
+    }
+  });
+
+  it('update 只带 channels → 不发事件（M3：channels 退出 changedFields 追踪）', async () => {
+    const profile = await service.create({ name: 'evt-channels-only' });
+    const events = collectUpdated();
+    try {
+      await service.update(profile.id, { channels: ['ch-x'] });
       expect(events).toHaveLength(0);
     } finally {
       eventBus.clear();

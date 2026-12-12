@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import yaml from 'js-yaml';
 import { eventBus, FileStore } from '@dommaker/studio-shared';
-import { parseChannels, stringifyChannels } from '../../core/persistence/string-array-codec.js';
+import { parseChannels } from '../../core/persistence/string-array-codec.js';
 import type { AgentProfileData } from './persistence-types.js';
 import { agentChannelPort, type AgentChannelConfig } from './agent-read-ports.js';
 import type { AgentStore } from './persistence.js';
@@ -43,6 +43,10 @@ export const STUDIO_ROLE_DEFAULT_PROVIDER = 'claude';
 export interface CreateAgentProfileInput {
   name: string;
   description?: string;
+  /**
+   * @deprecated M3（2026-12-12）停写：兼容窗口内接受但忽略（成员关系唯一事实源 =
+   * channel.members）；公开契约字段随 M5 兼容窗口结束删除，届时此入参一并移除。
+   */
   channels?: string[];
   provider?: string;
   status?: string;
@@ -136,6 +140,7 @@ export function listRolePresets(rolesDir: string = resolveRolesDir()): RolePrese
 export interface UpdateAgentProfileInput {
   name?: string;
   description?: string | null;
+  /** @deprecated M3（2026-12-12）停写：接受但忽略，不写入也不进 changedFields 追踪 */
   channels?: string[];
   provider?: string | null;
   status?: string;
@@ -243,7 +248,9 @@ export class AgentProfileService {
       name: input.name,
       kind: 'user',
       description: input.description ?? preset?.description ?? null,
-      channels: stringifyChannels(input.channels),
+      // M3 停写：不再读取输入 channels，恒写 '[]' 保公开响应旧形状（成员关系唯一事实源 =
+      // channel.members；存量磁盘旧值不动不迁移，M5 窗口结束后字段删除）
+      channels: '[]',
       // F1: provider 缺省时打戳为本机扫描到的默认 CLI（不再留 null 靠运行时隐式兜底）；
       // 一个都没扫到 → null + warning（resolveDefaultProviderAsync 内部），启动健康探测会显性失败；
       // 2026-10-03：换 async 扫描变体——请求路径上 sync 全扫会冻结事件循环（见 default-provider.ts）
@@ -364,7 +371,7 @@ export class AgentProfileService {
     const patch: Partial<AgentProfileData> = {};
     if (input.name !== undefined) patch.name = input.name;
     if (input.description !== undefined) patch.description = input.description;
-    if (input.channels !== undefined) patch.channels = stringifyChannels(input.channels);
+    // M3 停写：update 不再读取/写入输入 channels，存量磁盘旧值保持原样
     if (input.provider !== undefined) patch.provider = input.provider;
     if (input.status !== undefined) patch.status = input.status;
     // #462: 显式 skill 声明（[] = 清空）
@@ -385,7 +392,7 @@ export class AgentProfileService {
     // 不再只限 status 迁移——provider 变更静默落盘导致已挂载 loop 一直用构造期快照旧 CLI。
     // registry 消费口径：status 迁移 → mount/unmount（既有行为不变）；
     // active→active 且 changedFields 含 provider → 重挂（停旧 loop 等退出后以 store 现值重挂）。
-    const tracked = ['name', 'description', 'channels', 'provider', 'status', 'skills', 'persona', 'acceptedTypes'] as const;
+    const tracked = ['name', 'description', 'provider', 'status', 'skills', 'persona', 'acceptedTypes'] as const;
     const changedFields = tracked.filter(f =>
       JSON.stringify(existing[f as keyof AgentProfileData] ?? null) !== JSON.stringify(updated[f as keyof AgentProfileData] ?? null));
     if (changedFields.length > 0) {

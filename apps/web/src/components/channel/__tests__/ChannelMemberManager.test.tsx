@@ -134,7 +134,9 @@ describe('ChannelMemberManager', () => {
     fireEvent.change(screen.getByPlaceholderText('Agent 名称'), { target: { value: '新成员' } });
     fireEvent.click(screen.getByText('创建并加入频道'));
     await waitFor(() => {
-      expect(mockCreateAgent).toHaveBeenCalledWith(expect.objectContaining({ name: '新成员', channels: ['ch-1'] }));
+      // M3 停写：创建角色不再传 channels（成员关系唯一事实源 = channel.members，经 updateMembers 显式加入）
+      expect(mockCreateAgent).toHaveBeenCalledWith(expect.objectContaining({ name: '新成员' }));
+      expect(mockCreateAgent).toHaveBeenCalledWith(expect.not.objectContaining({ channels: expect.anything() }));
       expect(mockUpdateMembers).toHaveBeenCalledWith('ch-1', { add: ['new-a'] });
     });
     // 成功后成员面本地写穿（mention 过滤等订阅方即时跟上）

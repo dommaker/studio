@@ -30,7 +30,8 @@ import { dataBodySchema, paginatedBodySchema } from './envelope.js';
 
 /**
  * 角色档案。channels 是 JSON 串（历史数据可能双重编码；§9.5 起写侧已停，
- * channel.members 为成员关系唯一事实源）。
+ * channel.members 为成员关系唯一事实源）。M3（2026-12-12）起服务端 create/update
+ * 不再读取输入 channels，仅响应在兼容窗口内保留本字段，M5 窗口结束后删除。
  */
 export const agentProfileSchema = z.object({
   id: z.string(),
@@ -98,7 +99,8 @@ export const agentProfileListQuerySchema = z.object({
 });
 export type AgentProfileListQuery = z.infer<typeof agentProfileListQuerySchema>;
 
-/** POST /agent-profiles：name 必填收进 zod（原手写 400 INVALID_INPUT）；preset 名防目录穿越在 service loadRolePreset */
+/** POST /agent-profiles：name 必填收进 zod（原手写 400 INVALID_INPUT）；preset 名防目录穿越在 service loadRolePreset。
+ *  channels：兼容窗口内接受但忽略（M3 停写），M5 删除。 */
 export const createAgentProfileBodySchema = z.object({
   name: z.string().min(1),
   description: z.string().optional(),
@@ -112,7 +114,8 @@ export const createAgentProfileBodySchema = z.object({
 });
 export type CreateAgentProfileBody = z.infer<typeof createAgentProfileBodySchema>;
 
-/** PATCH /agent-profiles/:id：全可选（只带脏字段）；description/provider/persona null = 清空 */
+/** PATCH /agent-profiles/:id：全可选（只带脏字段）；description/provider/persona null = 清空。
+ *  channels：兼容窗口内接受但忽略（M3 停写），M5 删除。 */
 export const updateAgentProfileBodySchema = z.object({
   name: z.string().min(1).optional(),
   description: z.string().nullable().optional(),

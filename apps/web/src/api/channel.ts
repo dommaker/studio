@@ -134,10 +134,10 @@ export const channelApi = {
   updateMembers: (channelId: string, ops: { add?: string[]; remove?: string[] }) =>
     api.patch<{ data: { members: string[]; warning?: string } }>(`/channels/${channelId}/members`, ops),
 
-  createAgent: (data: { name: string; description?: string; channels?: string[]; provider?: string; skills?: string[]; preset?: string }) =>
+  createAgent: (data: { name: string; description?: string; provider?: string; skills?: string[]; preset?: string }) =>
     api.post<{ data: AgentProfile }>('/agent-profiles', data),
 
-  updateAgent: (id: string, data: Partial<{ name: string; description: string | null; channels: string[]; provider: string | null; status: string; skills: string[]; persona: string | null; acceptedTypes: string[] }>) =>
+  updateAgent: (id: string, data: Partial<{ name: string; description: string | null; provider: string | null; status: string; skills: string[]; persona: string | null; acceptedTypes: string[] }>) =>
     api.patch<{ data: AgentProfile }>(`/agent-profiles/${id}`, data),
 
   /** #633（ADR 2026-09-23-role-preset-surface）：角色 preset 清单——RoleFormModal「从模板开始」数据源（服务端扫 .agents/roles/，不硬编码） */
