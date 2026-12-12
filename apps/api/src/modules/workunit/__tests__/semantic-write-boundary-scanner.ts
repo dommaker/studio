@@ -11,6 +11,7 @@ type WriteKind = SemanticWriteViolation['kind'];
 const LEGACY_METADATA_MUTATOR_FILES = [
   'modules/workunit/derivation-ledger.ts',
   'modules/workunit/trace-link.ts',
+  'modules/workunit/trigger-extensions.ts',
 ];
 
 const PARTITION_MUTATOR_FILES = [

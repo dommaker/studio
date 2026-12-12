@@ -22,7 +22,7 @@ import { useChannelWorkStore } from '../../stores/channelWorkStore';
 import type { WorkUnit } from '../../api/workunit';
 
 const wuRow = (id: string, over: Partial<WorkUnit> = {}): WorkUnit => ({
-  id, parentId: null, dependsOn: '', type: 'task', scope: `任务${id}`,
+  id, parentId: null, type: 'task', scope: `任务${id}`,
   assigneeId: null, status: 'active', failureType: null, retryCount: 0,
   timeoutAt: null, channelId: 'ch-1', metadata: null,
   createdAt: '2026-09-01T00:00:00Z', updatedAt: '2026-09-01T00:00:00Z',
@@ -30,9 +30,9 @@ const wuRow = (id: string, over: Partial<WorkUnit> = {}): WorkUnit => ({
   ...over,
 });
 
-const statusChanged = (id: string, status: string, channelId = 'ch-1', metadata = '{}') => ({
+const statusChanged = (id: string, status: string, channelId = 'ch-1') => ({
   event_type: 'workunit.status_changed',
-  data: { workunit: { id, status, channelId, metadata } },
+  data: { workunit: { id, status, channelId } },
 });
 const stepEvent = (workUnitId: string, step: number, action?: string, channelId?: string) => ({
   event_type: 'workunit.execution.step',
@@ -50,9 +50,9 @@ describe('useChannelLiveExecutions', () => {
     mockList.mockResolvedValue({ data: { data: [] } });
   });
 
-  it('active 集从 channelWorkStore.wus 派生（步号回退 metadata.stepCount）；不再发 status=active 查询', async () => {
+  it('active 集从 channelWorkStore.wus 派生（步号回退 execution.stepCount，typed 读模型）；不再发 status=active 查询', async () => {
     mockList.mockResolvedValue({ data: { data: [
-      wuRow('WU-1', { metadata: JSON.stringify({ stepCount: 2 }) }),
+      wuRow('WU-1', { execution: { stepCount: 2 } }),
       wuRow('WU-2', { status: 'done' }),
     ] } });
     const { result } = renderHook(() => useChannelLiveExecutions('ch-1'));
@@ -66,7 +66,7 @@ describe('useChannelLiveExecutions', () => {
     const { result } = renderHook(() => useChannelLiveExecutions('ch-1'));
     await waitFor(() => expect(mockList).toHaveBeenCalled());
     act(() => useChannelWorkStore.getState().applyWorkunitSnapshot('ch-1',
-      wuRow('WU-1', { metadata: JSON.stringify({ stepCount: 1 }) })));
+      wuRow('WU-1', { execution: { stepCount: 1 } })));
     expect(result.current).toEqual([{ workUnitId: 'WU-1', step: 1 }]);
     act(() => useChannelWorkStore.getState().applyWorkunitSnapshot('ch-other', wuRow('WU-9', { channelId: 'ch-other' })));
     expect(result.current).toHaveLength(1);
@@ -74,8 +74,8 @@ describe('useChannelLiveExecutions', () => {
     expect(result.current).toEqual([]);
   });
 
-  it('execution.step 事件更新步号（SSE 优先于 metadata）', async () => {
-    mockList.mockResolvedValue({ data: { data: [wuRow('WU-1', { metadata: JSON.stringify({ stepCount: 1 }) })] } });
+  it('execution.step 事件更新步号（SSE 优先于 execution.stepCount）', async () => {
+    mockList.mockResolvedValue({ data: { data: [wuRow('WU-1', { execution: { stepCount: 1 } })] } });
     const { result } = renderHook(() => useChannelLiveExecutions('ch-1'));
     await waitFor(() => expect(result.current).toHaveLength(1));
     act(() => { handler!(stepEvent('WU-1', 4, 'progress')); });
@@ -87,9 +87,9 @@ describe('useChannelLiveExecutions', () => {
     const { result } = renderHook(() => useChannelLiveExecutions('ch-1'));
     await waitFor(() => expect(mockList).toHaveBeenCalled());
     act(() => { handler!(stepEvent('WU-9', 9, undefined, 'ch-other')); });
-    // WU-9 后转入本频道：若他频道步未被过滤，步号会错显 9 而非 metadata.stepCount
+    // WU-9 后转入本频道：若他频道步未被过滤，步号会错显 9 而非 execution.stepCount
     act(() => useChannelWorkStore.getState().applyWorkunitSnapshot('ch-1',
-      wuRow('WU-9', { metadata: JSON.stringify({ stepCount: 1 }) })));
+      wuRow('WU-9', { execution: { stepCount: 1 } })));
     expect(result.current).toEqual([{ workUnitId: 'WU-9', step: 1 }]);
   });
 
@@ -117,7 +117,7 @@ describe('useChannelLiveExecutions', () => {
     act(() => { handler!(stepEvent('WU-9', 9)); }); // 缺 channelId（无频道 WU）不过滤进入 steps
     act(() => { handler!(statusChanged('WU-9', 'done', 'ch-other')); }); // 他频道终态 → 清理残留
     act(() => useChannelWorkStore.getState().applyWorkunitSnapshot('ch-1',
-      wuRow('WU-9', { metadata: JSON.stringify({ stepCount: 2 }) })));
+      wuRow('WU-9', { execution: { stepCount: 2 } })));
     expect(result.current).toEqual([{ workUnitId: 'WU-9', step: 2 }]); // 残留未清会错显 9
   });
 

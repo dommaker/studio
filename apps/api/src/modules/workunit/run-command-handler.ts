@@ -17,6 +17,7 @@ export type RunCommandType =
   | 'metadata'
   | 'derivation'
   | 'trace'
+  | 'trigger-extensions'
   | 'mandate'
   | 'maintenance'
   | 'recovery';

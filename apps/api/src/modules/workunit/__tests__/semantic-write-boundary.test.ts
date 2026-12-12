@@ -48,6 +48,7 @@ describe('ARCH-03 写口检测夹具', () => {
   it.each([
     'derivation-ledger.ts',
     'trace-link.ts',
+    'trigger-extensions.ts',
   ])('仅业务标记语义命令允许开放 metadata mutator：%s', file => {
     const fileName = `modules/workunit/${file}`;
     expect(findSemanticWriteViolations('this.repository.mutate(id, latest => latest)', fileName)).toEqual([]);

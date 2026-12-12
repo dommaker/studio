@@ -36,8 +36,8 @@ interface Props {
 
 function WuCard({ wu, agent }: { wu: PipelineWorkUnit; agent?: AgentInfo }) {
   const navigate = useNavigate();
-  // F6 铁律：徽章/状态只读派生列
-  const derived = deriveDisplayState({ status: wu.status, metadata: wu.metadata });
+  // F6 铁律：徽章/状态只读派生列（typed approval/delivery 读模型）
+  const derived = deriveDisplayState({ status: wu.status, approval: wu.approval, delivery: wu.delivery });
   const duration = formatDuration(wu.claimedAt, wu.completedAt);
   return (
     <div

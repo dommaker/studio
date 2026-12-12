@@ -12,6 +12,7 @@
 
 import { randomUUID } from 'crypto';
 import { eventBus, FileStore, parseAttestations, parseWuPmoId } from '@dommaker/studio-shared';
+import type { WuAttestations } from '@dommaker/studio-shared';
 import type { WorkUnitStore } from './persistence.js';
 import { WorkUnitMetadataRepository } from './persistence/metadata-repository.js';
 import type { AssignmentRecord, EffectReceipt, EffectRecord, MandateRecord, StepVerificationRecord, WorkUnitSnapshot, WorkUnitEvent } from './persistence-types.js';
@@ -20,11 +21,12 @@ import { workUnitPort } from './workunit-ports.js';
 import { postWuSystemMessage } from './wu-messenger.js';
 import { resolveInitialStatus, WU_LEASE_TTL_MS } from './workunit.types.js';
 import { buildStatusById, parseBlockedBy, resolveClaimable } from './wu-dependencies.js';
-import { assertNoDomainMetadataKeys, projectSnapshotMetadata, readRunExecution, readRunTask, readRunWait, replaceLegacyMetadataOnSnapshot } from './run-partitions.js';
+import { assertNoDomainMetadataKeys, projectSnapshotMetadata, readRunAnalysis, readRunApproval, readRunDelivery, readRunExecution, readRunTask, readRunWait, replaceLegacyMetadataOnSnapshot } from './run-partitions.js';
 import type { WorkUnitMetadata } from './workunit.types.js';
 import { getStore, getWorkUnitStore } from '../../core/store.js';
 import { logger } from '@dommaker/studio-shared/node';
 import type { WorkUnit } from '@dommaker/studio-contract';
+import { inspectionOpportunitySchema, mergeIntentSchema, mergeReceiptSchema, taskSpecSchema } from '@dommaker/studio-contract';
 import { getRunCommandHandler, type RunCommandHandler } from './run-command-handler.js';
 import { dispatchRunOutbox } from './run-outbox-dispatcher.js';
 
@@ -93,7 +95,40 @@ export interface WorkUnitExecutionSummary {
   stepCount: number;
   progressLog: Array<{ step?: number; action?: string; summary: string; at?: string }>;
   hasWorktree: boolean;
+  /** M2-B1：认领陈旧守卫沉睡标记（服务端处理 staleGuardBlockedAt===updatedAt 协议）。 */
+  staleSleeping: boolean;
   totals: { tokenCount: number; transcriptCount: number; progressCount: number; evidenceCount: number };
+}
+
+export interface WorkUnitTaskSummary {
+  title: string;
+  ac?: string[];
+  blockedBy?: string[];
+  pmoId: string | null;
+  fogId: string | null;
+}
+
+/** M2-B1：公开评审读模型——分层证据台账（复用 WuAttestations 形状）+ 自评标记。 */
+export interface WorkUnitApprovalSummary {
+  attestations?: WuAttestations;
+  selfReview?: boolean;
+}
+
+/** M2-B1：公开交付读模型——持久合并意图/回执（复用 WorkUnitMetadata 形状，不另造解释）。 */
+export interface WorkUnitDeliverySummary {
+  mergeIntent?: WorkUnitMetadata['mergeIntent'];
+  mergeReceipt?: WorkUnitMetadata['mergeReceipt'];
+}
+
+/** M2-B1：公开分析读模型——巡检机会/拆单/方向/物化/结论建议。 */
+export interface WorkUnitAnalysisSummary {
+  opportunities?: WorkUnitMetadata['opportunities'];
+  analysisTasks?: string[];
+  analysisTaskDetails?: WorkUnitMetadata['analysisTaskDetails'];
+  analysisFog?: string[];
+  analysisDestination?: string;
+  specTasks?: WorkUnitMetadata['specTasks'];
+  decisionSuggestion?: string;
 }
 
 export interface WorkUnitWaitingSummary {
@@ -132,9 +167,16 @@ export interface WorkUnitData {
   /** #318（additive，ADR D2）：可认领标记——仅事件负载（workunit.created/status_changed）与 GET / 列表项附带；
       unassigned 且无未了结依赖才 true，其余状态恒 false；snapshotToData 本体不产此字段 */
   claimable?: boolean;
-  /** M1：公开任务与等待读模型；原始 metadata 仅为兼容旧客户端保留。 */
-  task?: { title: string };
+  /** M1：公开任务与等待读模型；原始 metadata 仅为兼容旧客户端保留。
+      M2-B1 起 task 增 ac/blockedBy/pmoId/fogId。 */
+  task?: WorkUnitTaskSummary;
   waiting?: WorkUnitWaitingSummary;
+  /** M2-B1：公开评审读模型（证据台账/自评标记）。 */
+  approval?: WorkUnitApprovalSummary;
+  /** M2-B1：公开交付读模型（合并意图/回执）。 */
+  delivery?: WorkUnitDeliverySummary;
+  /** M2-B1：公开分析读模型（巡检机会/拆单/方向/物化/结论建议）。 */
+  analysis?: WorkUnitAnalysisSummary;
   /** #706：长期授权只读事实；扩权与撤销只能走 Mandate 语义命令。 */
   mandate?: MandateRecord;
   /** #705：跨 Assignment 的只读执行摘要，不暴露内部写口。 */
@@ -236,11 +278,119 @@ function toPublicProgressLog(value: unknown): WorkUnitExecutionSummary['progress
   });
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function stringList(value: unknown): string[] | undefined {
+  return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : undefined;
+}
+
+/** 逐任务拆分条目（analysisTaskDetails/specTasks）：缺标题剔除，ac/blockedBy 过滤非串，坏条目整行丢弃。 */
+function sanitizeTaskSpecs(
+  value: unknown,
+): Array<{ title: string; ac: string[]; blockedBy: string[]; leg?: string }> | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.flatMap(entry => {
+    if (!isPlainRecord(entry)) return [];
+    // 兼容归一（与 wire 行为一致）：ac/blockedBy 缺省补空数组、非串元素过滤；
+    // 形状校验走 contract taskSpecSchema safeParse（正本，漂移即报警）
+    const parsed = taskSpecSchema.safeParse({
+      ...entry,
+      ac: stringList(entry.ac) ?? [],
+      blockedBy: stringList(entry.blockedBy) ?? [],
+    });
+    if (!parsed.success || !parsed.data.title.trim()) return [];
+    return [parsed.data];
+  });
+}
+
+/** 巡检机会条目：contract inspectionOpportunitySchema safeParse，坏条目整行丢弃。 */
+function sanitizeOpportunities(value: unknown): WorkUnitMetadata['opportunities'] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.flatMap(entry => {
+    const parsed = inspectionOpportunitySchema.safeParse(entry);
+    return parsed.success ? [parsed.data] : [];
+  });
+}
+
+/** 合并意图：contract mergeIntentSchema safeParse；空 id/分支视为坏数据，整字段省略不投影。 */
+function sanitizeMergeIntent(value: unknown): WorkUnitMetadata['mergeIntent'] | undefined {
+  const parsed = mergeIntentSchema.safeParse(value);
+  if (!parsed.success || !parsed.data.id || !parsed.data.targetBranch) return undefined;
+  return parsed.data;
+}
+
+/** 合并回执：contract mergeReceiptSchema safeParse；空 id/目标分支即整字段省略。 */
+function sanitizeMergeReceipt(value: unknown): WorkUnitMetadata['mergeReceipt'] | undefined {
+  const parsed = mergeReceiptSchema.safeParse(value);
+  if (!parsed.success || !parsed.data.id || !parsed.data.targetBranch) return undefined;
+  return parsed.data;
+}
+
+export function toTaskSummary(snapshot: WorkUnitSnapshot): WorkUnitTaskSummary {
+  const task = readRunTask(snapshot);
+  const ac = stringList(task.ac);
+  const blockedBy = stringList(task.blockedBy);
+  return {
+    title: typeof task.title === 'string' && task.title ? task.title : snapshot.scope,
+    ...(ac !== undefined ? { ac } : {}),
+    ...(blockedBy !== undefined ? { blockedBy } : {}),
+    pmoId: typeof task.pmoId === 'string' && task.pmoId ? task.pmoId : null,
+    fogId: typeof task.fogId === 'string' && task.fogId ? task.fogId : null,
+  };
+}
+
+export function toApprovalSummary(snapshot: WorkUnitSnapshot): WorkUnitApprovalSummary | undefined {
+  const state = readRunApproval(snapshot);
+  const approval: WorkUnitApprovalSummary = {};
+  // parseAttestations 逐层容错：verdict/by/at 缺失的层丢弃，全无有效层返回 undefined
+  const attestations = parseAttestations({ attestations: state.attestations });
+  if (attestations) approval.attestations = attestations;
+  if (state.selfReview === true) approval.selfReview = true;
+  return Object.keys(approval).length > 0 ? approval : undefined;
+}
+
+export function toDeliverySummary(snapshot: WorkUnitSnapshot): WorkUnitDeliverySummary | undefined {
+  const state = readRunDelivery(snapshot);
+  const delivery: WorkUnitDeliverySummary = {};
+  const mergeIntent = sanitizeMergeIntent(state.mergeIntent);
+  if (mergeIntent) delivery.mergeIntent = mergeIntent;
+  const mergeReceipt = sanitizeMergeReceipt(state.mergeReceipt);
+  if (mergeReceipt) delivery.mergeReceipt = mergeReceipt;
+  return Object.keys(delivery).length > 0 ? delivery : undefined;
+}
+
+function toAnalysisSummary(snapshot: WorkUnitSnapshot): WorkUnitAnalysisSummary | undefined {
+  const state = readRunAnalysis(snapshot);
+  const analysis: WorkUnitAnalysisSummary = {};
+  const opportunities = sanitizeOpportunities(state.opportunities);
+  if (opportunities) analysis.opportunities = opportunities;
+  const analysisTasks = stringList(state.analysisTasks);
+  if (analysisTasks) analysis.analysisTasks = analysisTasks;
+  const analysisTaskDetails = sanitizeTaskSpecs(state.analysisTaskDetails);
+  if (analysisTaskDetails) analysis.analysisTaskDetails = analysisTaskDetails;
+  const analysisFog = stringList(state.analysisFog);
+  if (analysisFog) analysis.analysisFog = analysisFog;
+  if (typeof state.analysisDestination === 'string' && state.analysisDestination) {
+    analysis.analysisDestination = state.analysisDestination;
+  }
+  const specTasks = sanitizeTaskSpecs(state.specTasks);
+  if (specTasks) analysis.specTasks = specTasks;
+  if (typeof state.decisionSuggestion === 'string') analysis.decisionSuggestion = state.decisionSuggestion;
+  return Object.keys(analysis).length > 0 ? analysis : undefined;
+}
+
 function toExecutionSummary(snapshot: WorkUnitSnapshot): WorkUnitExecutionSummary | undefined {
   const assignments = snapshot.assignments ?? [];
   const state = readRunExecution(snapshot);
+  // M2-B1：认领陈旧守卫协议在服务端收口——unassigned 且守卫首拦时间戳未随 updatedAt 前进 = 仍在沉睡；
+  // 内部时间戳不公开，只暴露布尔（Web StaleSleepBadge 同源消费）。
+  const staleSleeping = snapshot.status === 'unassigned'
+    && typeof state.staleGuardBlockedAt === 'string'
+    && state.staleGuardBlockedAt === snapshot.updatedAt;
   if (assignments.length === 0 && state.stepCount === undefined
-    && state.progressLog === undefined && state.worktreePath === undefined) return undefined;
+    && state.progressLog === undefined && state.worktreePath === undefined && !staleSleeping) return undefined;
   const summaries = assignments.map(toAssignmentSummary);
   const current = assignments.find(a => a.id === snapshot.currentAssignmentId) ?? assignments[assignments.length - 1];
   return {
@@ -250,6 +400,7 @@ function toExecutionSummary(snapshot: WorkUnitSnapshot): WorkUnitExecutionSummar
       ? state.stepCount : 0,
     progressLog: toPublicProgressLog(state.progressLog),
     hasWorktree: typeof state.worktreePath === 'string' && state.worktreePath.length > 0,
+    staleSleeping,
     totals: summaries.reduce((totals, assignment) => ({
       tokenCount: totals.tokenCount + assignment.tokenCount,
       transcriptCount: totals.transcriptCount + assignment.transcriptCount,
@@ -297,7 +448,9 @@ function toWaitingSummary(snapshot: WorkUnitSnapshot): WorkUnitWaitingSummary {
 
 export function snapshotToData(s: WorkUnitSnapshot): WorkUnitData {
   const execution = toExecutionSummary(s);
-  const task = readRunTask(s);
+  const approval = toApprovalSummary(s);
+  const delivery = toDeliverySummary(s);
+  const analysis = toAnalysisSummary(s);
   return {
     id: s.id,
     parentId: s.parentId,
@@ -318,8 +471,11 @@ export function snapshotToData(s: WorkUnitSnapshot): WorkUnitData {
     claimedAt: s.claimedAt ? new Date(s.claimedAt) : null,
     completedAt: s.completedAt ? new Date(s.completedAt) : null,
     closedAt: s.closedAt ? new Date(s.closedAt) : null,
-    task: { title: typeof task.title === 'string' && task.title ? task.title : s.scope },
+    task: toTaskSummary(s),
     waiting: toWaitingSummary(s),
+    ...(approval ? { approval } : {}),
+    ...(delivery ? { delivery } : {}),
+    ...(analysis ? { analysis } : {}),
     ...(s.mandate ? { mandate: s.mandate } : {}),
     ...(execution ? { execution } : {}),
     ...(s.effects ? { effects: s.effects } : {}),

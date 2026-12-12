@@ -48,14 +48,15 @@ export function DeliveryPanel({ projectId, delivery, onRefresh }: DeliveryPanelP
   // FOG 清单 + TASK 拆分预览，人审后 confirm 载荷由后端序列化进 l3.summary）
   const [approveGap, setApproveGap] = useState<{ gap: DeliveryGap; prefill: AnalysisConfirmPrefill; channelId: string | null } | null>(null);
 
-  // analysis 缺口开弹窗：gaps 列表无 metadata，best-effort 拉 WU 详情取预填（拉不到 → 空手评）
+  // analysis 缺口开弹窗：gaps 列表无 analysis 数据，best-effort 拉 WU 详情取预填（typed 读模型；
+  // 拉不到 → 空手评）
   // #177：同时取 channelId 喂弹窗的「默认执行角色」下拉（候选=频道成员）
   const openAnalysisApprove = async (gap: DeliveryGap) => {
     let prefill: AnalysisConfirmPrefill = { destination: '', fog: [], tasks: [] };
     let channelId: string | null = null;
     try {
       const res = await workunitApi.get(gap.id);
-      prefill = buildAnalysisConfirmPrefill(res.data?.data?.metadata);
+      prefill = buildAnalysisConfirmPrefill(res.data?.data?.analysis);
       channelId = res.data?.data?.channelId ?? null;
     } catch { /* best-effort */ }
     setApproveGap({ gap, prefill, channelId });

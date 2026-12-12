@@ -1,11 +1,11 @@
 // WU → PMO 项目解析共享正本（2026-08 归因统一；自 WorkUnitDetailPage.resolvePmo 提取，#630 删除确认框复用）：
-// ① 创建期归因戳 metadata.pmoId 直查；
+// ① 创建期归因戳 task.pmoId（typed 公开读模型）直查；
 // ② 否则 reqId → requirement.projectId（REQ 别名视图 projectId = PMO 自身 id）。
 // 全部 best-effort：解析不到 → null（调用方按「未归属」降级展示），不阻断主流程。
+// M2：改读 typed task 分区（服务端 snapshotToData 统一投影），不再解析原始 metadata。
 import { projectApi } from '../api/index';
 import { requirementApi } from '../api/requirements';
 import type { WorkUnit } from '../api/workunit';
-import { parseWuMeta } from './wuMeta';
 
 export interface WuPmoInfo {
   id: string;
@@ -13,11 +13,15 @@ export interface WuPmoInfo {
   title: string;
 }
 
+/** 归因戳：typed task.pmoId（服务端缺省 null；旧负载无 task 分区 → null，同旧坏 JSON 容错语义） */
+function stampOf(wu: WorkUnit): string | null {
+  const stamp = wu.task?.pmoId;
+  return typeof stamp === 'string' && stamp ? stamp : null;
+}
+
 /** 单 WU 归属解析（等价 WorkUnitDetailPage 原 resolvePmo） */
 export async function resolveWuPmo(wu: WorkUnit): Promise<WuPmoInfo | null> {
-  const meta = parseWuMeta(wu.metadata);
-  const stamp = meta.pmoId;
-  let projectId = typeof stamp === 'string' && stamp ? stamp : null;
+  let projectId = stampOf(wu);
   if (!projectId && wu.reqId) {
     try {
       const reqRes = await requirementApi.get(wu.reqId);
@@ -67,9 +71,8 @@ export async function resolveWuPmoBatch(wus: WorkUnit[]): Promise<Map<string, Wu
 
   const out = new Map<string, WuPmoInfo | null>();
   await Promise.all(wus.map(async (wu) => {
-    const meta = parseWuMeta(wu.metadata);
-    const stamp = meta.pmoId;
-    let projectId = typeof stamp === 'string' && stamp ? stamp : null;
+    const stamp = stampOf(wu);
+    let projectId = stamp;
     if (!projectId && wu.reqId) projectId = await projectIdOfReq(wu.reqId);
     out.set(wu.id, projectId ? await projectOf(projectId) : null);
   }));

@@ -256,7 +256,7 @@ describe('ChannelDetailPage — Mission Control 三栏', () => {
     installApiPost();
     installApiGet();
     // #528 起 list 唯一查询形态 = 频道全集（channelWorkStore 打底；live 集由其派生，不再有 status=active 查询）
-    mockListWorkunits.mockResolvedValue({ data: { data: [{ id: 'WU-1018', metadata: JSON.stringify({ waitingForInput: true }) }] } });
+    mockListWorkunits.mockResolvedValue({ data: { data: [{ id: 'WU-1018' }] } });
     mockOnEvent.mockImplementation((cb: SseHandler) => { sseHandlers.push(cb); return () => {}; });
     mockOnReconnect.mockImplementation((cb: () => void) => { reconnectHandlers.push(cb); return () => {}; });
     reconnectHandlers = [];
@@ -622,13 +622,13 @@ describe('ChannelDetailPage — #242 live 执行状态条', () => {
     seedMessages(MESSAGES);
     sseHandlers = [];
     installApiGet();
-    mockListWorkunits.mockResolvedValue({ data: { data: [{ id: 'WU-1018', metadata: JSON.stringify({ waitingForInput: true }) }] } });
+    mockListWorkunits.mockResolvedValue({ data: { data: [{ id: 'WU-1018' }] } });
     mockOnEvent.mockImplementation((cb: SseHandler) => { sseHandlers.push(cb); return () => {}; });
     mockListReqs.mockResolvedValue({ data: { data: REQS } });
   });
 
-  it('本频道有执行中 WU → 状态条出现（WU 标识 + 步号来自 metadata.stepCount）', async () => {
-    mockListWorkunits.mockResolvedValue({ data: { data: [{ id: 'WU-1018', status: 'active', metadata: JSON.stringify({ stepCount: 3 }) }] } });
+  it('本频道有执行中 WU → 状态条出现（WU 标识 + 步号来自 execution.stepCount（typed 读模型））', async () => {
+    mockListWorkunits.mockResolvedValue({ data: { data: [{ id: 'WU-1018', status: 'active', execution: { stepCount: 3 } }] } });
     renderPage();
     await waitFor(() => expect(screen.getByText(/WU-1018 正在执行 · 第 3 步/)).toBeTruthy());
   });
@@ -640,7 +640,7 @@ describe('ChannelDetailPage — #242 live 执行状态条', () => {
   });
 
   it('SSE 步事件驱动更新：第 3 步 → 第 4 步（带 action）', async () => {
-    mockListWorkunits.mockResolvedValue({ data: { data: [{ id: 'WU-1018', status: 'active', metadata: JSON.stringify({ stepCount: 3 }) }] } });
+    mockListWorkunits.mockResolvedValue({ data: { data: [{ id: 'WU-1018', status: 'active', execution: { stepCount: 3 } }] } });
     renderPage();
     await waitFor(() => expect(screen.getByText(/第 3 步/)).toBeTruthy());
     act(() => emitSse({
@@ -657,18 +657,18 @@ describe('ChannelDetailPage — #242 live 执行状态条', () => {
     expect(screen.queryByText(/正在执行/)).toBeNull();
     act(() => emitSse({
       event_type: 'workunit.status_changed',
-      data: { workunit: { id: 'WU-2020', status: 'active', channelId: 'ch-1', metadata: JSON.stringify({ stepCount: 1 }) } },
+      data: { workunit: { id: 'WU-2020', status: 'active', channelId: 'ch-1', execution: { stepCount: 1 } } },
     }));
     expect(screen.getByText(/WU-2020 正在执行 · 第 1 步/)).toBeTruthy();
   });
 
   it('执行到达终态（status_changed → done）→ 状态条消失', async () => {
-    mockListWorkunits.mockResolvedValue({ data: { data: [{ id: 'WU-1018', status: 'active', metadata: JSON.stringify({ stepCount: 3 }) }] } });
+    mockListWorkunits.mockResolvedValue({ data: { data: [{ id: 'WU-1018', status: 'active', execution: { stepCount: 3 } }] } });
     renderPage();
     await waitFor(() => expect(screen.getByText(/WU-1018 正在执行/)).toBeTruthy());
     act(() => emitSse({
       event_type: 'workunit.status_changed',
-      data: { workunit: { id: 'WU-1018', status: 'done', channelId: 'ch-1', metadata: '{}' } },
+      data: { workunit: { id: 'WU-1018', status: 'done', channelId: 'ch-1' } },
     }));
     expect(screen.queryByText(/正在执行/)).toBeNull();
   });
@@ -678,7 +678,7 @@ describe('ChannelDetailPage — #242 live 执行状态条', () => {
     await waitFor(() => expect(useChannelWorkStore.getState().wus['ch-1']).toBeDefined());
     act(() => emitSse({
       event_type: 'workunit.status_changed',
-      data: { workunit: { id: 'WU-9999', status: 'active', channelId: 'ch-other', metadata: '{}' } },
+      data: { workunit: { id: 'WU-9999', status: 'active', channelId: 'ch-other' } },
     }));
     act(() => emitSse({
       event_type: 'workunit.execution.step',
@@ -688,7 +688,7 @@ describe('ChannelDetailPage — #242 live 执行状态条', () => {
   });
 
   it('点击状态条 → 打开对应 WU 右抽屉', async () => {
-    mockListWorkunits.mockResolvedValue({ data: { data: [{ id: 'WU-1018', status: 'active', metadata: JSON.stringify({ stepCount: 3 }) }] } });
+    mockListWorkunits.mockResolvedValue({ data: { data: [{ id: 'WU-1018', status: 'active', execution: { stepCount: 3 } }] } });
     renderPage();
     await waitFor(() => expect(screen.getByText(/WU-1018 正在执行/)).toBeTruthy());
     fireEvent.click(screen.getByText(/WU-1018 正在执行/));
@@ -1104,7 +1104,7 @@ describe('ChannelDetailPage — #447 引导片唯一来源 = 建议端点', () =
     // SSE 状态流转只触发端点重拉，出不出片由后端推导决定（空负载 → 仍无片）
     act(() => emitSse({
       event_type: 'workunit.status_changed',
-      data: { workunit: { id: 'WU-4001', status: 'in_review', channelId: 'ch-1', type: 'task', metadata: '{}' } },
+      data: { workunit: { id: 'WU-4001', status: 'in_review', channelId: 'ch-1', type: 'task' } },
     }));
     await waitFor(() => expect(suggestionsCalls()).toBe(2));
     expect(document.querySelector('.mc-suggest')).toBeNull();
@@ -1120,7 +1120,7 @@ describe('ChannelDetailPage — #447 引导片唯一来源 = 建议端点', () =
     // 同片重拉（同 dismissKey ep:WU-4001:transcribe-review-checklist）→ 不复活
     act(() => emitSse({
       event_type: 'workunit.status_changed',
-      data: { workunit: { id: 'WU-4001', status: 'in_review', channelId: 'ch-1', type: 'task', metadata: '{}' } },
+      data: { workunit: { id: 'WU-4001', status: 'in_review', channelId: 'ch-1', type: 'task' } },
     }));
     await waitFor(() => expect(suggestionsCalls()).toBe(2));
     expect(document.querySelector('.mc-suggest')).toBeNull();
@@ -1128,7 +1128,7 @@ describe('ChannelDetailPage — #447 引导片唯一来源 = 建议端点', () =
     suggestionPayload = PROMPT_SUGGESTION('WU-4002');
     act(() => emitSse({
       event_type: 'workunit.status_changed',
-      data: { workunit: { id: 'WU-4002', status: 'in_review', channelId: 'ch-1', type: 'task', metadata: '{}' } },
+      data: { workunit: { id: 'WU-4002', status: 'in_review', channelId: 'ch-1', type: 'task' } },
     }));
     await waitFor(() => expect(screen.getByText(/转写审查清单/)).toBeTruthy());
   });
@@ -1156,7 +1156,7 @@ describe('ChannelDetailPage — #447 引导片唯一来源 = 建议端点', () =
     // 同负载重拉：被 dismiss 片（同 dismissKey）不复活，未 dismiss 片仍在
     act(() => emitSse({
       event_type: 'workunit.status_changed',
-      data: { workunit: { id: 'WU-4001', status: 'in_review', channelId: 'ch-1', type: 'task', metadata: '{}' } },
+      data: { workunit: { id: 'WU-4001', status: 'in_review', channelId: 'ch-1', type: 'task' } },
     }));
     await waitFor(() => expect(suggestionsCalls()).toBe(2));
     expect(screen.queryByText(/转写审查清单/)).toBeNull();
@@ -1232,7 +1232,7 @@ describe('ChannelDetailPage — #489 建议端点重拉触发面（防抖合并�
     await waitFor(() => expect(suggestionsCalls()).toBe(1));
     act(() => {
       emitSse({ event_type: 'channel.message_sent', data: { channelId: 'ch-1', message: { id: 'm-a' } } });
-      emitSse({ event_type: 'workunit.status_changed', data: { workunit: { id: 'WU-9001', status: 'in_review', channelId: 'ch-1', type: 'task', metadata: '{}' } } });
+      emitSse({ event_type: 'workunit.status_changed', data: { workunit: { id: 'WU-9001', status: 'in_review', channelId: 'ch-1', type: 'task' } } });
       emitSse({ event_type: 'channel.message_sent', data: { channelId: 'ch-1', message: { id: 'm-b' } } });
     });
     await waitFor(() => expect(suggestionsCalls()).toBe(2), { timeout: 2000 });
@@ -1374,7 +1374,7 @@ describe('ChannelDetailPage — #440 阶段条（#447 起 currentWuId 由建议�
     expect(stageBarSteps()[1].className).toContain('wu-st-current');
     act(() => emitSse({
       event_type: 'workunit.status_changed',
-      data: { workunit: { id: 'WU-5001', status: 'in_review', channelId: 'ch-1', type: 'task', metadata: '{}' } },
+      data: { workunit: { id: 'WU-5001', status: 'in_review', channelId: 'ch-1', type: 'task' } },
     }));
     await waitFor(() => expect(stageBarSteps()[2].className).toContain('wu-st-current'));
   });
@@ -1430,12 +1430,12 @@ describe('ChannelDetailPage — #443 端点驱动只读状态说明', () => {
     await waitFor(() => expect(suggestionsCalls()).toBe(1));
     act(() => emitSse({
       event_type: 'workunit.status_changed',
-      data: { workunit: { id: 'WU-4001', status: 'in_review', channelId: 'ch-1', type: 'task', metadata: '{}' } },
+      data: { workunit: { id: 'WU-4001', status: 'in_review', channelId: 'ch-1', type: 'task' } },
     }));
     await waitFor(() => expect(suggestionsCalls()).toBe(2));
     act(() => emitSse({
       event_type: 'workunit.status_changed',
-      data: { workunit: { id: 'WU-9', status: 'in_review', channelId: 'ch-other', type: 'task', metadata: '{}' } },
+      data: { workunit: { id: 'WU-9', status: 'in_review', channelId: 'ch-other', type: 'task' } },
     }));
     await new Promise(r => setTimeout(r, 20));
     expect(suggestionsCalls()).toBe(2);

@@ -28,6 +28,7 @@ export interface RunTaskState {
   workspaceRoot?: string;
   ownershipSource?: string;
   pmoId?: string;
+  fogId?: string;
   triggerSource?: string;
   directionPick?: boolean;
   prototype?: boolean;
@@ -249,13 +250,42 @@ export const readRunWait = (snapshot: WorkUnitSnapshot): RunWaitState => readPar
 export const readRunApproval = (snapshot: WorkUnitSnapshot): RunApprovalState => readPartition(snapshot, 'approval');
 export const readRunDelivery = (snapshot: WorkUnitSnapshot): RunDeliveryState => readPartition(snapshot, 'delivery');
 
+/**
+ * 分析域展示事实（opportunities/analysisTasks/analysisTaskDetails/analysisFog/analysisDestination/
+ * specTasks/decisionSuggestion）只活在 legacy metadata，无 typed 分区——本读口按白名单键容错拾取，
+ * 坏 JSON/空 metadata 回退空对象（与 readPartition 口径一致，不抛出）。
+ */
+export interface RunAnalysisState {
+  opportunities?: WorkUnitMetadata['opportunities'];
+  analysisTasks?: string[];
+  analysisTaskDetails?: WorkUnitMetadata['analysisTaskDetails'];
+  analysisFog?: string[];
+  analysisDestination?: string;
+  specTasks?: WorkUnitMetadata['specTasks'];
+  decisionSuggestion?: string;
+}
+
+const ANALYSIS_KEYS = [
+  'opportunities', 'analysisTasks', 'analysisTaskDetails', 'analysisFog',
+  'analysisDestination', 'specTasks', 'decisionSuggestion',
+] as const satisfies readonly (keyof RunAnalysisState)[];
+
+export function readRunAnalysis(snapshot: WorkUnitSnapshot): RunAnalysisState {
+  const meta = parseWuMetadata(snapshot.metadata);
+  const picked: Record<string, unknown> = {};
+  for (const key of ANALYSIS_KEYS) {
+    if (meta[key] !== undefined) picked[key] = meta[key];
+  }
+  return compact(picked) as RunAnalysisState;
+}
+
 export function readRunTask(snapshot: WorkUnitSnapshot): RunTaskState {
   const meta = parseWuMetadata(snapshot.metadata);
   const staticFields: Partial<RunTaskState> = {};
   for (const key of [
     'title', 'priority', 'createdBy', 'description', 'constraints', 'context', 'planVersion',
     'planReasoning', 'files', 'blockedBy', 'ac', 'workspaceRoot', 'ownershipSource', 'pmoId',
-    'triggerSource', 'directionPick', 'prototype', 'inspection', 'inspectionScope', 'fileRefs',
+    'fogId', 'triggerSource', 'directionPick', 'prototype', 'inspection', 'inspectionScope', 'fileRefs',
     'collab', 'excludeAssignee', 'excludeAssignees', 'unfitRoles', 'creationMode', 'sourceMessageId',
     'anchorMessageId', 'goalId', 'input', 'output', 'error', 'docUpdateRequest',
   ] as const) {

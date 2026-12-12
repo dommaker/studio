@@ -6,8 +6,8 @@
 // 数据获取/派生/mutation handler 逻辑沿用重构前实现；「待验收」站时间戳口径见 utils/wuLifecycle.ts 注释（§5.6.2）。
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
-import { deriveDisplayState, parseAttestations, WU_STATUS_COLORS, WU_STATUS_LABELS, WU_TYPE_LABELS, formatChannelName } from '@dommaker/studio-shared/web';
-import { workunitApi, type Opportunity } from '../api/workunit';
+import { deriveDisplayState, WU_STATUS_COLORS, WU_STATUS_LABELS, WU_TYPE_LABELS, formatChannelName } from '@dommaker/studio-shared/web';
+import { workunitApi } from '../api/workunit';
 import { useRosterStore } from '../stores/rosterStore';
 import { useAsyncData } from '../hooks/useAsyncData';
 import { AssigneeLabel } from '../components/workunit/AssigneeLabel';
@@ -27,10 +27,8 @@ import { TreeTokenEntry } from '../components/workunit/TreeTokenChart';
 import { WuGateActions } from '../components/workunit/WuGateActions';
 import { BackButton, SkeletonText, SkeletonCard } from '../components/ui';
 import { MetaStrip } from '../components/ui/MetaStrip';
-import { parseBlockedBy } from '../utils/mapUtils';
 import { buildLifecycle } from '../utils/wuLifecycle';
 import { formatShortTime } from '../utils/datetime';
-import { parseWuMeta } from '../utils/wuMeta';
 import { resolveWuPmo } from '../utils/wuPmo';
 import { errorMessage } from '../utils/errorMessage';
 import '../styles/wu-detail.css';
@@ -78,14 +76,14 @@ export function WorkUnitDetailPage() {
     ? (channels.find(c => c.id === wu.channelId)?.name ?? null)
     : null;
 
-  const meta = wu ? parseWuMeta(wu.metadata) : {};
+  // M2：标题/依赖/验收标准/巡检机会一律读 typed 公开读模型（task/analysis 分区，
+  // REST/SSE snapshotToData 统一投影），不再解析原始 metadata
+  const task = wu?.task;
   // #116：依赖（blockedBy）与验收标准（ac）展示数据
-  const blockedByIds = wu ? parseBlockedBy(wu.metadata) : [];
-  const acList = Array.isArray(meta.ac)
-    ? (meta.ac as unknown[]).filter((x): x is string => typeof x === 'string' && x.length > 0)
-    : [];
-  const opportunities = Array.isArray(meta.opportunities) && (meta.opportunities as Opportunity[]).length > 0
-    ? (meta.opportunities as Opportunity[])
+  const blockedByIds = task?.blockedBy ?? [];
+  const acList = task?.ac ?? [];
+  const opportunities = wu?.analysis?.opportunities && wu.analysis.opportunities.length > 0
+    ? wu.analysis.opportunities
     : null;
   // #163 T8-E2: 采纳/忽略机会后重拉 WU（走与首屏相同的 workunitApi.get 路径，只刷新 wu 本体；
   // 直写 setData 不走 reload——失败静默保持旧态，不落 error 条整屏替换）
@@ -95,7 +93,7 @@ export function WorkUnitDetailPage() {
       .then(r => wuQ.setData(r.data.data))
       .catch(() => { /* best-effort：失败时清单保持旧态，下轮手动刷新 */ });
   };
-  const title = wu ? (typeof meta.title === 'string' && meta.title ? meta.title : wu.scope) : '';
+  const title = wu ? (task?.title || wu.scope) : '';
 
   /** E2-4：闸门动作 = 共享 WuGateActions（与列表行/抽屉同一组件，文案视觉唯一）；
    *  写路径 #545 起内建于组件（gateWriter 双写落点 + onUpdated 直写本地 wu，不再整页重拉）；
@@ -103,10 +101,10 @@ export function WorkUnitDetailPage() {
   const reloadOnGate = wuQ.reload;
   // 批次 E-2：错误条「重试」——reload 即清 error 重拉（保留旧数据）
   const retryLoad = wuQ.reload;
-  // F6 派生（铁律：徽章/证据判断一律过 deriveDisplayState，不自行解释 attestations）
-  const derived = wu ? deriveDisplayState({ status: wu.status, metadata: wu.metadata }) : null;
-  const attestations = wu ? parseAttestations(wu.metadata) : undefined;
-  const life = wu && derived ? buildLifecycle(wu, derived, meta, attestations) : null;
+  // F6 派生（铁律：徽章/证据判断一律过 deriveDisplayState，typed approval/delivery 读模型）
+  const derived = wu ? deriveDisplayState({ status: wu.status, approval: wu.approval, delivery: wu.delivery }) : null;
+  const attestations = wu ? wu.approval?.attestations : undefined;
+  const life = wu && derived ? buildLifecycle(wu, derived, attestations) : null;
   const hasGate = wu !== null && (wu.status === 'pending' || wu.status === 'in_review' || wu.status === 'blocked');
 
   return (
@@ -224,7 +222,7 @@ export function WorkUnitDetailPage() {
             <section className="wu-detail-sec">
               <h3 className="wu-detail-sec-title">证据台账</h3>
               <div className="wu-detail-card">
-                <EvidenceLedger attestations={attestations} metadata={wu.metadata} variant="drawer" />
+                <EvidenceLedger approval={wu.approval} delivery={wu.delivery} variant="drawer" />
               </div>
             </section>
 
@@ -233,7 +231,7 @@ export function WorkUnitDetailPage() {
               <section className="wu-detail-sec">
                 <h3 className="wu-detail-sec-title">依赖与验收</h3>
                 <div className="wu-detail-card">
-                  <BlockedByList metadata={wu.metadata} />
+                  <BlockedByList blockedBy={blockedByIds} />
                   {acList.length > 0 && (
                     <div className={blockedByIds.length > 0 ? 'mt-2' : ''}>
                       <span className="text-xs u-text-2">验收标准（{acList.length}）</span>
@@ -246,7 +244,7 @@ export function WorkUnitDetailPage() {
               </section>
             )}
 
-            {/* #163 T8-E2 巡检机会清单（metadata.opportunities 非空数组才渲染） */}
+            {/* #163 T8-E2 巡检机会清单（analysis.opportunities 非空数组才渲染） */}
             {opportunities && (
               <section className="wu-detail-sec">
                 <h3 className="wu-detail-sec-title">巡检机会</h3>

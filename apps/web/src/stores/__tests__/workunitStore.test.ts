@@ -311,7 +311,7 @@ describe('workunitStore 未归属过滤（#405）', () => {
     useWorkUnitStore.setState({ unattributedOnly: true, workunits: [], total: 0 });
 
     useWorkUnitStore.getState().applyWorkunitEvent(row('wu-a', { reqId: 'REQ-1' }), { insertIfMissing: true });
-    useWorkUnitStore.getState().applyWorkunitEvent(row('wu-b', { metadata: JSON.stringify({ pmoId: 'PMO-1' }) }), { insertIfMissing: true });
+    useWorkUnitStore.getState().applyWorkunitEvent(row('wu-b', { task: { title: 't', pmoId: 'PMO-1', fogId: null } }), { insertIfMissing: true });
     expect(useWorkUnitStore.getState().workunits).toHaveLength(0);
 
     useWorkUnitStore.getState().applyWorkunitEvent(row('wu-d'), { insertIfMissing: true });

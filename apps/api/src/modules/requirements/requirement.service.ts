@@ -22,7 +22,16 @@ import {
   deriveDisplayState,
   type FileStore,
 } from '@dommaker/studio-shared';
-import { projectSnapshotMetadata, workUnitSnapshotReader, type WorkUnitSnapshot } from '../workunit/index.js';
+import {
+  projectSnapshotMetadata,
+  toApprovalSummary,
+  toDeliverySummary,
+  toTaskSummary,
+  workUnitSnapshotReader,
+  type WorkUnitApprovalSummary,
+  type WorkUnitDeliverySummary,
+  type WorkUnitSnapshot,
+} from '../workunit/index.js';
 import { logger } from '@dommaker/studio-shared/node';
 import { projectReadPort, type ProjectReadData } from './project-read-port.js';
 import { parseWuPmoId } from './wu-pmo-attribution.js';
@@ -125,6 +134,10 @@ export interface RequirementChainWorkUnit {
   assigneeId: string | null;
   assigneeRoleId?: string | null;  // 认领时的 roleId 快照（旧快照无此字段 → null）
   metadata: string | null;   // F6-b：链路节点徽章走 deriveDisplayState，需要台账
+  /** M2：additive 公开读模型分区（与 workunit 域 snapshotToData 同投影；Web 消费方不再解析 metadata）。 */
+  task?: { ac?: string[]; blockedBy?: string[] };
+  approval?: WorkUnitApprovalSummary;
+  delivery?: WorkUnitDeliverySummary;
   /** 2026-07-31 PMO-flow UX §10：管道/动态直接消费，消前端 N+1 详情补全 */
   type: string;
   createdAt: string;
@@ -323,18 +336,28 @@ export class RequirementService {
     snapshots.sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
     return {
       requirement,
-      workunits: snapshots.map(s => ({
-        id: s.id,
-        title: extractWorkUnitTitle(s.metadata, s.scope),
-        status: s.status,
-        assigneeId: s.assigneeId,
-        assigneeRoleId: s.assigneeRoleId ?? null,
-        metadata: projectSnapshotMetadata(s),
-        type: s.type,
-        createdAt: s.createdAt,
-        claimedAt: s.claimedAt,
-        completedAt: s.completedAt,
-      })),
+      workunits: snapshots.map(s => {
+        const task = toTaskSummary(s);
+        const approval = toApprovalSummary(s);
+        const delivery = toDeliverySummary(s);
+        return {
+          id: s.id,
+          title: extractWorkUnitTitle(s.metadata, s.scope),
+          status: s.status,
+          assigneeId: s.assigneeId,
+          assigneeRoleId: s.assigneeRoleId ?? null,
+          metadata: projectSnapshotMetadata(s),
+          // M2：链路条目带公开读模型分区（与 workunit 域 snapshotToData 同投影），
+          // Web 链路徽章/泳道/依赖图消费 typed 分区，不再解析 metadata
+          task: { ...(task.ac !== undefined ? { ac: task.ac } : {}), ...(task.blockedBy !== undefined ? { blockedBy: task.blockedBy } : {}) },
+          ...(approval ? { approval } : {}),
+          ...(delivery ? { delivery } : {}),
+          type: s.type,
+          createdAt: s.createdAt,
+          claimedAt: s.claimedAt,
+          completedAt: s.completedAt,
+        };
+      }),
     };
   }
 

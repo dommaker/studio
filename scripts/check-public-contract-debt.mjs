@@ -55,6 +55,39 @@ function countIdentifiers(source, name) {
   return count;
 }
 
+/**
+ * Web 侧原始 WU metadata 消费计数（M2 退出条件 enforcement）：
+ *  - 手工解析 helper 调用（parseWuMeta / parseBlockedBy，含命名空间下标形态）——helper 本体已删除，
+ *    任何命中即回潮；
+ *  - JSON.parse(...) 实参文本含 metadata 的手工解析。
+ * typed 读模型（wu.task/waiting/execution/approval/delivery/analysis 分区）消费不计。
+ */
+function countWebRawMetadataConsumption(source) {
+  let count = 0;
+  function visit(node) {
+    if (ts.isCallExpression(node)) {
+      const callee = node.expression;
+      const calleeText = ts.isIdentifier(callee) ? callee.text
+        : ts.isElementAccessExpression(callee) && ts.isStringLiteral(callee.argumentExpression)
+          ? callee.argumentExpression.text
+          : null;
+      if (calleeText === 'parseWuMeta' || calleeText === 'parseBlockedBy') {
+        // 函数定义本身不算消费（wuMeta.ts 已删除，此处只防调用回潮）
+        const isDeclaration = ts.isIdentifier(callee) && ts.isFunctionDeclaration(callee.parent)
+          && callee.parent.name === callee;
+        if (!isDeclaration) count += 1;
+      } else if (ts.isPropertyAccessExpression(callee)
+        && callee.name.text === 'parse' && ts.isIdentifier(callee.expression)
+        && callee.expression.text === 'JSON') {
+        if (node.arguments.some(arg => /metadata/i.test(arg.getText(source)))) count += 1;
+      }
+    }
+    ts.forEachChild(node, visit);
+  }
+  visit(source);
+  return count;
+}
+
 function namedChannels(node) {
   return ts.isIdentifier(node) && node.text === 'channels' || ts.isStringLiteral(node) && node.text === 'channels';
 }
@@ -147,7 +180,7 @@ export function scanPublicContractConsumers(root) {
     const relative = path.relative(root, file).replaceAll('\\', '/');
     const source = sourceFile(file);
     if (relative.startsWith('apps/web/src/')) {
-      const count = countIdentifiers(source, 'parseWuMeta');
+      const count = countWebRawMetadataConsumption(source);
       if (count > 0) counts['web-workunit-metadata'][relative] = count;
     }
     const channelCount = countAgentProfileChannels(source, relative);

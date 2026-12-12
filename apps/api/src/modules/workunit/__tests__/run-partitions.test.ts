@@ -7,6 +7,7 @@ import {
   hasRunPartitions,
   parseSnapshotMetadata,
   projectSnapshotMetadata,
+  readRunAnalysis,
   readRunExecution,
   readRunWait,
   replaceLegacyMetadataOnSnapshot,
@@ -69,6 +70,32 @@ describe('run-partitions 纯函数：typed 分区、legacy 投影兼容与领域
     const replaced = replaceLegacyMetadataOnSnapshot(updated, { priority: 'urgent', waitingForInput: true });
     expect(JSON.parse(replaced.metadata!)).toEqual({ priority: 'urgent' });
     expect(replaced.wait).toEqual({ resumeCount: 2 });
+  });
+
+  it('readRunAnalysis 从 legacy metadata 读取分析域字段，不混入其他键；坏 JSON/空 metadata 回退空对象', () => {
+    const legacy = snapshot({
+      opportunities: [{ id: 'opp-1', problem: '重复代码', suggestion: '抽取函数', status: 'pending' }],
+      analysisTasks: ['实现存储层'],
+      analysisTaskDetails: [{ title: '实现存储层', ac: ['单测通过'], blockedBy: [] }],
+      analysisFog: ['存储选型？'],
+      analysisDestination: '三仓联动',
+      specTasks: [{ title: '物化任务', ac: [], blockedBy: [], leg: '/repo/api' }],
+      decisionSuggestion: '选型用 SQLite',
+      stepCount: 3,
+      pmoId: 'PMO-1',
+    });
+
+    expect(readRunAnalysis(legacy)).toEqual({
+      opportunities: [{ id: 'opp-1', problem: '重复代码', suggestion: '抽取函数', status: 'pending' }],
+      analysisTasks: ['实现存储层'],
+      analysisTaskDetails: [{ title: '实现存储层', ac: ['单测通过'], blockedBy: [] }],
+      analysisFog: ['存储选型？'],
+      analysisDestination: '三仓联动',
+      specTasks: [{ title: '物化任务', ac: [], blockedBy: [], leg: '/repo/api' }],
+      decisionSuggestion: '选型用 SQLite',
+    });
+    expect(readRunAnalysis(snapshot('{broken'))).toEqual({});
+    expect(readRunAnalysis(snapshot(null))).toEqual({});
   });
 
   it('assertNoDomainMetadataKeys 对开放 metadata 写领域键 fail-closed，普通业务键放行', () => {

@@ -119,8 +119,8 @@ export function ExecutionFlow({ workUnitId, wu }: { workUnitId: string; wu: Work
   const progress = lastProgressEntry(wu.execution?.progressLog);
   const failedStep = [...shown].reverse().find(s => s.status === 'failed');
   const totalTokens = shown.reduce((sum, s) => sum + (s.usage ? s.usage.inputTokens + s.usage.outputTokens : 0), 0);
-  // F6 铁律：展示状态一律过 deriveDisplayState，不自行解释 metadata
-  const column = deriveDisplayState({ status: wu.status, metadata: wu.metadata }).column;
+  // F6 铁律：展示状态一律过 deriveDisplayState（typed approval/delivery 读模型），不自行解释证据
+  const column = deriveDisplayState({ status: wu.status, approval: wu.approval, delivery: wu.delivery }).column;
 
   return (
     <div>

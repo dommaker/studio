@@ -52,13 +52,14 @@ vi.mock('../../api/monitoring', () => ({
 import { ProjectDetailPage } from '../ProjectDetailPage';
 import { useRequirementChainStore } from '../../stores/requirementChainStore';
 
-const attestMeta = JSON.stringify({
+// M2：chain 条目带 typed approval 读模型（REST/SSE 统一投影同形），不再解析 metadata
+const attestApproval = {
   attestations: {
-    l1: { verdict: 'approved', by: 'dev', at: '2026-07-10T10:00:00Z', kind: 'verify' },
-    l2: { verdict: 'approved', by: 'qa', at: '2026-07-10T11:00:00Z', kind: 'agent-review' },
-    l3: { verdict: 'approved', by: 'human', at: '2026-07-11T09:00:00Z', kind: 'human-confirm' },
+    l1: { verdict: 'approved' as const, by: 'dev', at: '2026-07-10T10:00:00Z', kind: 'verify' },
+    l2: { verdict: 'approved' as const, by: 'qa', at: '2026-07-10T11:00:00Z', kind: 'agent-review' },
+    l3: { verdict: 'approved' as const, by: 'human', at: '2026-07-11T09:00:00Z', kind: 'human-confirm' },
   },
-});
+};
 
 const mockProject = {
   id: 'p1',
@@ -78,15 +79,15 @@ const mockProject = {
 // §10：chain 条目自带 type/createdAt/claimedAt/completedAt（原 wuDetails N+1 补全已移除）
 const chainWorkunits = [
   {
-    id: 'wu-1', title: '设计管道 UI', status: 'done', assigneeId: 'inst-1', metadata: attestMeta,
+    id: 'wu-1', title: '设计管道 UI', status: 'done', assigneeId: 'inst-1', approval: attestApproval,
     type: 'task', createdAt: '2026-07-09T08:00:00Z', claimedAt: '2026-07-10T09:00:00Z', completedAt: '2026-07-11T10:00:00Z',
   },
   {
-    id: 'wu-2', title: '实现分组逻辑', status: 'active', assigneeId: 'inst-2', metadata: null,
+    id: 'wu-2', title: '实现分组逻辑', status: 'active', assigneeId: 'inst-2',
     type: 'feature', createdAt: '2026-07-10T08:00:00Z', claimedAt: '2026-07-10T10:00:00Z', completedAt: null,
   },
   {
-    id: 'wu-3', title: '写测试', status: 'unassigned', assigneeId: null, metadata: null,
+    id: 'wu-3', title: '写测试', status: 'unassigned', assigneeId: null,
     type: 'task', createdAt: '2026-07-11T08:00:00Z', claimedAt: null, completedAt: null,
   },
 ];

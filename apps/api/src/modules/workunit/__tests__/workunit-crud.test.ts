@@ -173,7 +173,7 @@ describe('snapshotToData 转换边界', () => {
     };
     const data = snapshotToData(makeSnapshot({ metadata: JSON.stringify(metadata) }));
 
-    expect(data.task).toEqual({ title: '公开标题' });
+    expect(data.task).toEqual({ title: '公开标题', pmoId: null, fogId: null });
     expect(data.execution).toMatchObject({
       stepCount: 4,
       progressLog: metadata.progressLog,
@@ -204,12 +204,12 @@ describe('snapshotToData 转换边界', () => {
       wait: { waitingForInput: false, waitingQuestion: '新问题' },
     }));
 
-    expect(data.task).toEqual({ title: '旧标题' });
+    expect(data.task).toEqual({ title: '旧标题', pmoId: null, fogId: null });
     expect(data.execution).toMatchObject({ stepCount: 6, hasWorktree: false });
     expect(data.waiting).toEqual({ waitingForInput: false, waitingQuestion: '新问题' });
 
     const malformed = snapshotToData(makeSnapshot({ metadata: '{broken' }));
-    expect(malformed.task).toEqual({ title: '快照转换' });
+    expect(malformed.task).toEqual({ title: '快照转换', pmoId: null, fogId: null });
     expect(malformed.waiting).toEqual({ waitingForInput: false });
     expect(malformed.execution).toBeUndefined();
     expect(workUnitSchema.parse(toWorkUnitWire(malformed))).toMatchObject({
@@ -229,6 +229,150 @@ describe('snapshotToData 转换边界', () => {
     expect(data.completedAt).toBeNull();
     expect(data.reqId).toBeNull();
     expect(data.metadata).toBeNull();
+  });
+});
+
+// ── snapshotToData M2-B1：Web 剩余消费者的公开读模型投影 ──
+
+describe('snapshotToData M2-B1 公开读模型投影', () => {
+  it('task.ac/blockedBy/pmoId/fogId 从旧 metadata 投影（坏条目过滤），坏 JSON 回退空值', () => {
+    const data = snapshotToData(makeSnapshot({
+      metadata: JSON.stringify({
+        title: '任务',
+        ac: ['单测通过', 42],
+        blockedBy: ['wu-0', null],
+        pmoId: 'PMO-1',
+        fogId: 'fog-1',
+      }),
+    }));
+
+    expect(data.task).toEqual({
+      title: '任务',
+      ac: ['单测通过'],
+      blockedBy: ['wu-0'],
+      pmoId: 'PMO-1',
+      fogId: 'fog-1',
+    });
+
+    const malformed = snapshotToData(makeSnapshot({ metadata: '{broken' }));
+    expect(malformed.task).toEqual({ title: '快照转换', pmoId: null, fogId: null });
+  });
+
+  it('approval：attestations/selfReview 投影，typed approval 分区优先于旧 metadata，无证据省略', () => {
+    const l1 = { verdict: 'approved', by: 'dev', at: '2026-08-01T00:00:00.000Z', kind: 'verify' };
+    const legacy = snapshotToData(makeSnapshot({
+      metadata: JSON.stringify({ attestations: { l1 }, selfReview: true }),
+    }));
+    expect(legacy.approval).toEqual({ attestations: { l1 }, selfReview: true });
+
+    const l2 = { verdict: 'approved', by: 'reviewer', at: '2026-08-01T01:00:00.000Z', kind: 'agent-review', selfReview: true };
+    const typed = snapshotToData(makeSnapshot({
+      metadata: JSON.stringify({ attestations: { l1: { ...l1, verdict: 'rejected', by: 'old' } }, selfReview: false }),
+      approval: { attestations: { l2 } },
+    }));
+    expect(typed.approval).toEqual({ attestations: { l2 } });
+
+    const malformed = snapshotToData(makeSnapshot({
+      metadata: JSON.stringify({ attestations: { l1: { verdict: 'maybe' } }, selfReview: 'yes' }),
+    }));
+    expect(malformed.approval).toBeUndefined();
+
+    expect(snapshotToData(makeSnapshot({ metadata: JSON.stringify({ title: 'x' }) })).approval).toBeUndefined();
+    expect(snapshotToData(makeSnapshot({ metadata: '{broken' })).approval).toBeUndefined();
+  });
+
+  it('delivery：mergeIntent/mergeReceipt 投影，typed delivery 分区优先，畸形数据省略', () => {
+    const intent = {
+      id: 'merge-1', state: 'queued', requestedAt: '2026-08-01T00:00:00.000Z',
+      sourceBranch: 'task/wu-1', targetBranch: 'main',
+    };
+    const receipt = {
+      id: 'receipt-1', merged: true, mergedAt: '2026-08-01T01:00:00.000Z',
+      mergeCommit: 'abc123', targetBranch: 'main',
+      verification: { status: 'passed', ran: ['pnpm test'] },
+    };
+    const legacy = snapshotToData(makeSnapshot({
+      metadata: JSON.stringify({ mergeIntent: intent, mergeReceipt: receipt }),
+    }));
+    expect(legacy.delivery).toEqual({ mergeIntent: intent, mergeReceipt: receipt });
+
+    const typed = snapshotToData(makeSnapshot({
+      metadata: JSON.stringify({ mergeIntent: { ...intent, id: 'old', state: 'failed' } }),
+      delivery: { mergeIntent: intent },
+    }));
+    expect(typed.delivery).toEqual({ mergeIntent: intent });
+
+    const malformed = snapshotToData(makeSnapshot({
+      metadata: JSON.stringify({ mergeIntent: { state: 'bogus' }, mergeReceipt: { merged: 'yes' } }),
+    }));
+    expect(malformed.delivery).toBeUndefined();
+    expect(snapshotToData(makeSnapshot()).delivery).toBeUndefined();
+    expect(workUnitSchema.parse(toWorkUnitWire(legacy))).toMatchObject({
+      delivery: { mergeIntent: { state: 'queued' }, mergeReceipt: { merged: true } },
+    });
+  });
+
+  it('analysis：分析域字段投影，畸形条目过滤，坏 JSON 安全省略', () => {
+    const data = snapshotToData(makeSnapshot({
+      metadata: JSON.stringify({
+        opportunities: [
+          { id: 'opp-1', problem: '重复代码', suggestion: '抽取函数', status: 'pending' },
+          { problem: '缺 id' },
+          'junk',
+        ],
+        analysisTasks: ['任务A', 42, '任务B'],
+        analysisTaskDetails: [
+          { title: '任务A', ac: ['ac1', 7], blockedBy: ['wu-0'] },
+          { ac: ['缺标题'] },
+        ],
+        analysisFog: ['问题1', 42],
+        analysisDestination: '三仓联动',
+        specTasks: [{ title: '物化', ac: [], blockedBy: [], leg: '/repo/api' }],
+        decisionSuggestion: '选型用 SQLite',
+      }),
+    }));
+
+    expect(data.analysis).toEqual({
+      opportunities: [{ id: 'opp-1', problem: '重复代码', suggestion: '抽取函数', status: 'pending' }],
+      analysisTasks: ['任务A', '任务B'],
+      analysisTaskDetails: [{ title: '任务A', ac: ['ac1'], blockedBy: ['wu-0'] }],
+      analysisFog: ['问题1'],
+      analysisDestination: '三仓联动',
+      specTasks: [{ title: '物化', ac: [], blockedBy: [], leg: '/repo/api' }],
+      decisionSuggestion: '选型用 SQLite',
+    });
+
+    expect(snapshotToData(makeSnapshot({ metadata: '{broken' })).analysis).toBeUndefined();
+    expect(snapshotToData(makeSnapshot({ metadata: null })).analysis).toBeUndefined();
+  });
+
+  it('execution.staleSleeping：unassigned 且 staleGuardBlockedAt===updatedAt 为 true，复活/非 unassigned 为 false', () => {
+    const sleeping = snapshotToData(makeSnapshot({
+      status: 'unassigned',
+      metadata: JSON.stringify({ staleGuardBlockedAt: '2026-08-01T01:00:00.000Z' }),
+    }));
+    expect(sleeping.execution).toBeDefined();
+    expect(sleeping.execution!.staleSleeping).toBe(true);
+    expect(sleeping.execution).not.toHaveProperty('worktreePath');
+    expect(sleeping.execution).not.toHaveProperty('staleGuardBlockedAt');
+
+    const revived = snapshotToData(makeSnapshot({
+      status: 'unassigned',
+      updatedAt: '2026-08-01T02:00:00.000Z',
+      metadata: JSON.stringify({ staleGuardBlockedAt: '2026-08-01T01:00:00.000Z' }),
+    }));
+    expect(revived.execution ?? { staleSleeping: false }).toMatchObject({ staleSleeping: false });
+    expect(revived.execution).toBeUndefined();
+
+    const active = snapshotToData(makeSnapshot({
+      status: 'active',
+      metadata: JSON.stringify({ staleGuardBlockedAt: '2026-08-01T01:00:00.000Z' }),
+    }));
+    expect(active.execution ?? { staleSleeping: false }).toMatchObject({ staleSleeping: false });
+    expect(active.execution).toBeUndefined();
+    expect(workUnitSchema.parse(toWorkUnitWire(sleeping))).toMatchObject({
+      execution: { staleSleeping: true },
+    });
   });
 });
 

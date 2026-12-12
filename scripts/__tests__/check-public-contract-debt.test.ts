@@ -26,7 +26,7 @@ describe('checkPublicContractDebt', () => {
       `,
     });
     const baseline = {
-      'web-workunit-metadata': { 'apps/web/src/components/Existing.tsx': 2 },
+      'web-workunit-metadata': { 'apps/web/src/components/Existing.tsx': 1 },
     };
 
     expect(checkPublicContractDebt(root, baseline)).toEqual({ ok: true, violations: [] });
@@ -35,7 +35,7 @@ describe('checkPublicContractDebt', () => {
   it('parseWuMeta 的函数定义本身不算消费者', () => {
     const root = makeFixture({
       'apps/web/src/utils/wuMeta.ts': `
-        export function parseWuMeta(metadata) { return JSON.parse(metadata); }
+        export function parseWuMeta(raw) { return JSON.parse(raw || '{}'); }
       `,
     });
 
@@ -55,6 +55,26 @@ describe('checkPublicContractDebt', () => {
         file: 'apps/web/src/components/NamespaceConsumer.tsx',
         actual: 1,
       }),
+    ]);
+  });
+
+  it('M2：手工 JSON.parse(metadata) 与 parseBlockedBy 调用计为原始 metadata 消费', () => {
+    const root = makeFixture({
+      'apps/web/src/components/RawParse.tsx': `
+        export const title = (wu) => JSON.parse(wu.metadata || '{}').title;
+        export const deps = (wu) => parseBlockedBy(wu.metadata);
+        export const safe = (raw) => JSON.parse(raw);
+      `,
+    });
+
+    expect(checkPublicContractDebt(root, {}).violations).toEqual([
+      {
+        kind: 'new-consumer',
+        rule: 'web-workunit-metadata',
+        file: 'apps/web/src/components/RawParse.tsx',
+        expected: 0,
+        actual: 2,
+      },
     ]);
   });
 

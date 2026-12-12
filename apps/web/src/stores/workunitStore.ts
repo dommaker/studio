@@ -11,19 +11,15 @@ export const WORKUNIT_DETAIL_CACHE_LIMIT = 64;
 export const WORKUNIT_DETAIL_INACTIVE_MS = 5 * 60 * 1000;
 
 /**
- * #405：未归属判定 —— 无 reqId 且归因戳（pmoId）解析为 null。
+ * #405：未归属判定 —— 无 reqId 且归因戳（task.pmoId）为 null。
  * 与 #428 服务端 parseWuPmoId 同口径（applyWorkunitEvent 的 SSE 增量
  * 匹配用；服务端过滤才是权威，本地判定只防增量事件混入）。
+ * M2：改读 typed 公开读模型 task 分区（服务端 snapshotToData 统一投影），不再解析原始 metadata。
  */
 function isUnattributedWu(wu: WorkUnit): boolean {
   if (wu.reqId) return false;
-  if (!wu.metadata) return true;
-  try {
-    const meta = JSON.parse(wu.metadata) as { pmoId?: unknown };
-    return !(typeof meta.pmoId === 'string' && meta.pmoId);
-  } catch {
-    return true; // 坏 JSON 按无戳处理（同服务端 parseWuPmoId 容错语义）
-  }
+  const stamp = wu.task?.pmoId;
+  return !(typeof stamp === 'string' && stamp);
 }
 
 interface WorkUnitState {

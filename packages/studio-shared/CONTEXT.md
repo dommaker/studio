@@ -23,7 +23,7 @@
 | `eventBus` | `src/event-bus*` | 进程内事件总线（agent-profile.created 等触发 AgentLoopRegistry mount）。`publish` 同步 emit，async 订阅 handler 为 fire-and-forget——await 发布方（如 createHumanMessage）不等待订阅链完成，消费方需自己的确定性同步点（等业务事件或轮询） |
 | `extractProviderUsage()` / `ProviderUsage` | `src/harness/provider-usage.ts` | #134 per-provider usage 提取器（harness 子路径导出）：claude modelUsage 优先 / opencode step_finish.part.tokens / codex turn.completed.usage / kimi stdout 无出口 → null；未知 provider 按 claude schema 兜底 |
 | harness 运行时初始化 | 已于 2026-12-10 删除 | `bootstrapHarness()` / `getHarness()` / `isHarnessInitialized()` 及 `/harness/runtime/bootstrap` 子路径全部退役：装配 checker 与活体检查单例无关，返回值和访问器无读者。原业务 hook 管线层更早随 #562 删除；**要加运行时硬检查，挂 apps/api agent-loop 的 step-guards / completion-gates，不重建 hook 管线**。约束文本治理仍归消费方仓手写治理段，不恢复文本注入面 |
-| `deriveDisplayState()` / `parseAttestations()` / `withAttestation()` | `src/attestation.ts` | F6 信任证据模型（决策 1）：l1 自动验证 / l2 agent 评审 / l3 人工确认 + 唯一派生口径 |
+| `deriveDisplayState()` / `parseAttestations()` / `withAttestation()` | `src/attestation.ts` | F6 信任证据模型（决策 1）：l1 自动验证 / l2 agent 评审 / l3 人工确认 + 唯一派生口径。M2 起输入 additive `approval`/`delivery` typed 公开读模型（`WuApprovalReadModel`/`WuDeliveryReadModel`，contract WorkUnit 同形）——提供时任一typed分区即不再解析 metadata（Web 路径）；未提供回退旧 metadata 解析（服务端内部快照调用方语义不变） |
 | `STAGE_TYPES` / `normalizeToStage()` | `src/domain-vocab.ts` | 决策 8 阶段词表单一事实源（8 词；#337 删除死词 `test`——无任何模块创建 type=test WU，移除对 normalizeToStage 小写输入行为中性）。legacy 归一化 feature/bug→implement、task→general；未知值原样通过。词表增删 = 治理变更 |
 
 ### 约束

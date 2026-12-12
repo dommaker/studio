@@ -1,7 +1,7 @@
 // utils/wuPmo — WU→PMO 归属解析共享正本（#630 自 WorkUnitDetailPage.resolvePmo 提取 +
-// resolveWuPmoBatch 批量去重）。契约：① metadata.pmoId 戳优先直查；
+// resolveWuPmoBatch 批量去重）。契约：① task.pmoId 归因戳（typed 公开读模型）优先直查；
 // ② 否则 reqId → requirement.projectId；全部 best-effort（解析不到 → null），batch 按
-// reqId/projectId promise 去重防 N+1。
+// reqId/projectId promise 去重防 N+1。M2：不再解析原始 metadata。
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { WorkUnit } from '../../api/workunit';
 
@@ -27,14 +27,16 @@ const PMO = { id: 'proj-1', pmoNumber: 'PMO-3', title: '交付守卫' };
 const wu = (over: Partial<WorkUnit> = {}): WorkUnit =>
   ({ id: 'wu-1', metadata: null, reqId: null, ...over }) as WorkUnit;
 
+const stamped = (pmoId: string): WorkUnit['task'] => ({ title: 't', pmoId, fogId: null });
+
 describe('resolveWuPmo（单 WU 归属解析）', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockProjectGet.mockResolvedValue({ data: { data: PMO } });
   });
 
-  it('metadata.pmoId 归因戳优先直查（有 reqId 也不查 requirement）', async () => {
-    const result = await resolveWuPmo(wu({ metadata: JSON.stringify({ pmoId: 'proj-1' }), reqId: 'req-9' }));
+  it('task.pmoId 归因戳优先直查（有 reqId 也不查 requirement）', async () => {
+    const result = await resolveWuPmo(wu({ task: stamped('proj-1'), reqId: 'req-9' }));
 
     expect(result).toEqual(PMO);
     expect(mockProjectGet).toHaveBeenCalledWith('proj-1');
@@ -58,7 +60,7 @@ describe('resolveWuPmo（单 WU 归属解析）', () => {
 
   it('best-effort：项目/需求查询失败 → null，不上抛', async () => {
     mockProjectGet.mockRejectedValue(new Error('boom'));
-    expect(await resolveWuPmo(wu({ metadata: JSON.stringify({ pmoId: 'proj-1' }) }))).toBeNull();
+    expect(await resolveWuPmo(wu({ task: stamped('proj-1') }))).toBeNull();
 
     mockRequirementGet.mockRejectedValue(new Error('boom'));
     expect(await resolveWuPmo(wu({ reqId: 'req-9' }))).toBeNull();
@@ -66,7 +68,7 @@ describe('resolveWuPmo（单 WU 归属解析）', () => {
 
   it('项目响应缺 pmoNumber（非 PMO 形状）→ null', async () => {
     mockProjectGet.mockResolvedValue({ data: { data: { id: 'proj-1' } } });
-    expect(await resolveWuPmo(wu({ metadata: JSON.stringify({ pmoId: 'proj-1' }) }))).toBeNull();
+    expect(await resolveWuPmo(wu({ task: stamped('proj-1') }))).toBeNull();
   });
 });
 
@@ -81,7 +83,7 @@ describe('resolveWuPmoBatch（批量去重）', () => {
     const map = await resolveWuPmoBatch([
       wu({ id: 'wu-a', reqId: 'req-9' }),
       wu({ id: 'wu-b', reqId: 'req-9' }),
-      wu({ id: 'wu-c', metadata: JSON.stringify({ pmoId: 'proj-1' }) }),
+      wu({ id: 'wu-c', task: stamped('proj-1') }),
       wu({ id: 'wu-d' }),
     ]);
 

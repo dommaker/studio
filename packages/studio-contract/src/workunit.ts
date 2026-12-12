@@ -35,8 +35,28 @@ export const assignmentSummarySchema = z.object({
   evidenceCount: z.number().int().nonnegative(),
 });
 
+/** #163 巡检机会条目（WU metadata.opportunities 数组元素；adopt/ignore 响应内嵌） */
+export const inspectionOpportunitySchema = z.object({
+  id: z.string(),
+  problem: z.string(),
+  suggestion: z.string(),
+  estimate: z.string().optional(),
+  status: z.enum(['pending', 'adopted', 'ignored']),
+  wuId: z.string().optional(),
+  ignoreReason: z.string().optional(),
+});
+export type InspectionOpportunity = z.infer<typeof inspectionOpportunitySchema>;
+
 export const workUnitTaskSchema = z.object({
   title: z.string(),
+  /** M2-B1：验收标准（旧响应可缺省；坏数据回退省略）。 */
+  ac: z.array(z.string()).optional(),
+  /** M2-B1：接单依赖 WU id 列表（旧响应可缺省；坏数据回退省略）。 */
+  blockedBy: z.array(z.string()).optional(),
+  /** M2-B1：PMO 归因戳（旧响应/坏数据回退 null）。 */
+  pmoId: z.string().nullable().optional(),
+  /** M2-B1：探路地图 fog 条目关联戳（旧响应/坏数据回退 null）。 */
+  fogId: z.string().nullable().optional(),
 });
 
 export const workUnitWaitingSchema = z.object({
@@ -72,6 +92,8 @@ export const workUnitExecutionSchema = z.object({
     at: z.string().optional(),
   })),
   hasWorktree: z.boolean(),
+  /** M2-B1：认领陈旧守卫沉睡标记（服务端处理 staleGuardBlockedAt===updatedAt 协议；不公开内部时间戳）。 */
+  staleSleeping: z.boolean().optional(),
   totals: z.object({
     tokenCount: z.number(),
     transcriptCount: z.number().int().nonnegative(),
@@ -83,6 +105,87 @@ export const workUnitExecutionSchema = z.object({
 const mandatePrincipalSchema = z.object({
   id: z.string(),
   type: z.enum(['Operator', 'System']),
+});
+
+/** F6 证据台账条目（与 studio-shared AttestationEntry 同形；schema 即 wire 正本）。 */
+const attestationEntrySchema = z.object({
+  verdict: z.enum(['approved', 'rejected']),
+  by: z.string(),
+  at: z.string(),
+  kind: z.string(),
+  summary: z.string().optional(),
+  selfReview: z.boolean().optional(),
+  ref: z.string().optional(),
+});
+
+/** M2-B1：additive 公开评审读模型——分层证据台账与自评标记；旧响应可缺省。 */
+export const workUnitApprovalSchema = z.object({
+  attestations: z.object({
+    l1: attestationEntrySchema.optional(),
+    l2: attestationEntrySchema.optional(),
+    l3: attestationEntrySchema.optional(),
+  }).optional(),
+  selfReview: z.boolean().optional(),
+});
+
+/** 持久合并意图（与 apps/api WorkUnitMergeIntent 同形；只读，写口在执行链）。
+ *  导出供服务端投影层 safeParse 复用（sanitize 正本，防手写校验漂移）。 */
+export const mergeIntentSchema = z.object({
+  id: z.string(),
+  state: z.enum(['queued', 'running', 'failed', 'succeeded']),
+  requestedAt: z.string(),
+  startedAt: z.string().optional(),
+  sourceBranch: z.string(),
+  targetBranch: z.string(),
+  rebasedSourceHead: z.string().optional(),
+});
+
+/** 真实合并与目标验证回执（与 apps/api WorkUnitMergeReceipt 同形；只读）。
+ *  导出供服务端投影层 safeParse 复用（sanitize 正本，防手写校验漂移）。 */
+export const mergeReceiptSchema = z.object({
+  id: z.string(),
+  merged: z.boolean(),
+  legacy: z.boolean().optional(),
+  mergedAt: z.string().optional(),
+  mergeCommit: z.string().optional(),
+  sourceCommit: z.string().optional(),
+  targetBranch: z.string(),
+  verification: z.object({
+    status: z.enum(['not-run', 'passed', 'failed', 'unavailable']),
+    ran: z.array(z.string()),
+    failure: z.object({ command: z.string(), tail: z.string() }).optional(),
+  }),
+  failure: z.object({
+    kind: z.enum(['conflict', 'uncommitted-changes', 'merge-error', 'verification']),
+    detail: z.string().optional(),
+    conflictFiles: z.array(z.string()).optional(),
+  }).optional(),
+});
+
+/** M2-B1：additive 公开交付读模型——合并意图/回执；复用既有持久形状，不另造领域解释。 */
+export const workUnitDeliverySchema = z.object({
+  mergeIntent: mergeIntentSchema.optional(),
+  mergeReceipt: mergeReceiptSchema.optional(),
+});
+
+/** analysis/spec 逐任务拆分条目（analysisTaskDetails 与 specTasks 同形）。
+ *  导出供服务端投影层 safeParse 复用（sanitize 正本，防手写校验漂移）。 */
+export const taskSpecSchema = z.object({
+  title: z.string(),
+  ac: z.array(z.string()),
+  blockedBy: z.array(z.string()),
+  leg: z.string().optional(),
+});
+
+/** M2-B1：additive 公开分析读模型——巡检机会/拆单/方向/物化/结论建议；旧响应可缺省。 */
+export const workUnitAnalysisSchema = z.object({
+  opportunities: z.array(inspectionOpportunitySchema).optional(),
+  analysisTasks: z.array(z.string()).optional(),
+  analysisTaskDetails: z.array(taskSpecSchema).optional(),
+  analysisFog: z.array(z.string()).optional(),
+  analysisDestination: z.string().optional(),
+  specTasks: z.array(taskSpecSchema).optional(),
+  decisionSuggestion: z.string().optional(),
 });
 
 /** #706：additive 长期授权只读事实；不接受客户端直接写入。 */
@@ -181,22 +284,16 @@ export const workUnitSchema = z.object({
   /** #707：additive Effect/Receipt 只读投影；旧 WU 可缺省。 */
   effects: z.array(effectRecordSchema).optional(),
   effectReceipts: z.array(effectReceiptSchema).optional(),
+  /** M2-B1：additive 公开评审读模型（证据台账/自评标记）；旧响应可缺省。 */
+  approval: workUnitApprovalSchema.optional(),
+  /** M2-B1：additive 公开交付读模型（合并意图/回执）；旧响应可缺省。 */
+  delivery: workUnitDeliverySchema.optional(),
+  /** M2-B1：additive 公开分析读模型（巡检机会/拆单/方向/物化/结论建议）；旧响应可缺省。 */
+  analysis: workUnitAnalysisSchema.optional(),
   /** #109：仅列表项与事件负载附带的「可认领」标记 */
   claimable: z.boolean().optional(),
 });
 export type WorkUnit = z.infer<typeof workUnitSchema>;
-
-/** #163 巡检机会条目（WU metadata.opportunities 数组元素；adopt/ignore 响应内嵌） */
-export const inspectionOpportunitySchema = z.object({
-  id: z.string(),
-  problem: z.string(),
-  suggestion: z.string(),
-  estimate: z.string().optional(),
-  status: z.enum(['pending', 'adopted', 'ignored']),
-  wuId: z.string().optional(),
-  ignoreReason: z.string().optional(),
-});
-export type InspectionOpportunity = z.infer<typeof inspectionOpportunitySchema>;
 
 /** AC-5.4：GET /:id/tree-tokens 的树级 token 开销报告 */
 export const treeTokenReportSchema = z.object({

@@ -244,7 +244,7 @@ describe('DeliveryPanel', () => {
 
   it('analysis 缺口（#106 M7；#463 结构化表单）：人工确认走共享弹窗——拉 WU 详情预填清单，人改后 confirm 载荷随 reviewPassed 回传', async () => {
     mockWuGet.mockResolvedValue({
-      data: { data: { metadata: JSON.stringify({ analysisFog: ['存储选型用哪个？'], analysisTasks: ['实现存储层'] }) } },
+      data: { data: { analysis: { analysisFog: ['存储选型用哪个？'], analysisTasks: ['实现存储层'] } } },
     });
     const onRefresh = vi.fn();
     renderPanel({
@@ -272,11 +272,11 @@ describe('DeliveryPanel', () => {
 
   it('#471 plan 缺口：人工确认同样走共享弹窗，confirm kind=plan 回传', async () => {
     mockWuGet.mockResolvedValue({
-      data: { data: { metadata: JSON.stringify({
+      data: { data: { analysis: {
         analysisFog: ['存储选型用哪个？'],
         analysisTasks: ['实现存储层'],
         analysisTaskDetails: [{ title: '实现存储层', ac: ['单测通过'], leg: '/repo/api', blockedBy: [] }],
-      }) } },
+      } } },
     });
     const onRefresh = vi.fn();
     renderPanel({

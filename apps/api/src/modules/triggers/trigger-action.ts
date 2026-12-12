@@ -3,7 +3,7 @@
 import { FileStore } from '@dommaker/studio-shared';
 import type { TriggerAction, TriggerExecuteHandler } from './trigger.types.js';
 import { triggerAgentProfileReadPort } from './trigger-agent-profile-port.js';
-import { WorkUnitService, workUnitSnapshotReader, assertNoDomainMetadataKeys } from '../workunit/index.js';
+import { WorkUnitService, workUnitSnapshotReader, assertValidTriggerMetadataPatch, toTriggerMetadataPatch, TriggerExtensionsLedger } from '../workunit/index.js';
 import type { UpdateWorkUnitInput } from '../workunit/index.js';
 import { getStore } from '../../core/store.js';
 import { logger } from '@dommaker/studio-shared/node';
@@ -81,11 +81,18 @@ let workUnitService: WorkUnitService | null = null;
 function getWorkUnitService(): WorkUnitService {
   return (workUnitService ??= new WorkUnitService());
 }
+// M2（2026-12 公共契约计划）：UPDATE metadata 唯一写口——延迟构造同 workUnitService
+//（triggers↔workunit 环序下模块顶层解引用会踩 TDZ）。
+let triggerExtensionsLedger: TriggerExtensionsLedger | null = null;
+function getTriggerExtensionsLedger(): TriggerExtensionsLedger {
+  return (triggerExtensionsLedger ??= new TriggerExtensionsLedger());
+}
 
 /** 测试用：替换 FileStore/WorkUnitService 实例（同 getChannelMessageService().setFileStore 模式） */
 export function setTriggerActionFileStore(fs: FileStore): void {
   fileStore = fs;
   workUnitService = new WorkUnitService();
+  triggerExtensionsLedger = new TriggerExtensionsLedger();
 }
 
 /** #163（T8-E2）：暴露当前 FileStore 实例——inspection-scan 冷却闸消费（一处注入全覆盖） */
@@ -234,9 +241,11 @@ function coerceDateField(value: unknown): Date | null {
 }
 
 /**
- * Execute an UPDATE action — updates entity via FileStore.
+ * Execute an UPDATE action — updates entity via semantic commands.
  * #538：workunit 目标禁改 status（执行守卫）；其余字段走 patchSnapshot 白名单
- * （service.update），metadata 走 updateMetadata 增量合并（不整写覆盖）。
+ * （service.update），metadata 走 TriggerExtensionsLedger 命名命令（M2 起替代 deprecated
+ * updateMetadata）：溯源键 triggerId/triggeredAt/triggerSource 保留可写，自定义扩展
+ * 只进受校验 triggerExtensions 命名空间，命名空间外键 fail-closed 拒绝。
  * @param action - The trigger action definition (must be UPDATE type)
  */
 export async function executeUpdateAction(
@@ -257,11 +266,11 @@ export async function executeUpdateAction(
       throw new Error('UPDATE action must not modify workunit status (state machine owned by WorkUnitService)');
     }
     const { metadata, ...fields } = update as Record<string, unknown> & { metadata?: unknown };
-    if (metadata !== undefined && (metadata === null || typeof metadata !== 'object' || Array.isArray(metadata))) {
-      throw new Error('UPDATE action metadata must be an object (merged via updateMetadata)');
-    }
     if (metadata !== undefined) {
-      assertNoDomainMetadataKeys(metadata as Record<string, unknown>, 'updateMetadata');
+      // M2 fail-closed：只允许 triggerId/triggeredAt/triggerSource 溯源键 + triggerExtensions
+      // 受校验扩展命名空间；命名空间外键（含 Execution/Wait/Approval/Delivery 领域键与未确认
+      // 业务键）一律拒绝，不静默丢弃。在循环写入前完整校验，杜绝半次动作。
+      assertValidTriggerMetadataPatch(metadata);
     }
     const unknownKeys = Object.keys(fields).filter(k => !(UPDATE_FIELD_WHITELIST as readonly string[]).includes(k));
     if (unknownKeys.length > 0) {
@@ -298,8 +307,8 @@ export async function executeUpdateAction(
         await getWorkUnitService().update(s.id, input);
       }
       if (metadata !== undefined) {
-        // 仅静态/业务域 metadata 增量合并；领域状态键已在循环前 fail-closed 拒绝。
-        await getWorkUnitService().updateMetadata(s.id, metadata as Record<string, unknown>);
+        // 锁内原子合并：溯源键并入 metadata 顶层，扩展并入 triggerExtensions 命名空间。
+        await getTriggerExtensionsLedger().apply(s.id, toTriggerMetadataPatch(metadata));
       }
     }
   } else {

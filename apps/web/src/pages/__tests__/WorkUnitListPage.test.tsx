@@ -211,7 +211,7 @@ describe('WorkUnitListPage', () => {
   it('merge running 行在主状态旁展示交付徽标，主状态仍为待验收', () => {
     mockStore.workunits = [makeWu({
       id: 'wu-delivery', type: 'task', status: 'in_review',
-      metadata: JSON.stringify({ mergeIntent: { id: 'merge-1', state: 'running' } }),
+      delivery: { mergeIntent: { id: 'merge-1', state: 'running' } },
     })];
     render(<WorkUnitListPage />);
 
@@ -302,13 +302,13 @@ describe('WorkUnitListPage - 统计条口径（#280）', () => {
       makeWu({
         id: 'wu-d1',
         status: 'done',
-        metadata: JSON.stringify({
-          attestations: {
-            l1: { verdict: 'approved', by: 'dev', at: 't', kind: 'verify' },
-            l2: { verdict: 'approved', by: 'rev', at: 't', kind: 'agent-review' },
-            // l3 缺失 -> needsHuman
-          },
-        }),
+        approval: {
+        attestations: {
+          l1: { verdict: 'approved', by: 'dev', at: 't', kind: 'verify' },
+          l2: { verdict: 'approved', by: 'rev', at: 't', kind: 'agent-review' },
+          // l3 缺失 -> needsHuman
+        },
+      },
       }),
     ];
     render(<WorkUnitListPage />);
@@ -327,11 +327,11 @@ describe('WorkUnitListPage — analysis 确认弹窗（#106 M7；#463 起结构�
   it('analysis 点通过 → 弹窗结构化预填待决清单与 TASK 预览；编辑后确认开图 → confirm 载荷回传', () => {
     mockStore.workunits = [makeWu({
       id: 'wu-a1',
-      metadata: JSON.stringify({
+      analysis: {
         analysisDestination: '三仓特性联动上线',
         analysisFog: ['存储选型用哪个？', '部署形态先单机还是分布式？'],
         analysisTasks: ['实现存储层'],
-      }),
+      },
     })];
     render(<WorkUnitListPage />);
 
@@ -354,7 +354,7 @@ describe('WorkUnitListPage — analysis 确认弹窗（#106 M7；#463 起结构�
     });
   });
 
-  it('analysis 无清单 metadata → 弹窗全空（空手评或直接通过 = 非探路型）', () => {
+  it('analysis 无清单（无 analysis 分区）→ 弹窗全空（空手评或直接通过 = 非探路型）', () => {
     mockStore.workunits = [makeWu({ id: 'wu-a2' })];
     render(<WorkUnitListPage />);
 
@@ -429,7 +429,7 @@ describe('WorkUnitListPage — claimable 置灰与被阻塞徽标（#116）', ()
       id: 'wu-b1',
       status: 'unassigned',
       claimable: false,
-      metadata: JSON.stringify({ blockedBy: ['wu-dep-1', 'wu-dep-2'] }),
+      task: { title: '分析需求 PMO-1: 测试', pmoId: null, fogId: null, blockedBy: ['wu-dep-1', 'wu-dep-2'] },
     })];
     render(<WorkUnitListPage />);
 
@@ -462,7 +462,7 @@ describe('WorkUnitListPage — claimable 置灰与被阻塞徽标（#116）', ()
       id: 'wu-b2',
       status: 'unassigned',
       claimable: false,
-      metadata: JSON.stringify({ blockedBy: ['wu-dep-1'] }),
+      task: { title: '分析需求 PMO-1: 测试', pmoId: null, fogId: null, blockedBy: ['wu-dep-1'] },
     })];
     render(<WorkUnitListPage />);
 
@@ -670,16 +670,14 @@ describe('WorkUnitListPage — 待人工行级提权（D-1.6）', () => {
   });
 
   it('done 缺 l3（证据已介入）行 → wu-row-human；done 有 l3 行不提权', () => {
-    const att = (l3: boolean) => JSON.stringify({
-      attestations: {
-        l1: { verdict: 'approved', by: 'dev', at: 't', kind: 'verify' },
-        l2: { verdict: 'approved', by: 'rev', at: 't', kind: 'agent-review' },
-        ...(l3 ? { l3: { verdict: 'approved', by: 'human', at: 't', kind: 'human-accept' } } : {}),
-      },
+    const att = (l3: boolean) => ({
+      l1: { verdict: 'approved' as const, by: 'dev', at: 't', kind: 'verify' },
+      l2: { verdict: 'approved' as const, by: 'rev', at: 't', kind: 'agent-review' },
+      ...(l3 ? { l3: { verdict: 'approved' as const, by: 'human', at: 't', kind: 'human-accept' } } : {}),
     });
     mockStore.workunits = [
-      makeWu({ id: 'wu-h2', scope: '缺人工验收的活', status: 'done', metadata: att(false) }),
-      makeWu({ id: 'wu-h3', scope: '已人工验收的活', status: 'done', metadata: att(true) }),
+      makeWu({ id: 'wu-h2', scope: '缺人工验收的活', status: 'done', approval: { attestations: att(false) } }),
+      makeWu({ id: 'wu-h3', scope: '已人工验收的活', status: 'done', approval: { attestations: att(true) } }),
     ];
     render(<WorkUnitListPage />);
     expect(rowClass('缺人工验收的活')).toContain('wu-row-human');

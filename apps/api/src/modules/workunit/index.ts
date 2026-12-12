@@ -26,11 +26,21 @@ export type { RecoveryPacket, RecoveryRepositoryState } from './recovery.js';
 export { MAX_TIMEOUT_RELEASES, pidStartMatchesInstance, scanTimedOutWorkUnits } from './timeout-release.js';
 export { noteTokenLedgerWritten, resolveTokenLedgerFile } from './token-ledger.js';
 export { TraceLink } from './trace-link.js';
+export {
+  assertValidTriggerMetadataPatch,
+  toTriggerMetadataPatch,
+  TRIGGER_EXTENSIONS_METADATA_KEY,
+  TRIGGER_METADATA_PATCH_INVALID,
+  TRIGGER_METADATA_PROVENANCE_KEYS,
+  TriggerExtensionsLedger,
+  TriggerMetadataPatchError,
+} from './trigger-extensions.js';
+export type { TriggerMetadataPatch } from './trigger-extensions.js';
 export { WaitingGate } from './waiting-gate.js';
 export type { WaitingGateCommand } from './waiting-gate.js';
 export { resumeWaitingWorkUnit, scanWaitingForInputReminders } from './waiting-input.js';
-export { snapshotToData, toWorkUnitWire } from './workunit-crud.js';
-export type { CreateWorkUnitInput, UpdateWorkUnitInput, WorkUnitData } from './workunit-crud.js';
+export { snapshotToData, toApprovalSummary, toDeliverySummary, toTaskSummary, toWorkUnitWire } from './workunit-crud.js';
+export type { CreateWorkUnitInput, UpdateWorkUnitInput, WorkUnitApprovalSummary, WorkUnitData, WorkUnitDeliverySummary, WorkUnitTaskSummary } from './workunit-crud.js';
 export {
   assertNoDomainMetadataKeys,
   DOMAIN_METADATA_WRITE_FORBIDDEN,
