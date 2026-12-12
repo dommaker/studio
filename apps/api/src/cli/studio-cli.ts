@@ -8,6 +8,7 @@ import { studioUp, studioStatus, studioStop, studioRestart, studioLogs } from '.
 import { studioTest, studioBuild } from './dev.js';
 import { apiCommand, studioKnowledge, studioEnv, studioMcp, studioHarnessCli } from './data.js';
 import { studioConfig } from './config.js';
+import { studioMigrate } from './migrate.js';
 import { studioProject, studioWorkon } from './admin.js';
 import { studioRunWeb } from './run-web.js';
 
@@ -87,6 +88,10 @@ async function main() {
     case 'config':
       await studioConfig(args.slice(1));
       break;
+    case 'migrate':
+      // M6：v11 代数据区的显式升级入口（正常启动 fail-closed 指向这里）
+      process.exitCode = await studioMigrate();
+      break;
     default:
       console.log('Studio CLI');
       console.log('');
@@ -103,6 +108,7 @@ async function main() {
       console.log('    studio test               Quick API E2E test (8 checks)');
       console.log('');
       console.log('  数据:');
+      console.log('    studio migrate             显式迁移 v11 代数据区到当前版本（正常启动遇旧数据会拒启并指向本命令）');
       console.log('    studio knowledge <upsert|sync-status|eval|eval-candidates>  Knowledge base / offline retrieval evaluation');
       console.log('    studio channel <list>      Channel list');
       console.log('    studio env <show>          Environment snapshot');

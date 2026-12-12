@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { runMigrations } from '@dommaker/studio-shared/migrations';
+import { runMigrationsExplicitly } from '@dommaker/studio-shared/migrations';
 import {
   getStore,
   getWorkUnitEventLogReader,
@@ -104,7 +104,7 @@ describe('纯 v12 与迁移数据根的 Overview 活动指标（经 RunStateStor
     expect(metrics4.humanIntervention.needInputCount).toBe(1);
   });
 
-  it('v11 迁移根：既有投影 offset 与历史 byDay 保留，迁移后新写经 v12 游标增量追加且不重复', async () => {
+  it('M6：v11 迁移根不再把 legacy events.jsonl 并入 Overview；历史窗口自迁移后 v12 活动起算，新写经 v12 游标增量追加且不重复', async () => {
     const now = Date.now();
     const legacySnap = {
       id: 'legacy-1', parentId: null, type: 'task', scope: '存量任务', assigneeId: 'inst-legacy',
@@ -121,16 +121,18 @@ describe('纯 v12 与迁移数据根的 Overview 活动指标（经 RunStateStor
     const wuDir = path.join(root, 'data', 'workunits');
     fs.mkdirSync(wuDir, { recursive: true });
     fs.writeFileSync(path.join(wuDir, 'events.jsonl'), legacyEvents.map(e => JSON.stringify(e)).join('\n') + '\n');
-    await runMigrations(root);
+    await runMigrationsExplicitly(root);
 
+    // M6 政策：迁移后 Overview 不合并 v11 events.jsonl（v11 读只保留在显式迁移 codec），
+    // 迁移产生的 state.outbox 为空 → 历史 created/claimed 不计入活动指标
     const before = await new MetricsService().getOverviewMetrics({ windowDays: 7, now });
-    expect(before.intake.workUnitsCreated).toBe(1);
+    expect(before.intake.workUnitsCreated).toBe(0);
 
     await service.create({ scope: '迁移后新建', type: 'task', status: 'unassigned' });
     const after1 = await new MetricsService().getOverviewMetrics({ windowDays: 7, now });
     const after2 = await new MetricsService().getOverviewMetrics({ windowDays: 7, now });
-    expect(after1.intake.workUnitsCreated).toBe(2);
-    expect(after2.intake.workUnitsCreated).toBe(2);
+    expect(after1.intake.workUnitsCreated).toBe(1);
+    expect(after2.intake.workUnitsCreated).toBe(1);
 
     const head = await getWorkUnitEventLogReader().readCommitted(null);
     const delta = await getWorkUnitEventLogReader().readCommitted(head.head);

@@ -3,8 +3,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { createFileStoreCore } from '@dommaker/studio-shared/file-io';
+import { RunStateStore } from '@dommaker/studio-shared/run-state';
 import { FileWorkUnitEventLogReader } from '../event-log-reader.js';
-import type { WorkUnitEvent } from '../../persistence-types.js';
+import type { WorkUnitEvent, WorkUnitSnapshot } from '../../persistence-types.js';
 
 const ISO = '2026-11-01T11:00:00.000Z';
 
@@ -12,76 +13,46 @@ function event(id: string): WorkUnitEvent {
   return { type: 'created', wuId: id, timestamp: ISO };
 }
 
-describe('FileWorkUnitEventLogReader', () => {
+describe('FileWorkUnitEventLogReader（M6 起 v12-only）', () => {
   let root: string;
   let eventsFile: string;
+  let runStates: RunStateStore<WorkUnitSnapshot>;
   let reader: FileWorkUnitEventLogReader;
 
   beforeEach(() => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'wu-event-log-reader-'));
     eventsFile = path.join(root, 'workunits', 'events.jsonl');
-    reader = new FileWorkUnitEventLogReader(createFileStoreCore(root));
+    runStates = new RunStateStore<WorkUnitSnapshot>({ dataDir: root, lockDir: false });
+    reader = new FileWorkUnitEventLogReader(createFileStoreCore(root), { runStates });
   });
 
   afterEach(() => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
-  function write(content: string): void {
+  function writeLegacyEvents(content: string): void {
     fs.mkdirSync(path.dirname(eventsFile), { recursive: true });
     fs.writeFileSync(eventsFile, content);
   }
 
-  it('只暴露稳定 sourceId；ENOENT 与空文件返回 null head', async () => {
+  it('只暴露稳定 sourceId（沿用原 events.jsonl 路径哈希）；空 v12 根返回 null head', async () => {
     expect(reader.sourceId).toMatch(/^[a-f0-9]{64}$/);
     expect(reader.sourceId).not.toContain(root);
-    expect(new FileWorkUnitEventLogReader(createFileStoreCore(root)).sourceId).toBe(reader.sourceId);
-    await expect(reader.readCommitted(null)).resolves.toEqual({ head: null, events: [], reset: false });
-
-    write('');
+    expect(new FileWorkUnitEventLogReader(createFileStoreCore(root), { runStates }).sourceId).toBe(reader.sourceId);
     await expect(reader.readCommitted(null)).resolves.toEqual({ head: null, events: [], reset: false });
   });
 
-  it('只读完整行、跳过坏行，半行完成后再提交增量', async () => {
-    write(`${JSON.stringify(event('wu-1'))}\nnot-json\n${JSON.stringify({ ...event('bad-date'), timestamp: 'bad' })}\n{"type":"created"`);
+  it('M6 政策：即使存在 v11 events.jsonl（含完整行/坏行/半行）也不合并、不读 offset', async () => {
+    writeLegacyEvents(
+      `${JSON.stringify(event('wu-legacy'))}\nnot-json\n${JSON.stringify(event('wu-legacy-2'))}\n{"type":"created"`,
+    );
 
-    const first = await reader.readCommitted(null);
-    expect(first.reset).toBe(false);
-    expect(first.events.map(row => row.wuId)).toEqual(['wu-1']);
-    expect(first.head?.offset).toBe(fs.readFileSync(eventsFile).lastIndexOf('{"type":"created"'));
-
-    await expect(reader.readCommitted(first.head)).resolves.toEqual({ head: first.head, events: [], reset: false });
-
-    fs.appendFileSync(eventsFile, `,"wuId":"wu-2","timestamp":"${ISO}"}\n${JSON.stringify(event('wu-3'))}\n`);
-    const second = await reader.readCommitted(first.head);
-    expect(second.reset).toBe(false);
-    expect(second.events.map(row => row.wuId)).toEqual(['wu-2', 'wu-3']);
-    expect(second.head?.offset).toBe(fs.statSync(eventsFile).size);
-  });
-
-  it('换 inode 或 offset 回退时 reset 并从零重读', async () => {
-    write(`${JSON.stringify(event('old'))}\n`);
-    const initial = await reader.readCommitted(null);
-
-    const replacement = `${eventsFile}.next`;
-    fs.writeFileSync(replacement, `${JSON.stringify(event('new-1'))}\n${JSON.stringify(event('new-2'))}\n`);
-    fs.renameSync(replacement, eventsFile);
-    const rotated = await reader.readCommitted(initial.head);
-    expect(rotated.reset).toBe(true);
-    expect(rotated.events.map(row => row.wuId)).toEqual(['new-1', 'new-2']);
-
-    write(`${JSON.stringify(event('short'))}\n`);
-    const truncated = await reader.readCommitted(rotated.head);
-    expect(truncated.reset).toBe(true);
-    expect(truncated.events.map(row => row.wuId)).toEqual(['short']);
-  });
-
-  it('旧 offset 非行边界时保持 fail-closed，不提交重放结果', async () => {
-    write(`${JSON.stringify(event('wu-1'))}\n${JSON.stringify(event('wu-2'))}\n`);
-    const initial = await reader.readCommitted(null);
-    const invalid = { ...initial.head!, offset: initial.head!.offset - 2 };
-
-    await expect(reader.readCommitted(invalid)).rejects.toThrow('WorkUnit event projection offset is not a line boundary');
+    await expect(reader.readCommitted(null)).resolves.toEqual({ head: null, events: [], reset: false });
+    // v11 事件读取只保留在显式迁移 codec：读口对坏行/半行零感知
+    const withPrevious = await reader.readCommitted({ dev: 1, ino: 2, offset: 3, v12: {} });
+    expect(withPrevious.events).toEqual([]);
+    expect(withPrevious.reset).toBe(false);
+    expect(withPrevious.head).toEqual({ dev: 0, ino: 0, offset: 0, v12: {} });
   });
 
   it('projection 锁继续使用原 events.jsonl.overview.lock 路径', async () => {
@@ -134,6 +105,7 @@ describe('FileWorkUnitEventLogReader v12 outbox 活动读口', () => {
       expect(first.reset).toBe(false);
       expect(first.events.map(e => e.type)).toEqual(['created', 'claimed', 'blocked']);
       expect(first.events[1].data?.assigneeId).toBe('inst-1');
+      expect(first.head).toEqual({ dev: 0, ino: 0, offset: 0, v12: { 'wu-v12': { revision: state.revision, updatedAt: state.updatedAt } } });
 
       const restartedStore = new WorkUnitStore(createFileStoreCore(v12Root));
       const restartedReader = new FileWorkUnitEventLogReader(createFileStoreCore(v12Root), { runStates: restartedStore.runStates });
@@ -144,6 +116,105 @@ describe('FileWorkUnitEventLogReader v12 outbox 活动读口', () => {
       await serviceStore.updateMetadata(base.id, latest => ({ ...latest, touched: true }));
       const third = await restartedReader.readCommitted(second.head);
       expect(third.events).toEqual([]);
+    } finally {
+      resetStoreForTesting();
+      fs.rmSync(v12Root, { recursive: true, force: true });
+    }
+  });
+
+  it('Run 整批删除：不 reset，游标随 Run 消失自动丢弃，不重复投递已投影活动', async () => {
+    const { WorkUnitStore } = await import('../../persistence.js');
+    const { getWorkUnitStore, initStore, resetStoreForTesting } = await import('../../../../core/store.js');
+    const v12Root = fs.mkdtempSync(path.join(os.tmpdir(), 'wu-v12-event-reader-'));
+    try {
+      resetStoreForTesting();
+      initStore(v12Root);
+      const serviceStore = getWorkUnitStore();
+      const base = {
+        id: 'wu-del', parentId: null, type: 'task', scope: 'v12', assigneeId: null,
+        status: 'unassigned', failureType: null, retryCount: 0, timeoutAt: null, channelId: null,
+        projectPath: null, metadata: null,
+        createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+        claimedAt: null, completedAt: null,
+      };
+      await serviceStore.commitSnapshot(
+        { type: 'created', wuId: base.id, timestamp: base.createdAt, data: base },
+        base,
+      );
+      const v12Reader = new FileWorkUnitEventLogReader(createFileStoreCore(v12Root), { runStates: serviceStore.runStates });
+      const first = await v12Reader.readCommitted(null);
+      expect(first.events.map(e => e.type)).toEqual(['created']);
+      expect(Object.keys(first.head!.v12 ?? {})).toEqual(['wu-del']);
+
+      // 整批删除（备份清理/管理员删除）：state.json 移除
+      await serviceStore.runStates.remove('wu-del');
+      const second = await v12Reader.readCommitted(first.head);
+      expect(second.reset).toBe(false);
+      expect(second.events).toEqual([]);
+      expect(second.head).toEqual({ dev: 0, ino: 0, offset: 0, v12: {} });
+
+      const restartedStore = new WorkUnitStore(createFileStoreCore(v12Root));
+      const restartedReader = new FileWorkUnitEventLogReader(createFileStoreCore(v12Root), { runStates: restartedStore.runStates });
+      await expect(restartedReader.readCommitted(second.head)).resolves.toMatchObject({ events: [], reset: false });
+    } finally {
+      resetStoreForTesting();
+      fs.rmSync(v12Root, { recursive: true, force: true });
+    }
+  });
+
+  it('Run 代际回绕（整批删除后同 id 重建/备份还原）：reset 一次全量重放，之后恢复增量游标', async () => {
+    const { WorkUnitStore } = await import('../../persistence.js');
+    const { getWorkUnitStore, initStore, resetStoreForTesting } = await import('../../../../core/store.js');
+    const v12Root = fs.mkdtempSync(path.join(os.tmpdir(), 'wu-v12-event-reader-'));
+    try {
+      resetStoreForTesting();
+      initStore(v12Root);
+      const serviceStore = getWorkUnitStore();
+      const t0 = Date.now();
+      const base = {
+        id: 'wu-rewind', parentId: null, type: 'task', scope: 'v12', assigneeId: null,
+        status: 'unassigned', failureType: null, retryCount: 0, timeoutAt: null, channelId: null,
+        projectPath: null, metadata: null,
+        createdAt: new Date(t0).toISOString(), updatedAt: new Date(t0).toISOString(),
+        claimedAt: null, completedAt: null,
+      };
+      await serviceStore.commitSnapshot(
+        { type: 'created', wuId: base.id, timestamp: base.createdAt, data: base },
+        base,
+      );
+      await serviceStore.claimWorkUnit(base.id, 'inst-1');
+      const v12Reader = new FileWorkUnitEventLogReader(createFileStoreCore(v12Root), { runStates: serviceStore.runStates });
+      const first = await v12Reader.readCommitted(null);
+      expect(first.reset).toBe(false);
+      expect(first.events.map(e => e.type)).toEqual(['created', 'claimed']);
+      const oldCursor = first.head!.v12!['wu-rewind'];
+      expect(oldCursor.revision).toBeGreaterThanOrEqual(2);
+
+      // 代际回绕：整批删除后同 id 重建（等价备份还原的别代替换），revision 从 1 重起
+      await serviceStore.runStates.remove('wu-rewind');
+      const reborn = { ...base, createdAt: new Date(t0 + 60_000).toISOString(), updatedAt: new Date(t0 + 60_000).toISOString() };
+      await serviceStore.commitSnapshot(
+        { type: 'created', wuId: base.id, timestamp: reborn.createdAt, data: reborn },
+        reborn,
+      );
+      await serviceStore.claimWorkUnit(base.id, 'inst-2');
+
+      const rewound = await v12Reader.readCommitted(first.head);
+      expect(rewound.reset).toBe(true);
+      // 全量重放：新代际的整条 outbox 都进入本 delta——按旧游标（revision ≤ 2）这些活动
+      // 会被静默跳过（created@1、claimed@2 均 ≤ 旧 cursor.revision=2），投影整窗重建不依赖旧水位
+      expect([...rewound.events.map(e => e.type)].sort()).toEqual(['claimed', 'created']);
+      expect(rewound.events.find(e => e.type === 'created')?.timestamp).toBe(reborn.createdAt);
+      const newCursor = rewound.head!.v12!['wu-rewind'];
+      // 重建两代后 revision 恰好与旧代际持平：同 revision 不同 updatedAt 仍被识别为回绕
+      expect(newCursor.revision).toBeLessThanOrEqual(oldCursor.revision);
+      expect(newCursor.updatedAt).not.toBe(oldCursor.updatedAt);
+
+      // 一次性重建后回到正常增量：同一游标重复读零事件、不再 reset、不全量重放
+      const steady = await v12Reader.readCommitted(rewound.head);
+      expect(steady.reset).toBe(false);
+      expect(steady.events).toEqual([]);
+      expect(steady.head).toEqual(rewound.head);
     } finally {
       resetStoreForTesting();
       fs.rmSync(v12Root, { recursive: true, force: true });

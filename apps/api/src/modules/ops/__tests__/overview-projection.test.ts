@@ -58,7 +58,7 @@ beforeEach(() => {
   messageStore = getChannelMessageStore();
   wuStore = new WorkUnitStore(createFileStoreCore(path.join(root, 'data')));
   wuFile = path.join(root, 'data', 'workunits', 'events.jsonl');
-  wuReader = new FileWorkUnitEventLogReader(createFileStoreCore(path.join(root, 'data')));
+  wuReader = new FileWorkUnitEventLogReader(createFileStoreCore(path.join(root, 'data')), { runStates: wuStore.runStates });
   fs.mkdirSync(path.dirname(wuFile), { recursive: true });
   fs.writeFileSync(wuFile, '');
 });
@@ -115,9 +115,9 @@ describe('OverviewProjection 生产增量端口', () => {
     await expect(delta.mock.results[0].value).resolves.toMatchObject({ messages: [] });
   });
 
-  it('损坏 projection 与跨实例恢复都从真源重建且不重复计数', async () => {
+  it('损坏 projection 与跨实例恢复都从 v12 真源重建且不重复计数', async () => {
     await messageStore.appendMessage('ch-1', message('m1'));
-    fs.writeFileSync(wuFile, JSON.stringify(event('wu-1')) + '\n');
+    await wuStore.commitSnapshot(event('wu-1'), snapshot('wu-1'));
     const first = new OverviewProjection(store, wuReader);
     await first.load(NOW);
     fs.writeFileSync(projectionFile(), 'not-json');
@@ -129,14 +129,38 @@ describe('OverviewProjection 生产增量端口', () => {
     expect((await second.load(NOW)).wuEvents).toHaveLength(1);
   });
 
-  it('末尾半行只推进完整 offset；后续 append 隔离换行且新事件可恢复', async () => {
-    fs.writeFileSync(wuFile, JSON.stringify(event('wu-1')) + '\n' + '{"type":"created"');
+  it('M6：v11 events.jsonl 残留不参与正常投影，只有 v12 outbox 活动进入窗口', async () => {
+    fs.writeFileSync(wuFile, JSON.stringify(event('wu-legacy')) + '\n{"type":"created"');
     const projection = new OverviewProjection(store, wuReader);
-    expect((await projection.load(NOW)).wuEvents.map(row => row.wuId)).toEqual(['wu-1']);
+    expect((await projection.load(NOW)).wuEvents).toEqual([]);
 
-    await store.appendJsonl(wuFile, event('wu-2'));
+    await wuStore.commitSnapshot(event('wu-v12'), snapshot('wu-v12'));
     const recovered = await new OverviewProjection(store, wuReader).load(NOW);
-    expect(recovered.wuEvents.map(row => row.wuId)).toEqual(['wu-1', 'wu-2']);
+    expect(recovered.wuEvents.map(row => row.wuId)).toEqual(['wu-v12']);
+  });
+
+  it('M6：v3 旧投影（带 v11 计数）一次性失效重建为 v4，v11 计数清空且之后不再全量重放', async () => {
+    await wuStore.commitSnapshot(event('wu-v12'), snapshot('wu-v12'));
+    const projection = new OverviewProjection(store, wuReader);
+    await projection.load(NOW);
+
+    // 伪造 v11 时代旧投影文件：version 3，byDay 里带 v11 历史计数与 legacy 水位
+    const file = projectionFile();
+    const stale = JSON.parse(fs.readFileSync(file, 'utf8'));
+    stale.version = 3;
+    stale.wu.head = { dev: 7, ino: 8, offset: 999, v12: { 'wu-legacy': { revision: 3, updatedAt: ISO } } };
+    stale.wu.byDay['2026-10-01'] = [event('wu-legacy-v11'), event('wu-legacy-v11'), event('wu-legacy-v11')];
+    fs.writeFileSync(file, JSON.stringify(stale));
+
+    const rebuilt = await new OverviewProjection(store, wuReader).load(NOW);
+    // v11 计数不保留：整窗只从 v12 真源重建（一次），文件升级为 v4
+    expect(rebuilt.wuEvents.map(row => row.wuId)).toEqual(['wu-v12']);
+    const after = JSON.parse(fs.readFileSync(file, 'utf8'));
+    expect(after.version).toBe(4);
+    expect(after.wu.head.dev).toBe(0);
+
+    // 之后回到正常增量：重复 load 不丢、不重放全量（计数稳定）
+    expect((await new OverviewProjection(store, wuReader).load(NOW)).wuEvents).toHaveLength(1);
   });
 
   it('压实换代并增长到旧 offset 以上：不错误复用水位、不复活幽灵 human', async () => {

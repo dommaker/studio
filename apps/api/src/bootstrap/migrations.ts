@@ -14,6 +14,9 @@ export async function runDataMigrations(): Promise<void> {
   // #572 / 契约 §5（data-directory-contract.md）：数据区 schema 版本迁移，必须在 reconcileIndex
   // 之前——迁移后的布局才是对账/读写的正本。失败抛 MigrationError（含备份路径+回滚指引），
   // 由外层 catch 兜底 process.exit(1) = 失败拒启，不留半迁移态带病运行。
+  // M6 最低版本闸门：schema < MIN_SUPPORTED 的存量数据区（含 v11 代 WorkUnit 数据，或
+  // 已有旧 manifest 无论是否有 WU 数据——v11 只能显式迁移）在此
+  // fail-closed 拒启并指向显式迁移 `studio migrate`（cli/migrate.ts）；全新数据区自动建链。
   const { runMigrations } = await import('@dommaker/studio-shared/migrations');
   const migration = await runMigrations(resolveStudioDir());
   if (migration.applied.length > 0 || migration.skipped.length > 0) {

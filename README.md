@@ -73,6 +73,20 @@ pnpm test                # vitest 全量
 pnpm typecheck           # tsc-gate 类型门禁
 ```
 
+### 数据区升级
+
+数据区（`~/.studio`，`STUDIO_HOME` 可覆盖）有 schema 版本标记，当前最低支持版本为 **v12**（单文件 Run 正本）。升级路径：
+
+- **全新安装/无旧数据**：无需操作，`studio run web` 首启自动初始化到当前版本。
+- **存量 v11 数据区**（启动日志报「schema 版本低于最低支持版本，拒绝启动」）：先停服，执行显式迁移——
+
+  ```bash
+  studio migrate           # 自动备份（data.bak-<时间戳>）→ 逐 Run 迁移 → 对账抬版
+  studio run web           # 迁移完成后再正常启动
+  ```
+
+  正常启动不会静默迁移旧数据（fail-closed）；迁移命令幂等，重复执行无副作用。布局与迁移纪律见 `docs/architecture/data-directory-contract.md`。
+
 ## 项目结构
 
 ```

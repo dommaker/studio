@@ -15,26 +15,31 @@ export interface WorkUnitObservationReader {
 }
 
 export interface WorkUnitEventLogPosition {
-  /** legacy events.jsonl 提交 head（纯 v12 数据根为 0） */
+  /** legacy events.jsonl 代际三元组（M6 起读口退役，恒为 0；旧投影文件里的存量值被忽略） */
   dev: number;
   ino: number;
   offset: number;
-  /** v12 各 Run 已消费的活动摘要 revision 游标（runId -> 已读到的 state revision） */
-  v12?: Record<string, number>;
+  /** v12 各 Run 已消费的活动摘要代际游标（runId -> 读到的 state revision + updatedAt）。
+   *  updatedAt 参与代际判定：同 revision 而 updatedAt 变化 = state 被同 revision 数的别代版本
+   *  替换（整单重建/备份还原），读口据此 reset 全量重放一次。 */
+  v12?: Record<string, { revision: number; updatedAt: string }>;
 }
 
 export interface WorkUnitCommittedEventDelta {
   head: WorkUnitEventLogPosition | null;
   events: WorkUnitEvent[];
-  /** 代际变化或截断时，调用方应丢弃既有投影后重放本 delta。 */
+  /** v12 语义：仅 Run 代际回绕（state 被更低 revision 版本替换）时为 true，此时 events 为
+   *  全量重放（所有 Run 的完整 outbox 活动），调用方丢弃既有投影整窗重建一次；Run 整批删除
+   *  不触发 reset（游标自动丢弃）。正常增量恒为 false。 */
   reset: boolean;
 }
 
 export interface WorkUnitEventLogReader {
   /** 原 events 路径的 SHA-256；不含物理路径，用于兼容既有 projection 文件 key。 */
   readonly sourceId: string;
+  /** M6 起只读 v12 state outbox 活动摘要（v11 events.jsonl 不参与正常请求路径）。 */
   readCommitted(previous: WorkUnitEventLogPosition | null): Promise<WorkUnitCommittedEventDelta>;
-  /** 在原 events.jsonl.overview.lock 内串行化派生投影，不暴露锁路径。 */
+  /** 在 overview 投影锁（沿用原 events.jsonl.overview.lock 路径）内串行化派生投影，不暴露锁路径。 */
   withProjectionLock<T>(fn: () => Promise<T>): Promise<T>;
 }
 

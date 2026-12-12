@@ -1,7 +1,7 @@
 # 运行态单文件提交与 WorkUnit 领域拆分实施计划
 
 日期：2026-12-10
-状态：M0、M1、M2、M3、M4、M5 已完成
+状态：M0、M1、M2、M3、M4、M5、M6 已完成
 范围：Studio 运行态持久化、WorkUnit 内部领域边界、执行与交付边界
 
 ## 1. 背景与问题
@@ -269,6 +269,34 @@ Studio 继续以 npm 单包分发，用户安装后即可运行，不引入数�
 - **确定性提案核验与最终 merge**：新增 `merge-conflict-proposal.ts`，在最终写目标前核验工作区无未提交杂质（仅忽略沙箱自身 `.daemon/` HOME）、无进行中 merge/rebase、候选 commit 双父提交精确绑定预期来源/目标 HEAD、相对 `git merge-tree --write-tree --name-only` 自动合并树的改动严格限于冲突文件集合；冲突标记按完整冲突块/未闭合 7 字符标记识别（含 diff3 `|||||||`），单独 `=======` 的 Markdown Setext 标题不误判。全部通过后才由 Delivery 在真实目标 checkout 执行最终 `git merge --no-ff <proposalCommit>`，复核合并树一致、HEAD 与 ancestry 后，经 M4 typed Delivery 命令 `settleMerge` 与持久 Effect/Receipt 落账；`settleMerge` 同步增加回执 `id` 与当前任务/`mergeIntent.id` 绑定（`merge-receipt-mismatch`），拒绝跨任务/跨轮次回执。合并上下文收敛为命名 `ProposalApplyContext`。
 - **恢复、属主判活与清理**：最终 merge 的第二父提交为已核验提案或 rebase commit，`findMergeCommitFromHistory` 按预期第二父提交定位真实 merge commit，崩溃恢复不重复 merge、不冒认后续 HEAD。冲突工作区属主经 `ownerPid` + `/proc` 启动时间判活：属主仍存活时并发非恢复调用返回 `lock-busy`，不清理在用现场、不重复起会话；属主已死或属主缺失时，后续非 recovery 重试即可直接认养合规提案或清理陈旧现场重建，不再依赖 `options.recovery` 才能解开。Phase 2 应用前复核目标 checkout 干净且 HEAD 未偏离；验证/失败/恢复完成后清理一次性冲突工作区，rebase 路径在原分支 tip 未直接合入时经已核验 `sourceCommit` 安全删除任务分支。`core/exec-async.ts` 为 `execTrustedAgentGitAsync` 增加可选 `allowExitCodes`，供 `git merge-tree` 冲突退出码 1 时读取 stdout 树 OID。
 - **测试**：新增 `agent-sandbox.test.ts` 冲突 profile 行为测试、`merge-conflict-delivery.test.ts`（14 项真实临时 Git 仓库测试，含真实沙箱内越权推进拒绝、确定性 rebase 零 LLM 合入/崩溃恢复/rebase 冲突不丢现场、冲突成功/失败、目标前进、目标未提交改动保护、并发在途提案保护、验证失败、两种中断恢复、伪造/跨轮次 Receipt 拒绝、PMO 集成分支冲突）、`merge-on-review-pass-process.test.ts`（锁外提案提交后崩溃恢复、非 recovery 重试认养死属主已提交提案、非 recovery 重试重建未提交死属主现场）及 `merge-on-review-pass.test.ts`（含普通冲突块、diff3 块、未闭合标记与合法 Markdown Setext 标题用例）。`pnpm typecheck`、`pnpm lint:cycles` 零新增豁免通过。
+
+### M6：最低支持版本闸门、显式迁移与读口径收口
+
+**改动**
+
+- 契约宣布最低支持 schema 版本（= 当前 v12）与升级窗口：含 v11 代 WorkUnit 数据的数据区必须经显式迁移进入 v12，正常启动不再自动迁移旧数据。
+- 增加可执行的最低版本闸门：正常启动路径对含 v11 数据且低于支持版本的数据区 fail-closed 拒启，错误指向显式迁移命令 `studio migrate`；全新数据区自动建链不受影响。
+- 正常 event-log/Overview 请求路径移除 v11 `events.jsonl` 合并：`FileWorkUnitEventLogReader` 收口为 v12 outbox 活动读口；v11 读取只保留在显式迁移实现（shared legacy codec）与 `legacy-v11-store.ts` 等价性参照。
+- 明确 v12 内旧 metadata 回退（M4 additive 分区缺省回退，正常读行为，旧 v12 数据展示不受影响）与 v11 格式迁移是两回事。
+- 保留并补强固定脱敏语料：在途 Run、缺失字段、畸形 JSON、重复迁移、SIGKILL/写盘中断恢复；重复迁移不得产生重复状态或副作用。
+
+**验收**
+
+- 低于支持版本的正常运行 fail-closed，错误信息指向 `studio migrate`；显式迁移完整兑现备份/恢复/幂等/可重入/对账。
+- Overview/event-log 正常路径对 v11 `events.jsonl` 零读取；迁移根统计窗口自迁移后 v12 活动起算，投影 key 原位复用。
+- 旧 v12 数据（无 M4 分区）展示与 metadata 回退行为不变。
+- 迁移、run-state、event-log/Overview、启动装配相关测试与 typecheck 全绿。
+
+#### M6 落地记录（2026-12-12）
+
+- **契约先行**：`docs/architecture/data-directory-contract.md` §2①、§4、§5 修订——登记最低支持版本与升级窗口、metadata 回退 ≠ v11 格式迁移的澄清、Overview v12-only 读口、显式迁移纪律；README 补「数据区升级」用户可见说明。
+- **最低版本闸门（可执行）**：`packages/studio-shared/src/migrations/index.ts` 新增 `MIN_SUPPORTED_SCHEMA_VERSION`（= CURRENT）与 `hasLegacyV11WorkUnitData` 探针（events.jsonl 非空 / index.json / current 投影 / legacy-pending）；`runMigrations` 正常路径对「版本低于最低支持且含 v11 数据」fail-closed 抛 `MigrationError`（指向 `studio migrate`，不备份、不动 manifest、不建 runs/）；新增 `runMigrationsExplicitly`（= `allowLegacyUpgrade` 显式模式）与 CLI `studio migrate`（`apps/api/src/cli/migrate.ts`，打印备份位置与结果）。全新数据区（无 v11 文件）正常启动自动建链，npm 首启路径不变；v12 已迁移根保留的只读遗产不触发闸门。
+- **闸门收紧（2026-12-12 Spec review 修复）**：兼容断面明确为「v11 只能显式迁移」——`schemaVersion < 12` 且**已有旧 manifest 的数据区无论是否有 WU 数据一律拒启**（此前只看 v11 数据探针，纯非 WU 旧区会被静默自动升级）；全新无 manifest 区仍放行，无 manifest 但有 v11 文件的旧区仍按探针拒启，v12 已迁移根不误伤。补测试「旧 manifest 无 WU 数据拒启 + 显式入口放行」，契约 §5 与 README 措辞同步。
+- **读口径收口**：`FileWorkUnitEventLogReader` 删除 legacy 合并（`readLegacyDelta`/`committedOffset`/代际 reset），构造必填 `runStates`，只按 v12 outbox activity + Run revision 游标增量返回；`WorkUnitEventLogPosition.dev/ino/offset` 退役恒 0（旧投影存量值被忽略），`sourceId` 与投影锁路径原位保留。v11 事件读取只保留在 shared legacy codec（迁移实现）与 `legacy-v11-store.ts`（等价性参照），未删除。
+- **评审修复（2026-12-12 Spec review）**：① reset 语义补齐——Run 整批删除不 reset（游标随 Run 消失自动丢弃）；代际回绕（state 被别代版本替换：revision 更低或同 revision 但 `updatedAt` 不同，如备份还原/整单重建）读口 `reset=true` 并**一次性**全量重放（投影整窗重建），正常增量游标语义不变、不每次全量重放；`WorkUnitEventLogPosition.v12` 游标值升级为 `{revision, updatedAt}` 代际对（同 revision 替换据此识别）。② 旧 Overview 投影（v3 及更早，含 v11 时代 byDay 计数）经投影文件版本 v4 一次性失效重建——首次 load 整窗重建、v11 计数不保留，之后回到增量。行为测试：event-log-reader 新增「整批删除不 reset」「代际回绕 reset 一次全量重放+恢复增量」，overview-projection 新增「v3 旧投影一次性重建为 v4 且不再全量重放」。
+- **固定语料补强**：v12 迁移测试全部改走显式入口并新增 M6 闸门 describe（v11 fail-closed 指向 `studio migrate`、v0 无 manifest 有数据同样拦截、v12 已迁移根不误伤、全新根放行、显式入口完整迁移）；「重复迁移幂等」补强为零副作用断言（不重写 state、不新增备份、manifest 字节不变、Run 数/revision/outbox 不 duplicated）；在途 Run、缺失字段、畸形 JSON（半行/坏行/缺 id/撕裂尾行）、SIGKILL 与 4+1 个写盘故障点既有覆盖全部保留。
+- **Overview 口径**：`v12-overview-activity.test.ts` 迁移根用例改钉 M6 政策（迁移后 workUnitsCreated=0，新写=1，`readCommitted` 增量不重复）；`overview-projection.test.ts` 改经 v12 提交构造事件并新增「v11 events.jsonl 残留不参与正常投影」用例；event-log-reader 测试重写为 v12-only + M6 政策钉线（含坏行/半行零感知）。
+- **未改动**：公开 metadata/channels 字段（M5 公开契约项仍按延期处理）、`legacy-v11-store.ts` 及 M0 固定语料文件、迁移四性质实现。
 
 ## 5. 验证策略
 

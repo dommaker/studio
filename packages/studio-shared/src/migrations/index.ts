@@ -15,6 +15,9 @@
  *      备份命名 `.bak-<YYYYMMDD-HHMMSS>`（沿用数据区既有先例）。
  * - 骨架先行：首个迁移 = 空迁移 v0→v1（只写 manifest）；真实迁移随首次布局变更进，
  *   且按契约 §4 与契约修订同 commit 落地。
+ * - M6 最低版本闸门（契约 §5）：正常运行只接受 MIN_SUPPORTED_SCHEMA_VERSION（= 当前版本）；
+ *   兼容断面是「v11 只能显式迁移」——已有旧版本 manifest（schema < 12，无论是否有 WU 数据）
+ *   正常路径一律 fail-closed 拒启并指向显式迁移；仅全新数据区（无 manifest 且无 v11 文件）自动建链。
  */
 
 import fs from 'node:fs';
@@ -282,16 +285,57 @@ export const MIGRATIONS: Migration[] = [v1EmptyManifest, v2WebhookReplayLedger, 
 
 export const CURRENT_SCHEMA_VERSION = 12;
 
+/**
+ * 最低支持数据区版本（M6）：正常运行（启动链）只接受本版本；v11 代数据区
+ * 必须经显式迁移（`studio migrate` / runMigrationsExplicitly）升级——兼容断面是
+ * 「v11 只能显式迁移」：低于本版本且已有旧 manifest 的数据区无论是否有 WU 数据都拒启。
+ */
+export const MIN_SUPPORTED_SCHEMA_VERSION = CURRENT_SCHEMA_VERSION;
+
+/**
+ * 是否含 v11 代 WorkUnit 数据（events.jsonl / index.json / current 投影或 legacy-pending）。
+ * 只用于 M6 最低版本闸门的「无 manifest（v0）」分支：v0 代数据区若有 v11 文件说明不是全新区，
+ * 同样只能走显式迁移；有 manifest 的旧数据区由版本号直接判。注意 current/ 目录本身由 v3 迁移
+ * 对任何数据区都创建，不作为判据；只看其中有内容的投影/pending 文件。
+ */
+async function hasLegacyV11WorkUnitData(rootDir: string): Promise<boolean> {
+  const wuDir = path.join(dataDir(rootDir), 'workunits');
+  const eventsPath = path.join(wuDir, 'events.jsonl');
+  try {
+    if (fs.statSync(eventsPath).size > 0) return true;
+  } catch { /* ENOENT = 无遗产事件流 */ }
+  if (fs.existsSync(path.join(wuDir, 'index.json'))) return true;
+  const currentDir = path.join(wuDir, 'current');
+  if (fs.existsSync(path.join(currentDir, 'legacy-pending.json'))) return true;
+  try {
+    for (const entry of await fs.promises.readdir(currentDir)) {
+      if (entry === 'manifest.json') continue;
+      if (entry.endsWith('.json')) return true;
+    }
+  } catch { /* ENOENT = 无 current 目录 */ }
+  return false;
+}
+
 export interface RunMigrationsOptions {
   /** 测试注入用；缺省 = MIGRATIONS */
   migrations?: Migration[];
   /** 故障注入钩子：逐 Run state 原子写与 manifest 原子写 */
   hooks?: MigrationHooks;
+  /**
+   * M6 显式迁移模式：允许含 v11 代数据的数据区升级到最低支持版本。
+   * 仅 `studio migrate` 与迁移测试可开启；正常启动（缺省 false）一律 fail-closed。
+   */
+  allowLegacyUpgrade?: boolean;
 }
 
 /**
  * 迁移 runner：幂等（探针）/ 可重入（逐条原子抬版）/ 失败拒启（先备份，失败抛 MigrationError）。
  * 接入点 = apps/api 启动链 reconcileIndex() 之前。
+ *
+ * M6 最低版本闸门（兼容断面：v11 只能显式迁移）：低于 MIN_SUPPORTED_SCHEMA_VERSION 且
+ * 已有旧版本 manifest 的数据区，正常路径（allowLegacyUpgrade 缺省）一律拒绝启动并指向显式迁移——
+ * 无论是否探测到 v11 WU 数据文件（旧 manifest 本身即「非全新区」判据）；仅无 manifest 且无
+ * v11 文件的全新数据区自动建链。显式路径见 runMigrationsExplicitly。
  */
 export async function runMigrations(
   rootDir: string = studioDir(),
@@ -299,6 +343,19 @@ export async function runMigrations(
 ): Promise<MigrationResult> {
   const chain = (opts.migrations ?? MIGRATIONS).slice().sort((a, b) => a.version - b.version);
   const fromVersion = await readSchemaVersion(rootDir);
+
+  if (!opts.allowLegacyUpgrade && fromVersion < MIN_SUPPORTED_SCHEMA_VERSION) {
+    // 已有旧 manifest（fromVersion > 0）= 存量数据区，v11 只能显式迁移；v0 无 manifest 时
+    // 用 v11 数据文件探针区分「全新区（放行自动建链）」与「无标记的旧区（拒启）」。
+    const legacyArea = fromVersion > 0 || await hasLegacyV11WorkUnitData(rootDir);
+    if (legacyArea) {
+      throw new MigrationError(
+        `[Migration] 数据区 schema 版本 v${fromVersion} 低于最低支持版本 v${MIN_SUPPORTED_SCHEMA_VERSION}（v11 代数据区只能显式迁移升级），拒绝启动。\n`
+        + '请先执行显式迁移：停服后运行 `studio migrate`（迁移前自动备份，逐 Run 迁移并对账）。\n'
+        + '迁移完成后再正常启动；若显式迁移失败，按 MigrationError 中的备份路径与回滚指引还原。',
+      );
+    }
+  }
 
   const applied: string[] = [];
   const skipped: string[] = [];
@@ -341,4 +398,15 @@ export async function runMigrations(
   }
 
   return { fromVersion, toVersion, applied, skipped, backupPaths };
+}
+
+/**
+ * 显式迁移入口（M6，`studio migrate`）：允许含 v11 代数据的数据区升级，
+ * 备份 / 幂等 / 可重入 / 对账 / 失败拒启全套语义与正常 runner 一致。
+ */
+export async function runMigrationsExplicitly(
+  rootDir: string = studioDir(),
+  opts: RunMigrationsOptions = {},
+): Promise<MigrationResult> {
+  return runMigrations(rootDir, { ...opts, allowLegacyUpgrade: true });
 }

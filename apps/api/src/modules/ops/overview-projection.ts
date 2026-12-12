@@ -15,8 +15,13 @@ const RETENTION_DAYS = 90;
 
 type LogHead = WorkUnitEventLogPosition;
 interface HumanRow { createdAt: string; channelId: string }
+/**
+ * v4（M6，2026-12-12）：wu 侧收口为 v12-only 读口 + Run revision 游标；v3 及更早文件
+ * （v11 时代积累的 byDay 计数与 legacy 代际水位）在首次 load 时一次性失效重建——只全量
+ * 重放一次，之后回到正常增量游标。human 侧协议不变。
+ */
 interface OverviewProjectionFile {
-  version: 3;
+  version: 4;
   lastPruneDay: string | null;
   wu: { head: LogHead | null; byDay: Record<string, WorkUnitEvent[]> };
   human: {
@@ -28,7 +33,7 @@ interface OverviewProjectionFile {
 }
 
 const emptyProjection = (): OverviewProjectionFile => ({
-  version: 3,
+  version: 4,
   lastPruneDay: null,
   wu: { head: null, byDay: {} },
   human: { initialized: false, channels: {}, idsByChannel: {}, byDay: {} },
@@ -62,7 +67,8 @@ export class OverviewProjection {
   private async readProjection(): Promise<OverviewProjectionFile> {
     try {
       const raw = await this.fileStore.readJsonUncached<OverviewProjectionFile>(this.projectionPath);
-      if (raw?.version === 3 && raw.lastPruneDay !== undefined && raw.wu?.byDay && raw.human?.byDay && raw.human.channels && raw.human.idsByChannel) return raw;
+      // 只认当前版本（v4）：v3 及更早（v11 计数/legacy 水位）一次性失效，从 v12 真源重建
+      if (raw?.version === 4 && raw.lastPruneDay !== undefined && raw.wu?.byDay && raw.human?.byDay && raw.human.channels && raw.human.idsByChannel) return raw;
     } catch { /* 损坏派生物从真源重建 */ }
     return emptyProjection();
   }

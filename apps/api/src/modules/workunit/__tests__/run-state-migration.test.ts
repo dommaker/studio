@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createFileStoreCore } from '@dommaker/studio-shared/file-io';
-import { MigrationError, readSchemaVersion, runMigrations } from '@dommaker/studio-shared/migrations';
+import { MigrationError, readSchemaVersion, runMigrationsExplicitly } from '@dommaker/studio-shared/migrations';
 import { RunStateStore } from '@dommaker/studio-shared/run-state';
 import { getRunStateStore, getWorkUnitStore, initStore, resetStoreForTesting } from '../../../core/store.js';
 import { WorkUnitStore } from '../persistence.js';
@@ -47,7 +47,7 @@ describe('v12 迁移与 v11 启动恢复语义等价（API 接缝）', () => {
       const migratedRoot = copyFixture(name);
       const v11Root = copyFixture(name);
 
-      await runMigrations(migratedRoot);
+      await runMigrationsExplicitly(migratedRoot);
       const runStates = await new RunStateStore<WorkUnitSnapshot>({
         dataDir: path.join(migratedRoot, 'data'),
         lockDir: false,
@@ -66,7 +66,7 @@ describe('v12 迁移与 v11 启动恢复语义等价（API 接缝）', () => {
       fs.appendFileSync(path.join(root, 'data', 'workunits', 'events.jsonl'), '{"type":"updated","wuId":"wu-active"');
     }
 
-    const migrationErr = await runMigrations(migratedRoot).catch(e => e);
+    const migrationErr = await runMigrationsExplicitly(migratedRoot).catch(e => e);
     expect(migrationErr).toBeInstanceOf(MigrationError);
     expect(migrationErr.message).toContain('incomplete trailing line');
     expect(await readSchemaVersion(migratedRoot)).toBe(11);
@@ -85,7 +85,7 @@ describe('v12 迁移与 v11 启动恢复语义等价（API 接缝）', () => {
     }
 
     const v11Snapshots = await v11RecoveredSnapshots(v11Root);
-    await runMigrations(migratedRoot);
+    await runMigrationsExplicitly(migratedRoot);
     const runStates = await new RunStateStore<WorkUnitSnapshot>({
       dataDir: path.join(migratedRoot, 'data'),
       lockDir: false,
@@ -99,7 +99,7 @@ describe('v12 迁移与 v11 启动恢复语义等价（API 接缝）', () => {
   it('M3 切换后：getWorkUnitStore 与 getRunStateStore 共享同一 v12 引擎，正常写只更新 state.json', async () => {
     const root = copyFixture('event-sourced');
     initStore(path.join(root, 'data'));
-    await runMigrations(root);
+    await runMigrationsExplicitly(root);
 
     const eventsPath = path.join(root, 'data', 'workunits', 'events.jsonl');
     const eventsBefore = fs.readFileSync(eventsPath, 'utf8');

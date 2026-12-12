@@ -7,8 +7,10 @@ import { pathToFileURL } from 'node:url';
 import {
   CURRENT_SCHEMA_VERSION,
   MigrationError,
+  MIN_SUPPORTED_SCHEMA_VERSION,
   readSchemaVersion,
   runMigrations,
+  runMigrationsExplicitly,
 } from '../index';
 import { RunStateStore, type RunSnapshotBase } from '../../run-state';
 
@@ -85,7 +87,7 @@ describe('v12 RunState 迁移', () => {
     const pendingPath = path.join(wuDir, 'current', 'legacy-pending.json');
     const pendingBefore = fs.existsSync(pendingPath) ? fs.readFileSync(pendingPath, 'utf8') : null;
 
-    const result = await runMigrations(root);
+    const result = await runMigrationsExplicitly(root);
     expect(result.toVersion).toBe(12);
     expect(result.backupPaths.some(p => path.basename(p).startsWith('data.bak-'))).toBe(true);
 
@@ -100,22 +102,36 @@ describe('v12 RunState 迁移', () => {
     if (pendingBefore !== null) expect(fs.readFileSync(pendingPath, 'utf8')).toBe(pendingBefore);
   });
 
-  it('重复迁移幂等：manifest 已为 v12 时 no-op，不重写 state、不新增备份', async () => {
+  it('重复迁移幂等：manifest 已为 v12 时 no-op，不重写 state、不新增备份、不产生重复状态/副作用', async () => {
     const { root } = loadFixture('event-sourced');
-    await runMigrations(root);
+    await runMigrationsExplicitly(root);
     const before = snapshotFiles(root);
     const entriesBefore = fs.readdirSync(root);
+    const manifestBefore = fs.readFileSync(path.join(root, 'data', 'manifest.json'), 'utf8');
+
+    // 重复走显式迁移入口（studio migrate 幂等重跑）与正常入口都必须零副作用
+    const repeat = await runMigrationsExplicitly(root);
+    expect(repeat.applied).toEqual([]);
+    expect(repeat.skipped).toEqual([]);
+    expect(repeat.backupPaths).toEqual([]);
+    expect(snapshotFiles(root)).toEqual(before);
 
     const second = await runMigrations(root);
     expect(second.applied).toEqual([]);
     expect(second.backupPaths).toEqual([]);
     expect(snapshotFiles(root)).toEqual(before);
     expect(fs.readdirSync(root)).toEqual(entriesBefore);
+    expect(fs.readFileSync(path.join(root, 'data', 'manifest.json'), 'utf8')).toBe(manifestBefore);
+
+    // 无重复状态：Run 数不变、revision 不前进、outbox 仍为空（迁移不制造活动摘要）
+    const states = await new RunStateStore({ dataDir: path.join(root, 'data'), lockDir: false }).scan();
+    expect(states).toHaveLength(Object.keys(before).length);
+    expect(states.every(s => s.revision === 1 && s.outbox.length === 0)).toBe(true);
   });
 
   it('可重入：manifest 停在 v11 且部分 state 已写时续跑，结果与一次性迁移字节一致', async () => {
     const clean = loadFixture('event-sourced');
-    await runMigrations(clean.root);
+    await runMigrationsExplicitly(clean.root);
     const cleanFiles = snapshotFiles(clean.root);
 
     const interrupted = loadFixture('event-sourced');
@@ -135,7 +151,7 @@ describe('v12 RunState 迁移', () => {
     fs.mkdirSync(path.join(runsDir, 'wu-deleted'), { recursive: true });
     fs.writeFileSync(path.join(runsDir, 'wu-deleted', 'state.json'), cleanFiles['wu-active']);
 
-    const resumed = await runMigrations(interrupted.root);
+    const resumed = await runMigrationsExplicitly(interrupted.root);
     expect(resumed.applied).toEqual(['v12-workunit-run-state']);
     expect(snapshotFiles(interrupted.root)).toEqual(cleanFiles);
     expect(fs.existsSync(path.join(runsDir, 'wu-deleted'))).toBe(false);
@@ -145,7 +161,7 @@ describe('v12 RunState 迁移', () => {
     const { root } = loadFixture('event-sourced');
     fs.appendFileSync(path.join(root, 'data', 'workunits', 'events.jsonl'), '{"type":"updated","wuId":"wu-active"');
 
-    const err = await runMigrations(root).catch(e => e);
+    const err = await runMigrationsExplicitly(root).catch(e => e);
     expect(err).toBeInstanceOf(MigrationError);
     expect(err.message).toContain('incomplete trailing line');
     expect(err.message).toContain('备份位置');
@@ -162,7 +178,7 @@ describe('v12 RunState 迁移', () => {
       if (file.endsWith('.json') && file !== 'manifest.json') fs.unlinkSync(path.join(currentDir, file));
     }
 
-    await runMigrations(root);
+    await runMigrationsExplicitly(root);
     const states = await new RunStateStore({ dataDir: path.join(root, 'data'), lockDir: false }).scan();
     expect(states.map(s => s.snapshot)).toEqual(byId(expected.snapshots));
   });
@@ -171,7 +187,7 @@ describe('v12 RunState 迁移', () => {
     const { root } = loadFixture('pending-index');
     fs.writeFileSync(path.join(root, 'data', 'workunits', 'index.json'), '{"scope":"missing-id"}\n');
 
-    const err = await runMigrations(root).catch(e => e);
+    const err = await runMigrationsExplicitly(root).catch(e => e);
     expect(err).toBeInstanceOf(MigrationError);
     expect(err.message).toContain('WorkUnit index corrupted');
     expect(await readSchemaVersion(root)).toBe(11);
@@ -180,7 +196,7 @@ describe('v12 RunState 迁移', () => {
   it('对账拦截：写入后磁盘 state 被篡改时拒绝抬 manifest 到 v12', async () => {
     const { root } = loadFixture('event-sourced');
     let tampered = false;
-    const err = await runMigrations(root, {
+    const err = await runMigrationsExplicitly(root, {
       hooks: {
         state: {
           afterRename: filePath => {
@@ -206,7 +222,7 @@ describe('v12 RunState 迁移', () => {
     async point => {
       const { root, expected } = loadFixture('event-sourced');
       let fired = false;
-      const err = await runMigrations(root, {
+      const err = await runMigrationsExplicitly(root, {
         hooks: {
           state: {
             [point]: () => {
@@ -220,7 +236,7 @@ describe('v12 RunState 迁移', () => {
       expect(err.message).toContain(`injected ${point}`);
       expect(await readSchemaVersion(root)).toBe(11);
 
-      const retry = await runMigrations(root);
+      const retry = await runMigrationsExplicitly(root);
       expect(retry.toVersion).toBe(12);
       const states = await new RunStateStore({ dataDir: path.join(root, 'data'), lockDir: false }).scan();
       expect(states.map(s => s.snapshot)).toEqual(byId(expected.snapshots));
@@ -229,7 +245,7 @@ describe('v12 RunState 迁移', () => {
 
   it('manifest 更新故障点（afterTempWrite）：全部 Run 已写但 manifest 保持 11，重跑幂等抬版', async () => {
     const { root, expected } = loadFixture('event-sourced');
-    const err = await runMigrations(root, {
+    const err = await runMigrationsExplicitly(root, {
       hooks: {
         manifest: {
           afterTempWrite: (_tmp, target) => { if (target.endsWith('manifest.json')) throw new Error('manifest boom'); },
@@ -242,7 +258,7 @@ describe('v12 RunState 迁移', () => {
     expect(await readSchemaVersion(root)).toBe(11);
     expect(fs.readdirSync(path.join(root, 'data')).filter(f => f.includes('.tmp-'))).toEqual([]);
 
-    const retry = await runMigrations(root);
+    const retry = await runMigrationsExplicitly(root);
     expect(retry.toVersion).toBe(12);
     const states = await new RunStateStore({ dataDir: path.join(root, 'data'), lockDir: false }).scan();
     expect(states.map(s => s.snapshot)).toEqual(byId(expected.snapshots));
@@ -253,10 +269,10 @@ describe('v12 RunState 迁移', () => {
     const worker = path.join(root, 'migrate-worker.ts');
     fs.writeFileSync(worker, `
 import fs from 'node:fs';
-import { runMigrations } from ${JSON.stringify(MIGRATIONS_ENTRY)};
+import { runMigrationsExplicitly } from ${JSON.stringify(MIGRATIONS_ENTRY)};
 const [root] = process.argv.slice(2);
 let fired = false;
-runMigrations(root, {
+runMigrationsExplicitly(root, {
   hooks: {
     state: {
       afterFileSync: () => {
@@ -282,7 +298,7 @@ runMigrations(root, {
     });
     expect(await readSchemaVersion(root)).toBe(11);
 
-    const result = await runMigrations(root);
+    const result = await runMigrationsExplicitly(root);
     expect(result.toVersion).toBe(12);
     const states = await new RunStateStore({ dataDir: path.join(root, 'data'), lockDir: false }).scan();
     expect(states.map(s => s.snapshot)).toEqual(byId(expected.snapshots));
@@ -292,16 +308,100 @@ runMigrations(root, {
     const { root } = loadFixture('event-sourced');
     const clean = mkRoot();
     fs.cpSync(path.join(FIXTURES, 'event-sourced', 'data'), path.join(clean, 'data'), { recursive: true });
-    await runMigrations(clean.root);
+    await runMigrationsExplicitly(clean.root);
     const statePath = path.join(root, 'data', 'workunits', 'runs', 'wu-active', 'state.json');
     fs.mkdirSync(path.dirname(statePath), { recursive: true });
     const corrupt = '{"schemaVersion":1,"runId":"wu-active","revision":';
     fs.writeFileSync(statePath, corrupt);
 
-    const err = await runMigrations(root).catch(e => e);
+    const err = await runMigrationsExplicitly(root).catch(e => e);
     expect(err).toBeInstanceOf(MigrationError);
     expect(err.message).toContain(statePath);
     expect(await readSchemaVersion(root)).toBe(11);
     expect(fs.readFileSync(statePath, 'utf8')).toBe(corrupt);
+  });
+});
+
+describe('M6 最低版本闸门（MIN_SUPPORTED_SCHEMA_VERSION）', () => {
+  it('含 v11 代数据的数据区：正常路径 fail-closed 拒启并指向显式迁移，不备份、不动 manifest', async () => {
+    const { root } = loadFixture('event-sourced');
+    const manifestBefore = fs.readFileSync(path.join(root, 'data', 'manifest.json'), 'utf8');
+
+    const err = await runMigrations(root).catch(e => e);
+    expect(err).toBeInstanceOf(MigrationError);
+    expect(err.message).toContain(`v${MIN_SUPPORTED_SCHEMA_VERSION}`);
+    expect(err.message).toContain('只能显式迁移');
+    expect(err.message).toContain('studio migrate');
+    expect(err.backupPaths).toEqual([]);
+    // 只读遗产与 manifest 原样，runs/ 目录不产生
+    expect(fs.readFileSync(path.join(root, 'data', 'manifest.json'), 'utf8')).toBe(manifestBefore);
+    expect(fs.existsSync(path.join(root, 'data', 'workunits', 'runs'))).toBe(false);
+    expect(fs.readdirSync(root).some(e => e.includes('.bak-'))).toBe(false);
+  });
+
+  it('无 manifest 但含 v11 数据（v0 代数据区）同样 fail-closed，指向显式迁移', async () => {
+    const { root } = loadFixture('event-sourced');
+    fs.unlinkSync(path.join(root, 'data', 'manifest.json'));
+
+    const err = await runMigrations(root).catch(e => e);
+    expect(err).toBeInstanceOf(MigrationError);
+    expect(err.message).toContain('只能显式迁移');
+    expect(err.message).toContain('studio migrate');
+  });
+
+  it('已有旧 manifest 但无 WU 数据（纯非 WU 数据区）：同样拒启走显式迁移（v11 只能显式迁移）', async () => {
+    // 兼容断面：旧 manifest 本身即「存量数据区」判据，不因探测不到 v11 文件就自动升级
+    const root = mkRoot();
+    fs.mkdirSync(path.join(root, 'data', 'channels'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'data', 'channels', 'c1.json'), '{}');
+    fs.writeFileSync(path.join(root, 'data', 'manifest.json'), JSON.stringify({ schemaVersion: 11, updatedAt: '2026-12-01T00:00:00.000Z' }));
+
+    const err = await runMigrations(root).catch(e => e);
+    expect(err).toBeInstanceOf(MigrationError);
+    expect(err.message).toContain('v11');
+    expect(err.message).toContain('只能显式迁移');
+    expect(err.message).toContain('studio migrate');
+    expect(err.backupPaths).toEqual([]);
+    // 不动 manifest、不建 v12 目录、不备份
+    expect(await readSchemaVersion(root)).toBe(11);
+    expect(fs.existsSync(path.join(root, 'data', 'workunits', 'runs'))).toBe(false);
+    expect(fs.readdirSync(root).some(e => e.includes('.bak-'))).toBe(false);
+
+    // 显式迁移入口放行：v11→v12 建链，非 WU 数据原样保留
+    const result = await runMigrationsExplicitly(root);
+    expect(result.fromVersion).toBe(11);
+    expect(result.toVersion).toBe(CURRENT_SCHEMA_VERSION);
+    expect(await readSchemaVersion(root)).toBe(CURRENT_SCHEMA_VERSION);
+    expect(fs.existsSync(path.join(root, 'data', 'channels', 'c1.json'))).toBe(true);
+  });
+
+  it('v12 已迁移根（保留只读遗产 events/index）不被闸门误伤：正常路径 no-op', async () => {
+    const { root } = loadFixture('event-sourced');
+    await runMigrationsExplicitly(root);
+
+    const result = await runMigrations(root);
+    expect(result.fromVersion).toBe(12);
+    expect(result.toVersion).toBe(12);
+    expect(result.applied).toEqual([]);
+  });
+
+  it('全新数据区（无 v11 数据）正常路径自动建链到当前版本，不被闸门拦截', async () => {
+    const root = mkRoot();
+    const result = await runMigrations(root);
+    expect(result.toVersion).toBe(MIN_SUPPORTED_SCHEMA_VERSION);
+    expect(await readSchemaVersion(root)).toBe(MIN_SUPPORTED_SCHEMA_VERSION);
+  });
+
+  it('显式迁移入口（studio migrate 语义）放行 v11 代数据并完整迁移', async () => {
+    const { root, expected } = loadFixture('event-sourced');
+
+    const result = await runMigrationsExplicitly(root);
+    expect(result.fromVersion).toBe(11);
+    expect(result.toVersion).toBe(12);
+    expect(result.applied).toEqual(['v12-workunit-run-state']);
+    expect(result.backupPaths.length).toBeGreaterThan(0);
+
+    const states = await new RunStateStore({ dataDir: path.join(root, 'data'), lockDir: false }).scan();
+    expect(states.map(s => s.snapshot)).toEqual(byId(expected.snapshots));
   });
 });
