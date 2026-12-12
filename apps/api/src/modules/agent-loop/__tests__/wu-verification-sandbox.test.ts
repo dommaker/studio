@@ -5,6 +5,7 @@ import path from 'node:path';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { runWuVerification } from '../wu-verification.js';
+import { prepareVerificationSandbox } from '@dommaker/studio-shared/node';
 
 const hasLinuxSandbox = process.platform === 'linux' && process.getuid?.() === 0;
 
@@ -16,18 +17,22 @@ describe('WU verification Linux sandbox', () => {
   let root: string;
   let worktree: string;
   let previousWorktreesDir: string | undefined;
+  let previousPath: string | undefined;
 
   beforeEach(() => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), 'wu-verification-sandbox-'));
     worktree = path.join(root, 'worktrees', 'wu-real');
     fs.mkdirSync(path.join(worktree, 'node_modules', '.bin'), { recursive: true });
     previousWorktreesDir = process.env.WORKTREES_DIR;
+    previousPath = process.env.PATH;
     process.env.WORKTREES_DIR = path.join(root, 'worktrees');
   });
 
   afterEach(() => {
     if (previousWorktreesDir === undefined) delete process.env.WORKTREES_DIR;
     else process.env.WORKTREES_DIR = previousWorktreesDir;
+    if (previousPath === undefined) delete process.env.PATH;
+    else process.env.PATH = previousPath;
     fs.rmSync(root, { recursive: true, force: true });
   });
 
@@ -51,6 +56,49 @@ describe('WU verification Linux sandbox', () => {
       expect(fs.existsSync(path.join(worktree, marker))).toBe(true);
     }
   }, 20_000);
+
+  it.skipIf(!hasLinuxSandbox)('keeps a non-corepack shell pnpm entrypoint on its shebang path', async () => {
+    const bin = path.join(root, 'bin');
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, 'pnpm'), `#!/bin/sh
+test "$1" = exec || exit 64
+shift
+binary="$1"
+shift
+"./node_modules/.bin/$binary" "$@"
+`, { mode: 0o755 });
+    process.env.PATH = `${bin}${path.delimiter}${process.env.PATH ?? ''}`;
+    fs.writeFileSync(path.join(worktree, 'package.json'), JSON.stringify({ scripts: { test: 'ignored' } }));
+    writeExecutable(path.join(worktree, 'node_modules', '.bin', 'vitest'), `
+      require('fs').writeFileSync('shell-pnpm-ran', 'ok');
+    `);
+
+    const result = await runWuVerification({ id: 'real' }, {}, worktree);
+
+    expect(result).toEqual({ ran: ['test'], source: 'convention' });
+    expect(fs.readFileSync(path.join(worktree, 'shell-pnpm-ran'), 'utf8')).toBe('ok');
+  }, 20_000);
+
+  it.skipIf(!hasLinuxSandbox)('keeps resolving a corepack shim to the installed Node pnpm entrypoint', async () => {
+    const corepackBin = path.join(root, 'corepack', 'bin');
+    const shim = path.join(corepackBin, 'pnpm');
+    const installed = path.join(root, 'pnpm', 'bin', 'pnpm.cjs');
+    fs.mkdirSync(corepackBin, { recursive: true });
+    fs.mkdirSync(path.dirname(installed), { recursive: true });
+    fs.writeFileSync(shim, '#!/bin/sh\nexit 64\n', { mode: 0o755 });
+    fs.writeFileSync(installed, 'module.exports = {};\n');
+
+    const handle = await prepareVerificationSandbox({
+      command: 'pnpm exec vitest run', worktree, env: { PATH: corepackBin },
+    });
+    try {
+      expect(handle.command).toContain(fs.realpathSync(process.execPath));
+      expect(handle.command).toContain(fs.realpathSync(installed));
+      expect(handle.command).toContain('--config.manage-package-manager-versions=false --config.verify-deps-before-run=false exec vitest run');
+    } finally {
+      await handle.dispose();
+    }
+  });
 
   it.skipIf(!hasLinuxSandbox)('denies project code host writes, private reads and network access with diagnostics', async () => {
     const outsideMarker = path.join(root, 'outside-marker');
