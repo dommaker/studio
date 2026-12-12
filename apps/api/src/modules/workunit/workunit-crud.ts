@@ -91,7 +91,7 @@ export interface WorkUnitExecutionSummary {
   current: AssignmentSummary | null;
   assignments: AssignmentSummary[];
   stepCount: number;
-  progressLog: Array<{ step: number; action: string; summary: string; at: string }>;
+  progressLog: Array<{ step?: number; action?: string; summary: string; at?: string }>;
   hasWorktree: boolean;
   totals: { tokenCount: number; transcriptCount: number; progressCount: number; evidenceCount: number };
 }
@@ -226,9 +226,13 @@ function toPublicProgressLog(value: unknown): WorkUnitExecutionSummary['progress
   return value.flatMap(entry => {
     if (!entry || typeof entry !== 'object') return [];
     const candidate = entry as Record<string, unknown>;
-    if (typeof candidate.step !== 'number' || typeof candidate.action !== 'string'
-      || typeof candidate.summary !== 'string' || typeof candidate.at !== 'string') return [];
-    return [{ step: candidate.step, action: candidate.action, summary: candidate.summary, at: candidate.at }];
+    if (typeof candidate.summary !== 'string') return [];
+    return [{
+      ...(typeof candidate.step === 'number' ? { step: candidate.step } : {}),
+      ...(typeof candidate.action === 'string' ? { action: candidate.action } : {}),
+      summary: candidate.summary,
+      ...(typeof candidate.at === 'string' ? { at: candidate.at } : {}),
+    }];
   });
 }
 

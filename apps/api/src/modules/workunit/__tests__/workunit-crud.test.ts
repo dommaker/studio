@@ -157,7 +157,7 @@ describe('snapshotToData 转换边界', () => {
     const metadata = {
       title: '公开标题',
       stepCount: 4,
-      progressLog: [{ step: 4, action: 'progress', summary: '完成投影', at: '2026-08-01T01:00:00.000Z' }],
+      progressLog: [{ step: 4, summary: '完成投影' }],
       worktreePath: '/workspace/task',
       sessionId: 'internal-session',
       waitingForInput: true,

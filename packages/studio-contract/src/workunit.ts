@@ -66,10 +66,10 @@ export const workUnitExecutionSchema = z.object({
   assignments: z.array(assignmentSummarySchema),
   stepCount: z.number().int().nonnegative(),
   progressLog: z.array(z.object({
-    step: z.number(),
-    action: z.string(),
+    step: z.number().optional(),
+    action: z.string().optional(),
     summary: z.string(),
-    at: z.string(),
+    at: z.string().optional(),
   })),
   hasWorktree: z.boolean(),
   totals: z.object({
