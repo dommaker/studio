@@ -365,10 +365,22 @@ function findExecutable(binary: string, pathEnv: string | undefined): string | n
   return null;
 }
 
-function resolvePnpmEntrypoint(sourcePath: string | undefined): string {
+function hasNodeShebang(file: string): boolean {
+  const descriptor = fs.openSync(file, 'r');
+  try {
+    const buffer = Buffer.alloc(256);
+    const bytesRead = fs.readSync(descriptor, buffer as Uint8Array, 0, buffer.length, 0);
+    const firstLine = buffer.toString('utf8', 0, bytesRead).split(/\r?\n/, 1)[0];
+    return /^#!\s*(?:(?:\S*\/)?node|(?:\S*\/)?env\s+(?:-S\s+)?node)(?:\s|$)/.test(firstLine);
+  } finally {
+    fs.closeSync(descriptor);
+  }
+}
+
+function resolvePnpmEntrypoint(sourcePath: string | undefined): string | null {
   const binary = findExecutable('pnpm', sourcePath);
   if (!binary) throw new Error('cannot resolve pnpm for verification sandbox');
-  if (!binary.includes(`${path.sep}corepack${path.sep}`)) return binary;
+  if (!binary.includes(`${path.sep}corepack${path.sep}`)) return hasNodeShebang(binary) ? binary : null;
   // Corepack shim 会在新的隔离 HOME 中解析/下载版本；直接使用宿主已安装的固定 pnpm。
   const installed = path.resolve(path.dirname(binary), '..', '..', 'pnpm', 'bin', 'pnpm.cjs');
   if (!fs.existsSync(installed)) throw new Error('cannot resolve installed pnpm entrypoint for verification sandbox');
@@ -877,8 +889,9 @@ export async function prepareVerificationSandbox(opts: VerificationSandboxOption
     args.push('--chdir', worktree);
     addParentAccess(args, worktree);
     addExecutableMounts(args, null, opts.env.PATH, worktree);
-    const command = opts.command.startsWith('pnpm ')
-      ? `${shellQuote(fs.realpathSync(process.execPath))} ${shellQuote(resolvePnpmEntrypoint(opts.env.PATH))} --config.manage-package-manager-versions=false --config.verify-deps-before-run=false ${opts.command.slice('pnpm '.length)}`
+    const pnpmEntrypoint = opts.command.startsWith('pnpm ') ? resolvePnpmEntrypoint(opts.env.PATH) : null;
+    const command = pnpmEntrypoint
+      ? `${shellQuote(fs.realpathSync(process.execPath))} ${shellQuote(pnpmEntrypoint)} --config.manage-package-manager-versions=false --config.verify-deps-before-run=false ${opts.command.slice('pnpm '.length)}`
       : opts.command;
     const privilege = `/usr/bin/setpriv --reuid=${AGENT_UID} --regid=${AGENT_GID} --groups=${AGENT_GID} --no-new-privs`;
     let disposed = false;

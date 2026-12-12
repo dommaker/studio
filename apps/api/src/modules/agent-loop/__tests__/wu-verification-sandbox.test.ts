@@ -100,6 +100,24 @@ shift
     }
   });
 
+  it.skipIf(!hasLinuxSandbox)('keeps rewriting a non-corepack Node pnpm entrypoint', async () => {
+    const bin = path.join(root, 'node-bin');
+    const pnpm = path.join(bin, 'pnpm');
+    fs.mkdirSync(bin);
+    writeExecutable(pnpm, 'module.exports = {};');
+
+    const handle = await prepareVerificationSandbox({
+      command: 'pnpm exec vitest run', worktree, env: { PATH: bin },
+    });
+    try {
+      expect(handle.command).toContain(fs.realpathSync(process.execPath));
+      expect(handle.command).toContain(fs.realpathSync(pnpm));
+      expect(handle.command).toContain('--config.manage-package-manager-versions=false --config.verify-deps-before-run=false exec vitest run');
+    } finally {
+      await handle.dispose();
+    }
+  });
+
   it.skipIf(!hasLinuxSandbox)('denies project code host writes, private reads and network access with diagnostics', async () => {
     const outsideMarker = path.join(root, 'outside-marker');
     const secret = path.join(root, 'operator-secret');
