@@ -29,7 +29,7 @@ import { logger } from '../../utils/logger.js';
 import { skillStore } from './skill-store.js';
 import { loadManifest } from './manifest-loader.js';
 import { getSkillReviewAdapter } from './review-adapter.js';
-import { getChannelMessageService } from '../channels/index.js';
+import { updateSkillCardMeta } from './card-meta-sink.js';
 import { defineRoute, HttpError, paginated, makePagination } from '../../core/http.js';
 
 // P2-e 鉴权声明式统一：open（GET 读）/ write（retract/decide，registry 挂 authNotGuest）拆 router，
@@ -115,11 +115,11 @@ writeRoutes.post('/:id/retract/decide', defineRoute(
 
     if (typeof messageId === 'string' && messageId) {
       try {
-        await getChannelMessageService().updateMessageMeta(
+        await updateSkillCardMeta({
           messageId,
-          { status: nextStatus },
-          typeof channelId === 'string' && channelId ? channelId : undefined,
-        );
+          meta: { status: nextStatus },
+          channelId: typeof channelId === 'string' && channelId ? channelId : undefined,
+        });
       } catch (e: unknown) {
         logger.warn({ messageId, error: String(e) }, '[Skill] retract decide 卡片回写失败（非阻断）');
       }

@@ -34,7 +34,7 @@
 
 ### 依赖关系
 
-**上游**：`@dommaker/studio-shared`、`../../utils/logger.js`、`../../middleware/auth.js`、`../../middleware/api-cache.js`、`../channels/channel-message.service.ts`、`../workunit/workunit.service.ts`、Node 内置 `os`/`path`/`fs`
+**上游**：`@dommaker/studio-shared`、`../../utils/logger.js`、`../../middleware/auth.js`、`../../middleware/api-cache.js`、`../channels/channel-message.service.ts`、`../workunit/workunit.service.ts`、Node 内置 `os`/`path`/`fs`。**M4 T11（2026-12）起 ops 不再直依**：analysis-handoff 决议 2 确认提示投 Web「需要处理」收件箱改经本模块 `monitor-alert-sink.ts` 出口缝（bootstrap/module-sinks 装配期注入 ops dispatchMonitorAlerts；fire-and-forget，未注册 warn 一次+丢弃，sink 抛错只记日志），原动态 import 退役——跨模块 SCC 清零的最后一刀
 
 **下游**：`agents`（`auditor-rules.ts`）、`channels`（`channel.routes.ts`）、`mcp`（`pmo.tools.ts`）、路由注册（`route-registry.ts`）
 

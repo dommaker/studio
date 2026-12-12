@@ -31,7 +31,7 @@ agent 自主决策埋点的 action/resource 词表：
 
 ### 依赖关系
 
-- **上游依赖**：`../../utils/logger.js`（日志）、`../../utils/pagination.js`（分页格式化）、`../../utils/services.js`（惰性服务工厂）、`@dommaker/studio-shared`（FileStore）、`express`。审计服务已随 #684 下沉为本模块 audit-service.ts（不再依赖 packages/studio-audit）。
+- **上游依赖**：`../../utils/logger.js`（日志）、`../../utils/pagination.js`（分页格式化）、`../../utils/services.js`（惰性服务工厂）、`@dommaker/studio-shared`（FileStore）、`express`。审计服务已随 #684 下沉为本模块 audit-service.ts（不再依赖 packages/studio-audit）。**M4 T8（2026-12）起 agent-auditor 不再直依**：proposal-source 自助注册兜底里的 auditor 分支改经本模块 `auditor-source-port.ts` 出口缝（bootstrap/module-sinks 装配期注入 getAuditorReviewAdapter，未注册 warn 一次+跳过；缺失 kind 仍由 missing-kind warn 留痕），原动态 import 退役（其余四域兜底保持原样）
 - **下游依赖**：`apps/api/src/route-registry.ts` 注册此模块的路由。
 
 ### 注意事项

@@ -15,10 +15,9 @@ import {
   INSPECTION_SCAN_TRIGGER_ID, INSPECTION_SCAN_SCHEDULE_TRIGGER_ID,
 } from './inspection-scan.js';
 import { writeStudioEvent } from '@dommaker/studio-shared';
-import { recordAgentDecision } from '../audit-logs/index.js';
+import { recordTriggerDecision } from './trigger-decision-sink.js';
 import { randomUUID } from 'node:crypto';
 import type { TriggerConfig, TriggerState, TriggerLogEntry } from './trigger.types.js';
-import { logger } from '@dommaker/studio-shared/node';
 
 const TICK_INTERVAL_MS = 60_000; // 1 minute
 
@@ -204,7 +203,7 @@ export class TriggerScheduler {
       ? `cron:${config.condition.cron}`
       : `event:${config.condition.event}`;
     const record = (outcome: Record<string, unknown>, status: 'success' | 'failure' = 'success') =>
-      recordAgentDecision({
+      recordTriggerDecision({
         action: config.action.type.toLowerCase(),
         resource: 'trigger',
         resourceId: config.id,

@@ -38,10 +38,11 @@ vi.mock('../../agents/system-executor.js', () => ({
   getSystemExecutor: () => ({ runJson: mockRunJson }),
 }));
 
-vi.mock('../../knowledge/knowledge-singletons.js', () => ({ sharedIngest: vi.fn(), sharedLifecycle: vi.fn(),
-  UNIFIED_KNOWLEDGE_DIR: '/tmp/knowledge',
-  sharedStore: { list: mockStoreList, get: mockStoreGet, update: mockStoreUpdate },
-}));
+import { registerKnowledgeCuratorStorePort } from '../knowledge-store-port.js';
+
+beforeEach(() => {
+  registerKnowledgeCuratorStorePort({ list: mockStoreList, get: mockStoreGet, update: mockStoreUpdate } as any);
+});
 
 vi.mock('child_process', () => {
   const execFn: any = (_cmd: string, _opts: any, cb: any) => {
@@ -210,5 +211,18 @@ describe('resolveContradictions (F1d)', () => {
     mockStoreList.mockReturnValue([entry('a', { tags: ['x'] }), entry('b', { tags: ['y'] })]);
     expect(await resolveContradictions()).toBe(0);
     expect(mockRunJson).not.toHaveBeenCalled();
+  });
+});
+
+describe('M4 T3 出口缝未注册语义', () => {
+  it('未注册 → warn 一次 + 维护操作按空库空转（不抛、不调 LLM）', async () => {
+    registerKnowledgeCuratorStorePort(null);
+
+    expect(await semanticDedup()).toBe(0);
+    expect(await assessQuality()).toBe(0);
+    expect(await resolveContradictions()).toBe(0);
+    expect(mockRunJson).not.toHaveBeenCalled();
+    expect(mockLogger.warn).toHaveBeenCalledTimes(1);
+    expect(mockLogger.warn).toHaveBeenCalledWith(expect.stringContaining('KnowledgeCuratorStorePort 未注册'));
   });
 });

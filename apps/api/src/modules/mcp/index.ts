@@ -5,3 +5,5 @@
  * 公共面 = 生成时实际被模块外消费的符号；新增跨模块消费时在此补导出。
  */
 export { toolRegistry } from './tool-registry.js';
+export { registerMcpPmoServicePort } from './pmo-service-port.js';
+export type { McpPmoServicePort } from './pmo-service-port.js';

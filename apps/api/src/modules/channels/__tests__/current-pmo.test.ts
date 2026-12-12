@@ -16,6 +16,7 @@ import express from 'express';
 import type { Server } from 'node:http';
 import { FileStore } from '@dommaker/studio-shared';
 import { deriveChannelCurrentPmo, type CurrentPmoDeps } from '../current-pmo.js';
+import { registerChannelPmoProjectReadPort } from '../pmo-project-read-port.js';
 import { getChannelConfigStore, getRequirementStore, initStore, resetStoreForTesting } from '../../../core/store.js';
 import type { RequirementStore } from '../../requirements/persistence.js';
 
@@ -154,6 +155,13 @@ describe('channel routes（#272）：创建默认工程 + current-pmo 端点', (
     process.env.PMO_GIT_REPO_ROOTS = tmpDir;
     fs.mkdirSync(pickedRepo, { recursive: true });
 
+    // M4 T9：动态兜底退役后，路由层显式装配 PMO 项目读口（生产同款的 bootstrap 注入姿态）
+    const { projectService } = await import('../../pmo/index.js');
+    registerChannelPmoProjectReadPort({
+      get: (id) => projectService.get(id),
+      findChoreProject: (channelId) => projectService.findChoreProject(channelId),
+    });
+
     const { channelReadRoutes, channelWriteRoutes, channelAttachmentRoutes } = await import('../channel.routes.js');
   const { requireAuth, requireNotGuest } = await import('../../../middleware/auth.js');
     const app = express();
@@ -182,6 +190,7 @@ describe('channel routes（#272）：创建默认工程 + current-pmo 端点', (
   });
 
   afterAll(async () => {
+    registerChannelPmoProjectReadPort(null);
     await new Promise<void>(resolve => server.close(() => resolve()));
     if (OLD_REPO_ROOTS === undefined) delete process.env.PMO_GIT_REPO_ROOTS;
     else process.env.PMO_GIT_REPO_ROOTS = OLD_REPO_ROOTS;

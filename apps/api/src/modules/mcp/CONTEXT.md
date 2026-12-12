@@ -49,7 +49,7 @@
 ### 依赖关系
 
 - 依赖：`@dommaker/studio-shared`（logger, FileStore 通用 IO）+ studio-events（D18 统一事件写入，emitEvent / tool:call traces）；#772 起频道消息经 core `ChannelMessageReadPort`，不直调 shared Messages
-- 依赖：各业务模块（workunit, pmo, knowledge, skills）
+- 依赖：各业务模块（workunit, knowledge, skills；**M4 T10（2026-12）起 pmo 不再直依**——pmo.tools 三 handler 改经本模块 `pmo-service-port.ts` 出口缝，bootstrap/module-sinks 装配期注入 projectService create/list/get，未注册 fail-fast throw）
 - 被依赖：`routes.ts` / `server.ts`（HTTP 与 JSON-RPC 入口）
 
 ### 注意事项

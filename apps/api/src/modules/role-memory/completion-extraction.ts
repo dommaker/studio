@@ -22,8 +22,9 @@ import { roleMemoryStore } from './role-memory.js';
 import type { AppendDraftInput, LearningMetadata, MemoryDraftEntry } from './role-memory.js';
 import { registerMemoryReviewAdapter, submitMemoryProposal } from './review-adapter.js';
 import { roleMemoryMaintenance } from './maintenance.js';
-// P2-c 拆环：agents 引用（getSystemExecutor/StudioRoleNotConfiguredError/token 预算三件套）
-// 全部转函数内动态 import，role-memory→agents 静态边清零。
+import { roleMemoryTokenBudgetPort } from './token-budget-port.js';
+// P2-c 拆环：agents 引用（getSystemExecutor/StudioRoleNotConfiguredError）转函数内动态
+// import，role-memory→agents 静态边清零；token 预算三件套经 token-budget-port.ts 装配期注入。
 import { getStore } from '../../core/store.js';
 import { CODE_WORKTREE_TYPES } from '../../core/wu-verification.js';
 import { logger } from '@dommaker/studio-shared/node';
@@ -214,12 +215,11 @@ export class WuCompletionExtractor {
 
   /** 每日 token 预算熔断判定：守卫关闭 / 预算 <=0 → 不熔断；当日已耗 ≥ 预算 → true */
   private async isBudgetExhausted(): Promise<boolean> {
-    // P2-c 拆环：role-memory→agents 静态边转函数内动态 import
-    const { tokenBudgetGuardEnabled, resolveDailyTokenBudget, getDailyTokenUsage } = await import('../agent-loop/index.js');
-    if (!tokenBudgetGuardEnabled()) return false;
-    const budget = resolveDailyTokenBudget();
+    const budgetPort = roleMemoryTokenBudgetPort();
+    if (!budgetPort.guardEnabled()) return false;
+    const budget = budgetPort.resolveDailyBudget();
     if (budget <= 0) return false;
-    const daily = await getDailyTokenUsage({ eventsFile: this.eventsFile });
+    const daily = await budgetPort.getDailyUsage({ eventsFile: this.eventsFile });
     return daily.usedTokens >= budget;
   }
 

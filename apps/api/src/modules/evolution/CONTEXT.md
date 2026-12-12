@@ -154,7 +154,7 @@ E1 约束进化（vision §6 / docs/plans/2026-07-flywheel-repair.md §4）：�
 
 ### 依赖关系
 
-- 上游：`@dommaker/studio-shared`（eventBus、FileStore、logger）、review-proposal 正本（adapter 注册/发卡/通用审批端点）
+- 上游：`@dommaker/studio-shared`（eventBus、FileStore、logger）、review-proposal 正本（adapter 注册/发卡/通用审批端点）。**M4 T7（2026-12）起 channels 不再直依**：constraint-adapter 升级材料回帖改经本模块 `upgrade-note-poster.ts` 出口缝（bootstrap/module-sinks 装配期注入 channels createAgentMessage，未注册 warn 一次+丢弃），原动态 import 躲循环临时招退役
 - 下游：review-proposal 正本（发卡/审批）；`evolution-daily-scan` trigger（agents/default-triggers）驱动每日扫描；bootstrap/handlers.ts:52 scheduler 与 audit-logs/proposal-source.ts 直调 service（原 /api/v1/evolution 挂载已随 P4.4 摘除）
 
 ### 注意事项

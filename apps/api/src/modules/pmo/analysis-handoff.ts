@@ -28,7 +28,7 @@ import { parseSnapshotMetadata, parseWuMetadata } from '../workunit/index.js';
 import { ChannelMessageService } from '../channels/index.js';
 import { resolveStageRouting, resolveOrNotice } from '../channels/index.js';
 import { WuStatusChangedSubscription } from './wu-status-subscription.js';
-// P2-c 拆环：dispatchMonitorAlerts 转方法内动态 import（pmo→agents 静态边清零）
+import { dispatchAnalysisConfirmAlerts } from './monitor-alert-sink.js';
 import { getStore } from '../../core/store.js';
 import { logger } from '@dommaker/studio-shared/node';
 import { resolveDeliveries, type DeliveryLeg, type ProjectData } from './model.js';
@@ -172,8 +172,8 @@ export class AnalysisHandoff {
   /** 决议 2：无频道确认提示投 Web「需要处理」收件箱（dispatchMonitorAlerts 既有管线，warning 级） */
   private postConfirmGuidanceToInbox(wu: WorkUnitData, isTrigger: boolean): void {
     const hasTasks = this.taskScopes(this.readMeta(wu)).length > 0;
-    // P2-c 拆环：pmo→agents 静态边转动态 import（fire-and-forget，方法签名不变）
-    void import('../ops/index.js').then(({ dispatchMonitorAlerts }) => dispatchMonitorAlerts([{
+    // M4 T11：告警出口改经 caller-owned MonitorAlertSink 装配注入（原 ops 动态 import 退役）
+    dispatchAnalysisConfirmAlerts([{
       source: 'analysis_confirm',
       level: 'warning',
       relatedTaskIds: [wu.id],
@@ -181,7 +181,7 @@ export class AnalysisHandoff {
         + `${isTrigger ? 'trigger 自动巡检' : 'analysis'}，无频道可投递）——请在 Web WorkUnit 列表/详情点「通过」`
         + (hasTasks ? '（确认后将按 TASK 拆分自动派工）' : '')
         + '；结论有问题点「拒绝」返工',
-    }])).catch(err => logger.warn('[AnalysisHandoff] dispatchMonitorAlerts failed', { error: String(err) }));
+    }]);
   }
 
   /** in_review：发 analysis_confirm 接力卡（#284，决策 #250 D6——「去确认」开 WU 抽屉并自动弹确认弹窗） */

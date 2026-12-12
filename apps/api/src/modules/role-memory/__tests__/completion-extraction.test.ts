@@ -22,7 +22,9 @@ import { ExecutionJournal, WorkUnitService, type WorkUnitData, type WorkUnitSnap
 import { appendTranscriptStep, finalizeTranscriptAssignment, transcriptsDir } from '../../transcripts/transcript-archive.js';
 import { roleMemoryRoot, roleMemoryStore } from '../role-memory.js';
 import { roleMemoryMaintenance } from '../maintenance.js';
-import { resetDailyTokenBudgetState } from '../../agent-loop/daily-token-budget.js';
+import { resetDailyTokenBudgetState, tokenBudgetGuardEnabled, resolveDailyTokenBudget, getDailyTokenUsage } from '../../agent-loop/daily-token-budget.js';
+import { registerRoleMemoryTokenBudgetPort } from '../token-budget-port.js';
+import { logger } from '@dommaker/studio-shared/node';
 
 const { mockRun, mockSubmit } = vi.hoisted(() => ({ mockRun: vi.fn(), mockSubmit: vi.fn() }));
 
@@ -53,11 +55,9 @@ import {
 import { getAgentStore, initStore } from '../../../core/store.js';
 
 // 仅在直接依赖测试消除 barrel 冷启动；生产加载顺序与 AC 的 3s 窗口均不变。
+// M4 T4 起 role-memory→agent-loop 边改装配期 DI（token-budget-port），agent-loop barrel 不再被本模块触达。
 beforeAll(async () => {
-  await Promise.all([
-    import('../../agent-loop/index.js'),
-    import('../../agents/index.js'),
-  ]);
+  await import('../../agents/index.js');
 });
 
 const ROLE_MEMORY_TEST_ROOT = roleMemoryRoot();
@@ -98,6 +98,11 @@ beforeEach(async () => {
   delete process.env.STUDIO_TOKEN_BUDGET_GUARD;
   delete process.env.STUDIO_DAILY_TOKEN_BUDGET;
   delete process.env.STUDIO_EVENTS_FILE;
+  registerRoleMemoryTokenBudgetPort({
+    guardEnabled: () => tokenBudgetGuardEnabled(),
+    resolveDailyBudget: () => resolveDailyTokenBudget(),
+    getDailyUsage: (opts) => getDailyTokenUsage(opts),
+  });
 
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'completion-extraction-'));
   eventsFile = path.join(tmpDir, 'studio-events.jsonl');
@@ -119,6 +124,7 @@ beforeEach(async () => {
 afterEach(() => {
   eventBus.unsubscribeAll?.('workunit.status_changed');
   resetDailyTokenBudgetState();
+  registerRoleMemoryTokenBudgetPort(null);
   delete process.env.STUDIO_TOKEN_BUDGET_GUARD;
   delete process.env.STUDIO_DAILY_TOKEN_BUDGET;
   delete process.env.STUDIO_EVENTS_FILE;
@@ -469,6 +475,38 @@ describe('WuCompletionExtractor（#99 AC）', () => {
 
     const fresh = await wuService.getById(wu.id);
     expect(JSON.parse(fresh!.metadata ?? '{}').memoryExtractedAt).toBeUndefined();
+  });
+
+  it('M4 T4：预算 port 未注册 → warn 一次 + fail-open（不熔断，提取照常完成）', async () => {
+    registerRoleMemoryTokenBudgetPort(null);
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    // 即使环境要求熔断，未注册也必须 fail-open
+    process.env.STUDIO_TOKEN_BUDGET_GUARD = 'on';
+    process.env.STUDIO_DAILY_TOKEN_BUDGET = '1000';
+    await fileStore.appendJsonl(eventsFile, {
+      type: 'workunit:tokens',
+      payload: JSON.stringify({ billedTokens: 2000 }),
+      createdAt: new Date().toISOString(),
+    });
+
+    const roleId = `role-${Date.now()}-t4`;
+    await createProfile(roleId);
+    const wu = await createDoneWu(roleId);
+    await appendTranscriptStep({ workUnitId: wu.id, step: 1, action: 'complete', rawOutput: 'SOME-OUTPUT' });
+    mockRun.mockResolvedValue({ output: JSON.stringify({ entries: [{ kind: 'pitfall', title: 't', content: 'c' }] }), usage: undefined });
+
+    emitStatus(wu, 'done');
+    const ok = await waitFor(async () => {
+      const events = await readExtractionEvents();
+      return events.some(e => JSON.parse(String(e.payload)).outcome === 'completed');
+    });
+    expect(ok).toBe(true);
+    expect(mockRun).toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('RoleMemoryTokenBudgetPort 未注册'));
+    warn.mockRestore();
+
+    const fresh = await wuService.getById(wu.id);
+    expect(JSON.parse(fresh!.metadata ?? '{}').memoryExtractedAt).toBeTruthy();
   });
 
   it('done 上补证据（previousStatus=done）不重复触发学习提取', async () => {

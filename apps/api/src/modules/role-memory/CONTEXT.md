@@ -11,6 +11,7 @@
 | 导出 | 文件 | 说明 |
 | --- | --- | --- |
 | index.ts | 模块公共出口（barrel） | P2-c 立界：跨模块唯一合法 import 面（实际消费反推生成）；深路径 import 由 eslint `local/no-deep-module-import` 拦截 |
+| `registerRoleMemoryTokenBudgetPort` / `RoleMemoryTokenBudgetPort` | `token-budget-port.ts` | M4 T4 caller-owned 每日 token 预算出口缝：覆盖 guardEnabled/resolveDailyBudget/getDailyUsage 三函数；bootstrap 装配期注入 agent-loop daily-token-budget，未注册 fail-open 按守卫关闭处理；isBudgetExhausted 原动态 import 退役，role-memory 不再触达 agent-loop |
 | `RoleMemoryStore` / `roleMemoryStore` | `role-memory.ts` | 存储服务类 + 模块单例 |
 | `readIndex` / `readTopic` | `role-memory.ts` | 全量浏览索引/topic；不存在返回 `''`/`null`；archive 原文仍可恢复 |
 | `readApplicableIndex` | `role-memory.ts` | #718 自动注入索引：learning scope 匹配且 active、未 superseded；legacy 未知 scope 暂停注入 |

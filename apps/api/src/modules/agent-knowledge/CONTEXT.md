@@ -15,10 +15,11 @@
 ### 核心导出
 
 - `index.ts` — 模块公共出口 barrel：`getKnowledgeCurator`、`getExtractFromTextSystemPrompt`
+- `index.ts` / `knowledge-store-port.ts` — M4 T3 caller-owned 知识库出口缝：`registerKnowledgeCuratorStorePort` + 维护窄口 `curatorMaintenanceStore()`（未注册空转）/ 冷启动全库口 `curatorColdStartStore()`（未注册 null 跳过）
 
 ### 依赖关系
 
-- 上游：`modules/agents`（barrel：getSystemExecutor，轻量 LLM 直调）、`modules/knowledge`（引擎本体）、`core/store`、`modules/notifications`（discordNotifier）
+- 上游：`modules/agents`（barrel：getSystemExecutor，轻量 LLM 直调）、`core/store`、`modules/notifications`（discordNotifier）。**M4 T3（2026-12）起 knowledge 引擎本体不再直依**：维护四操作与冷启动改经本模块 `knowledge-store-port.ts` 出口缝（bootstrap/module-sinks 装配期注入 knowledge sharedStore；维护窄口未注册空转、冷启动整库口未注册跳过），原 sharedStore 静态 import 退役、退出跨模块 SCC
 - 下游：`bootstrap/warmup.ts`（冷启动导入）、`modules/knowledge`（maintenance.routes 每日维护触发 / knowledge-service 复用提取 prompt，均动态 import）、`modules/ops`（monitor-system-probes 知识健康检查，动态 import；#683 起 monitor 并入 ops）
 
 ### 注意事项

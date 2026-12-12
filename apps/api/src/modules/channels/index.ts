@@ -39,6 +39,11 @@ export {
 export type { ChannelAgentProfileWritePort } from './channel-agent-profile-write-port.js';
 
 export { ensureDefaultChannels } from './channel-init.js';
+export {
+  channelPmoProjectReadPort,
+  registerChannelPmoProjectReadPort,
+} from './pmo-project-read-port.js';
+export type { ChannelPmoProjectReadPort } from './pmo-project-read-port.js';
 export { getChannelMessageService, ChannelMessageService, toChannelMessageWire } from './channel-message.service.js';
 export type { MessageMeta, MessageRecord } from './channel-message.service.js';
 export { ExternalReplyService, getExternalReplyService, recoverExternalReplies } from './external-reply.service.js';

@@ -14,11 +14,13 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { FileStore, eventBus } from '@dommaker/studio-shared';
+import { logger } from '@dommaker/studio-shared/node';
 import { workUnitSnapshotReader } from '../../workunit/index.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
 import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
 import type { WorkUnitData } from '../../workunit/workunit-crud.js';
 import { AnalysisHandoff } from '../analysis-handoff.js';
+import { registerMonitorAlertSink } from '../monitor-alert-sink.js';
 import { projectRepository } from '../project-repository.js';
 import type { DeliveryLeg } from '../model.js';
 import { registerAgentReadPorts } from '../../agents/agent-read-ports.js';
@@ -43,11 +45,8 @@ vi.mock('../../../core/store.js', async (importOriginal) => {
     },
   };
 });
-// #186（#167 决议 2）：无频道确认提示改投 Web「需要处理」收件箱 —— 告警出口 mock
-vi.mock('../../ops/monitor-alerts.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../ops/monitor-alerts.js')>();
-  return { ...actual, dispatchMonitorAlerts: (...args: unknown[]) => mockDispatch(...args) };
-});
+// #186（#167 决议 2）：无频道确认提示投 Web「需要处理」收件箱 —— 告警出口 mock
+// M4 T11 起出口改经 caller-owned MonitorAlertSink 装配注入（原 ops/monitor-alerts 动态 import 退役）
 
 let tmpDir: string;
 let fileStore: FileStore;
@@ -101,6 +100,7 @@ beforeEach(async () => {
   mockDispatch.mockClear();
   mockGetChannel.mockResolvedValue(null);
   mockGetProfile.mockResolvedValue(null);
+  registerMonitorAlertSink((alerts) => mockDispatch(alerts));
   registerAgentReadPorts({ profile: { get: mockGetProfile, list: vi.fn() } });
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'analysis-handoff-'));
   fileStore = initStore(tmpDir);
@@ -123,6 +123,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  registerMonitorAlertSink(null);
   eventBus.unsubscribeAll?.('workunit.status_changed');
   // 等在途事件链落定再删目录：否则 fire-and-forget 处理器写回会重建已删目录（/tmp 复活竞态）
   await handoff.waitForSettled();
@@ -628,6 +629,26 @@ describe('#186 trigger 巡检单收口（#167 决议 1/2）', () => {
     const ok = await waitFor(() => Promise.resolve(mockDispatch.mock.calls.length === 1));
     expect(ok).toBe(true);
     expect(await freshStatus(wu.id)).toBe('in_review');
+  });
+
+  it('M4 T11：告警 sink 未注册 → warn 一次 + 静默丢弃，人闸行为不受影响', async () => {
+    registerMonitorAlertSink(null);
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    const wu = await wuService.create({
+      type: 'analysis',
+      scope: '未装配告警出口的无频道分析',
+      channelId: null,
+      status: 'active',
+      metadata: {},
+    });
+    await wuService.transitionStatus(wu.id, 'in_review');
+    await new Promise(r => setTimeout(r, 150));
+
+    expect(mockDispatch).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('MonitorAlertSink 未注册'));
+    expect(await freshStatus(wu.id)).toBe('in_review');
+    warn.mockRestore();
   });
 
   it('频道发起的 analysis（有 channelId）维持确认闸不变：频道提示、不直转、不投收件箱', async () => {

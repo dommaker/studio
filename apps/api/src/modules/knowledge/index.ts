@@ -9,6 +9,8 @@ export { evalCaseGenerator } from './producers/eval-case-generator.js';
 export { startEvolutionScheduler, stopEvolutionScheduler } from './scheduling/evolution-scheduler.js';
 export { checkDocumentFreshness } from './knowledge-design-doc.js';
 export { knowledgeService, knowledgePorts } from './knowledge-service.js';
+export { registerKnowledgeInsightPoster } from './knowledge-insight-poster.js';
+export type { KnowledgeInsightPost, KnowledgeInsightPoster } from './knowledge-insight-poster.js';
 export { getKnowledgeExtractionEffects } from './knowledge-extraction-effects.js';
 export { buildStepLearningSource, recordStepLearning } from './execution-learning.js';
 export type { StepLearningDeps, StepLearningInput } from './execution-learning.js';

@@ -38,7 +38,7 @@ skills 模块负责技能（Skill）的完整生命周期管理，包括基于�
 - `@dommaker/studio-skill`（skill-loader.ts 的 skillLoader.loadSingle 磁盘加载；SkillTier 类型）
 - `express`（routes.ts 中的 Router）
 - Node.js 内置模块：fs、path、os、crypto
-- `../channels/index.js`（routes.ts 的 retract/decide 路由经 getChannelMessageService 回写卡片 meta）
+- `../channels/index.js`（~~routes.ts 的 retract/decide 路由经 getChannelMessageService 回写卡片 meta~~）——**M4 T5（2026-12）已切除**：改经本模块 `card-meta-sink.ts` 出口缝（bootstrap/module-sinks 装配期注入 channels updateMessageMeta；未注册 warn 一次+丢弃）
 - `../review-proposal/index.js`（review-adapter.ts 接线正本：createJsonlReviewAdapter 工厂）
 - `./skill-store.js`、`./review-adapter.js`（内部跨文件引用）
 

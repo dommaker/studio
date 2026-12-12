@@ -12,7 +12,7 @@
 import type { MaturityLevel } from '@dommaker/harness';
 
 import { getSystemExecutor } from '../agents/index.js';
-import { sharedStore } from '../knowledge/index.js';
+import { curatorMaintenanceStore } from './knowledge-store-port.js';
 import { exec } from 'child_process';
 import { promisify } from 'util';
 import * as os from 'os';
@@ -27,6 +27,7 @@ const execAsync = promisify(exec);
  * 流程：取所有 active 条目 → 按 type 分组 → 每批 10 条送 LLM → 合并建议
  */
 export async function semanticDedup(): Promise<number> {
+  const sharedStore = curatorMaintenanceStore();
   const entries = sharedStore.list({ excludeArchived: true });
   if (entries.length < 2) return 0;
 
@@ -116,6 +117,7 @@ ${entryList}
  * 流程：取所有 active 条目 → 每批 10 条送 LLM → 低质量的 archive
  */
 export async function assessQuality(): Promise<number> {
+  const sharedStore = curatorMaintenanceStore();
   const entries = sharedStore.list({ excludeArchived: true });
   if (entries.length === 0) return 0;
 
@@ -186,6 +188,7 @@ ${entryList}
  * 流程：取最近 7 天有 git 变更的文件 → 匹配关联的知识条目 → LLM 判断是否过期
  */
 export async function validateFreshness(): Promise<number> {
+  const sharedStore = curatorMaintenanceStore();
   let updated = 0;
 
   try {
@@ -269,6 +272,7 @@ ${context}
  * 流程：按 tag 分组 → 同组内送 LLM → 检测矛盾 → 解决（保留更可靠的，标记另一个）
  */
 export async function resolveContradictions(): Promise<number> {
+  const sharedStore = curatorMaintenanceStore();
   let resolved = 0;
   const entries = sharedStore.list({ excludeArchived: true });
 

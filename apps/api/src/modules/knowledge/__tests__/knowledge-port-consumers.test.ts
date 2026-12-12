@@ -10,7 +10,9 @@ const consumers = [
   { file: 'modules/agent-loop/loop/loop-step.ts', call: 'knowledgePorts.track.recordOutcome' },
   { file: 'modules/knowledge/review-adapter.ts', call: 'knowledgePorts.lifecycle.promote' },
   { file: 'modules/knowledge/review-adapter.ts', call: 'knowledgePorts.lifecycle.demote' },
-  { file: 'modules/triage/triage.service.ts', call: 'knowledgePorts.resolve.createResolution' },
+  // M4 T2（2026-12）：triage 改经本模块 triage-knowledge-port 出口缝消费 resolve 能力
+  // （装配期 DI，bootstrap/module-sinks.ts 注入），resolve 的真实生产调用点随之落在组合根。
+  { file: 'bootstrap/module-sinks.ts', call: 'knowledgePorts.resolve.createResolution' },
   { file: 'modules/agent-auditor/auditor-rules.ts', call: 'knowledgePorts.measure.getStats' },
 ];
 

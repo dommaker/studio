@@ -5,8 +5,9 @@
  * 飞轮：失败 → eval case → harness 改进 → 回归验证 → 标记饱和。
  */
 
-import { channelConfigReadPort, getChannelMessageService } from '../../channels/index.js';
+import { channelConfigReadPort } from '../../../core/channel-config-read-port.js';
 import { listEvalCases, createEvalCase, updateEvalCase } from './eval-case-store.js';
+import { postKnowledgeInsight } from '../knowledge-insight-poster.js';
 import { logger } from '@dommaker/studio-shared/node';
 
 const SYSTEM_CHANNEL_NAME = '#系统';
@@ -244,10 +245,10 @@ export class EvalCaseGenerator {
         .map(([tag, count]) => `- ${tag}: ${count}`)
         .join('\n');
 
-      await getChannelMessageService().createAgentMessage(
-        channel.id,
-        'Auditor',
-        [
+      await postKnowledgeInsight({
+        channelId: channel.id,
+        author: 'Auditor',
+        content: [
           '## 📋 Eval Cases 已生成',
           '',
           `从 ${total} 个失败中生成 ${created} 个新 eval cases。`,
@@ -255,8 +256,8 @@ export class EvalCaseGenerator {
           '### 当前 Eval 分布',
           statsLines || '(无)',
         ].join('\n'),
-        { meta: { cardType: 'audit-report', source: 'eval-case-generator' } },
-      );
+        meta: { cardType: 'audit-report', source: 'eval-case-generator' },
+      });
     } catch { /* non-blocking */ }
   }
 }

@@ -12,6 +12,8 @@ export {
 export type { EvolutionAgentProfilePort } from './evolution-agent-profile-port.js';
 
 export { getConstraintReviewAdapter, submitConstraintUpgradeProposal } from './constraint-adapter.js';
+export { registerEvolutionChannelPoster } from './upgrade-note-poster.js';
+export type { EvolutionChannelPost, EvolutionChannelPoster } from './upgrade-note-poster.js';
 export { getEvolutionService } from './evolution.service.js';
 export { formatConstraintStats } from './format-constraint-stats.js';
 export { registerEvolutionReviewAdapter } from './review-adapter.js';

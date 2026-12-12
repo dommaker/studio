@@ -13,6 +13,7 @@
  * evolution 另有 stale——超期未审惰性终态，读侧归一保留原值）。
  */
 import { logger } from '../../utils/logger.js';
+import { ensureAuditorAdapterRegistered } from './auditor-source-port.js';
 import {
   getReviewProposalAdapter,
   listReviewProposalAdapters,
@@ -88,17 +89,17 @@ function toRow(
 const KNOWN_KINDS = ['distill', 'gc', 'memory', 'skill', 'knowledge', 'knowledge-retrieval-eval', 'auditor', 'evolution', 'constraint'] as const;
 
 async function ensureAdaptersRegistered(): Promise<void> {
-  const [skills, knowledge, auditor, memory] = await Promise.all([
+  const [skills, knowledge, memory] = await Promise.all([
     import('../skills/index.js'),
     import('../knowledge/index.js'),
-    import('../agent-auditor/index.js'),
     import('../role-memory/index.js'),
     import('../evolution/index.js'),
   ]);
   skills.getSkillReviewAdapter();
   knowledge.getKnowledgeReviewAdapter();
   knowledge.getRetrievalEvalReviewAdapter();
-  auditor.getAuditorReviewAdapter();
+  // M4 T8：agent-auditor 自助注册改经 caller-owned 出口缝（bootstrap 装配注入），不再动态 import
+  ensureAuditorAdapterRegistered();
   if (!getReviewProposalAdapter('memory')) memory.registerMemoryReviewAdapter();
   if (!getReviewProposalAdapter('evolution')) {
     const { getEvolutionService } = await import('../evolution/index.js');

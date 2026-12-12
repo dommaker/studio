@@ -20,9 +20,10 @@ import {
 import type { TriggerConfig } from '../trigger.types';
 import { workUnitSnapshotReader } from '../../workunit/index.js';
 import { initStore } from '../../../core/store.js';
+import { registerTriggerDecisionSink } from '../trigger-decision-sink';
+import { logger } from '@dommaker/studio-shared/node';
 
 const { decisionSpy } = vi.hoisted(() => ({ decisionSpy: vi.fn() }));
-vi.mock('../../audit-logs/agent-decision.js', () => ({ recordAgentDecision: decisionSpy }));
 
 const createTrigger: TriggerConfig = {
   id: 'trig-audit-create',
@@ -51,6 +52,7 @@ describe('trigger 触发决策埋点（#591）', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    registerTriggerDecisionSink(decisionSpy);
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trigger-audit-'));
     fileStore = initStore(tmpDir);
     setTriggerActionFileStore(fileStore);
@@ -63,6 +65,7 @@ describe('trigger 触发决策埋点（#591）', () => {
     scheduler.dispose();
     bus.clear();
     unregisterExecuteHandler('audit-test-handler');
+    registerTriggerDecisionSink(null);
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
@@ -143,5 +146,40 @@ describe('trigger 触发决策埋点（#591）', () => {
       status: 'failure',
       details: expect.objectContaining({ outcome: 'error', error: 'handler boom' }),
     }));
+  });
+
+  it('M4 T1：TriggerDecisionSink 未注册 → warn 一次 + 丢弃（触发链路照常执行）', async () => {
+    registerTriggerDecisionSink(null);
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    const handler = vi.fn().mockResolvedValue(undefined);
+    registerExecuteHandler('audit-test-handler', handler);
+    scheduler.registerTrigger(executeTrigger);
+
+    bus.publish('workunit.created', { id: 'wu-x' });
+    await vi.waitFor(() => expect(handler).toHaveBeenCalledTimes(1));
+    bus.publish('workunit.created', { id: 'wu-y' });
+    await vi.waitFor(() => expect(handler).toHaveBeenCalledTimes(2));
+
+    expect(decisionSpy).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('TriggerDecisionSink 未注册'));
+    warn.mockRestore();
+  });
+
+  it('M4 T1：sink 自身抛错 → 吞掉只记日志，不阻断触发链路', async () => {
+    registerTriggerDecisionSink(() => { throw new Error('sink boom'); });
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    const handler = vi.fn().mockResolvedValue(undefined);
+    registerExecuteHandler('audit-test-handler', handler);
+    scheduler.registerTrigger(executeTrigger);
+
+    bus.publish('workunit.created', { id: 'wu-x' });
+    await vi.waitFor(() => expect(handler).toHaveBeenCalledTimes(1));
+    await vi.waitFor(() =>
+      expect(warn).toHaveBeenCalledWith(
+        expect.objectContaining({ action: 'execute' }),
+        expect.stringContaining('decision sink failed'),
+      ));
+    warn.mockRestore();
   });
 });

@@ -40,6 +40,7 @@ import {
   type ReviewProposalAdapter,
 } from '../review-proposal/index.js';
 import { submitProposal } from '../review-proposal/index.js';
+import { postEvolutionChannelNote } from './upgrade-note-poster.js';
 import { runCmd } from './applier.js';
 import {
   DISCIPLINE_COUNT_WINDOW_DAYS,
@@ -460,8 +461,7 @@ async function postUpgradeMaterialNote(
       '',
       '下一步：请人工确认材料无应用内部信息（params 正则/glob 为原文带出），然后拿材料去 harness 仓开 issue——不自动开。',
     ].join('\n');
-    const { getChannelMessageService } = await import('../channels/index.js');
-    await getChannelMessageService().createAgentMessage(channel.id, 'Evolution', content);
+    await postEvolutionChannelNote({ channelId: channel.id, author: 'Evolution', content });
   } catch (err) {
     logger.warn('[Constraint] 升级材料回帖失败（不阻断 executed 结果）', { id: p.id, error: String(err) });
   }

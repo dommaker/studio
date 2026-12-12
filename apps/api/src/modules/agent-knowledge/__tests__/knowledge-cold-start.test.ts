@@ -58,13 +58,12 @@ vi.mock('@dommaker/harness', () => ({
   }),
 }));
 
-vi.mock('../../knowledge/knowledge-singletons.js', () => ({ sharedIngest: vi.fn(), sharedLifecycle: vi.fn(), sharedStore: {}, UNIFIED_KNOWLEDGE_DIR: '/tmp/knowledge' }));
-
 vi.mock('../../notifications/index.js', () => ({
   discordNotifier: { sendText: mockDiscordSendText },
 }));
 
 import { coldStartAll } from '../knowledge-cold-start.js';
+import { registerKnowledgeCuratorStorePort } from '../knowledge-store-port.js';
 
 const savedRepoDir = process.env.REPO_DIR;
 
@@ -72,6 +71,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   importerConfigs.length = 0;
   process.env.REPO_DIR = tmpProject;
+  registerKnowledgeCuratorStorePort({} as any);
 });
 
 afterAll(() => {

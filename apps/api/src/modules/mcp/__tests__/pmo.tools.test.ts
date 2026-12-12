@@ -2,19 +2,17 @@
  * pmo.tools 单元测试（T3 拆分新增，pre-commit TDD 门禁）。
  *
  * 覆盖 createProject / listProjects / getProjectStatus 三个 tool 的
- * schema 与 handler（projectService 动态 import 被 mock）。
+ * schema 与 handler（M4 T10 起 projectService 经 caller-owned 出口缝装配注入，
+ * 原动态 import 躲循环临时招退役）。
  */
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const mockCreate = vi.fn();
 const mockList = vi.fn();
 const mockGet = vi.fn();
 
-vi.mock('../../pmo/project.service.js', () => ({
-  projectService: { create: mockCreate, list: mockList, get: mockGet },
-}));
-
 import { pmoTools } from '../pmo.tools.js';
+import { registerMcpPmoServicePort } from '../pmo-service-port.js';
 
 function tool(name: string) {
   const t = pmoTools.find(t => t.name === name);
@@ -25,6 +23,11 @@ function tool(name: string) {
 describe('pmo.tools', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    registerMcpPmoServicePort({ create: mockCreate, list: mockList, get: mockGet });
+  });
+
+  afterEach(() => {
+    registerMcpPmoServicePort(null);
   });
 
   it('导出 3 个 tool，注册顺序不变', () => {
@@ -61,5 +64,15 @@ describe('pmo.tools', () => {
     mockGet.mockResolvedValue(null);
     await expect(tool('getProjectStatus').handler({ projectId: 'x' })).rejects.toThrow('Project not found');
     expect(tool('getProjectStatus').inputSchema.required).toEqual(['projectId']);
+  });
+
+  it('M4 T10：port 未注册 → 三个 tool 均抛装配缺失错误（fail-fast，不静默）', async () => {
+    registerMcpPmoServicePort(null);
+    const msg = /McpPmoServicePort 未注册/;
+
+    await expect(tool('createProject').handler({ title: 'T' })).rejects.toThrow(msg);
+    await expect(tool('listProjects').handler({})).rejects.toThrow(msg);
+    await expect(tool('getProjectStatus').handler({ projectId: 'p1' })).rejects.toThrow(msg);
+    expect(mockCreate).not.toHaveBeenCalled();
   });
 });

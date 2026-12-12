@@ -98,6 +98,7 @@ knowledge/
 - **上游**: `@dommaker/studio-shared`（FileStore / logger / modelGateway）
 - **下游**: `agents/*`（通过 knowledgeService.injectContext 注入 prompt）
 - **下游**: `channels/*`（conversation-handler）
+- **M4 T6（2026-12）**: knowledge→channels 边已切除——eval-case-generator / pattern-miner 的 #系统 insight 上报改经本模块 `knowledge-insight-poster.ts` 出口缝（bootstrap/module-sinks 装配期注入 channels createAgentMessage，未注册 warn 一次+丢弃）；pattern-miner 原动态 import 躲循环临时招退役，eval-case-generator 的 channelConfigReadPort 改直引 core 口
 
 ### 注意事项
 

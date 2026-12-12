@@ -22,9 +22,9 @@
  * requirements/channel-req-pmo.ts（channels 是 requirements 下游，派生查询须落在
  * requirements 可达位置），此处 re-export 保持既有引用面不变。
  */
+import { channelPmoProjectReadPort } from './pmo-project-read-port.js';
 import { execFile } from 'node:child_process';
 import { FileStore, stripTrailingSlashes } from '@dommaker/studio-shared';
-// P2-c 拆环：projectService 转闭包内动态 import（channels→pmo 静态边清零）
 import { listChannelReqPmoProjects, type ChannelReqPmoLink, type ProjectLike } from '../requirements/index.js';
 import { workUnitSnapshotReader } from '../workunit/index.js';
 import { getChannelConfigStore, getStore } from '../../core/store.js';
@@ -159,8 +159,8 @@ async function computeCandidateReposFresh(
 ): Promise<string[]> {
   const fileStore = deps.fileStore ?? getStore();
   const configStore = deps.configStore ?? getChannelConfigStore();
-  const getProject = deps.getProject ?? (async (id: string) => (await import('../pmo/index.js')).projectService.get(id));
-  const findChoreProject = deps.findChoreProject ?? (async (id: string) => (await import('../pmo/index.js')).projectService.findChoreProject(id));
+  const getProject = deps.getProject ?? channelPmoProjectReadPort().get;
+  const findChoreProject = deps.findChoreProject ?? channelPmoProjectReadPort().findChoreProject;
 
   // 基础序：默认工程（defaultPath）→ REQ 挂接 PMO（含多腿）→ 杂务 PMO
   const base: string[] = [];

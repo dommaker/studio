@@ -8,6 +8,7 @@
 import { skillStore } from '../../skills/index.js';
 import { sharedStore } from '../knowledge-singletons.js';
 import { listInteractionPatterns, parsePatternContent } from './pattern-entry.js';
+import { postKnowledgeInsight } from '../knowledge-insight-poster.js';
 import {
   resolveStudioEventsFile,
   parseStudioEventPayload,
@@ -122,7 +123,6 @@ export class PatternMiner {
           .slice(0, 3);
 
         if (activePatterns.length > 0) {
-          const { getChannelMessageService } = await import('../../channels/index.js');
           const sysChannels = await (await (await import('../../../core/channel-config-read-port.js')).channelConfigReadPort()).list({ name: '#系统' });
           const sysChannel = sysChannels[0] ?? null;
           if (sysChannel) {
@@ -130,10 +130,12 @@ export class PatternMiner {
               const d = parsePatternContent(e.content) ?? {};
               return `- **${e.title}**: ${d.insight || d.description} (置信度: ${Math.round((d.confidence || 0) * 100)}%)`;
             }).join('\n');
-            await getChannelMessageService().createAgentMessage(sysChannel.id, 'PatternMiner',
-              `发现 ${activePatterns.length} 个高置信度模式:\n${insightLines}`,
-              { meta: { cardType: 'pattern_insight', count: activePatterns.length } },
-            );
+            await postKnowledgeInsight({
+              channelId: sysChannel.id,
+              author: 'PatternMiner',
+              content: `发现 ${activePatterns.length} 个高置信度模式:\n${insightLines}`,
+              meta: { cardType: 'pattern_insight', count: activePatterns.length },
+            });
           }
         }
       } catch { /* non-blocking */ }

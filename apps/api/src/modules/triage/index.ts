@@ -7,4 +7,6 @@
 export { classifySystemError } from './error-class.js';
 export type { SystemTriageResult } from './error-class.js';
 export { getTriageService } from './triage.service.js';
+export { registerTriageKnowledgePort } from './triage-knowledge-port.js';
+export type { TriageKnowledgePort } from './triage-knowledge-port.js';
 export type { TriageIncidentInput, TriageIncidentType, TriageLogEntry } from './types.js';
