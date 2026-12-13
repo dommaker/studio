@@ -57,12 +57,44 @@ export const constraintResultItemSchema = z.object({
 /**
  * harness ConstraintCheckResult（checkConstraints 结果）——
  * 元素同上有意不同构（checkedAt: Date→ISO 串），schema 即正本。
+ *
+ * RunFacts 双模型（harness 五轴事实评估 studio 采用，2026-12）：旧键
+ * passed/errors/warnings/warningCount 保留，新增 schemaVersion/facts/结构化
+ * incomplete（全 optional，5.1 旧运行时缺省）。双模型一致性底线：incomplete 非空
+ * ⇒ passed=false；unknown 绝不投影成 satisfied:true（§8.6 反假绿）。
  */
 export const constraintCheckResultSchema = z.object({
   passed: z.boolean(),
   errors: z.array(constraintResultItemSchema),
   warnings: z.array(constraintResultItemSchema),
   warningCount: z.number(),
+  /** 五轴事实模型版本（schemaVersion 2 = RunFactReport 语义） */
+  schemaVersion: z.literal(2).optional(),
+  runId: z.string().optional(),
+  source: z.enum(['cli', 'http', 'mcp', 'library']).optional(),
+  policyHash: z.string().optional(),
+  /** 工具/配置是否无故障（对象违规/未评估不改变此值） */
+  executionSuccessful: z.boolean().optional(),
+  /** required 项是否全部完成可判定的评估（false ⇒ 消费方不得外推放行） */
+  evaluationComplete: z.boolean().optional(),
+  /** 逐项五轴检查事实（execution/finding/severity/reasonCode/evidence） */
+  facts: z.array(z.object({
+    ruleId: z.string(),
+    required: z.boolean(),
+    execution: z.enum(['not_run', 'completed', 'failed']),
+    finding: z.enum(['pass', 'fail', 'not_applicable', 'unknown']).optional(),
+    severity: z.enum(['error', 'warning', 'info']).optional(),
+    reasonCode: z.string().optional(),
+    evidence: z.array(z.string()),
+  }).passthrough()).optional(),
+  /** required 项未完成/无法判定的结构化清单（非空 ⇒ passed=false） */
+  incomplete: z.array(z.object({
+    ruleId: z.string(),
+    required: z.boolean(),
+    reasonCode: z.string(),
+    message: z.string(),
+    execution: z.enum(['not_run', 'completed', 'failed']),
+  }).passthrough()).optional(),
 }).passthrough();
 
 /** 生效约束条目（getEffectiveConstraints 投影；harness 3.0.0 起 Constraint.kind 出清，投影无该字段） */

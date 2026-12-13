@@ -25,6 +25,7 @@ import { ChangeLevel, ChangeRecord } from './types/change.types.js';
 import { changeHistoryService } from './change-history.service.js';
 
 import type { Checkpoint, CheckpointCheck, CheckpointContext, CheckpointValidator } from '@dommaker/harness';
+import { probeHarnessExport } from '../harness/index.js';
 import { logger } from '@dommaker/studio-shared/node';
 import { resolveHostPath } from '../../core/host-execution-policy.js';
 
@@ -114,12 +115,23 @@ export class GateCheckerService {
 
     // 4. 计算结果
     const passed = checks.every(c => c.passed);
-    const canProceed = passed || level === 'L1'; // L1 即使检查失败也可以继续
+    // canProceed 由 L1-L4/strictMode 独立决定（Q3 留 studio）：仅「harness 不可用
+    // 优雅降级」的跳过（details.skipped+reason=harness_unavailable）不阻断放行——
+    // 结构化路径的未执行/unknown 跳过（L3/L4 必检）与检查事实都不得被放行口径吞掉；
+    // 降级检查事实绝不伪装 passed（RunFacts 接线收尾修订）
+    const isGracefulSkip = (c: CheckResult) => {
+      const d = c.details as { skipped?: boolean; reason?: string } | undefined;
+      return d?.skipped === true && d.reason === 'harness_unavailable';
+    };
+    const canProceed = checks.every(c => c.passed || isGracefulSkip(c)) || level === 'L1'; // L1 即使检查失败也可以继续
 
-    // 5. 生成摘要
+    // 5. 生成摘要（跳过计数走结构化 details.skipped——不碰 message 文案，
+    //    2026-12 RunFacts 接线：harness 不可用降级、检查未执行两种跳过都带该标志）
+    const isSkipped = (c: CheckResult) =>
+      (c.details as { skipped?: boolean } | undefined)?.skipped === true;
     const passedCount = checks.filter(c => c.passed).length;
-    const failedCount = checks.length - passedCount;
-    const skippedCount = checks.filter(c => c.message.includes('跳过')).length;
+    const skippedCount = checks.filter(isSkipped).length;
+    const failedCount = checks.length - passedCount - skippedCount;
     
     let summary: string;
     if (passed) {
@@ -199,6 +211,12 @@ export class GateCheckerService {
 
   /**
    * 执行 Harness 通用检查
+   *
+   * RunFacts 接线（2026-12）：新 API（createProjectHarness）可用时经
+   * validateCheckpoints 走结构化五轴事实（reasonCode/evidence），检查未执行/无法
+   * 判定不再伪装 passed（details.skipped 结构化标注）；5.1 运行时兜底原
+   * CheckpointValidator 路径。harness 整体不可用时降级检查记 passed:false+
+   * skipped:true（不伪装通过），L1/L2 非严格放行由上层 canProceed 独立决定（Q3）。
    */
   private async runHarnessCheckpoint(
     type: HarnessCheckpointType,
@@ -206,18 +224,105 @@ export class GateCheckerService {
     level?: ChangeLevel,
     strictMode?: boolean
   ): Promise<CheckResult> {
+    // HTTP 不提供 workdir；文件检查统一绑定服务端项目根并解析符号链接真实目标。
+    // 越界路径在调用 Harness 前硬拒绝（resolveHostPath 抛错 → 判失败，零文件副作用）。
+    const workdir = process.cwd();
+    let safeConfig = config;
+    try {
+      const rawPath = (config as Record<string, unknown> | undefined)?.path;
+      if ((type === 'file_exists' || type === 'file_contains') && typeof rawPath === 'string' && rawPath) {
+        safeConfig = { ...config, path: resolveHostPath(workdir, rawPath) } as HarnessCheckConfig;
+      }
+    } catch (error) {
+      return {
+        type,
+        passed: false,
+        message: `Harness 检查失败: ${error instanceof Error ? error.message : String(error)}`,
+        details: { skipped: false },
+      };
+    }
+
+    // 结构化路径：ProjectHarness.validateCheckpoints（harness ≥6.0.0 未发布，RunFacts 报告）
+    const harness = await import('@dommaker/harness').catch(() => null);
+    const createProjectHarness = probeHarnessExport<{
+      (options?: Record<string, unknown>): {
+        validateCheckpoints: (request: {
+          checkpoints: Checkpoint[];
+          context?: Partial<CheckpointContext>;
+        }) => Promise<{ items: Array<{
+          ruleId: string;
+          execution: 'not_run' | 'completed' | 'failed';
+          finding?: 'pass' | 'fail' | 'not_applicable' | 'unknown';
+          reasonCode?: string;
+          evidence: string[];
+        }> }>;
+      };
+    }>(harness, 'createProjectHarness');
+    if (harness && typeof createProjectHarness === 'function') {
+      try {
+        const checkpoint: Checkpoint = {
+          id: `gate-${type}`,
+          checks: [this.buildHarnessCheck(type, safeConfig)],
+        };
+        const report = await createProjectHarness({}).validateCheckpoints({
+          checkpoints: [checkpoint],
+          context: { projectPath: workdir, workdir },
+        });
+        const fact = report.items[0];
+        if (!fact) {
+          // 显式传入的检查点必产 item；防御性兜底不当假绿
+          return {
+            type,
+            passed: false,
+            message: 'Harness 检查无结果返回',
+            details: { skipped: false, reason: 'no_fact' },
+          };
+        }
+        const skipped = fact.execution !== 'completed' || fact.finding === 'unknown';
+        const passed =
+          fact.execution === 'completed' &&
+          (fact.finding === 'pass' || fact.finding === 'not_applicable');
+        const evidenceText = fact.evidence.join('；');
+        return {
+          type,
+          passed,
+          message: passed
+            ? 'Harness 检查通过'
+            : skipped
+              ? `Harness 检查未执行/无法判定（${fact.reasonCode ?? 'unknown'}）`
+              : `Harness 检查失败${evidenceText ? `: ${evidenceText}` : ''}`,
+          details: {
+            harnessResult: report,
+            reasonCode: fact.reasonCode,
+            execution: fact.execution,
+            finding: fact.finding,
+            skipped,
+          },
+        };
+      } catch (error) {
+        return {
+          type,
+          passed: false,
+          message: `Harness 检查失败: ${error instanceof Error ? error.message : String(error)}`,
+          details: { skipped: false },
+        };
+      }
+    }
+
     const validator = await getHarnessValidator();
 
     if (!validator) {
       // 判断是否允许跳过
       const allowSkip = !strictMode && (level === 'L1' || level === 'L2');
-      
+
       if (allowSkip) {
-        // L1/L2 非严格模式：优雅降级
+        // L1/L2 非严格模式：优雅降级——检查事实绝不伪装 passed（passed=false +
+        // details.skipped 结构化标注）；放行与否由上层 canProceed（L1-L4/strictMode）
+        // 独立决定，两种口径不互相污染
         return {
           type,
-          passed: true,
-          message: 'Harness 不可用，已跳过（L1/L2 允许）',
+          passed: false,
+          message: 'Harness 不可用，检查未执行（L1/L2 允许跳过）',
           details: { skipped: true, reason: 'harness_unavailable' },
         };
       }
@@ -232,14 +337,6 @@ export class GateCheckerService {
     }
 
     try {
-      // HTTP 不提供 workdir；文件检查统一绑定服务端项目根并解析符号链接真实目标。
-      const workdir = process.cwd();
-      let safeConfig = config;
-      const rawPath = (config as Record<string, unknown> | undefined)?.path;
-      if ((type === 'file_exists' || type === 'file_contains') && typeof rawPath === 'string' && rawPath) {
-        safeConfig = { ...config, path: resolveHostPath(workdir, rawPath) } as HarnessCheckConfig;
-      }
-
       const checkpoint: Checkpoint = {
         id: `gate-${type}`,
         checks: [this.buildHarnessCheck(type, safeConfig)],

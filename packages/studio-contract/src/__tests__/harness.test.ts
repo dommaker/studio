@@ -139,6 +139,45 @@ describe('响应壳', () => {
     expect(checkConstraintsResponseSchema.parse({ data: result }).data.strippedEvidenceFlags).toEqual(['hasRequirement']);
   });
 
+  it('check-constraints：RunFacts 双模型（旧键保留 + facts/结构化 incomplete 新增）', () => {
+    // 旧 5.1 形态（无新键）向后兼容
+    const legacy = { passed: true, errors: [], warnings: [], warningCount: 0 };
+    expect(checkConstraintsResultSchema.parse(legacy)).toEqual(legacy);
+    // 新形态：incomplete 非空 ⇒ passed=false 的响应原样收（schema 锚形状，一致性由生产层保证）
+    const runFacts = {
+      passed: false,
+      errors: [{
+        id: 'no_completion', satisfied: false, skipped: true,
+        severity: 'error', reasonCode: 'ChangedFilesNotWired', message: 'm',
+      }],
+      warnings: [],
+      warningCount: 0,
+      schemaVersion: 2,
+      runId: 'run-1',
+      source: 'http',
+      policyHash: 'ph',
+      executionSuccessful: true,
+      evaluationComplete: false,
+      facts: [{
+        ruleId: 'no_completion', required: true, execution: 'completed',
+        finding: 'unknown', reasonCode: 'ChangedFilesNotWired', evidence: ['e'],
+      }],
+      incomplete: [{
+        ruleId: 'no_completion', required: true, reasonCode: 'ChangedFilesNotWired',
+        message: 'm', execution: 'completed',
+      }],
+    };
+    const parsed = checkConstraintsResponseSchema.parse({ data: runFacts });
+    expect(parsed.data.schemaVersion).toBe(2);
+    expect(parsed.data.incomplete).toHaveLength(1);
+    expect(parsed.data.facts?.[0]).toMatchObject({ finding: 'unknown', execution: 'completed' });
+    // facts 项非 fail 不带 severity 的合法组合也收（SARIF §3.27.10 对齐）
+    expect(checkConstraintsResultSchema.parse({
+      ...legacy,
+      facts: [{ ruleId: 'a', required: true, execution: 'completed', finding: 'pass', evidence: [] }],
+    }).facts).toHaveLength(1);
+  });
+
   it('health → { data: { status, harness, constraintsActive } }', () => {
     const h = { status: 'ok', harness: 'connected', constraintsActive: true };
     expect(harnessHealthResultSchema.parse(h)).toEqual(h);

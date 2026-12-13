@@ -9,8 +9,8 @@
  * - POST /constraints/:id/rollback    撤销 retire：harness reactivateConstraint 库函数直调（#766）
  * - POST /constraints/propose-upgrade 升级提案发起（ADR-0033 子项 8）：校验应用层约束 →
  *   建 constraint kind 提案卡（action='upgrade'）；approve 后 pack-proposal 打包脱敏材料
- * - POST /check-constraints           M2 质量门：collectConstraints 返回完整 errors/warnings，
- *   500 只留真实 harness 故障（#748）
+ * - POST /check-constraints           M2 质量门：RunFacts 接线（collectConstraintFacts
+ *   source=http，5.1 降级 legacy 归一化），响应带 facts/结构化 incomplete（2026-12）
  *
  * 0.17.0 移除：ConstraintRegistry（layer/deprecationStatus/permanent 概念随之删除）、
  * POST /constraints/:id/degrade、POST /constraints/:id/schedule（deprecationSchedule 删除）。
@@ -42,11 +42,10 @@ import {
   buildConstraintsUsageReport,
   listRetiredConstraints,
   reactivateConstraint,
-  type ConstraintCheckResult,
-  type ConstraintResult,
 } from '@dommaker/harness';
 
 import { defineRoute, HttpError } from '../../core/http.js';
+import { collectConstraintFacts, toCheckConstraintsWire } from './run-facts.js';
 import {
   constraintIdParamsSchema,
   proposeUpgradeBodySchema,
@@ -72,18 +71,6 @@ import { logger } from '@dommaker/studio-shared/node';
 export const constraintsRoutes = Router();
 
 const HARNESS_UNAVAILABLE = () => new HttpError(503, 'SERVICE_UNAVAILABLE', 'Harness not available');
-
-function constraintResultWire(result: ConstraintResult) {
-  return { ...result, message: result.message ?? '' };
-}
-
-function constraintCheckWire(result: ConstraintCheckResult) {
-  return {
-    ...result,
-    errors: result.errors.map(constraintResultWire),
-    warnings: result.warnings.map(constraintResultWire),
-  };
-}
 
 /** 项目根（harness 配置 .harness/ 所在目录）：与 harness CLI 一致，缺省 process.cwd() */
 function projectRoot(): string {
@@ -268,7 +255,11 @@ constraintsRoutes.post('/constraints/:id/rollback', defineRoute(
 
 /**
  * POST /api/v1/harness/check-constraints
- * M2: RequirementsDoc quality gate — run non-throwing constraint check for UI
+ * M2: RequirementsDoc quality gate — run non-throwing constraint check for UI.
+ * RunFacts 接线（2026-12）：经 collectConstraintFacts(source=http) 统一走
+ * createProjectHarness（新 API）或 legacy 归一化（5.1 降级），响应带
+ * schemaVersion/facts/结构化 incomplete；incomplete 非空 ⇒ passed=false，
+ * 未评估项绝不投影 satisfied:true（反假绿，架构评估 §3.2/§8.6）。
  */
 constraintsRoutes.post('/check-constraints', defineRoute(
   { body: checkConstraintsBodySchema, response: checkConstraintsResponseSchema },
@@ -285,7 +276,7 @@ constraintsRoutes.post('/check-constraints', defineRoute(
       projectPath: body.projectPath,
       hasRequirement: body.hasRequirement,
     });
-    const result = await harnessModule!.collectConstraints(sanitized.context);
-    return { ...constraintCheckWire(result), ...downgradeAnnotation(sanitized.strippedFlags) };
+    const facts = await collectConstraintFacts(sanitized.context, 'http');
+    return { ...toCheckConstraintsWire(facts), ...downgradeAnnotation(sanitized.strippedFlags) };
   },
 ));

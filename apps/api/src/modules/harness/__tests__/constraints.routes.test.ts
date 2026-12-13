@@ -42,13 +42,25 @@ vi.mock('@dommaker/harness', async (importOriginal) => {
   ];
   return {
     ...actual,
+    // RunFacts 接线（2026-12）：本文件测 legacy 5.1 归一化/降级路径——显式钉住
+    // createProjectHarness=undefined，防止 spread actual 把新 API 带进来改变被测路径；
+    // 新 API 结构化路径由 gate-checker.run-facts.test.ts 与 harness-integration 覆盖。
+    createProjectHarness: undefined,
     getEffectiveConstraints: () => store,
     listRetiredConstraints: mockListRetiredConstraints,
     reactivateConstraint: mockReactivateConstraint,
-    collectConstraints: async (opts: { operation: string }) => {
+    collectConstraints: async (opts: { operation: string }, options?: { onTrace?: (r: unknown) => void }) => {
       collectConstraintsCalls.push(opts as Record<string, unknown>);
+      const emit = (result: { errors: unknown[]; warnings: unknown[] }) => {
+        // 镜像真实 5.1 包根快捷函数：执行后逐条回调 onTrace（trace 落盘通道）
+        if (options?.onTrace) {
+          for (const r of result.errors) options.onTrace(r);
+          for (const r of result.warnings) options.onTrace(r);
+        }
+        return result;
+      };
       if (opts.operation === 'simulate-violation') {
-        return {
+        return emit({
           passed: false,
           operation: opts.operation,
           errors: [
@@ -67,10 +79,28 @@ vi.mock('@dommaker/harness', async (importOriginal) => {
             { id: 'second_warning', severity: 'warning', satisfied: false, message: '第二个警告', checkedAt: new Date() },
           ],
           warningCount: 2,
-        };
+        });
       }
       if (opts.operation === 'simulate-error') throw new Error('harness down');
-      return { passed: true, operation: opts.operation, errors: [], warnings: [], warningCount: 0 };
+      if (opts.operation === 'simulate-skip') {
+        // 5.1 skip 形态：satisfied:true 包装（旧口径假绿源），归一化层必须判 unknown
+        return emit({
+          passed: true,
+          operation: opts.operation,
+          errors: [{
+            id: 'no_completion_without_verification',
+            severity: 'error',
+            satisfied: true,
+            skipped: true,
+            message: '变更清单未接线，无法核对证据新鲜度，本次未评估',
+            evidence: [],
+            checkedAt: new Date(),
+          }],
+          warnings: [],
+          warningCount: 0,
+        });
+      }
+      return emit({ passed: true, operation: opts.operation, errors: [], warnings: [], warningCount: 0 });
     },
   };
 });
@@ -320,7 +350,7 @@ describe('constraints.routes', () => {
     fs.rmSync(path.join(process.cwd(), '.harness'), { recursive: true, force: true });
   });
 
-  it('POST /check-constraints 400 without operation / 200 with', async () => {
+  it('POST /check-constraints 400 without operation / 200 with（RunFacts 双模型：旧键 + facts/incomplete）', async () => {
     const bad = await api('POST', '/check-constraints', {});
     expect(bad.status).toBe(400);
     // 必填收 zod（批次 6/7）：错误统一 { error: { code, message } }
@@ -329,7 +359,12 @@ describe('constraints.routes', () => {
 
     const ok = await api('POST', '/check-constraints', { operation: 'create-requirement' });
     expect(ok.status).toBe(200);
-    expect(ok.json.data).toEqual({ passed: true, operation: 'create-requirement', errors: [], warnings: [], warningCount: 0 });
+    expect(ok.json.data).toMatchObject({
+      passed: true, errors: [], warnings: [], warningCount: 0,
+      schemaVersion: 2, source: 'http', evaluationComplete: true, executionSuccessful: true,
+      facts: [], incomplete: [],
+    });
+    expect(ok.json.data.runId).toBeTruthy();
   });
 
   it('POST /check-constraints 剥离请求体自报的 hasRequirement（#641），响应标注降级', async () => {
@@ -358,6 +393,57 @@ describe('constraints.routes', () => {
     expect(res.json.data.errors[0].message).toContain('禁止无验证声明完成');
     expect(res.json.data.errors[0].evidence).toEqual(['未运行验证：.harness/evidence 无测试输出记录']);
     expect(res.json.data).not.toHaveProperty('violationPartialView');
+    // RunFacts 双模型：逐项事实与旧桶一致（fail 项 satisfied:false），incomplete 为空
+    expect(res.json.data.schemaVersion).toBe(2);
+    expect(res.json.data.incomplete).toEqual([]);
+    expect(res.json.data.facts.filter((f: { finding: string }) => f.finding === 'fail').map((f: { ruleId: string }) => f.ruleId)).toEqual([
+      'no_completion_without_verification',
+      'second_error',
+      'first_warning',
+      'second_warning',
+    ]);
+  });
+
+  it('POST /check-constraints：5.1 降级时 legacy skip 项归一化为 unknown——incomplete 非空且 passed=false（反假绿）', async () => {
+    // 覆盖「没查成」降级：mock（collectConstraints 工厂）对 simulate-skip 返回
+    // satisfied+skipped（5.1 skip 形态）→ 归一化层必须判 unknown（绝不 satisfied:true），
+    // wire 双模型不矛盾（incomplete 非空 ⇒ passed=false）。
+    const res = await api('POST', '/check-constraints', { operation: 'simulate-skip' });
+    expect(res.status).toBe(200);
+    expect(res.json.data.passed).toBe(false);
+    expect(res.json.data.evaluationComplete).toBe(false);
+    expect(res.json.data.incomplete).toEqual([
+      expect.objectContaining({
+        ruleId: 'no_completion_without_verification',
+        required: true,
+        reasonCode: 'ChangedFilesNotWired',
+      }),
+    ]);
+    // 旧桶可见但绝不 satisfied:true（unknown 以 satisfied:false+skipped:true 投影）
+    const item = res.json.data.errors.find((e: { id: string }) => e.id === 'no_completion_without_verification');
+    expect(item).toMatchObject({ satisfied: false, skipped: true });
+    const fact = res.json.data.facts.find((f: { ruleId: string }) => f.ruleId === 'no_completion_without_verification');
+    expect(fact).toMatchObject({ finding: 'unknown', reasonCode: 'ChangedFilesNotWired' });
+  });
+
+  it('POST /check-constraints：检查轨迹经既有 TraceCollector 装配实际落盘（锚定请求项目根，不写全局 cwd）', async () => {
+    // RunFacts 接线：collectConstraintFacts 缺省复用 runtime.getCollector() 单例——
+    // 与 /traces 读取同一数据目录纪律。本文件 beforeAll 已 chdir 到 tmp 家目录，
+    // 轨迹必须落在 tmp 项目根 .harness/logs/traces.log（生产 = API 进程 cwd 项目根）。
+    await api('POST', '/check-constraints', { operation: 'simulate-skip' });
+    await api('POST', '/check-constraints', { operation: 'simulate-violation' });
+    const logFile = path.join(process.cwd(), '.harness', 'logs', 'traces.log');
+    expect(fs.existsSync(logFile)).toBe(true);
+    const traces = fs.readFileSync(logFile, 'utf-8').trim().split('\n')
+      .map(line => JSON.parse(line));
+    // skip（没查成）与 fail（查实违规）都不丢
+    expect(traces.some(t => t.constraintId === 'no_completion_without_verification' && t.result === 'skip')).toBe(true);
+    expect(traces.some(t => t.constraintId === 'no_completion_without_verification' && t.result === 'fail')).toBe(true);
+    expect(traces.some(t => t.constraintId === 'first_warning' && t.result === 'fail')).toBe(true);
+    for (const t of traces) {
+      expect(['pass', 'fail', 'skip']).toContain(t.result);
+      expect(String(t.operation)).toMatch(/^simulate-/);
+    }
   });
 
   it('POST /check-constraints：违规路径保留 #641 strippedEvidenceFlags 标注', async () => {

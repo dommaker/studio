@@ -30,11 +30,11 @@ import {
   buildConstraintsUsageReport,
   CANDIDATE_KIND_LABEL,
   CONSTRAINTS,
-  getEffectiveConstraints,
   type ConstraintsUsageReport,
 } from '@dommaker/harness';
 import { FileStore } from '@dommaker/studio-shared';
 import { logger } from '@dommaker/studio-shared/node';
+import { readConstraintCatalogEntries } from './constraint-views.js';
 import { appendIncidents, loadIncidentLedger } from './incident-ledger.js';
 import {
   collectDisciplineIncidents,
@@ -261,9 +261,11 @@ async function disciplineSignalCounts(
   const config = await loadDisciplineSignalConfig(deps.paths.repoRoot);
   if (!config || config.signals.length === 0) return { collected: 0, counts: [] };
   const disciplineRuleIds = new Set(
-    getEffectiveConstraints(deps.paths.repoRoot)
-      .filter(c => c.channel === 'discipline')
-      .map(c => c.id),
+    // catalog 视图全量（含 discipline 登记条目）——只读可执行面会让 discipline
+    // 从进化视野消失（§8.9）；5.1 降级 getEffectiveConstraints 同口径
+    (await readConstraintCatalogEntries(deps.paths.repoRoot))
+      .filter(e => e.channel === 'discipline')
+      .map(e => e.id),
   );
   if (disciplineRuleIds.size === 0) return { collected: 0, counts: [] };
 

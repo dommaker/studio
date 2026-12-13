@@ -23,7 +23,7 @@
 | `task.tools.ts` | 5 | getTaskBoard / createTask / assignTask / updateTaskStatus / getTaskStats |
 | `economy.tools.ts` | 1 | getBalance |
 | `spec.tools.ts` | 4 | createSpec / approveSpec / getSpecStatus / listSpecs |
-| `safety.tools.ts` | 1 | checkConstraint（checkGuardrail/getSandboxLevel 已随 harness 1.2.0 ADR-0003 删除；#641 起剥离调用方自报的 has* 证据标志，降级标注 strippedEvidenceFlags；#748 起用 collectConstraints 汇总全部 error/warning 违规，harnessUnavailable 只留给真实调不通 harness） |
+| `safety.tools.ts` | 1 | checkConstraint（checkGuardrail/getSandboxLevel 已随 harness 1.2.0 ADR-0003 删除；#641 起剥离调用方自报的 has* 证据标志，降级标注 strippedEvidenceFlags；#748 起用 collectConstraints 汇总全部 error/warning 违规，harnessUnavailable 只留给真实调不通 harness）。**2026-12 RunFacts 接线**：改经 `collectConstraintFacts(source=mcp)` + `evaluateConstraintPolicy`（harness 模块 constraint-policy.ts）——required unknown→review+allowed:false（绝不放行）、fail/failed/not_run→deny+false、warning fail→warn（仅 warning fail 可 allow）、附机器可读 nextAction / policyOutcome / incomplete / facts；violations 计数口径 = 全部非放行事实（fail+unknown+execution failed/not_run，failed/not_run 被准确描述不藏进 facts）；5.1 运行时走 legacy 归一化同口径，检查轨迹经 collectConstraintFacts 落盘通道写 traces.log |
 | `system.tools.ts` | 2 | systemHealth / emitEvent |
 | `devops.tools.ts` | 1 | publishPackage |
 | `skill.tools.ts` | 1 | loadSkill |

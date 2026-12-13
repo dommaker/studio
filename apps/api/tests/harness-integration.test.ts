@@ -18,6 +18,11 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { checkConstraints, ConstraintViolationError } from '@dommaker/harness';
+import {
+  collectConstraintFacts,
+  normalizeLegacyResult,
+  toCheckConstraintsWire,
+} from '../src/modules/harness/index.js';
 
 // 合规 context 基座（全部 error 级约束字段通过；projectPath 由各场景注入）
 const PASSING_CTX = {
@@ -166,13 +171,167 @@ describe('AS-003: harness 约束检查集成', () => {
       }
     });
 
-    it('变更清单未接线（changedFiles 缺省）→ 显式降级 skip 不放行不违规', async () => {
+    it('变更清单未接线（changedFiles 缺省）→ 未评估不放行：unknown + passed=false（翻转旧假绿）', async () => {
+      // 旧断言（passed=true + skipped satisfied:true）固化了「没查成=放行」假绿链
+      // （架构评估 §3.2 点名本用例标题与断言相反）。RunFacts 接线后归一化层必须判
+      // unknown：evaluationComplete=false、wire passed=false，且绝不 satisfied:true。
       const root = mkProject(true);
       try {
-        const result = await checkConstraints({ ...PASSING_CTX, projectPath: root });
-        expect(result.passed).toBe(true);
-        const item = result.errors.find(il => il.id === 'no_completion_without_verification');
-        expect(item?.skipped).toBe(true);
+        const facts = await collectConstraintFacts(
+          { ...PASSING_CTX, projectPath: root },
+          'library',
+        );
+        expect(facts.evaluationComplete).toBe(false);
+        expect(facts.incomplete).toEqual([
+          expect.objectContaining({ ruleId: 'no_completion_without_verification' }),
+        ]);
+        const wire = toCheckConstraintsWire(facts);
+        expect(wire.passed).toBe(false);
+        const item = wire.errors.find(e => e.id === 'no_completion_without_verification');
+        expect(item).toMatchObject({ satisfied: false, skipped: true });
+        expect(wire.facts.find(f => f.ruleId === 'no_completion_without_verification'))
+          .toMatchObject({ finding: 'unknown' });
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe('跨入口规范化事实一致（HTTP/MCP/包根同一 fixture）', () => {
+    it('同 fixture 逐项五轴事实一致（source/runId 除外）；required 未评估永不放行', async () => {
+      // 验收：四入口同一 fixture 结论一致（§11）。包根 legacy 归一化 vs
+      // collectConstraintFacts(http/mcp)——5.1 下降级同链；新 API 发布后经
+      // createProjectHarness 走 RunFactory 装配，归一化层仍收敛到同一 wire 形。
+      const root = mkProject(true);
+      try {
+        const ctx = { ...PASSING_CTX, projectPath: root, changedFiles: [] as string[] };
+        const lib = normalizeLegacyResult(await checkConstraints(ctx), 'library');
+        const http = await collectConstraintFacts(ctx, 'http');
+        const mcp = await collectConstraintFacts(ctx, 'mcp');
+
+        const shape = (f: typeof lib) =>
+          f.items
+            .map(i => `${i.ruleId}|${i.required}|${i.execution}|${i.finding ?? ''}`)
+            .sort();
+        expect(shape(http)).toEqual(shape(lib));
+        expect(shape(mcp)).toEqual(shape(lib));
+        expect(http.evaluationComplete).toBe(lib.evaluationComplete);
+        expect(http.executionSuccessful).toBe(lib.executionSuccessful);
+        expect(http.source).toBe('http');
+        expect(mcp.source).toBe('mcp');
+        // 合规 fixture：评估完整 ⇒ 三入口 passed 均 true
+        expect(toCheckConstraintsWire(http).passed).toBe(true);
+        expect(toCheckConstraintsWire(mcp).passed).toBe(true);
+        expect(toCheckConstraintsWire(lib).passed).toBe(true);
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    it('同 fixture 含未评估项时：HTTP/MCP 两入口 passed 均 false（绝不放行 unknown）', async () => {
+      const root = mkProject(true);
+      try {
+        const ctx = { ...PASSING_CTX, projectPath: root }; // changedFiles 缺省 = 未接线
+        const http = await collectConstraintFacts(ctx, 'http');
+        const mcp = await collectConstraintFacts(ctx, 'mcp');
+        for (const facts of [http, mcp]) {
+          expect(facts.evaluationComplete).toBe(false);
+          expect(toCheckConstraintsWire(facts).passed).toBe(false);
+          expect(facts.incomplete.map(i => i.ruleId))
+            .toContain('no_completion_without_verification');
+        }
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    });
+  });
+
+  describe('trace 落盘（RunFacts 接线注入真实 TraceCollector，按项目根锚定）', () => {
+    it('source=http 的检查把 trace 实际写进项目根 traces.log；skip/unknown 不丢（5.1 legacy 与 6.0 新 API 双模）', async () => {
+      // 验收：HTTP/MCP 入口的 v2 trace 真正落盘。注入缝显式给一枚锚定 tmp 项目根的
+      // 真实 TraceCollector（不写全局 cwd）——生产默认装配 = per-root 收集器缓存，
+      // 按 context.projectPath 锚定（同根复用、异根隔离，不经 runtime 全局单例）。
+      // changedFiles 缺省 = 未接线：no_completion 判 skip/unknown，轨迹必须落盘（「没查成」不丢）。
+      const root = mkProject(true);
+      try {
+        const harness = await import('@dommaker/harness');
+        const recorder = new harness.TraceCollector({ projectPath: root });
+        const facts = await collectConstraintFacts(
+          { ...PASSING_CTX, projectPath: root },
+          'http',
+          { traceRecorder: recorder },
+        );
+        expect(facts.evaluationComplete).toBe(false);
+
+        const logFile = path.join(root, '.harness', 'logs', 'traces.log');
+        expect(fs.existsSync(logFile)).toBe(true);
+        const traces = fs.readFileSync(logFile, 'utf-8').trim().split('\n')
+          .map(line => JSON.parse(line));
+        expect(traces.length).toBeGreaterThan(0);
+        for (const t of traces) {
+          expect(t.constraintId).toBeTruthy();
+          expect(t.operation).toBe('code_implementation');
+          expect(t.projectPath).toBe(root);
+          expect(['pass', 'fail', 'skip']).toContain(t.result);
+        }
+        // 「没查成」不丢：至少一条 skip 轨迹（no_completion 未接线）
+        expect(traces.some(t => t.result === 'skip')).toBe(true);
+        // 新 API 模式（临时链 6.0 构建产物跑本文件时）：v2 trace 带 runId/source，
+        // source=http 由 RunFactory traceRunMeta 写入
+        if (typeof harness.createProjectHarness === 'function') {
+          expect(traces.every(t => t.source === 'http')).toBe(true);
+          expect(traces.every(t => typeof t.runId === 'string' && t.runId.length > 0)).toBe(true);
+        }
+      } finally {
+        fs.rmSync(root, { recursive: true, force: true });
+      }
+    });
+
+    it('默认装配按 context.projectPath 锚定：两个项目根各写各的 traces.log，同根复用、异根隔离', async () => {
+      // 终审残留修复：默认 trace 记录器必须锚定被检项目根——不能把项目 B 的轨迹
+      // 写进进程 cwd 项目 A。不显式传 traceRecorder（走 per-root 收集器缓存），
+      // 也不 chdir：rootA/rootB 都必须各自落自己的 .harness/logs/traces.log。
+      const rootA = mkProject(true);
+      const rootB = mkProject(true);
+      const readTraces = (root: string) =>
+        fs.readFileSync(path.join(root, '.harness', 'logs', 'traces.log'), 'utf-8')
+          .trim().split('\n').map(line => JSON.parse(line));
+      try {
+        await collectConstraintFacts({ ...PASSING_CTX, projectPath: rootA, changedFiles: [] }, 'http');
+        await collectConstraintFacts({ ...PASSING_CTX, projectPath: rootB, changedFiles: [] }, 'mcp');
+
+        const logA = path.join(rootA, '.harness', 'logs', 'traces.log');
+        const logB = path.join(rootB, '.harness', 'logs', 'traces.log');
+        expect(fs.existsSync(logA)).toBe(true);
+        expect(fs.existsSync(logB)).toBe(true);
+        const tracesA = readTraces(rootA);
+        const tracesB = readTraces(rootB);
+        expect(tracesA.length).toBeGreaterThan(0);
+        expect(tracesB.length).toBeGreaterThan(0);
+        // 异根隔离：每条轨迹只带自己项目根，零串写
+        expect(tracesA.every(t => t.projectPath === rootA)).toBe(true);
+        expect(tracesB.every(t => t.projectPath === rootB)).toBe(true);
+
+        // 同根复用：再跑 rootA，仍累积进同一文件（同一收集器实例，不是每跑新建）
+        await collectConstraintFacts({ ...PASSING_CTX, projectPath: rootA, changedFiles: [] }, 'http');
+        expect(readTraces(rootA).length).toBeGreaterThan(tracesA.length);
+        // rootB 不被 rootA 的复跑影响
+        expect(readTraces(rootB).length).toBe(tracesB.length);
+      } finally {
+        fs.rmSync(rootA, { recursive: true, force: true });
+        fs.rmSync(rootB, { recursive: true, force: true });
+      }
+    });
+
+    it('traceRecorder:null 显式关闭落盘（调用方控副作用授权）', async () => {
+      const root = mkProject(true);
+      try {
+        await collectConstraintFacts(
+          { ...PASSING_CTX, projectPath: root, changedFiles: [] },
+          'mcp',
+          { traceRecorder: null },
+        );
+        expect(fs.existsSync(path.join(root, '.harness', 'logs', 'traces.log'))).toBe(false);
       } finally {
         fs.rmSync(root, { recursive: true, force: true });
       }

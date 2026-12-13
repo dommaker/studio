@@ -24,8 +24,8 @@
  * 不写任何配置文件。
  */
 import { randomUUID } from 'node:crypto';
-import { getEffectiveConstraints } from '@dommaker/harness';
 import { submitProposal, type ReviewProposalAdapter } from '../review-proposal/index.js';
+import { readConstraintCatalogEntries } from './constraint-views.js';
 import type { IncidentEntry } from './incident-ledger.js';
 import {
   DISCIPLINE_COUNT_WINDOW_DAYS,
@@ -244,7 +244,9 @@ export async function scanDisciplinePromotions(
   const consumed = new Set(
     existing.filter(p => p.action === 'promote' && p.constraintId).map(p => p.constraintId),
   );
-  const effective = getEffectiveConstraints(options.repoRoot);
+  // catalog 视图全量（含 discipline 登记条目）——只读可执行面会让 discipline
+  // 从晋升视野消失（§8.9）；5.1 降级 getEffectiveConstraints 同口径
+  const effective = await readConstraintCatalogEntries(options.repoRoot);
   const created: ConstraintProposal[] = [];
   let posted = 0;
 
