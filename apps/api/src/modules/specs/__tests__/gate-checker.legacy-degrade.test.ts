@@ -1,8 +1,7 @@
 /**
  * GateCheckerService legacy 降级路径测试（RunFacts 接线收尾修订，2026-12）。
  *
- * mock 形态 = 5.1 生产运行时：无 createProjectHarness（probe 降级）、无
- * CheckpointValidator（getHarnessValidator 得 null → harness 不可用分支）。
+ * mock 形态 = 无 CheckpointValidator（getHarnessValidator 得 null → harness 不可用分支）。
  * 验收（终审问题 3）：
  * - harness 不可用时检查事实绝不伪装 passed：passed=false + details.skipped=true；
  * - canProceed 继续由 L1-L4/strictMode 独立决定：L1/L2 非严格可放行，L3/L4 与
@@ -11,9 +10,6 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
 vi.mock('@dommaker/harness', () => ({
-  // 显式钉住两键为 undefined：probeHarnessExport 对 undefined 值按「缺新 API」降级，
-  // getHarnessValidator 对 undefined 构造器得 null（与 5.1 真实运行时同形状）
-  createProjectHarness: undefined,
   CheckpointValidator: undefined,
 }));
 

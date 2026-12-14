@@ -25,7 +25,6 @@ import { ChangeLevel, ChangeRecord } from './types/change.types.js';
 import { changeHistoryService } from './change-history.service.js';
 
 import type { Checkpoint, CheckpointCheck, CheckpointContext, CheckpointValidator } from '@dommaker/harness';
-import { probeHarnessExport } from '../harness/index.js';
 import { logger } from '@dommaker/studio-shared/node';
 import { resolveHostPath } from '../../core/host-execution-policy.js';
 
@@ -212,11 +211,9 @@ export class GateCheckerService {
   /**
    * 执行 Harness 通用检查
    *
-   * RunFacts 接线（2026-12）：新 API（createProjectHarness）可用时经
-   * validateCheckpoints 走结构化五轴事实（reasonCode/evidence），检查未执行/无法
-   * 判定不再伪装 passed（details.skipped 结构化标注）；5.1 运行时兜底原
-   * CheckpointValidator 路径。harness 整体不可用时降级检查记 passed:false+
-   * skipped:true（不伪装通过），L1/L2 非严格放行由上层 canProceed 独立决定（Q3）。
+   * 当前经 5.1 CheckpointValidator 执行。harness 整体不可用时降级检查记
+   * passed:false + skipped:true（不伪装通过），L1/L2 非严格放行由上层
+   * canProceed 独立决定（Q3）。
    */
   private async runHarnessCheckpoint(
     type: HarnessCheckpointType,
@@ -240,73 +237,6 @@ export class GateCheckerService {
         message: `Harness 检查失败: ${error instanceof Error ? error.message : String(error)}`,
         details: { skipped: false },
       };
-    }
-
-    // 结构化路径：ProjectHarness.validateCheckpoints（harness ≥6.0.0 未发布，RunFacts 报告）
-    const harness = await import('@dommaker/harness').catch(() => null);
-    const createProjectHarness = probeHarnessExport<{
-      (options?: Record<string, unknown>): {
-        validateCheckpoints: (request: {
-          checkpoints: Checkpoint[];
-          context?: Partial<CheckpointContext>;
-        }) => Promise<{ items: Array<{
-          ruleId: string;
-          execution: 'not_run' | 'completed' | 'failed';
-          finding?: 'pass' | 'fail' | 'not_applicable' | 'unknown';
-          reasonCode?: string;
-          evidence: string[];
-        }> }>;
-      };
-    }>(harness, 'createProjectHarness');
-    if (harness && typeof createProjectHarness === 'function') {
-      try {
-        const checkpoint: Checkpoint = {
-          id: `gate-${type}`,
-          checks: [this.buildHarnessCheck(type, safeConfig)],
-        };
-        const report = await createProjectHarness({}).validateCheckpoints({
-          checkpoints: [checkpoint],
-          context: { projectPath: workdir, workdir },
-        });
-        const fact = report.items[0];
-        if (!fact) {
-          // 显式传入的检查点必产 item；防御性兜底不当假绿
-          return {
-            type,
-            passed: false,
-            message: 'Harness 检查无结果返回',
-            details: { skipped: false, reason: 'no_fact' },
-          };
-        }
-        const skipped = fact.execution !== 'completed' || fact.finding === 'unknown';
-        const passed =
-          fact.execution === 'completed' &&
-          (fact.finding === 'pass' || fact.finding === 'not_applicable');
-        const evidenceText = fact.evidence.join('；');
-        return {
-          type,
-          passed,
-          message: passed
-            ? 'Harness 检查通过'
-            : skipped
-              ? `Harness 检查未执行/无法判定（${fact.reasonCode ?? 'unknown'}）`
-              : `Harness 检查失败${evidenceText ? `: ${evidenceText}` : ''}`,
-          details: {
-            harnessResult: report,
-            reasonCode: fact.reasonCode,
-            execution: fact.execution,
-            finding: fact.finding,
-            skipped,
-          },
-        };
-      } catch (error) {
-        return {
-          type,
-          passed: false,
-          message: `Harness 检查失败: ${error instanceof Error ? error.message : String(error)}`,
-          details: { skipped: false },
-        };
-      }
     }
 
     const validator = await getHarnessValidator();

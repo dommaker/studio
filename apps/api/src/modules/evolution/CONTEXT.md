@@ -7,7 +7,7 @@ E1 约束进化（vision §6 / docs/plans/2026-07-flywheel-repair.md §4）：�
 ### 核心导出
 
 - `index.ts` / `evolution-agent-profile-port.ts` — 模块公共出口 barrel + caller-owned `EvolutionAgentProfilePort`，只暴露 persona 读回/写入语义；#770 起由 bootstrap 适配 AgentStore，applier 的 apply/rollback snapshot、写后复读和错误语义不变，service 不再向 applier 传旧 FileStore
-- `constraint-views.ts` — 约束读取侧逻辑视图接线（2026-12 RunFacts 采用）：`readConstraintCatalogEntries`（catalog 全量含 discipline——进化视野不消失）/`readExecutableConstraintEntries`（仅 gate 通道），运行时探测 harness `readConstraintCatalog`/`getExecutablePolicy`（≥6.0.0 未发布，公共面/行为 breaking），5.1 降级 `getEffectiveConstraints` 等价口径；generator 的 discipline 条款枚举与 discipline-promotion 的晋升候选解析均已切本视图。**写操作不在此**——constraints.yml 追加/改仍归 constraint-adapter（#646 所有权裁定）+ 复读验证
+- `constraint-views.ts` — 约束读取侧逻辑视图接线：`readConstraintCatalogEntries`（catalog 全量含 discipline——进化视野不消失）/`readExecutableConstraintEntries`（仅 gate 通道），当前统一从 5.1 `getEffectiveConstraints` 派生；generator 的 discipline 条款枚举与 discipline-promotion 的晋升候选解析均已切本视图。**写操作不在此**——constraints.yml 追加/改仍归 constraint-adapter（#646 所有权裁定）+ 复读验证
 - `signals.ts` — 路径解析 + 信号加载（traces/outcomes）
 - `generator.ts` — 提案生成器（信号 → 约束提案）。三条链路全部在线（#602）：
   (a) harness usage report 退役候选 → retire 提案（buildConstraintsUsageReport，
