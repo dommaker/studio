@@ -71,9 +71,22 @@ describe('safety.tools', () => {
     // legacy 路径带第二参 onTrace（trace 落盘通道）——harness 5.1 真实签名同形
     expect(typeof mockCollectConstraints.mock.calls[0]![1]?.onTrace).toBe('function');
     expect(result).toMatchObject({
-      operation: 'deploy', allowed: true, violations: [], message: 'Constraint check passed',
+      operation: 'deploy', allowed: true, selectedChecksSatisfied: true,
+      violations: [], message: 'Constraint check passed',
     });
+    // §5.5：allowed 有弃用标注，说明不得作为完成授权
+    expect(result.deprecated.allowed).toContain('不得作为 WU 完成授权');
     expect(result.checkedAt).toBeTruthy();
+  });
+
+  it('checkConstraint 空 items（空选择合法）→ selectedChecksSatisfied=true，不制造失败', async () => {
+    // trigger 未命中产生空清单是明确设计（harness 架构评估 §5.5）——不冒充失败
+    mockCollectConstraints.mockResolvedValue({ passed: true, errors: [], warnings: [] });
+    const result = await tool('checkConstraint').handler({ operation: 'op' });
+    expect(result.selectedChecksSatisfied).toBe(true);
+    expect(result.allowed).toBe(true);
+    expect(result.policyOutcome).toBe('allow');
+    expect(result.violations).toEqual([]);
   });
 
   it('checkConstraint 汇总未满足项并报告数量', async () => {
@@ -85,6 +98,7 @@ describe('safety.tools', () => {
     });
     const result = await tool('checkConstraint').handler({ operation: 'op' });
     expect(result.allowed).toBe(false);
+    expect(result.selectedChecksSatisfied).toBe(false);
     expect(result.policyOutcome).toBe('deny');
     // RunFacts 接线：violations 为五轴事实形（fail/unknown 项），不再带 satisfied 键
     expect(result.violations.map((item: { ruleId: string }) => item.ruleId)).toEqual(['E1', 'W1']);
@@ -158,8 +172,10 @@ describe('safety.tools', () => {
     });
     const result = await tool('checkConstraint').handler({ operation: 'code_implementation' });
     expect(result.allowed).toBe(false);
+    expect(result.selectedChecksSatisfied).toBe(false);
     expect(result.policyOutcome).toBe('review');
     expect(result.nextAction).toBe('provide_evidence');
+    expect(result.deprecated.allowed).toContain('不得作为 WU 完成授权');
     expect(result.incomplete).toEqual([
       expect.objectContaining({ ruleId: 'no_completion_without_verification', reasonCode: 'ChangedFilesNotWired' }),
     ]);
@@ -186,6 +202,7 @@ describe('safety.tools', () => {
     });
     const result = await tool('checkConstraint').handler({ operation: 'code_implementation' });
     expect(result.allowed).toBe(false);
+    expect(result.selectedChecksSatisfied).toBe(false);
     expect(result.policyOutcome).toBe('deny');
     expect(result.nextAction).toBe('rerun');
     expect(result.violations.map((v: { ruleId: string }) => v.ruleId)).toEqual(['exec_check']);
@@ -209,6 +226,8 @@ describe('safety.tools', () => {
     expect(result.allowed).toBe(true);
     expect(result.policyOutcome).toBe('warn');
     expect(result.nextAction).toBe('none');
+    // §5.5 口径区分：warn 时政策放行（allowed=true），但选中项事实未满足
+    expect(result.selectedChecksSatisfied).toBe(false);
     expect(result.violations.map((v: { ruleId: string }) => v.ruleId)).toEqual(['W1']);
   });
 
