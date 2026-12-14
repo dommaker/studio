@@ -200,7 +200,7 @@ describe('runWuVerification 证据落盘（#650）', () => {
     return fs.existsSync(d) ? fs.readdirSync(d) : [];
   };
 
-  it('全绿 → 在 projectPath 落 verify-*.log 证据（含检查名与输出）', async () => {
+  it('全绿 → 每个检查各落一条 studio-wu passed JSON', async () => {
     const worktree = createWorktree();
     writePkg({ test: 't', typecheck: 'tsc', lint: 'l' }, {}, worktree);
     mockExecSh.mockResolvedValue({ stdout: 'all-green-output', stderr: '' });
@@ -208,17 +208,21 @@ describe('runWuVerification 证据落盘（#650）', () => {
     const r = await runWuVerification(wu(), {}, worktree);
 
     expect(r).toEqual({ ran: ['test', 'typecheck', 'lint'], source: 'convention' });
-    const files = evidenceFiles(worktree);
-    expect(files).toHaveLength(1);
-    expect(files[0]).toMatch(/^verify-.+\.log$/);
-    const content = fs.readFileSync(path.join(evidenceDirOf(worktree), files[0]), 'utf-8');
-    expect(content).toContain('## test');
-    expect(content).toContain('## typecheck');
-    expect(content).toContain('## lint');
-    expect(content).toContain('all-green-output');
+    const files = evidenceFiles(worktree).filter(f => f.startsWith('test-') && f.endsWith('.json'));
+    expect(files).toHaveLength(3);
+    const records = files.map(file => JSON.parse(fs.readFileSync(path.join(evidenceDirOf(worktree), file), 'utf-8')));
+    expect(records.map(record => record.invocation.resolvedCommand).sort()).toEqual([
+      'pnpm exec vitest run',
+      'pnpm exec tsc --noEmit',
+      'pnpm exec eslint .',
+    ].sort());
+    for (const record of records) {
+      expect(record.outcome).toEqual({ status: 'passed', exitCode: 0 });
+      expect(record.executionPath).toBe('studio-wu');
+    }
   });
 
-  it('任一检查失败 → 不落证据', async () => {
+  it('任一检查失败 → 已通过项保留成功记录，失败项只落 failed/ 诊断', async () => {
     const worktree = createWorktree();
     writePkg({ test: 't', typecheck: 'tsc', lint: 'l' }, {}, worktree);
     mockExecSh
@@ -228,7 +232,16 @@ describe('runWuVerification 证据落盘（#650）', () => {
     const r = await runWuVerification(wu(), {}, worktree);
 
     expect(r.failure?.command).toBe('typecheck');
-    expect(evidenceFiles(worktree)).toEqual([]);
+    const records = evidenceFiles(worktree).filter(f => f.startsWith('test-') && f.endsWith('.json'));
+    expect(records).toHaveLength(1);
+    const record = JSON.parse(fs.readFileSync(path.join(evidenceDirOf(worktree), records[0]), 'utf-8'));
+    expect(record.invocation.resolvedCommand).toBe('pnpm exec vitest run');
+    const failedDir = path.join(evidenceDirOf(worktree), 'failed');
+    const diagnostics = fs.readdirSync(failedDir).filter(f => f.startsWith('failed-') && f.endsWith('.log'));
+    expect(diagnostics).toHaveLength(1);
+    const diagnostic = fs.readFileSync(path.join(failedDir, diagnostics[0]), 'utf-8');
+    expect(diagnostic).toContain('command: pnpm exec tsc --noEmit');
+    expect(diagnostic).toContain('assert failed');
   });
 
   it('无命令可跑 → 不建证据目录', async () => {

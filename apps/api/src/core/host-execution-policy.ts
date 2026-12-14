@@ -66,11 +66,15 @@ export function resolveHostPath(projectRoot: string, candidate: string): string 
 /** 仅执行服务端登记的固定 argv；检查名、环境、超时与输出上限均不接受调用方覆盖。
  * cwd 必须来自已校验目录 capability；沙箱在建立 namespace 前固定其真实路径。
  * 返回值透传检查命令的 stdout/stderr（#650 证据落盘消费）。 */
-export async function runHostCheck(check: HostCheckName, cwd: string): Promise<{ stdout: string; stderr: string }> {
+export function hostCheckCommand(check: HostCheckName): string {
   const args = (HOST_CHECKS as Record<string, readonly string[]>)[check];
   if (!args) throw new Error(`未登记的宿主检查: ${check}`);
+  return ['pnpm', ...args].join(' ');
+}
+
+export async function runHostCheck(check: HostCheckName, cwd: string): Promise<{ stdout: string; stderr: string }> {
   const handle = await prepareVerificationSandbox({
-    command: ['pnpm', ...args].join(' '),
+    command: hostCheckCommand(check),
     worktree: cwd,
     env: {
       PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
