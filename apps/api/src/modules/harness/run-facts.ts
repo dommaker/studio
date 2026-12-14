@@ -1,33 +1,26 @@
 /**
- * run-facts — harness 五轴检查事实接线层（harness RunFacts 架构评估 studio 侧采用，
- * docs/plans/2026-12-harness-run-facts-adoption.md）。
+ * run-facts — harness 检查结果到五轴事实的接线层（Phase 0b 双运行时）。
  *
- * 本地定义 RunFacts 结构类型（兼容已发布 @dommaker/harness 5.1 的类型面——它还没有
- * CheckFact/RunFactReport），运行时动态探测 createProjectHarness：
- * - 新 API 存在（未发布的 6.0.0，公共面 breaking）：直接消费核心 RunFactReport
- *   （同一 merged 项目配置由 RunFactory 装配，入口装配分叉收口）；trace 记录器
- *   经 options 注入（真实 TraceCollector 锚定项目根，source=http/mcp 的 v2 trace
- *   由 RunFactory 的 traceRunMeta 落盘）；
- * - 缺新 API（当前 5.1）：安全降级——legacy collectConstraints 结果归一化为五轴
- *   facts，同时用执行中 onTrace 把每条 ConstraintResult 转成 trace 落盘（checker
- *   recordTrace 同式映射，skip/unknown 不丢）。归一化口径绝不制造假绿：skipped 项 →
- *   finding='unknown'（绝不 satisfied:true），ReadOnlyPolicy 类跳过 → execution=
- *   'not_run' 且 finding 缺省（没执行就没有判定，不是 completed+unknown），
- *   evaluationComplete 本地重算（required 项未评估 ⇒ false ⇒ passed=false）。
+ * - 稳定版 6.x：直接调用包根 collectConstraintFacts(context, { source, traceRecorder })，
+ *   采信报告 executionSuccessful/evaluationComplete，incomplete 由结构化事实投影；
+ *   v2 trace 由 harness 经 traceRecorder 直接落盘（ADR-0046）。函数缺失视为包损坏抛错，
+ *   真实检查故障不吞、不降级。
+ * - 稳定版 <6（如 5.1）：legacy collectConstraints 结果归一化为 facts，并用 onTrace
+ *   手转 v1 trace。归一化绝不假绿：skipped → unknown（ReadOnlyPolicy → not_run 且无
+ *   finding），required 未评估 ⇒ evaluationComplete=false。
+ * - 稳定版 >6 超出依赖范围（>=5.1.0 <7）明确抛错待复核适配；prerelease/畸形版本明确拒绝。
  *
- * trace 收集器按项目根锚定（per-root Map 缓存）：复用同根收集器，不同根的
- * checks 各落各的 <projectPath>/.harness/logs/traces.log——绝不把项目 B 的轨迹
- * 写进进程 cwd 项目 A。不经 runtime.getCollector() 全局单例（它锚定进程 cwd、服务
- * /traces 读取面），本层不改动该单例的其它消费语义。
+ * trace 收集器按项目根锚定（per-root Map 缓存），同根复用、异根隔离，null 显式关闭。
  *
- * wire 双模型（§8.6）：旧键 passed/errors/warnings/warningCount 保留，新增
- * schemaVersion/facts/结构化 incomplete。两模型不矛盾——incomplete 非空 ⇒ passed=false；
- * unknown 项在旧桶里以 satisfied:false + skipped:true 投影（保持对旧消费方可见，
- * 但不伪装成通过）；只有 not_applicable（约定未采用）允许 satisfied:true+skipped:true。
+ * wire 双模型：旧键 passed/errors/warnings/warningCount 保留，新增
+ * schemaVersion/facts/结构化 incomplete。incomplete 非空 ⇒ passed=false；unknown
+ * 以 satisfied:false + skipped:true 投影；只有 not_applicable 允许 satisfied:true+skipped:true。
  */
 
 import { randomUUID } from 'node:crypto';
-import { resolve } from 'node:path';
+import fs from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, join, resolve } from 'node:path';
 import type { ConstraintContext, ConstraintCheckResult, ConstraintResult } from '@dommaker/harness';
 
 /** 执行状态轴：检查跑了吗？工具自身故障了吗？ */
@@ -52,7 +45,7 @@ export type ReasonCode =
 
 export type FactSource = 'cli' | 'http' | 'mcp' | 'library';
 
-/** 单条检查事实（wire 形；与 harness CheckFact 结构兼容） */
+/** 单条检查事实（wire 形；harness 6.0 CheckFact 判别联合可赋给本结构，编译期锚定见 run-facts.types.test.ts） */
 export interface CheckFactWire {
   ruleId: string;
   required: boolean;
@@ -61,10 +54,7 @@ export interface CheckFactWire {
   severity?: 'error' | 'warning' | 'info';
   reasonCode?: ReasonCode;
   evidence: string[];
-  /**
-   * 人读消息（legacy 归一化透传原 ConstraintResult.message；新 API 的 CheckFact
-   * 无此字段，wire 投影退回 evidence/reasonCode 拼装）
-   */
+  /** 人读消息（6.0 CheckFact.message 与 legacy ConstraintResult.message 均原样透传） */
   message?: string;
 }
 
@@ -77,33 +67,23 @@ export interface IncompleteItem {
   execution: ExecutionState;
 }
 
-/** 一次 run 的规范化事实报告（schemaVersion 2；source 基线分源统计） */
-export interface RunFactsWire {
+/** harness 6.0 RunFactReport 在本层的结构边界（lock 5.1 类型面未导出该接口，保留结构兼容） */
+export interface HarnessFactReport {
   schemaVersion: 2;
   runId: string;
   source: FactSource;
-  /** 生效配置内容哈希（5.1 降级无此口径 → 'legacy-5.1' 占位，绝不编造具体值） */
   policyHash: string;
-  /** 工具/配置是否无故障（任一 execution='failed' 即 false） */
   executionSuccessful: boolean;
-  /** required 项是否全部完成可判定的评估（false ⇒ 任何消费方不得外推放行） */
   evaluationComplete: boolean;
   items: CheckFactWire[];
+}
+
+/** 一次 run 的规范化事实报告（= harness RunFactReport + 由事实结构化投影的 incomplete） */
+export interface RunFactsWire extends HarnessFactReport {
   incomplete: IncompleteItem[];
 }
 
-/** 新 API RunFactReport 的最小结构形（本地断言，不 import harness 新类型） */
-interface RunFactReportLike {
-  schemaVersion: 2;
-  runId: string;
-  source: FactSource;
-  policyHash: string;
-  executionSuccessful: boolean;
-  evaluationComplete: boolean;
-  items: CheckFactWire[];
-}
-
-/** 汇总唯一口径（与 harness summarizeRunFacts 同式：消费方不各自实现） */
+/** legacy 汇总口径（与 harness summarizeRunFacts 同式；仅 <6 fallback 的 normalizeLegacyResult 使用） */
 export function summarizeFacts(items: CheckFactWire[]): {
   executionSuccessful: boolean;
   evaluationComplete: boolean;
@@ -213,35 +193,7 @@ export function normalizeLegacyResult(
   };
 }
 
-/** 新 API RunFactReport → wire 形（incomplete/evaluationComplete 本地重算，单一口径） */
-export function normalizeReport(report: RunFactReportLike, source: FactSource): RunFactsWire {
-  const items = report.items.map(item => ({ ...item, evidence: [...item.evidence] }));
-  const { executionSuccessful, evaluationComplete } = summarizeFacts(items);
-  return {
-    schemaVersion: 2,
-    runId: report.runId,
-    source,
-    policyHash: report.policyHash,
-    executionSuccessful,
-    evaluationComplete,
-    items,
-    incomplete: buildIncomplete(items),
-  };
-}
-
-/**
- * 安全探测 runtime 导出：vitest 的 mock 代理对未导出键的 get 会抛错（而非 undefined），
- * 真实 5.1 模块则是 undefined——两种形态都按「缺新 API」降级处理。
- */
-export function probeHarnessExport<T>(mod: unknown, key: string): T | undefined {
-  try {
-    return (mod as Record<string, T | undefined>)[key];
-  } catch {
-    return undefined;
-  }
-}
-
-/** trace 记录器最小形（与 harness TraceRecorder 结构兼容；5.1 类型面未导出该接口） */
+/** trace 记录器最小形（与 harness 6.0 TraceRecorder 结构兼容；lock 5.1 包根未导出该接口） */
 export interface TraceRecorderLike {
   record(trace: import('@dommaker/harness').ExecutionTrace): void;
 }
@@ -250,8 +202,107 @@ export interface CollectConstraintFactsOptions {
   /**
    * trace 记录器测试/调用方注入缝。缺省走按项目根锚定的收集器缓存（见
    * recorderForRoot：同根复用、异根隔离）；传 null 显式关闭落盘。
+   * 6.0 新路径透传给 harness.collectConstraintFacts 写 v2 trace；<6 fallback 走 onTrace。
    */
   traceRecorder?: TraceRecorderLike | null;
+}
+
+/** 本层消费的 harness 包根最小面（兼容 5.1 无 collectConstraintFacts 的类型面） */
+export interface HarnessRuntimeModuleLike {
+  collectConstraintFacts?: (
+    context: ConstraintContext,
+    options?: { source?: FactSource; traceRecorder?: TraceRecorderLike },
+  ) => Promise<HarnessFactReport>;
+  collectConstraints: (
+    context: ConstraintContext,
+    options?: { onTrace?: (result: ConstraintResult) => void },
+  ) => Promise<ConstraintCheckResult>;
+  TraceCollector: new (config?: { projectPath?: string }) => TraceRecorderLike;
+}
+
+interface HarnessRuntime {
+  version: string;
+  module: HarnessRuntimeModuleLike;
+  factsSupported: boolean;
+}
+
+type HarnessRuntimeResolver = () => Promise<{ version: string; module: HarnessRuntimeModuleLike }>;
+
+const STABLE_VERSION_RE = /^(\d+)\.(\d+)\.(\d+)(?:\+[0-9A-Za-z.-]+)?$/;
+
+/** 仅稳定 major.minor.patch（可带 build metadata）受支持：6.x 走新路径，<6 legacy，>6 待复核适配 */
+function isFactsApiSupported(version: string): boolean {
+  const match = STABLE_VERSION_RE.exec(version.trim());
+  if (!match) {
+    throw new Error(
+      `Unsupported @dommaker/harness version "${version}": expected stable major.minor.patch (prerelease versions are not supported)`,
+    );
+  }
+  const major = Number(match[1]);
+  if (major > 6) {
+    throw new Error(
+      `Unsupported @dommaker/harness version "${version}": exceeds supported range (>=5.1.0 <7); review adapter compatibility before allowing ${major}.x`,
+    );
+  }
+  return major === 6;
+}
+
+/** 经 createRequire.resolve 定位入口文件，向上查找同名 package.json（不依赖 subpath export） */
+function readHarnessVersion(): string {
+  const require = createRequire(import.meta.url);
+  let dir = dirname(require.resolve('@dommaker/harness'));
+  for (;;) {
+    const pkgFile = join(dir, 'package.json');
+    if (fs.existsSync(pkgFile)) {
+      const pkg = JSON.parse(fs.readFileSync(pkgFile, 'utf-8')) as { name?: string; version?: string };
+      if (pkg.name === '@dommaker/harness' && typeof pkg.version === 'string') return pkg.version;
+    }
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  throw new Error('Unable to locate @dommaker/harness package.json from resolved entry');
+}
+
+async function defaultRuntimeResolver(): Promise<{ version: string; module: HarnessRuntimeModuleLike }> {
+  const version = readHarnessVersion();
+  const module = await import('@dommaker/harness');
+  return { version, module };
+}
+
+let customResolverForTesting: HarnessRuntimeResolver | null = null;
+let cachedRuntime: Promise<HarnessRuntime> | null = null;
+
+function resolveHarnessRuntime(): Promise<HarnessRuntime> {
+  if (!cachedRuntime) {
+    const pending = (customResolverForTesting ?? defaultRuntimeResolver)().then(({ version, module }) => {
+      const factsSupported = isFactsApiSupported(version);
+      if (factsSupported && typeof module.collectConstraintFacts !== 'function') {
+        throw new Error(
+          `@dommaker/harness ${version} requires collectConstraintFacts but the package export is missing (corrupted installation)`,
+        );
+      }
+      return { version, module, factsSupported };
+    });
+    cachedRuntime = pending;
+    pending.catch(() => {
+      if (cachedRuntime === pending) cachedRuntime = null;
+    });
+  }
+  return cachedRuntime;
+}
+
+/** 测试缝：注入自定义运行时解析器并清空进程内缓存；传 null 恢复真实解析 */
+export function setHarnessRuntimeResolverForTesting(resolver: HarnessRuntimeResolver | null): void {
+  customResolverForTesting = resolver;
+  cachedRuntime = null;
+}
+
+/** 测试缝：直接钉定运行时版本与包根模块；传 null 恢复真实解析 */
+export function setHarnessRuntimeForTesting(
+  override: { version: string; module: HarnessRuntimeModuleLike } | null,
+): void {
+  setHarnessRuntimeResolverForTesting(override ? async () => override : null);
 }
 
 // ── 按项目根锚定的 trace 收集器缓存 ──
@@ -262,7 +313,7 @@ const collectorsByRoot = new Map<string, TraceRecorderLike>();
 
 /** 取（或建）锚定 projectRoot 的收集器；path.resolve 归一 key，同根必复用同一实例 */
 function recorderForRoot(
-  harness: typeof import('@dommaker/harness'),
+  harness: HarnessRuntimeModuleLike,
   projectRoot: string,
 ): TraceRecorderLike {
   const root = resolve(projectRoot);
@@ -276,7 +327,7 @@ function recorderForRoot(
 
 /**
  * legacy ConstraintResult → ExecutionTrace 映射（与 harness checker recordTrace 同式：
- * skip/unknown 记 'skip' 带 skipReason，绝不丢「没查成」轨迹）。
+ * skip/unknown 记 'skip' 带 skipReason，绝不丢「没查成」轨迹）。仅 <6 fallback 使用。
  */
 function legacyTraceOf(result: ConstraintResult, context: ConstraintContext) {
   return {
@@ -295,42 +346,28 @@ function legacyTraceOf(result: ConstraintResult, context: ConstraintContext) {
 
 /**
  * 执行约束检查并返回规范化五轴事实。
- *
- * 新 API 可用 → createProjectHarness（同一 merged 项目配置，按 context 项目根锚定，
- * source 透传 RunFactory——v2 trace 带 runId/source 落盘）；否则 legacy 归一化
- * （onTrace 把每条结果转 trace 落盘）。trace 记录器按 context.projectPath 锚定
- * （缺省 per-root 缓存，同根复用异根隔离）。真实 harness 故障（导入失败/抛错）
- * 向上抛——由调用方决定 503/500/harnessUnavailable。
+ * 6.x 直接采信 harness.collectConstraintFacts 报告并由结构化事实投影 incomplete；
+ * <6 走 legacy collectConstraints 归一化；>6 超出支持范围抛错。trace 记录器按 context.projectPath 锚定；
+ * 真实 harness 故障向上抛，由调用方决定 503/500/harnessUnavailable。
  */
 export async function collectConstraintFacts(
   context: ConstraintContext,
   source: FactSource,
   options: CollectConstraintFactsOptions = {},
 ): Promise<RunFactsWire> {
-  const harness = await import('@dommaker/harness');
-  const createProjectHarness = probeHarnessExport<
-    (options?: Record<string, unknown>) => {
-      checkConstraints: (request: {
-        context: ConstraintContext;
-        mode?: 'block' | 'collect';
-      }) => Promise<RunFactReportLike>;
-    }
-  >(harness, 'createProjectHarness');
-
+  const runtime = await resolveHarnessRuntime();
   let recorder = options.traceRecorder;
   if (recorder === undefined) {
-    recorder = recorderForRoot(harness, context.projectPath ?? process.cwd());
+    recorder = recorderForRoot(runtime.module, context.projectPath ?? process.cwd());
   }
-
-  if (typeof createProjectHarness === 'function') {
-    const report = await createProjectHarness({
-      projectPath: context.projectPath ?? process.cwd(),
-      ...(recorder ? { traceRecorder: recorder } : {}),
+  if (runtime.factsSupported) {
+    const report = await runtime.module.collectConstraintFacts!(context, {
       source,
-    }).checkConstraints({ context, mode: 'collect' });
-    return normalizeReport(report, source);
+      traceRecorder: recorder ?? undefined,
+    });
+    return { ...report, incomplete: buildIncomplete(report.items) };
   }
-  const result = await harness.collectConstraints(
+  const result = await runtime.module.collectConstraints(
     context,
     recorder
       ? { onTrace: (r: ConstraintResult) => recorder!.record(legacyTraceOf(r, context)) }

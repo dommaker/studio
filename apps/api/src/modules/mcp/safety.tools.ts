@@ -5,8 +5,8 @@
  * #150 A5：SafetyService/constraintService facade 退役，handler 内直连 @dommaker/harness。
  * 2026-08：checkGuardrail / getSandboxLevel 随 harness 1.2.0 删除
  * InputGuardrail/OutputGuardrail/Sandbox（ADR-0003）而移除。
- * 2026-12 RunFacts 接线：checkConstraint 改经 collectConstraintFacts（source=mcp，
- * createProjectHarness 优先 / 5.1 legacy 归一化兜底）+ 薄政策 Adapter
+ * 2026-12 RunFacts 接线（Phase 0b）：checkConstraint 改经 collectConstraintFacts（source=mcp；
+ * harness 6.x 直采事实报告 + v2 trace，<6 legacy 结果归一化 + v1 trace，>6 抛错待复核）+ 薄政策 Adapter
  * （constraint-policy）：required unknown→review+allowed:false、fail/failed/not_run→
  * deny+false、warning fail→warn（仅 warning fail 时可 allow），附机器可读 nextAction。
  * 2026-12 §5.5 收窄（harness 架构评估 2026-12-12-rewrite-architecture-and-studio-impact.md

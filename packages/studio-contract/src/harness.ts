@@ -60,7 +60,8 @@ export const constraintResultItemSchema = z.object({
  *
  * RunFacts 双模型（harness 五轴事实评估 studio 采用，2026-12）：旧键
  * passed/errors/warnings/warningCount 保留，新增 schemaVersion/facts/结构化
- * incomplete（全 optional，5.1 旧运行时缺省）。双模型一致性底线：incomplete 非空
+ * incomplete（全 optional 向后兼容旧响应；studio 接线层在 harness ≥6 直采报告、
+ * <6 legacy 归一化两种路径下均产出）。双模型一致性底线：incomplete 非空
  * ⇒ passed=false；unknown 绝不投影成 satisfied:true（§8.6 反假绿）。
  */
 export const constraintCheckResultSchema = z.object({

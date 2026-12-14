@@ -5,15 +5,18 @@
  * - legacy 5.1 结果归一化：skip 项绝不 satisfied:true（unknown），not_applicable 只给约定未采用；
  * - incomplete 非空 ⇒ evaluationComplete=false；
  * - wire 双模型不矛盾：incomplete 非空 ⇒ passed=false；unknown 项在旧桶以 satisfied:false 投影；
- * - 新 API 报告归一化：evaluationComplete/incomplete 本地重算（单一口径）。
+ * - failed/not_run 等执行事实在旧模型投影中绝不伪装通过。
  */
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import {
+  collectConstraintFacts,
   normalizeLegacyResult,
-  normalizeReport,
+  setHarnessRuntimeForTesting,
+  setHarnessRuntimeResolverForTesting,
   summarizeFacts,
   toCheckConstraintsWire,
   type CheckFactWire,
+  type RunFactsWire,
 } from '../run-facts.js';
 
 function legacyItem(over: Record<string, unknown>) {
@@ -130,28 +133,6 @@ describe('summarizeFacts 单一口径', () => {
   });
 });
 
-describe('normalizeReport（新 API RunFactReport）', () => {
-  it('incomplete/evaluationComplete 本地重算，runId/policyHash 原样透出', () => {
-    const report = {
-      schemaVersion: 2 as const,
-      runId: 'run-1',
-      source: 'cli' as const,
-      policyHash: 'ph-1',
-      executionSuccessful: true,
-      evaluationComplete: true, // 核心若漏算，本地重算必须兜住
-      items: [
-        { ruleId: 'A', required: true, execution: 'completed' as const, finding: 'pass' as const, evidence: [] },
-        { ruleId: 'B', required: true, execution: 'completed' as const, finding: 'unknown' as const, reasonCode: 'EvidenceMissing' as const, evidence: ['e'] },
-      ],
-    };
-    const facts = normalizeReport(report, 'http');
-    expect(facts.evaluationComplete).toBe(false);
-    expect(facts.incomplete.map(i => i.ruleId)).toEqual(['B']);
-    expect(facts.runId).toBe('run-1');
-    expect(facts.policyHash).toBe('ph-1');
-  });
-});
-
 describe('toCheckConstraintsWire（wire 双模型不矛盾）', () => {
   it('incomplete 非空 ⇒ passed=false；unknown 项绝不 satisfied:true', () => {
     const facts = normalizeLegacyResult({
@@ -210,18 +191,21 @@ describe('toCheckConstraintsWire（wire 双模型不矛盾）', () => {
   });
 
   it('execution=failed（required）→ satisfied:false+skipped:true+reasonCode 进 error 桶；新模型 facts 不被旧投影篡改', () => {
-    const report = {
-      schemaVersion: 2 as const,
+    const facts: RunFactsWire = {
+      schemaVersion: 2,
       runId: 'run-f',
-      source: 'http' as const,
+      source: 'http',
       policyHash: 'ph',
       executionSuccessful: false,
       evaluationComplete: false,
       items: [
-        { ruleId: 'DOWN', required: true, execution: 'failed' as const, finding: undefined, reasonCode: 'CheckerException' as const, evidence: ['checker 崩溃'] },
+        { ruleId: 'DOWN', required: true, execution: 'failed', reasonCode: 'CheckerException', evidence: ['checker 崩溃'] },
+      ],
+      incomplete: [
+        { ruleId: 'DOWN', required: true, execution: 'failed', reasonCode: 'CheckerException', message: 'checker 崩溃' },
       ],
     };
-    const wire = toCheckConstraintsWire(normalizeReport(report, 'http'));
+    const wire = toCheckConstraintsWire(facts);
     // 旧模型：绝不 satisfied:true
     expect(wire.errors).toEqual([
       expect.objectContaining({
@@ -239,19 +223,20 @@ describe('toCheckConstraintsWire（wire 双模型不矛盾）', () => {
   });
 
   it('execution=not_run（非 required）→ satisfied:false+skipped:true+reasonCode 进 warning 桶（绝不 satisfied:true）', () => {
-    const report = {
-      schemaVersion: 2 as const,
+    const facts: RunFactsWire = {
+      schemaVersion: 2,
       runId: 'run-nr',
-      source: 'mcp' as const,
+      source: 'mcp',
       policyHash: 'ph',
       executionSuccessful: true,
       evaluationComplete: true, // 非 required 的 not_run 不影响评估完整性
       items: [
-        { ruleId: 'A', required: true, execution: 'completed' as const, finding: 'pass' as const, evidence: [] },
-        { ruleId: 'RO', required: false, execution: 'not_run' as const, finding: undefined, reasonCode: 'ReadOnlyPolicy' as const, evidence: [] },
+        { ruleId: 'A', required: true, execution: 'completed', finding: 'pass', evidence: [] },
+        { ruleId: 'RO', required: false, execution: 'not_run', reasonCode: 'ReadOnlyPolicy', evidence: [] },
       ],
+      incomplete: [],
     };
-    const wire = toCheckConstraintsWire(normalizeReport(report, 'mcp'));
+    const wire = toCheckConstraintsWire(facts);
     const ro = wire.warnings.find(w => w.id === 'RO');
     expect(ro).toMatchObject({ satisfied: false, skipped: true, reasonCode: 'ReadOnlyPolicy' });
     expect(ro).not.toMatchObject({ satisfied: true });
@@ -267,20 +252,26 @@ describe('toCheckConstraintsWire（wire 双模型不矛盾）', () => {
   });
 
   it('execution=not_run 缺 reasonCode → 旧投影兜底 ReadOnlyPolicy；execution=failed 缺 reasonCode → 兜底 CheckerException', () => {
-    const mk = (execution: 'not_run' | 'failed') => ({
-      schemaVersion: 2 as const,
+    const mk = (execution: 'not_run' | 'failed'): RunFactsWire => ({
+      schemaVersion: 2,
       runId: `run-${execution}`,
-      source: 'cli' as const,
+      source: 'cli',
       policyHash: 'ph',
       executionSuccessful: execution !== 'failed',
       evaluationComplete: false,
       items: [
-        { ruleId: 'X', required: true, execution, finding: undefined, evidence: [] },
+        { ruleId: 'X', required: true, execution, evidence: [] },
+      ],
+      incomplete: [
+        {
+          ruleId: 'X', required: true, execution, message: '检查未完成',
+          reasonCode: execution === 'not_run' ? 'ReadOnlyPolicy' : 'CheckerException',
+        },
       ],
     });
-    expect(toCheckConstraintsWire(normalizeReport(mk('not_run'), 'cli')).errors[0])
+    expect(toCheckConstraintsWire(mk('not_run')).errors[0])
       .toMatchObject({ satisfied: false, skipped: true, reasonCode: 'ReadOnlyPolicy' });
-    expect(toCheckConstraintsWire(normalizeReport(mk('failed'), 'cli')).errors[0])
+    expect(toCheckConstraintsWire(mk('failed')).errors[0])
       .toMatchObject({ satisfied: false, skipped: true, reasonCode: 'CheckerException' });
   });
 
@@ -296,5 +287,198 @@ describe('toCheckConstraintsWire（wire 双模型不矛盾）', () => {
     expect(wire.errors.find(e => e.id === 'RO')).toMatchObject({
       satisfied: false, skipped: true, reasonCode: 'ReadOnlyPolicy',
     });
+  });
+});
+
+describe('collectConstraintFacts（Phase 0b：>=6 新路径直通 + <6 版本闸门 fallback）', () => {
+  afterEach(() => {
+    setHarnessRuntimeForTesting(null);
+  });
+
+  function reportOf(items: Array<Record<string, unknown>>, over: Record<string, unknown> = {}) {
+    return {
+      schemaVersion: 2 as const,
+      runId: 'harness-run-1',
+      source: 'http' as const,
+      policyHash: 'hash-6',
+      executionSuccessful: true,
+      evaluationComplete: true,
+      items,
+      ...over,
+    };
+  }
+
+  function stubModule(over: Record<string, unknown> = {}) {
+    return {
+      collectConstraintFacts: vi.fn(),
+      collectConstraints: vi.fn(async (_ctx: unknown, opts?: { onTrace?: (r: unknown) => void }) => {
+        const item = { id: 'L', severity: 'error', satisfied: true, message: 'ok', evidence: [], checkedAt: new Date() };
+        opts?.onTrace?.(item);
+        return { passed: true, errors: [item], warnings: [], warningCount: 0 };
+      }),
+      TraceCollector: class {
+        record = vi.fn();
+        constructor(public config?: { projectPath?: string }) {}
+      },
+      ...over,
+    };
+  }
+
+  it('6.0.0：直接调用 harness.collectConstraintFacts(context, { source, traceRecorder })，不走 legacy 归一化', async () => {
+    const recorder = { record: vi.fn() };
+    const mod = stubModule({
+      collectConstraintFacts: vi.fn(async () => reportOf([
+        { ruleId: 'A', required: true, execution: 'completed', finding: 'pass', evidence: [] },
+      ])),
+    });
+    setHarnessRuntimeForTesting({ version: '6.0.0', module: mod });
+
+    const ctx = { operation: 'code_implementation', projectPath: '/tmp/proj' };
+    const facts = await collectConstraintFacts(ctx, 'http', { traceRecorder: recorder });
+
+    expect(mod.collectConstraintFacts).toHaveBeenCalledTimes(1);
+    expect(mod.collectConstraintFacts).toHaveBeenCalledWith(ctx, { source: 'http', traceRecorder: recorder });
+    expect(mod.collectConstraints).not.toHaveBeenCalled();
+    expect(facts).toEqual({
+      schemaVersion: 2,
+      runId: 'harness-run-1',
+      source: 'http',
+      policyHash: 'hash-6',
+      executionSuccessful: true,
+      evaluationComplete: true,
+      items: [{ ruleId: 'A', required: true, execution: 'completed', finding: 'pass', evidence: [] }],
+      incomplete: [],
+    });
+  });
+
+  it('新路径 executionSuccessful / evaluationComplete 直接采信报告，不由 summarizeFacts 重算', async () => {
+    const mod = stubModule({
+      collectConstraintFacts: vi.fn(async () => reportOf(
+        [{ ruleId: 'U', required: true, execution: 'completed', finding: 'unknown', reasonCode: 'EvidenceMissing', message: '缺证据', evidence: [] }],
+        { executionSuccessful: false, evaluationComplete: true, policyHash: 'real-hash' },
+      )),
+    });
+    setHarnessRuntimeForTesting({ version: '6.2.0', module: mod });
+    const facts = await collectConstraintFacts({ operation: 'op' }, 'mcp', { traceRecorder: null });
+    expect(facts.executionSuccessful).toBe(false);
+    expect(facts.evaluationComplete).toBe(true);
+    expect(facts.policyHash).toBe('real-hash');
+    // incomplete 仍由结构化事实投影（required + unknown）
+    expect(facts.incomplete).toEqual([
+      { ruleId: 'U', required: true, execution: 'completed', reasonCode: 'EvidenceMissing', message: '缺证据' },
+    ]);
+  });
+
+  it('新路径 message / reasonCode 原样透传，绝不按文案正则猜语义', async () => {
+    // message 含「未接线」但 harness 给的是 ConventionAbsent/not_applicable——新路径必须信报告
+    const mod = stubModule({
+      collectConstraintFacts: vi.fn(async () => reportOf([
+        {
+          ruleId: 'CONV', required: true, execution: 'completed', finding: 'not_applicable',
+          reasonCode: 'ConventionAbsent', message: '变更清单未接线但本规则约定未采用', evidence: [],
+        },
+      ])),
+    });
+    setHarnessRuntimeForTesting({ version: '6.0.0', module: mod });
+    const facts = await collectConstraintFacts({ operation: 'op' }, 'http', { traceRecorder: null });
+    expect(facts.items[0]).toMatchObject({
+      finding: 'not_applicable', reasonCode: 'ConventionAbsent',
+      message: '变更清单未接线但本规则约定未采用',
+    });
+    expect(facts.evaluationComplete).toBe(true);
+    const wire = toCheckConstraintsWire(facts);
+    expect(wire.passed).toBe(true);
+    expect(wire.errors[0]).toMatchObject({
+      satisfied: true, skipped: true, reasonCode: 'ConventionAbsent',
+      message: '变更清单未接线但本规则约定未采用',
+    });
+  });
+
+  it('新路径真实故障不吞、不降级到 collectConstraints', async () => {
+    const boom = new Error('checker exploded');
+    const mod = stubModule({ collectConstraintFacts: vi.fn(async () => { throw boom; }) });
+    setHarnessRuntimeForTesting({ version: '6.0.0', module: mod });
+    await expect(collectConstraintFacts({ operation: 'op' }, 'http', { traceRecorder: null })).rejects.toBe(boom);
+    expect(mod.collectConstraints).not.toHaveBeenCalled();
+  });
+
+  it('版本 >=6 但包根缺 collectConstraintFacts → 抛包损坏错误，绝不 fallback', async () => {
+    const mod = stubModule();
+    delete (mod as Partial<typeof mod>).collectConstraintFacts;
+    setHarnessRuntimeForTesting({ version: '6.0.0', module: mod });
+    await expect(collectConstraintFacts({ operation: 'op' }, 'http', { traceRecorder: null }))
+      .rejects.toThrow(/collectConstraintFacts.*missing|missing.*collectConstraintFacts/i);
+    expect(mod.collectConstraints).not.toHaveBeenCalled();
+  });
+
+  it('稳定版 <6（即使意外带有 collectConstraintFacts）仍走 legacy collectConstraints + normalizeLegacyResult', async () => {
+    const mod = stubModule({
+      collectConstraintFacts: vi.fn(async () => { throw new Error('should not be called on <6'); }),
+    });
+    setHarnessRuntimeForTesting({ version: '5.1.0', module: mod });
+    const recorder = { record: vi.fn() };
+    const facts = await collectConstraintFacts({ operation: 'op' }, 'mcp', { traceRecorder: recorder });
+    expect(mod.collectConstraints).toHaveBeenCalledTimes(1);
+    expect(mod.collectConstraintFacts).not.toHaveBeenCalled();
+    expect(facts.policyHash).toBe('legacy-5.1');
+    expect(facts.items[0]).toMatchObject({ ruleId: 'L', finding: 'pass' });
+    expect(recorder.record).toHaveBeenCalledTimes(1);
+  });
+
+  it('稳定版 >6（如 7.0.0）超出声明范围 >=5.1.0 <7 → 明确抛错需复核适配，不走新路径也不降级', async () => {
+    for (const version of ['7.0.0', '7.2.1+build.1']) {
+      const mod = stubModule({ collectConstraintFacts: vi.fn(async () => reportOf([])) });
+      setHarnessRuntimeForTesting({ version, module: mod });
+      await expect(collectConstraintFacts({ operation: 'op' }, 'http', { traceRecorder: null }))
+        .rejects.toThrow(/exceeds supported range.*review adapter compatibility/i);
+      expect(mod.collectConstraintFacts).not.toHaveBeenCalled();
+      expect(mod.collectConstraints).not.toHaveBeenCalled();
+    }
+  });
+
+  it('prerelease 与畸形版本明确拒绝，不静默比较或降级', async () => {
+    for (const version of ['6.0.0-beta.1', '7.0.0-rc.1', '6.0', 'v6.0.0', 'latest']) {
+      const mod = stubModule({ collectConstraintFacts: vi.fn(async () => reportOf([])) });
+      setHarnessRuntimeForTesting({ version, module: mod });
+      await expect(collectConstraintFacts({ operation: 'op' }, 'http', { traceRecorder: null }))
+        .rejects.toThrow(/Unsupported @dommaker\/harness version/);
+      expect(mod.collectConstraints).not.toHaveBeenCalled();
+    }
+  });
+
+  it('带 build metadata 的稳定版 6.0.0+build.1 走新路径；进程内缓存模块解析结果', async () => {
+    const mod = stubModule({ collectConstraintFacts: vi.fn(async () => reportOf([])) });
+    const resolveModule = vi.fn(async () => ({ version: '6.0.0+build.1', module: mod }));
+    setHarnessRuntimeForTesting(null);
+    setHarnessRuntimeResolverForTesting(resolveModule);
+    try {
+      await collectConstraintFacts({ operation: 'op' }, 'http', { traceRecorder: null });
+      await collectConstraintFacts({ operation: 'op' }, 'mcp', { traceRecorder: null });
+      expect(resolveModule).toHaveBeenCalledTimes(1);
+    } finally {
+      setHarnessRuntimeResolverForTesting(null);
+    }
+  });
+
+  it('缺省 traceRecorder 按 context.projectPath 走 per-root 缓存（同根同实例、异根隔离）；null 传 undefined', async () => {
+    const seen: Array<unknown> = [];
+    const mod = stubModule({
+      collectConstraintFacts: vi.fn(async (_ctx: unknown, opts: { traceRecorder?: unknown }) => {
+        seen.push(opts.traceRecorder);
+        return reportOf([]);
+      }),
+    });
+    setHarnessRuntimeForTesting({ version: '6.0.0', module: mod });
+    const rootA = `/tmp/run-facts-a-${process.pid}`;
+    const rootB = `/tmp/run-facts-b-${process.pid}`;
+    await collectConstraintFacts({ operation: 'op', projectPath: rootA }, 'http');
+    await collectConstraintFacts({ operation: 'op', projectPath: `${rootA}/` }, 'http');
+    await collectConstraintFacts({ operation: 'op', projectPath: rootB }, 'mcp');
+    await collectConstraintFacts({ operation: 'op', projectPath: rootA }, 'http', { traceRecorder: null });
+    expect(seen[0]).toBeDefined();
+    expect(seen[1]).toBe(seen[0]);
+    expect(seen[2]).toBeDefined();
+    expect(seen[2]).not.toBe(seen[0]);
+    expect(seen[3]).toBeUndefined();
   });
 });

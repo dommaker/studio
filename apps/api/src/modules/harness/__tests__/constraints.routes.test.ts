@@ -2,11 +2,11 @@
  * constraints.routes 路由测试（T3 拆分新增，pre-commit TDD 门禁）。
  *
  * mock @dommaker/harness（getEffectiveConstraints + listRetiredConstraints +
- * reactivateConstraint 包 vi.fn + collectConstraints），挂载 constraintsRoutes 覆盖：
+ * reactivateConstraint 包 vi.fn + 6.0 新路径 collectConstraintFacts），挂载 constraintsRoutes 覆盖：
  * GET /constraints、GET /constraints/stats、GET /constraints/retired、GET /constraints/:id、
  * POST rollback（#766 起直调 harness reactivateConstraint 库函数 + FileKnowledgeStore
  * 注入——真实临时目录验证 config.yml 墓碑摘除与知识落点；异常经 harness 公共缝 mock
- * 注入）、POST /check-constraints。
+ * 注入）、POST /check-constraints（含 5.1 legacy fallback 用例）。
  * beforeAll chdir 到临时目录隔离 .harness/；HOME 同样指向临时目录隔离 knowledge 落盘链路。
  * 注：degrade/schedule 端点及 ConstraintRegistry mock 已随 harness 0.17.0 移除（ADR-0001 决策 8）。
  */
@@ -18,6 +18,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import yaml from 'js-yaml';
+import { setHarnessRuntimeResolverForTesting } from '../run-facts.js';
 
 const { mockCreateCardMessage, collectConstraintsCalls, mockReactivateConstraint, mockListRetiredConstraints } = vi.hoisted(() => ({
   mockCreateCardMessage: vi.fn(),
@@ -42,10 +43,6 @@ vi.mock('@dommaker/harness', async (importOriginal) => {
   ];
   return {
     ...actual,
-    // RunFacts 接线（2026-12）：本文件测 legacy 5.1 归一化/降级路径——显式钉住
-    // createProjectHarness=undefined，防止 spread actual 把新 API 带进来改变被测路径；
-    // 新 API 结构化路径由 gate-checker.run-facts.test.ts 与 harness-integration 覆盖。
-    createProjectHarness: undefined,
     getEffectiveConstraints: () => store,
     listRetiredConstraints: mockListRetiredConstraints,
     reactivateConstraint: mockReactivateConstraint,
@@ -83,7 +80,6 @@ vi.mock('@dommaker/harness', async (importOriginal) => {
       }
       if (opts.operation === 'simulate-error') throw new Error('harness down');
       if (opts.operation === 'simulate-skip') {
-        // 5.1 skip 形态：satisfied:true 包装（旧口径假绿源），归一化层必须判 unknown
         return emit({
           passed: true,
           operation: opts.operation,
@@ -101,6 +97,79 @@ vi.mock('@dommaker/harness', async (importOriginal) => {
         });
       }
       return emit({ passed: true, operation: opts.operation, errors: [], warnings: [], warningCount: 0 });
+    },
+    // harness 6.0 新路径：直接返回 RunFactReport，并经 traceRecorder 写 ADR-0046 v2 trace
+    collectConstraintFacts: async (
+      opts: { operation: string; projectPath?: string },
+      options?: {
+        source?: 'cli' | 'http' | 'mcp' | 'library';
+        traceRecorder?: { record: (trace: Record<string, unknown>) => void };
+      },
+    ) => {
+      collectConstraintsCalls.push(opts as Record<string, unknown>);
+      const runId = `route-run-${opts.operation}`;
+      const source = options?.source ?? 'library';
+      const emitFacts = (items: Array<Record<string, unknown>>) => {
+        for (const item of items) {
+          const execution = item.execution as string;
+          const finding = item.finding as string | undefined;
+          options?.traceRecorder?.record({
+            schemaVersion: 2,
+            runId,
+            source,
+            constraintId: item.ruleId,
+            severity: item.severity ?? (item.required ? 'error' : 'warning'),
+            timestamp: Date.now(),
+            result: execution === 'completed' ? (finding === 'fail' ? 'fail' : finding === 'pass' ? 'pass' : 'skip') : 'skip',
+            execution,
+            ...(finding ? { finding } : {}),
+            ...(item.reasonCode ? { reasonCode: item.reasonCode } : {}),
+            operation: opts.operation,
+            projectPath: opts.projectPath ?? process.cwd(),
+            ...(item.message ? { skipReason: item.message } : {}),
+          });
+        }
+        return {
+          schemaVersion: 2 as const,
+          runId,
+          source,
+          policyHash: 'route-hash',
+          executionSuccessful: !items.some(i => i.execution === 'failed'),
+          evaluationComplete: !items.some(
+            i => i.required && (i.execution !== 'completed' || i.finding === 'unknown'),
+          ),
+          items,
+        };
+      };
+      if (opts.operation === 'simulate-violation') {
+        return emitFacts([
+          {
+            ruleId: 'no_completion_without_verification',
+            required: true,
+            execution: 'completed',
+            finding: 'fail',
+            severity: 'error',
+            message: '禁止无验证声明完成，必须有晚于最新变更的验证证据',
+            evidence: ['未运行验证：.harness/evidence 无测试输出记录'],
+          },
+          { ruleId: 'second_error', required: true, execution: 'completed', finding: 'fail', severity: 'error', message: '第二个错误', evidence: [] },
+          { ruleId: 'first_warning', required: false, execution: 'completed', finding: 'fail', severity: 'warning', message: '第一个警告', evidence: [] },
+          { ruleId: 'second_warning', required: false, execution: 'completed', finding: 'fail', severity: 'warning', message: '第二个警告', evidence: [] },
+        ]);
+      }
+      if (opts.operation === 'simulate-error') throw new Error('harness down');
+      if (opts.operation === 'simulate-skip') {
+        return emitFacts([{
+          ruleId: 'no_completion_without_verification',
+          required: true,
+          execution: 'completed',
+          finding: 'unknown',
+          reasonCode: 'ChangedFilesNotWired',
+          message: '变更清单未接线，无法核对证据新鲜度，本次未评估',
+          evidence: [],
+        }]);
+      }
+      return emitFacts([]);
     },
   };
 });
@@ -158,6 +227,12 @@ beforeAll(async () => {
     mockCreateCardMessage(post.channelId, post.author, post.content, post.cardType, post.cardData),
   );
 
+  // Phase 0b：默认按 harness 6.0.0 新路径分发到上方 collectConstraintFacts mock
+  setHarnessRuntimeResolverForTesting(async () => ({
+    version: '6.0.0',
+    module: await import('@dommaker/harness'),
+  }));
+
   const app = express();
   app.use(express.json());
   app.use('/api/v1/harness', constraintsRoutes);
@@ -175,6 +250,7 @@ beforeEach(async () => {
 });
 
 afterAll(async () => {
+  setHarnessRuntimeResolverForTesting(null);
   const { clearReviewProposalAdapters } = await import('../../review-proposal/registry.js');
   clearReviewProposalAdapters();
   process.chdir(prevCwd);
@@ -404,19 +480,18 @@ describe('constraints.routes', () => {
     ]);
   });
 
-  it('POST /check-constraints：5.1 降级时 legacy skip 项归一化为 unknown——incomplete 非空且 passed=false（反假绿）', async () => {
-    // 覆盖「没查成」降级：mock（collectConstraints 工厂）对 simulate-skip 返回
-    // satisfied+skipped（5.1 skip 形态）→ 归一化层必须判 unknown（绝不 satisfied:true），
-    // wire 双模型不矛盾（incomplete 非空 ⇒ passed=false）。
+  it('POST /check-constraints：6.0 新路径 unknown 项直传——incomplete 非空且 passed=false（反假绿）', async () => {
     const res = await api('POST', '/check-constraints', { operation: 'simulate-skip' });
     expect(res.status).toBe(200);
     expect(res.json.data.passed).toBe(false);
     expect(res.json.data.evaluationComplete).toBe(false);
+    expect(res.json.data.policyHash).toBe('route-hash');
     expect(res.json.data.incomplete).toEqual([
       expect.objectContaining({
         ruleId: 'no_completion_without_verification',
         required: true,
         reasonCode: 'ChangedFilesNotWired',
+        message: '变更清单未接线，无法核对证据新鲜度，本次未评估',
       }),
     ]);
     // 旧桶可见但绝不 satisfied:true（unknown 以 satisfied:false+skipped:true 投影）
@@ -426,20 +501,59 @@ describe('constraints.routes', () => {
     expect(fact).toMatchObject({ finding: 'unknown', reasonCode: 'ChangedFilesNotWired' });
   });
 
-  it('POST /check-constraints：检查轨迹经既有 TraceCollector 装配实际落盘（锚定请求项目根，不写全局 cwd）', async () => {
-    // RunFacts 接线：collectConstraintFacts 缺省复用 runtime.getCollector() 单例——
-    // 与 /traces 读取同一数据目录纪律。本文件 beforeAll 已 chdir 到 tmp 家目录，
-    // 轨迹必须落在 tmp 项目根 .harness/logs/traces.log（生产 = API 进程 cwd 项目根）。
-    await api('POST', '/check-constraints', { operation: 'simulate-skip' });
-    await api('POST', '/check-constraints', { operation: 'simulate-violation' });
+  it('POST /check-constraints：<6 运行时降级 legacy collectConstraints，skip 归一化 unknown 不放行', async () => {
+    setHarnessRuntimeResolverForTesting(async () => ({
+      version: '5.1.0',
+      module: await import('@dommaker/harness'),
+    }));
+    try {
+      const res = await api('POST', '/check-constraints', { operation: 'simulate-skip' });
+      expect(res.status).toBe(200);
+      expect(res.json.data.policyHash).toBe('legacy-5.1');
+      expect(res.json.data.passed).toBe(false);
+      expect(res.json.data.evaluationComplete).toBe(false);
+      expect(res.json.data.incomplete).toEqual([
+        expect.objectContaining({ ruleId: 'no_completion_without_verification', reasonCode: 'ChangedFilesNotWired' }),
+      ]);
+      expect(res.json.data.errors.find((e: { id: string }) => e.id === 'no_completion_without_verification'))
+        .toMatchObject({ satisfied: false, skipped: true });
+    } finally {
+      setHarnessRuntimeResolverForTesting(async () => ({
+        version: '6.0.0',
+        module: await import('@dommaker/harness'),
+      }));
+    }
+  });
+
+  it('POST /check-constraints：新路径 v2 trace 经 traceRecorder 实际落盘（锚定请求项目根，带 runId/source/五轴）', async () => {
+    const skipRes = await api('POST', '/check-constraints', { operation: 'simulate-skip' });
+    const failRes = await api('POST', '/check-constraints', { operation: 'simulate-violation' });
     const logFile = path.join(process.cwd(), '.harness', 'logs', 'traces.log');
     expect(fs.existsSync(logFile)).toBe(true);
     const traces = fs.readFileSync(logFile, 'utf-8').trim().split('\n')
       .map(line => JSON.parse(line));
-    // skip（没查成）与 fail（查实违规）都不丢
-    expect(traces.some(t => t.constraintId === 'no_completion_without_verification' && t.result === 'skip')).toBe(true);
-    expect(traces.some(t => t.constraintId === 'no_completion_without_verification' && t.result === 'fail')).toBe(true);
+    const skipTrace = traces.find(t => t.constraintId === 'no_completion_without_verification' && t.result === 'skip');
+    const failTrace = traces.find(t => t.constraintId === 'no_completion_without_verification' && t.result === 'fail');
+    expect(skipTrace).toBeTruthy();
+    expect(failTrace).toBeTruthy();
     expect(traces.some(t => t.constraintId === 'first_warning' && t.result === 'fail')).toBe(true);
+    expect(skipTrace).toMatchObject({
+      schemaVersion: 2,
+      runId: skipRes.json.data.runId,
+      source: 'http',
+      execution: 'completed',
+      finding: 'unknown',
+      reasonCode: 'ChangedFilesNotWired',
+      operation: 'simulate-skip',
+      projectPath: process.cwd(),
+    });
+    expect(failTrace).toMatchObject({
+      schemaVersion: 2,
+      runId: failRes.json.data.runId,
+      source: 'http',
+      execution: 'completed',
+      finding: 'fail',
+    });
     for (const t of traces) {
       expect(['pass', 'fail', 'skip']).toContain(t.result);
       expect(String(t.operation)).toMatch(/^simulate-/);

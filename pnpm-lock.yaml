@@ -18,7 +18,7 @@ importers:
   .:
     dependencies:
       '@dommaker/harness':
-        specifier: ^5.1.0
+        specifier: '>=5.1.0 <7'
         version: 5.1.0
       bcryptjs:
         specifier: ^2.4.3
@@ -103,7 +103,7 @@ importers:
   apps/api:
     dependencies:
       '@dommaker/harness':
-        specifier: ^5.1.0
+        specifier: '>=5.1.0 <7'
         version: 5.1.0
       '@dommaker/studio-agent':
         specifier: workspace:*
@@ -300,7 +300,7 @@ importers:
   packages/studio-agent:
     dependencies:
       '@dommaker/harness':
-        specifier: ^5.1.0
+        specifier: '>=5.1.0 <7'
         version: 5.1.0
       '@dommaker/studio-shared':
         specifier: workspace:*
@@ -344,7 +344,7 @@ importers:
   packages/studio-shared:
     dependencies:
       '@dommaker/harness':
-        specifier: ^5.1.0
+        specifier: '>=5.1.0 <7'
         version: 5.1.0
       pino:
         specifier: ^10.3.1

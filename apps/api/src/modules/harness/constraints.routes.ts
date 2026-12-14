@@ -10,7 +10,7 @@
  * - POST /constraints/propose-upgrade 升级提案发起（ADR-0033 子项 8）：校验应用层约束 →
  *   建 constraint kind 提案卡（action='upgrade'）；approve 后 pack-proposal 打包脱敏材料
  * - POST /check-constraints           M2 质量门：RunFacts 接线（collectConstraintFacts
- *   source=http，5.1 降级 legacy 归一化），响应带 facts/结构化 incomplete（2026-12）
+ *   source=http：harness ≥6 直采事实报告，<6 legacy 归一化），响应带 facts/结构化 incomplete（2026-12）
  *
  * 0.17.0 移除：ConstraintRegistry（layer/deprecationStatus/permanent 概念随之删除）、
  * POST /constraints/:id/degrade、POST /constraints/:id/schedule（deprecationSchedule 删除）。
@@ -256,9 +256,9 @@ constraintsRoutes.post('/constraints/:id/rollback', defineRoute(
 /**
  * POST /api/v1/harness/check-constraints
  * M2: RequirementsDoc quality gate — run non-throwing constraint check for UI.
- * RunFacts 接线（2026-12）：经 collectConstraintFacts(source=http) 统一走
- * createProjectHarness（新 API）或 legacy 归一化（5.1 降级），响应带
- * schemaVersion/facts/结构化 incomplete；incomplete 非空 ⇒ passed=false，
+ * RunFacts 接线（2026-12 Phase 0b）：经 collectConstraintFacts(source=http) 统一取五轴事实
+ * （harness ≥6 直采报告 + 结构化 incomplete 投影；<6 legacy 归一化），
+ * 响应带 schemaVersion/facts/结构化 incomplete；incomplete 非空 ⇒ passed=false，
  * 未评估项绝不投影 satisfied:true（反假绿，架构评估 §3.2/§8.6）。
  */
 constraintsRoutes.post('/check-constraints', defineRoute(

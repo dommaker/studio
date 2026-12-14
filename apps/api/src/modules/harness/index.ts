@@ -8,8 +8,6 @@ export { downgradeAnnotation, sanitizeConstraintContext } from './sanitize-conte
 export {
   collectConstraintFacts,
   normalizeLegacyResult,
-  normalizeReport,
-  probeHarnessExport,
   summarizeFacts,
   toCheckConstraintsWire,
 } from './run-facts.js';
