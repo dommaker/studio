@@ -41,10 +41,6 @@
       "types": "./dist/run-state/index.d.ts",
       "default": "./src/run-state/index.ts"
     },
-    "./constants": {
-      "types": "./dist/constants/levels.d.ts",
-      "default": "./src/constants/levels.ts"
-    },
     "./harness": {
       "types": "./dist/harness/index.d.ts",
       "default": "./src/harness/index.ts"

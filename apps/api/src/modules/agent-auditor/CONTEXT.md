@@ -22,7 +22,7 @@ Auditor Agent（P2-d 刀4 自 modules/agents/auditor 提升为顶层模块）：
 
 ### 依赖关系
 
-- 上游：`modules/knowledge`（auditor-rules 经 `knowledgePorts.measure`；其余既有 knowledgeService/resolutionService/evalCaseGenerator 消费不变）、`modules/skills`（skillStore）、`modules/workunit`、`modules/review-proposal`（正本发卡）、`modules/audit-logs`（recordAgentDecision）、`core/store`、`core/channel-config-read-port`、`utils/`（studio-events/message-meta/errors）；#770 起 #系统 频道经 core 窄口接 ChannelConfigStore，失败与通知副作用不变；动态 import `modules/triage`（升级）、`modules/channels`（消息发送）、`modules/pmo`（压环）
+- 上游：`modules/knowledge`（auditor-rules 经 `knowledgeService.getStats`；其余既有 resolutionService/evalCaseGenerator 消费不变）、`modules/skills`（skillStore）、`modules/workunit`、`modules/review-proposal`（正本发卡）、`modules/audit-logs`（recordAgentDecision）、`core/store`、`core/channel-config-read-port`、`utils/`（studio-events/message-meta/errors）；#770 起 #系统 频道经 core 窄口接 ChannelConfigStore，失败与通知副作用不变；动态 import `modules/triage`（升级）、`modules/channels`（消息发送）、`modules/pmo`（压环）
 - 下游：`bootstrap/services.ts`、`bootstrap/lifecycle.ts`、`modules/audit-logs`（proposal-source 动态 import 注册 review adapter）
 
 ### 注意事项

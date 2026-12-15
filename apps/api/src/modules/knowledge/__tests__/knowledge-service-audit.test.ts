@@ -9,7 +9,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 
-import { KnowledgeService } from '../knowledge-service.js';
+import { createKnowledgeService } from '../knowledge-service.js';
 
 function createKS(entries: any[] = []) {
   const store = {
@@ -26,7 +26,7 @@ function createKS(entries: any[] = []) {
     query: {} as any,
     eventEmitter: { emit: vi.fn() } as any,
   };
-  return { ks: new KnowledgeService(deps), store };
+  return { ks: createKnowledgeService(deps), store };
 }
 
 // ── Fixture helpers（与 recordConsumption/recordOutcome/extractFromConversation 写入形态一致）──

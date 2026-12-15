@@ -15,7 +15,7 @@ const { mockExtractFromConversation, mockReconcileCompleted } = vi.hoisted(() =>
 }));
 
 vi.mock('../knowledge-service.js', () => ({
-  knowledgePorts: { produce: { extractFromConversation: mockExtractFromConversation } },
+  knowledgeService: { extractFromConversation: mockExtractFromConversation },
 }));
 
 vi.mock('../knowledge-outcome-effects.js', () => ({

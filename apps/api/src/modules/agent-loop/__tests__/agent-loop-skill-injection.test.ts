@@ -87,7 +87,6 @@ vi.mock('../../knowledge/knowledge-service', () => {
   };
   return {
     knowledgeService,
-    knowledgePorts: { consume: knowledgeService, produce: knowledgeService, track: knowledgeService },
     INJECT_TOKEN_BUDGET: 927,
   };
 });

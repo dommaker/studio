@@ -29,7 +29,7 @@ const { mockCreateCardMessage, mockPromote, mockDemote } = vi.hoisted(() => ({
 
 // onApprove/onReject 经动态 import 取 lifecycle 窄口——mock 掉以隔离真实知识库
 vi.mock('../knowledge-service.js', () => ({
-  knowledgePorts: { lifecycle: { promote: mockPromote, demote: mockDemote } },
+  knowledgeService: { promote: mockPromote, demote: mockDemote },
 }));
 
 import { FileStore } from '@dommaker/studio-shared';

@@ -7,14 +7,10 @@
 // 契约驱动迁移（2026-10 批次 4/7）：提案状态词表/approve 响应类型改 contract import；
 // status 响应 `{ data: { status } }`、approve 响应进 `{ data }` 壳。
 import type {
-  ReviewProposalStatusValue,
   ReviewProposalApproveResult,
   ReviewProposalStatusResult,
 } from '@dommaker/studio-contract';
 import { api } from './index';
-
-/** 提案状态（与 review-proposal 正本状态词表对齐；unknown = 查无此提案） */
-export type AuditorProposalStatus = ReviewProposalStatusValue;
 
 export const auditorApi = {
   /** auditor_suggestion 卡审批（通用端点，proposalId 取自 cardData） */

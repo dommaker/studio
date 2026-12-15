@@ -5,9 +5,8 @@ import { parseSnapshotMetadata, type WorkUnitSnapshot } from '../workunit/index.
 import { CODE_WORKTREE_TYPES } from '../../core/wu-verification.js';
 import { getStore } from '../../core/store.js';
 import { getErrorMessage } from '../../utils/errors.js';
-import { knowledgePorts } from './knowledge-service.js';
+import { knowledgeService, type KnowledgeService } from './knowledge-service.js';
 import { getKnowledgeExtractionEffects } from './knowledge-extraction-effects.js';
-import type { KnowledgeProducePort, KnowledgeTrackPort } from './knowledge-ports.js';
 import type { LearningMetadata, LearningOutcome } from './learning-metadata.js';
 
 export interface StepLearningInput {
@@ -21,8 +20,8 @@ export interface StepLearningInput {
 }
 
 export interface StepLearningDeps {
-  produce?: KnowledgeProducePort;
-  track?: KnowledgeTrackPort;
+  produce?: Pick<KnowledgeService, 'extractFromExecution'>;
+  track?: Pick<KnowledgeService, 'recordOutcome'>;
   fileStore?: FileStore;
 }
 
@@ -71,8 +70,8 @@ export async function recordStepLearning(
   const { snapshot, action, assignmentId, executionResult, consumedKnowledge = [], learningConversation } = input;
   if (!executionResult && !(action === 'complete' && learningConversation)) return;
 
-  const produce = deps.produce ?? knowledgePorts.produce;
-  const track = deps.track ?? knowledgePorts.track;
+  const produce = deps.produce ?? knowledgeService;
+  const track = deps.track ?? knowledgeService;
   const { evidence, verification } = buildStepLearningSource(snapshot, assignmentId, input.roleId);
   const outcome: LearningOutcome = {
     execution: executionResult?.success === false ? 'failed' : 'succeeded',

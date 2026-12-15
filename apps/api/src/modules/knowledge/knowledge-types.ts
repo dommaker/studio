@@ -4,7 +4,7 @@
  * 自 knowledge-service.ts 整块抽出（纯代码移动）：Studio-side 接口类型、
  * KnowledgeServiceDeps 依赖接口、ENTRY_TYPE_MAP 类型映射。
  * knowledge-service.ts 以 re-export 保持既有导出面不变。
- * Measure 类型（FlywheelMetrics/HealthReport/AuditReport/AccuracyReport 等）
+ * Measure 类型（FlywheelMetrics/HealthReport/AuditReport 等）
  * 正本在 knowledge-metrics.ts，本文件不再重复定义。
  */
 
@@ -65,24 +65,6 @@ export interface IncidentEntry {
   tags: string[];
 }
 
-export interface TrendEntry {
-  title: string;
-  content: string;
-  metric: string;
-  tags: string[];
-}
-
-export interface AnalystAccuracyInput {
-  docId: string;
-  goalTitle: string;
-  predictedFiles: string[];
-  actualFiles: string[];
-  predictedDeps: string[];
-  actualDeps: string[];
-  acMatchRate: number;
-  missesByType: Record<string, number>;
-  tierStats?: Record<string, { total: number; succeeded: number; failed: number; avgDurationMs: number }>;
-}
 
 export interface ExtractionResult {
   task: string;

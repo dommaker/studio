@@ -16,7 +16,7 @@ import { registerMcpPmoServicePort } from '../modules/mcp/index.js';
 import { projectService, registerMonitorAlertSink } from '../modules/pmo/index.js';
 import { dispatchMonitorAlerts } from '../modules/ops/index.js';
 import { tokenBudgetGuardEnabled, resolveDailyTokenBudget, getDailyTokenUsage } from '../modules/agent-loop/index.js';
-import { knowledgePorts, resolutionService, sharedStore, registerKnowledgeInsightPoster } from '../modules/knowledge/index.js';
+import { knowledgeService, resolutionService, sharedStore, registerKnowledgeInsightPoster } from '../modules/knowledge/index.js';
 import { getChannelMessageService, registerChannelPmoProjectReadPort } from '../modules/channels/index.js';
 import { registerRequirementReadPort } from '../modules/requirements/index.js';
 import { getRequirementStore } from '../core/store.js';
@@ -48,8 +48,8 @@ export function registerModuleSinks(): void {
   registerTriggerDecisionSink((entry) => { recordAgentDecision(entry); });
   // M4 T2：triage→knowledge 出口缝装配（口子在 triage/triage-knowledge-port.ts）
   registerTriageKnowledgePort({
-    recordPattern: (input) => knowledgePorts.produce.recordPattern(input),
-    createResolution: (input) => knowledgePorts.resolve.createResolution(input),
+    recordPattern: (input) => knowledgeService.recordPattern(input),
+    createResolution: (input) => knowledgeService.createResolution(input),
     matchResolutions: (input) => resolutionService.matchResolutions(input).then(r => r.resolutions),
     verifyResolution: (id) => resolutionService.verifyResolution(id),
   });

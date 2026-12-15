@@ -1,7 +1,7 @@
 /**
  * knowledge 域契约——正本字段以 apps/api/src/modules/knowledge/ 实测 wire 为准：
  * knowledge-service.ts（KnowledgeService list/get/stats/health/flywheel/audit 等）、
- * knowledge-metrics.ts（FlywheelMetrics/HealthReport/AuditReport/AccuracyReport）、
+ * knowledge-metrics.ts（FlywheelMetrics/HealthReport/AuditReport）、
  * resolution.service.ts（Resolution 投影，Resolution wire 与
  * studio-shared types/resolution.ts 内存型有意不同构，schema 即正本，见下方注记）、
  * engine/unified-query.ts（ListEntriesResult）、knowledge-sync.service.ts、

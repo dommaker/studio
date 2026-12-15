@@ -13,7 +13,7 @@ export interface ChannelNeedInputReplyProps {
   message: ChannelMessage;
   /** F5: 关联 WorkUnit 挂起等待人类回复——父组件 `waitingForInput && onInlineReply` 守卫内渲染 */
   waitingForInput: boolean;
-  /** parseMeta 产物（options/multiSelect 结构化选项卡用；卡片分派仍归 ChannelMessageItem） */
+  /** parseMeta 产物（options 结构化选项卡用；卡片分派仍归 ChannelMessageItem） */
   meta: CardMeta;
   /** #276：返回 Promise 以便按真实成功置位「已回复」 */
   onInlineReply: NonNullable<ChannelMessageEnv['onInlineReply']>;
@@ -71,7 +71,6 @@ export function ChannelNeedInputReply({ message, waitingForInput, meta, onInline
   ) : needOptions && needOptions.length > 0 ? (
     <NeedInputOptions
       options={needOptions}
-      multiSelect={meta.multiSelect === true}
       disabled={needSending}
       onReply={content => void sendNeedReply(content)}
     />

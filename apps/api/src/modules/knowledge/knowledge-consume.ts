@@ -5,7 +5,7 @@
  * KnowledgeService.injectContext / keyword search 的实现体 + 注入/检索私有 helpers 与常量
  * （STOP_WORDS / TYPE_WEIGHT / extractKeywords / stripFormat / 注入闸门 /
  * INJECT_TOKEN_BUDGET / KNOWLEDGE_QUERY_GUIDANCE / injectPriority）。
- * 模块级函数（不占 KnowledgeService prototype 方法数，knowledge-service.test.ts 锁定 28），
+ * 模块级函数由 createKnowledgeService 接入同一组依赖，
  * 门面方法为薄封装；INJECT_TOKEN_BUDGET / KNOWLEDGE_QUERY_GUIDANCE 经门面 re-export
  * 保持既有导出面不变。
  */

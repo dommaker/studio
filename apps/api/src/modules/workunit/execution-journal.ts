@@ -24,7 +24,7 @@ export interface ExecutionStepResult {
   stepRecord?: StepRecordDetails;
   /** #714：仅成功执行结果携带；由 recordStepResult 绑定本 Assignment 的真实 CLI session。 */
   contextCursor?: PresentedContextCursor;
-  rulings?: { question: string; suggestion: string; default?: string }[];
+  rulings?: WorkUnitMetadata['planRulings'];
   directions?: WorkUnitMetadata['planDirections'];
   metadataUpdates?: Partial<WorkUnitMetadata>;
 }

@@ -2,7 +2,7 @@
  * KnowledgeService — Phase 1A behavior tests (Produce + Consume)
  *
  * Tests verify KnowledgeService methods produce same behavior as originals:
- * - recordPattern/Incident/Trend: ingest with quality gate + dedup
+ * - recordPattern/Incident: ingest with quality gate + dedup
  * - search: keyword scoring + ranking
  * - injectContext: rule + context + signal assembly
  */
@@ -36,8 +36,8 @@ vi.mock('@dommaker/studio-shared', async (importOriginal) => {
   };
 });
 
-import { INJECT_TOKEN_BUDGET, KnowledgeService } from '../knowledge-service.js';
-import type { PatternEntry, IncidentEntry, TrendEntry } from '../knowledge-service.js';
+import { INJECT_TOKEN_BUDGET, createKnowledgeService } from '../knowledge-service.js';
+import type { PatternEntry, IncidentEntry } from '../knowledge-service.js';
 import { eventBus } from '@dommaker/studio-shared';
 
 // ── Mock factories ──
@@ -114,7 +114,7 @@ function createKS(opts?: { entries?: any[] }) {
   const query = createMockQuery();
   const eventEmitter = createMockEventEmitter();
 
-  const ks = new KnowledgeService({
+  const ks = createKnowledgeService({
     store: store as any,
     lifecycle: lifecycle as any,
     ingest: ingest as any,
@@ -242,19 +242,7 @@ describe('KnowledgeService Phase 1A: Produce', () => {
     });
   });
 
-  describe('recordTrend', () => {
-    it('writes trend data without throwing', async () => {
-      const { ks } = createKS();
-      const entry: TrendEntry = {
-        title: 'Build time increasing',
-        content: 'Average build time up 20%',
-        metric: 'build_time',
-        tags: ['performance'],
-      };
-      // recordTrend now writes to data/ directory (not ingest)
-      await expect(ks.recordTrend(entry)).resolves.not.toThrow();
-    });
-  });
+
 });
 
 // ── Consume ──
@@ -517,6 +505,11 @@ describe('KnowledgeService Phase 1A: Consume', () => {
 // ── Phase 1B: Track + Lifecycle + Resolve ──
 
 describe('KnowledgeService Phase 1B: Track', () => {
+  it('exposes the shared emitter for the HTTP event bridge', () => {
+    const { ks, eventEmitter } = createKS();
+    expect(ks.eventEmitter).toBe(eventEmitter);
+  });
+
   describe('recordConsumption', () => {
     it('calls lifecycle.recordReference for each entry', () => {
       const { ks, lifecycle } = createKS();
@@ -630,42 +623,7 @@ describe('KnowledgeService Phase 1B: Lifecycle', () => {
     });
   });
 
-  describe('decay', () => {
-    it('decays proven → verified when stale', async () => {
-      const staleDate = new Date(Date.now() - 365 * 24 * 60 * 60 * 1000).toISOString(); // 1 year ago
-      const entries = [
-        { id: 'e1', title: 'Old', content: 'content', tags: ['pattern'], maturity: 'proven', lastReferenced: staleDate },
-      ];
-      const { ks, store } = createKS({ entries });
-      store.update = vi.fn().mockReturnValue(entries[0]);
-      await ks.decay('e1');
-      expect(store.update).toHaveBeenCalledWith('e1', expect.objectContaining({ maturity: 'verified' }));
-    });
 
-    it('does not decay recent entries', async () => {
-      const entries = [
-        { id: 'e1', title: 'Fresh', content: 'content', tags: ['pattern'], maturity: 'proven', lastReferenced: new Date().toISOString() },
-      ];
-      const { ks, store } = createKS({ entries });
-      store.update = vi.fn();
-      await ks.decay('e1');
-      expect(store.update).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('merge', () => {
-    it('merges source into target and deletes source', async () => {
-      const entries = [
-        { id: 'src', title: 'Source', content: 'source content', tags: ['pattern'], maturity: 'draft' },
-        { id: 'tgt', title: 'Target', content: 'target content', tags: ['pattern'], maturity: 'verified' },
-      ];
-      const { ks, store } = createKS({ entries });
-      store.delete = vi.fn().mockResolvedValue(undefined);
-      await ks.merge('src', 'tgt');
-      expect(store.save).toHaveBeenCalled();
-      expect(store.delete).toHaveBeenCalledWith('src');
-    });
-  });
 });
 
 describe('KnowledgeService Phase 1B: Resolve', () => {
@@ -761,20 +719,7 @@ describe('KnowledgeService Phase 1C: Measure', () => {
     });
   });
 
-  describe('getAnalystAccuracy', () => {
-    it('returns available:false with reason (no analyst data source exists — honest, not fake-empty)', async () => {
-      const { ks } = createKS();
-      const r = await ks.getAnalystAccuracy();
-      expect(r.available).toBe(false);
-      expect(typeof r.reason).toBe('string');
-      expect(r.reason!.length).toBeGreaterThan(0);
-      expect(r).toHaveProperty('timestamp');
-      // 不编造度量字段
-      expect(r.overallAccuracy).toBeUndefined();
-      expect(r.byAnalyst).toBeUndefined();
-      expect(r.recentPredictions).toBeUndefined();
-    });
-  });
+
 });
 
 describe('KnowledgeService Phase 1C: Extract', () => {

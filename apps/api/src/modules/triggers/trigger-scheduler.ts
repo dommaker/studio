@@ -103,19 +103,6 @@ export class TriggerScheduler {
     this.log(id, 'tick', `Trigger unregistered`);
   }
 
-  /** Enable a trigger */
-  enableTrigger(id: string): void {
-    const state = this.states.get(id);
-    if (!state) return;
-    state.config = { ...state.config, enabled: true };
-  }
-
-  /** Disable a trigger */
-  disableTrigger(id: string): void {
-    const state = this.states.get(id);
-    if (!state) return;
-    state.config = { ...state.config, enabled: false };
-  }
 
   /** Start the scheduler */
   start(): void {

@@ -44,7 +44,7 @@ vi.mock('@dommaker/studio-shared', async (importOriginal) => {
 
 vi.mock('../../knowledge/knowledge-service', () => ({
   knowledgeService: { injectContext: mockInjectContext },
-  knowledgePorts: { consume: { injectContext: mockInjectContext } },
+  knowledgeService: { injectContext: mockInjectContext },
 }));
 
 vi.mock('../agent-loop-events', () => ({
@@ -656,7 +656,7 @@ describe('#91: composeStepPrompt 分段软定额 + 池内余量共享 + trim 埋
     mockReadIndex.mockResolvedValue('');
 
     const actualKs = await vi.importActual<any>('../../knowledge/knowledge-service.js');
-    const ks = new actualKs.KnowledgeService({
+    const ks = actualKs.createKnowledgeService({
       store: { list: vi.fn(() => []), get: vi.fn(), save: vi.fn(), update: vi.fn(), delete: vi.fn() } as any,
       lifecycle: { recordReference: vi.fn() } as any,
       ingest: { ingestEntry: vi.fn() } as any,

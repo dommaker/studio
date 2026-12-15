@@ -4,11 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { createFileStoreCore } from '@dommaker/studio-shared/file-io';
 import { MigrationError, readSchemaVersion, runMigrationsExplicitly } from '@dommaker/studio-shared/migrations';
-import { RunStateStore } from '@dommaker/studio-shared/run-state';
-import { workUnitSnapshotCodec, type WorkUnitHistoryMap } from '../persistence/run-codec.js';
 import { getRunStateStore, getWorkUnitStore, initStore, resetStoreForTesting } from '../../../core/store.js';
 import { WorkUnitStore } from '../persistence.js';
-import { LegacyV11WorkUnitStore } from '../persistence/legacy-v11-store.js';
 import type { WorkUnitSnapshot } from '../persistence-types.js';
 
 const FIXTURES = path.join(__dirname, 'fixtures', 'legacy-v11');
@@ -21,10 +18,13 @@ function copyFixture(name: string): string {
   return root;
 }
 
-async function v11RecoveredSnapshots(root: string): Promise<WorkUnitSnapshot[]> {
-  const store = new LegacyV11WorkUnitStore(createFileStoreCore(path.join(root, 'data')));
-  await store.reconcileIndex();
-  return store.getIndex();
+interface ExpectedCorpus {
+  snapshots: WorkUnitSnapshot[];
+}
+
+function expectedSnapshots(name: string): WorkUnitSnapshot[] {
+  const expected = JSON.parse(fs.readFileSync(path.join(FIXTURES, name, 'expected.json'), 'utf8')) as ExpectedCorpus;
+  return expected.snapshots;
 }
 
 function sortById<T extends { id: string }>(rows: readonly T[]): T[] {
@@ -41,61 +41,44 @@ afterEach(() => {
   for (const root of legacyRoots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
 });
 
-describe('v12 迁移与 v11 启动恢复语义等价（API 接缝）', () => {
+describe('v12 迁移与固定 v11 语料语义等价（API 接缝）', () => {
   it.each(['event-sourced', 'pending-index'])(
-    '固定语料 %s：RunStateStore 结果与 WorkUnitStore.reconcileIndex 逐项一致',
+    '固定语料 %s：RunStateStore 结果与 v11 预期快照逐项一致',
     async name => {
       const migratedRoot = copyFixture(name);
-      const v11Root = copyFixture(name);
 
       await runMigrationsExplicitly(migratedRoot);
-      const runStates = await new RunStateStore<WorkUnitSnapshot, WorkUnitHistoryMap>({
-        dataDir: path.join(migratedRoot, 'data'),
-        lockDir: false,
-        snapshotCodec: workUnitSnapshotCodec,
-      }).scan();
-      const v11Snapshots = await v11RecoveredSnapshots(v11Root);
+      const store = new WorkUnitStore(createFileStoreCore(path.join(migratedRoot, 'data')));
+      const snapshots = await store.getIndex();
 
-      expect(runStates.map(s => s.snapshot)).toEqual(sortById(v11Snapshots));
+      expect(sortById(snapshots)).toEqual(sortById(expectedSnapshots(name)));
+      const runStates = await store.runStates.list();
       expect(runStates.every(s => s.revision >= 1 && s.outbox.length === 0)).toBe(true);
     },
   );
 
-  it('半行 events：v12 迁移与 v11 启动对账抛同一 fail-closed 错误', async () => {
+  it('半行 events：v12 迁移 fail-closed，schema 保持 v11', async () => {
     const migratedRoot = copyFixture('event-sourced');
-    const v11Root = copyFixture('event-sourced');
-    for (const root of [migratedRoot, v11Root]) {
-      fs.appendFileSync(path.join(root, 'data', 'workunits', 'events.jsonl'), '{"type":"updated","wuId":"wu-active"');
-    }
+    fs.appendFileSync(path.join(migratedRoot, 'data', 'workunits', 'events.jsonl'), '{"type":"updated","wuId":"wu-active"');
 
     const migrationErr = await runMigrationsExplicitly(migratedRoot).catch(e => e);
     expect(migrationErr).toBeInstanceOf(MigrationError);
     expect(migrationErr.message).toContain('incomplete trailing line');
     expect(await readSchemaVersion(migratedRoot)).toBe(11);
-
-    const store = new LegacyV11WorkUnitStore(createFileStoreCore(path.join(v11Root, 'data')));
-    await expect(store.reconcileIndex()).rejects.toThrow(/incomplete trailing line/);
   });
 
-  it('legacy pending + 损坏 projection：先按现行协议恢复 index 直写，再迁移且不制造 events', async () => {
+  it('legacy pending + 损坏 projection：迁移按 index 恢复且不制造 events', async () => {
     const migratedRoot = copyFixture('pending-index');
-    const v11Root = copyFixture('pending-index');
-    for (const root of [migratedRoot, v11Root]) {
-      const currentDir = path.join(root, 'data', 'workunits', 'current');
-      fs.mkdirSync(currentDir, { recursive: true });
-      fs.writeFileSync(path.join(currentDir, 'manifest.json'), '{"version":99}');
-    }
+    const currentDir = path.join(migratedRoot, 'data', 'workunits', 'current');
+    fs.mkdirSync(currentDir, { recursive: true });
+    fs.writeFileSync(path.join(currentDir, 'manifest.json'), '{"version":99}');
 
-    const v11Snapshots = await v11RecoveredSnapshots(v11Root);
     await runMigrationsExplicitly(migratedRoot);
-    const runStates = await new RunStateStore<WorkUnitSnapshot, WorkUnitHistoryMap>({
-      dataDir: path.join(migratedRoot, 'data'),
-      lockDir: false,
-        snapshotCodec: workUnitSnapshotCodec,
-    }).scan();
+    const store = new WorkUnitStore(createFileStoreCore(path.join(migratedRoot, 'data')));
+    const snapshots = await store.getIndex();
 
-    expect(runStates.map(s => s.snapshot)).toEqual(sortById(v11Snapshots));
-    expect(runStates.map(s => s.runId)).toEqual(['wu-legacy-only']);
+    expect(sortById(snapshots)).toEqual(sortById(expectedSnapshots('pending-index')));
+    expect(snapshots.map(s => s.id)).toEqual(['wu-legacy-only']);
     expect(fs.existsSync(path.join(migratedRoot, 'data', 'workunits', 'events.jsonl'))).toBe(false);
   });
 

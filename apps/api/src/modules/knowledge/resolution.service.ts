@@ -317,38 +317,6 @@ export class ResolutionService {
     }
   }
 
-  /** Auto-verify from behavior confirmation */
-  async autoVerifyFromBehavior(category: string, pattern: string): Promise<number> {
-    try {
-      const categoryToErrorClass: Record<string, string> = {
-        correction: 'scope_violation', automation: 'repetitive_task',
-      };
-      const errorClass = categoryToErrorClass[category];
-      if (!errorClass) return 0;
-
-      const all = await scanResolutions();
-      const candidates = all.filter((r: any) =>
-        r.errorClass === errorClass &&
-        (r.maturity === 'draft' || r.maturity === 'verified')
-      );
-
-      let verified = 0;
-      for (const r of candidates) {
-        try {
-          const re = new RegExp(r.pattern, 'i');
-          if (re.test(pattern)) { await this.verifyResolution(r.id); verified++; }
-        } catch {
-          if (pattern.toLowerCase().includes(r.pattern.toLowerCase())) {
-            await this.verifyResolution(r.id); verified++;
-          }
-        }
-      }
-      return verified;
-    } catch (err) {
-      logger.warn('[ResolutionService] autoVerifyFromBehavior failed', { error: String(err) });
-      return 0;
-    }
-  }
 }
 
 export const resolutionService = ResolutionService.getInstance();

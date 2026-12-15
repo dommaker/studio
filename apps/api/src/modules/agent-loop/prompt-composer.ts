@@ -14,7 +14,7 @@
  *     调 composeStepPrompt → 会话管理 → worktree 准备 → 执行与簿记。
  *
  * 可测试性：role/acceptedTypes/fileStore/事件文件路径全部经 deps 注入；
- * knowledgePorts.consume 为模块级窄口直接 import（现有测试以 vi.mock 工厂替换
+ * knowledgeService 为模块级统一入口（现有测试以 vi.mock 工厂替换
  * knowledge barrel，同一模块 ID 解析到同一绝对路径，mock 照常生效）。
  */
 
@@ -22,7 +22,7 @@ import { createHash } from 'node:crypto';
 import { FileStore } from '@dommaker/studio-shared';
 import type { AgentProfileData } from '../agents/index.js';
 import { estimateTokens } from '@dommaker/harness';
-import { knowledgePorts } from '../knowledge/index.js';
+import { knowledgeService } from '../knowledge/index.js';
 import { loadRecoveryPacket, postWuSystemMessage, workUnitSnapshotReader } from '../workunit/index.js';
 import { projectReadPort, resolvePmoProjectIdForWU } from '../requirements/index.js';
 import type { PresentedContextCursor, WorkUnitData, WorkUnitMetadata } from '../workunit/index.js';
@@ -308,7 +308,7 @@ export async function composeStepPrompt(
   let injectedKnowledgeIds: string[] = [];
   const knowledge = await runSection('knowledge', async budget => {
     if (!includeSharedKnowledge) return { section: '', tokens: 0, originalTokens: 0 };
-    const injected = await knowledgePorts.consume.injectContext(wu.type, {
+    const injected = await knowledgeService.injectContext(wu.type, {
       tags: [wu.type],
       maxTokens: budget,
       scope: learningScope,

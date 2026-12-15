@@ -49,10 +49,10 @@ let eventsFile: string;
 let service: DistillService;
 
 let seq = 0;
-function seedEntry(over: Partial<KnowledgeEntry> = {}): KnowledgeEntry {
+function makeEntry(over: Partial<KnowledgeEntry> = {}): KnowledgeEntry {
   seq += 1;
   const now = new Date().toISOString();
-  const entry: KnowledgeEntry = {
+  return {
     id: over.id ?? `entry-${seq}`,
     type: 'guideline',
     title: `entry ${seq}`,
@@ -72,8 +72,16 @@ function seedEntry(over: Partial<KnowledgeEntry> = {}): KnowledgeEntry {
     origin: 'agent',
     ...over,
   };
-  store.save(entry);
-  return entry;
+}
+
+function seedEntries(overrides: Array<Partial<KnowledgeEntry>>): KnowledgeEntry[] {
+  const entries = overrides.map(makeEntry);
+  store.saveAll(entries);
+  return entries;
+}
+
+function seedEntry(over: Partial<KnowledgeEntry> = {}): KnowledgeEntry {
+  return seedEntries([over])[0];
 }
 
 /** 造矿石（signal 层，触发蒸馏门槛的原料） */
@@ -202,12 +210,10 @@ describe('端到端：蒸馏运行 → GC 候选清单卡 → approve → archiv
   it('主区 >200 条强制出清单（周期不足也出）', async () => {
     // 202 条主区条目（lastReferenced 都老）+ 1 个历史周期 + 本次蒸馏 = 2 个周期（不足 3）
     await seedRuns('2026-07-15T00:00:00.000Z');
-    for (let i = 0; i < 202; i++) {
-      seedEntry({
-        id: `bulk-${i}`,
-        created: '2026-06-01T00:00:00.000Z', lastReferenced: '2026-06-01T00:00:00.000Z',
-      });
-    }
+    seedEntries(Array.from({ length: 202 }, (_, i) => ({
+      id: `bulk-${i}`,
+      created: '2026-06-01T00:00:00.000Z', lastReferenced: '2026-06-01T00:00:00.000Z',
+    })));
     seedOre('ore-1', new Date().toISOString());
     seedOre('ore-2', new Date().toISOString());
     seedOre('ore-3', new Date().toISOString());

@@ -20,13 +20,12 @@ vi.mock('../../knowledge/index', () => {
   };
   return {
     knowledgeService,
-    knowledgePorts: { consume: knowledgeService, produce: knowledgeService, track: knowledgeService },
     recordStepLearning: vi.fn().mockResolvedValue(undefined),
   };
 });
 
 import { AgentLoop } from '../agent-loop.js';
-import { knowledgePorts } from '../../knowledge/index.js';
+import { knowledgeService } from '../../knowledge/index.js';
 
 const role = {
   id: 'role-assignment', name: 'assignment-agent', description: 'assignment test', channels: '[]',
@@ -105,7 +104,7 @@ describe('AgentLoop Assignment 执行轮次', () => {
     const { recordStepLearning } = await import('../../knowledge/index.js');
     const learn = vi.mocked(recordStepLearning);
     learn.mockClear();
-    vi.mocked(knowledgePorts.consume.injectContext).mockResolvedValueOnce({
+    vi.mocked(knowledgeService.injectContext).mockResolvedValueOnce({
       prompt: '## 系统约束\n- test rule',
       injectedIds: ['rule-1'],
     });
@@ -134,7 +133,7 @@ describe('AgentLoop Assignment 执行轮次', () => {
   });
 
   it('执行异常保留非 final failure，outcome 写失败不阻断结果', async () => {
-    const recordOutcome = vi.mocked(knowledgePorts.track.recordOutcome);
+    const recordOutcome = vi.mocked(knowledgeService.recordOutcome);
     recordOutcome.mockClear().mockRejectedValueOnce(new Error('outcome unavailable'));
     loop = createLoop(vi.fn().mockResolvedValue({ success: false, error: 'temporary failure' }));
     const claimed = await createClaimed();

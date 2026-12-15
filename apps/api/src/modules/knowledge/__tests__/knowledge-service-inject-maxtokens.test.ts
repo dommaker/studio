@@ -32,7 +32,7 @@ vi.mock('@dommaker/studio-shared', async (importOriginal) => {
   };
 });
 
-import { KnowledgeService, INJECT_TOKEN_BUDGET } from '../knowledge-service.js';
+import { createKnowledgeService, INJECT_TOKEN_BUDGET } from '../knowledge-service.js';
 
 function createKS() {
   const query = {
@@ -41,7 +41,7 @@ function createKS() {
     getIndexes: vi.fn().mockReturnValue([]),
     count: vi.fn().mockResolvedValue(0),
   };
-  const ks = new KnowledgeService({
+  const ks = createKnowledgeService({
     store: { list: vi.fn(() => []), get: vi.fn(), save: vi.fn(), update: vi.fn(), delete: vi.fn() } as any,
     lifecycle: { recordReference: vi.fn() } as any,
     ingest: { ingestEntry: vi.fn() } as any,

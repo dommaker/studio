@@ -18,7 +18,6 @@ export * from './harness/index';
 export type { LlmProvider } from './config/index';
 
 // 导出 Constants 模块
-export * from './constants/levels';
 export * from './constants/monitoring';
 export * from './constants/map-opening';
 export * from './spec-tasks-codec';
@@ -31,7 +30,6 @@ export * from './domain-vocab';
 export * from './attestation';
 
 // 导出 Types 模块
-export * from './types/goal-status';
 export * from './types/resolution';
 
 // 导出 Harness 类型（供下游包使用）

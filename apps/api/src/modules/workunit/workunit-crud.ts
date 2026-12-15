@@ -21,7 +21,7 @@ import { workUnitPort } from './workunit-ports.js';
 import { postWuSystemMessage } from './wu-messenger.js';
 import { resolveInitialStatus, WU_LEASE_TTL_MS } from './workunit.types.js';
 import { buildStatusById, parseBlockedBy, resolveClaimable } from './wu-dependencies.js';
-import { assertNoDomainMetadataKeys, projectSnapshotMetadata, readRunAnalysis, readRunApproval, readRunDelivery, readRunExecution, readRunTask, readRunWait, replaceLegacyMetadataOnSnapshot } from './run-partitions.js';
+import { assertNoDomainMetadataKeys, projectSnapshotMetadata, readRunAnalysis, readRunApproval, readRunDelivery, readRunExecution, readRunTask, readRunWait, replaceLegacyMetadataOnSnapshot, type RunAnalysisState } from './run-partitions.js';
 import type { WorkUnitMetadata } from './workunit.types.js';
 import { getStore, getWorkUnitStore } from '../../core/store.js';
 import { logger } from '@dommaker/studio-shared/node';
@@ -120,27 +120,13 @@ export interface WorkUnitDeliverySummary {
   mergeReceipt?: WorkUnitMetadata['mergeReceipt'];
 }
 
-/** M2-B1：公开分析读模型——巡检机会/拆单/方向/物化/结论建议。 */
-export interface WorkUnitAnalysisSummary {
-  opportunities?: WorkUnitMetadata['opportunities'];
-  analysisTasks?: string[];
-  analysisTaskDetails?: WorkUnitMetadata['analysisTaskDetails'];
-  analysisFog?: string[];
-  analysisDestination?: string;
-  specTasks?: WorkUnitMetadata['specTasks'];
-  decisionSuggestion?: string;
-}
-
 export interface WorkUnitWaitingSummary {
   waitingForInput: boolean;
   waitingQuestion?: string;
   waitingSince?: string;
   waitingReason?: string;
-  planRulings?: Array<{ question: string; suggestion: string; default?: string }>;
-  planDirections?: {
-    question: string;
-    options: Array<{ name: string; summary: string; tradeoffs: string; impact: string; recommended: boolean }>;
-  };
+  planRulings?: WorkUnitMetadata['planRulings'];
+  planDirections?: WorkUnitMetadata['planDirections'];
 }
 
 export interface WorkUnitData {
@@ -176,7 +162,7 @@ export interface WorkUnitData {
   /** M2-B1：公开交付读模型（合并意图/回执）。 */
   delivery?: WorkUnitDeliverySummary;
   /** M2-B1：公开分析读模型（巡检机会/拆单/方向/物化/结论建议）。 */
-  analysis?: WorkUnitAnalysisSummary;
+  analysis?: RunAnalysisState;
   /** #706：长期授权只读事实；扩权与撤销只能走 Mandate 语义命令。 */
   mandate?: MandateRecord;
   /** #705：跨 Assignment 的只读执行摘要，不暴露内部写口。 */
@@ -361,9 +347,9 @@ export function toDeliverySummary(snapshot: WorkUnitSnapshot): WorkUnitDeliveryS
   return Object.keys(delivery).length > 0 ? delivery : undefined;
 }
 
-function toAnalysisSummary(snapshot: WorkUnitSnapshot): WorkUnitAnalysisSummary | undefined {
+function toAnalysisSummary(snapshot: WorkUnitSnapshot): RunAnalysisState | undefined {
   const state = readRunAnalysis(snapshot);
-  const analysis: WorkUnitAnalysisSummary = {};
+  const analysis: RunAnalysisState = {};
   const opportunities = sanitizeOpportunities(state.opportunities);
   if (opportunities) analysis.opportunities = opportunities;
   const analysisTasks = stringList(state.analysisTasks);

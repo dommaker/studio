@@ -165,13 +165,6 @@ export class EvalCaseGenerator {
     return marked;
   }
 
-  /**
-   * 获取活跃 eval cases（供 harness 加载）
-   */
-  async getActiveEvals(): Promise<Record<string, any>[]> {
-    return listEvalCases({ status: 'active' })
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  }
 
   /**
    * 按标签分组统计

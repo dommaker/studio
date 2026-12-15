@@ -45,7 +45,7 @@
 - **P2-e 存储收口**：projects 目录清单走 FileStore `listJsonInDir` seam。OKR md 删除自 SEC-04 起走 FileStore `deleteDoc`；保留裸 fs 仅 REQ 序号目录扫描（`scanMaxRequirementSeq`，序号匹配非实体读取）。
 - **OKR 项目关联（2026-10 架构精简刀1；2026-11 公开 contract 清理）**：OKR 列表 `projectCount` / 详情 `linkedProjects`+`projectCount` / 删除解关联均由 pmo 自身项目存储供应——`projectService.countByOkr/listByOkrId/unlinkOkr`（`~/.studio/projects/{id}.json` 的 `okrId` 字段），不再越域读取 executions 日志。详情 `linkedProjects` 是最近 10 个项目的 `id/status/startedAt/completedAt` 业务投影，`projectCount` 是不受截断影响的完整总数；Prisma 遗留的 `Company`/`Execution`/`_count` 外壳已删除，存量项目数据及其 `okrId` 关联不变。
 - 统一编号：新 PMO 编号 = max(PM/PMO, REQ 两序列)+1，格式 PMO-<n>（分支名）；`reqAlias` 同号；存量 PM-XXX/REQ-XXXX 不迁移。
-- **并发与只读（#702）**：`create` / `update` / `updateStatus` / `tryActivate` / `unlinkOkr` 共用既有 `data/requirements/lock`（统一 PMO/REQ 序号与项目写锁），锁内用 `readJsonUncached` 读最新盘值再合并写入，跨进程不丢更新，也不新增数据区布局。`GET /project/:id` 只读，不再触发 `syncProjectProgress`；状态/交付腿/进度与里程碑通知只由 WU 命令事件或显式同步调用推进。
+- **并发与只读（#702）**：`create` / `update` / `updateStatus` / `unlinkOkr` 共用既有 `data/requirements/lock`（统一 PMO/REQ 序号与项目写锁），锁内用 `readJsonUncached` 读最新盘值再合并写入，跨进程不丢更新，也不新增数据区布局。`GET /project/:id` 只读，不再触发 `syncProjectProgress`；状态/交付腿/进度与里程碑通知只由 WU 命令事件或显式同步调用推进。
 - 交付策略 `deliveryPolicy`：`branch-only`（默认，只标记不碰链路）/ `auto-merge`（人工触发，证据齐才合并 PMO 分支 -> 默认分支，不 push）。
 - 杂务 PMO：`isChore + channelId` 联合标识，`findChoreProject` 只查不建（B4 清扫起创建端点 POST /channels/:id/chore-pmo 与 `ensureChoreProject` 已删——仓内零调用方；存量杂务 PMO 的读侧回退保留）。
 - 多腿项目：`POST /project` 接受 `gitRepos: string[]`，每个工程落一条 `deliveries[]` 腿。#720 起新多腿 `overallReviewRequired` 默认 true，存量/单腿缺省 false，可显式配置；`POST /project/:id/candidate-review` 只允许 Operator 写人工结论，通用 PUT 禁写 `candidateReview`。整体评审 WU 保留 REQ/PMO 血缘但不计入实现证据；候选指纹不含 Effect/评审 WU 自身，避免派单使批准自失效。

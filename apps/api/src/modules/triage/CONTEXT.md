@@ -21,7 +21,7 @@
 | `classifySystemError` | error-class.ts | 系统级错误分类入口（triage.service 与告警升级链消费） |
 | `getTriageService()` | triage.service.ts | Triage Agent 单例（handleAlert 入口；Monitor 告警升级消费方走 barrel） |
 | `TriageIncidentInput` / `TriageIncidentType` / `TriageLogEntry` | types.ts | incident 类型契约（P2-d 自 agents/types.ts 拆分归属） |
-| `registerTriageKnowledgePort` / `TriageKnowledgePort` | triage-knowledge-port.ts | M4 T2 caller-owned 知识出口缝：覆盖 recordPattern/createResolution/matchResolutions/verifyResolution 四路；bootstrap/module-sinks 装配期注入 knowledgePorts produce/resolve 与 resolutionService，全部 best-effort（未注册 warn 一次，match 返回 []），triage 不再 import knowledge（原 act() 动态 import 躲循环临时招随之退役） |
+| `registerTriageKnowledgePort` / `TriageKnowledgePort` | triage-knowledge-port.ts | M4 T2 caller-owned 知识出口缝：覆盖 recordPattern/createResolution/matchResolutions/verifyResolution 四路；bootstrap/module-sinks 装配期注入 knowledgeService 与 resolutionService，全部 best-effort（未注册 warn 一次，match 返回 []），triage 不再 import knowledge（原 act() 动态 import 躲循环临时招随之退役） |
 
 ### 依赖关系
 

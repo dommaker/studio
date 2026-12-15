@@ -209,7 +209,7 @@ function initEnvironment(home: string): void {
 
 /**
  * 独立 harness 的 Channel Messages 只读口装配（标准路径，不绕过）：
- * 与 bootstrap/channel-sinks.ts 同组合——真实 ChannelMessageStore + 机械 adapter，
+ * 与 bootstrap/channel-sinks.ts 同组合——真实 ChannelMessageStore 经只读 adapter 隐藏写口，
  * archiveAnchorReader 复用 core/store.ts 的 workUnitStore 派生式。
  * LoopObserver.observe 经 channelMessageReadPort() 读消息增量（B5 字节水位），
  * 未装配时 fail-fast，曾导致标准 perf scale 在角色惊群段即失败。

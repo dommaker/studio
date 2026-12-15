@@ -9,7 +9,7 @@
 import type { ExecutionResult } from '@dommaker/studio-agent';
 import { ExecutionJournal, parseWuMetadata, type WorkUnitData, type WorkUnitMetadata } from '../../workunit/index.js';
 import { resolveStudioEventsFile } from '@dommaker/studio-shared';
-import { knowledgePorts } from '../../knowledge/index.js';
+import { knowledgeService } from '../../knowledge/index.js';
 import { runStepGuards } from '../step-guards.js';
 import type { StepContext, StepResult } from '../agent-loop.types.js';
 import type { StepDeps } from './loop-deps.js';
@@ -116,7 +116,7 @@ export class StepRunner {
 
   /** #90: knowledge:outcome 事件单一正本；此处仅承载执行阶段的非 final failure。 */
   private recordOutcomeEvent(wu: WorkUnitData, success: boolean, details: string, errorType: string | undefined, consumedKnowledge: string[]): void {
-    void knowledgePorts.track.recordOutcome({
+    void knowledgeService.recordOutcome({
       executionId: wu.id,
       workUnitId: wu.id,
       agentType: 'claude',

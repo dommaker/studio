@@ -24,8 +24,6 @@ export interface CardMeta {
   error?: string;
   /** #267（决策 #250 D3）：NEED_INPUT 结构化选项卡；有 options 时渲染选项卡，无则单行回复框 fallback */
   options?: MetaOption[];
-  /** #267（决策 #250 D3）预留多选钩子（v1 恒单选，点选即发送） */
-  multiSelect?: boolean;
   [key: string]: unknown;
 }
 

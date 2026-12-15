@@ -217,9 +217,6 @@ export const workunitApi = {
   claim: (id: string, agentId?: string) =>
     api.post<DataBody<WorkUnit>>(`/workunits/${id}/claim`, agentId ? { agentId } : {}),
 
-  unclaim: (id: string) =>
-    api.post<DataBody<WorkUnit>>(`/workunits/${id}/unclaim`),
-
   transitionStatus: (id: string, status: string) =>
     api.post<DataBody<WorkUnit>>(`/workunits/${id}/status`, { status }),
 

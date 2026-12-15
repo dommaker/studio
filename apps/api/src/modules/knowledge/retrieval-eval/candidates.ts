@@ -44,8 +44,6 @@ const injectionCandidateSchema = z.strictObject({
 const candidateSchema = z.discriminatedUnion('kind', [searchCandidateSchema, injectionCandidateSchema]);
 const candidateListSchema = z.array(candidateSchema).min(1);
 
-export type SearchRetrievalEvalCandidate = z.infer<typeof searchCandidateSchema>;
-export type InjectionRetrievalEvalCandidate = z.infer<typeof injectionCandidateSchema>;
 export type RetrievalEvalCandidate = z.infer<typeof candidateSchema>;
 
 export function parseRetrievalEvalCandidate(input: unknown): RetrievalEvalCandidate {

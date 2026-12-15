@@ -3,8 +3,7 @@
  *
  * 自 knowledge-service.ts 整块抽出（#669 刀2，纯代码移动不改行为）：
  * KnowledgeService.extractFromExecution / extractFromConversation / recordPattern /
- * recordIncident / recordTrend / recordAnalystAccuracy 的实现体。
- * 模块级函数（不占 KnowledgeService prototype 方法数，knowledge-service.test.ts 锁定 28），
+ * recordIncident 的实现体。
  * 门面方法为薄封装。
  */
 
@@ -18,13 +17,10 @@ import type {
   ConversationExtractionCtx,
   PatternEntry,
   IncidentEntry,
-  TrendEntry,
-  AnalystAccuracyInput,
 } from './knowledge-types.js';
 import type { LearningMetadata } from './learning-metadata.js';
 import { withLearningMetadata } from './learning-metadata.js';
 import { ingestWithQualityGate } from './knowledge-singletons.js';
-import { writeTrendData } from './trend-data.js';
 import { buildConversationTranscript, ingestConversationEntry } from './producers/conversation-extractor.js';
 import { submitKnowledgeProposal } from './review-adapter.js';
 import { recordConsumptionImpl } from './knowledge-track.js';
@@ -263,41 +259,5 @@ export async function recordIncidentImpl(deps: KnowledgeServiceDeps, entry: Inci
     );
   } catch {
     // best-effort
-  }
-}
-
-export async function recordTrendImpl(_deps: KnowledgeServiceDeps, entry: TrendEntry): Promise<void> {
-  try {
-    const dateStr = new Date().toISOString().split('T')[0];
-    const content = `## ${entry.title}\n\n${entry.content}\n\nmetric: ${entry.metric}`;
-    writeTrendData(`${dateStr}.md`, content);
-    logger.debug('[KnowledgeService] recordTrend → data/', { metric: entry.metric });
-  } catch (e) {
-    logger.warn('[KnowledgeService] recordTrend failed', { error: String(e) });
-  }
-}
-
-export async function recordAnalystAccuracyImpl(_deps: KnowledgeServiceDeps, data: AnalystAccuracyInput): Promise<void> {
-  try {
-    const dateStr = new Date().toISOString().split('T')[0];
-    const missedFiles = data.predictedFiles.filter(f => !data.actualFiles.includes(f));
-    const extraFiles = data.actualFiles.filter(f => !data.predictedFiles.includes(f));
-    const missedDeps = data.predictedDeps.filter(d => !data.actualDeps.includes(d));
-
-    const content = [
-      `## AnalystAccuracy: ${data.goalTitle.slice(0, 80)}`,
-      ``,
-      `- AC匹配率: ${Math.round(data.acMatchRate * 100)}%`,
-      `- 预测文件: [${data.predictedFiles.join(', ')}]`,
-      `- 实际文件: [${data.actualFiles.join(', ')}]`,
-      missedFiles.length > 0 ? `- 漏预测: [${missedFiles.join(', ')}]` : '',
-      extraFiles.length > 0 ? `- 多预测: [${extraFiles.join(', ')}]` : '',
-      missedDeps.length > 0 ? `- 漏依赖: [${missedDeps.join(', ')}]` : '',
-    ].filter(Boolean).join('\n');
-
-    writeTrendData(`${dateStr}.md`, content);
-    logger.debug('[KnowledgeService] recordAnalystAccuracy → data/');
-  } catch (e) {
-    logger.warn('[KnowledgeService] recordAnalystAccuracy failed', { error: String(e) });
   }
 }

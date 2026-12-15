@@ -6,7 +6,7 @@
  * - 点查直读并重组目标 Run 的已提交历史；列表读内存索引（跨进程目录代际变化自动重扫）；
  * - 写路径在同一把 workunits/lock 内先 CAS/fencing，再追加 JSONL + fsync，最后原子 rename state.json；
  *   outbox payload 只存有界快照，投递前经 hydrateSnapshot 重组；不再写 events.jsonl / index.json / current/；
- * - v11 读取由 shared 显式迁移 codec 承担；旧 v11 协议实现保留在 persistence/legacy-v11-store.ts 供迁移与旧恢复测试参照。
+ * - v11 读取由 shared 显式迁移 codec 承担；只有测试消费者的旧参照 Store 已随 M2-T2 删除。
  */
 
 import path from 'node:path';

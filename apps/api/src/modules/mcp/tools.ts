@@ -22,10 +22,6 @@ import { workunitTools } from './workunit.tools.js';
 import { channelTools } from './channel.tools.js';
 import { requirementTools } from './requirement.tools.js';
 
-// ─── 类型（向后兼容） ───
-
-export type MCPTool = RegisteredTool;
-
 // ─── 注册所有 tools ───
 
 const allTools: RegisteredTool[] = [

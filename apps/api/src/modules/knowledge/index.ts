@@ -8,7 +8,7 @@ export { getEnvSnapper } from './producers/env-snapper.js';
 export { evalCaseGenerator } from './producers/eval-case-generator.js';
 export { startEvolutionScheduler, stopEvolutionScheduler } from './scheduling/evolution-scheduler.js';
 export { checkDocumentFreshness } from './knowledge-design-doc.js';
-export { knowledgeService, knowledgePorts } from './knowledge-service.js';
+export { knowledgeService } from './knowledge-service.js';
 export { registerKnowledgeInsightPoster } from './knowledge-insight-poster.js';
 export type { KnowledgeInsightPost, KnowledgeInsightPoster } from './knowledge-insight-poster.js';
 export { getKnowledgeExtractionEffects } from './knowledge-extraction-effects.js';
@@ -17,14 +17,6 @@ export type { StepLearningDeps, StepLearningInput } from './execution-learning.j
 export { getKnowledgeOutcomeEffects } from './knowledge-outcome-effects.js';
 export type { TerminalLearningOutcomeInput, TerminalLearningOutcomeKind } from './learning-outcomes.js';
 export type { AuditReport, FlywheelMetrics } from './knowledge-service.js';
-export type {
-  KnowledgeConsumePort,
-  KnowledgeLifecyclePort,
-  KnowledgeMeasurePort,
-  KnowledgeProducePort,
-  KnowledgeResolvePort,
-  KnowledgeTrackPort,
-} from './knowledge-ports.js';
 export { sharedLifecycle, sharedStore, UNIFIED_KNOWLEDGE_DIR, verifyConsumptionChain } from './knowledge-singletons.js';
 export { knowledgeSync } from './scheduling/knowledge-sync.service.js';
 export { preferenceObserver } from './producers/preference-observer.js';

@@ -3,7 +3,7 @@
  * 消除 triage→knowledge 模块边。
  *
  * 依赖倒置：TriageKnowledgePort 接口与注册口在调用方（triage 本模块），bootstrap 装配期
- * （bootstrap/module-sinks.ts registerModuleSinks）注入 knowledge 的 knowledgePorts
+ * （bootstrap/module-sinks.ts registerModuleSinks）注入 knowledgeService
  * （produce.recordPattern / resolve.createResolution）与 resolutionService
  * （matchResolutions / verifyResolution）实现；triage 不再 import knowledge
  * （原 act() 里动态 import 躲循环的临时招随之退役）。

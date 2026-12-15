@@ -418,8 +418,3 @@ export function getEvolutionService(): EvolutionService {
   }
   return _service;
 }
-
-/** 测试用：重置单例 */
-export function resetEvolutionService(): void {
-  _service = null;
-}

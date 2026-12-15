@@ -11,29 +11,6 @@
  * deriveVerdictFromLegacyReport/hasBlockingIssues/isReviewVerdict）随之移除。
  */
 
-/** 规范 verdict 三态 */
-export type ReviewVerdict = 'pass' | 'reject' | 'needs-info';
-
-/** 规范 issue 严重级别 */
-export type ReviewIssueSeverity = 'error' | 'warning' | 'info';
-
-/** 规范 issue 形状（REVIEW_RESULT 行按此要求 reviewer 输出） */
-export interface ReviewContractIssue {
-  severity: ReviewIssueSeverity;
-  message: string;
-  file?: string;
-  line?: number;
-  /** #720：整体评审拒绝问题绑定的交付腿分支。 */
-  leg?: string;
-}
-
-/** REVIEW_RESULT 行 JSON 的规范形状（reviewer 输出契约） */
-export interface ReviewResultBlock {
-  verdict: ReviewVerdict;
-  summary?: string;
-  issues?: ReviewContractIssue[];
-}
-
 /**
  * metadata.reviewReport 落档形状 —— agent-loop parseReviewReport 的返回类型、
  * ReviewDispatcher 路径 B 的消费类型。结构上与 workunit.service 的

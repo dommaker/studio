@@ -6,7 +6,7 @@
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
-import { KnowledgeService, KNOWLEDGE_QUERY_GUIDANCE } from '../knowledge-service.js';
+import { createKnowledgeService, KNOWLEDGE_QUERY_GUIDANCE } from '../knowledge-service.js';
 
 // ── Mock factories（与 knowledge-service.test.ts 同款约定）──
 
@@ -61,7 +61,7 @@ function createKS(opts?: { entries?: any[] }) {
   const query = createMockQuery();
   const eventEmitter = createMockEventEmitter();
 
-  const ks = new KnowledgeService({
+  const ks = createKnowledgeService({
     store: store as any,
     lifecycle: lifecycle as any,
     ingest: ingest as any,

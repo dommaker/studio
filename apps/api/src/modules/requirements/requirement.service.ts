@@ -41,8 +41,6 @@ import type { RequirementStore } from './persistence.js';
 import { getRequirementStore } from '../../core/store.js';
 
 
-export const REQUIREMENT_STATUSES: RequirementStatus[] = ['open', 'in-progress', 'done', 'archived'];
-
 /**
  * B3a 工程归属链（决策 D2）：Requirement 可挂 PMO 项目（projectId，工程归属锚点）。
  * 本域 persistence-types.ts 的 RequirementData 不加该字段，

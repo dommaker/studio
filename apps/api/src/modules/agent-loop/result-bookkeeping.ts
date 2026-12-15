@@ -16,9 +16,7 @@ export interface RecordBookkeepingInput {
   notices: { verifyBlocked: boolean; diffEmptyBlocked: boolean; contractArtifactBlocked: boolean };
 }
 
-export type RecordBookkeeping = StepBookkeeping;
-
-export function prepareRecordBookkeeping(input: RecordBookkeepingInput): RecordBookkeeping {
+export function prepareRecordBookkeeping(input: RecordBookkeepingInput): StepBookkeeping {
   const { wu, metadata, action, result, guardUpdates, freshnessUpdates } = input;
   const { verifyBlocked, diffEmptyBlocked, contractArtifactBlocked } = input.notices;
 

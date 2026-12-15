@@ -2,8 +2,7 @@
 //
 // 契约驱动迁移（2026-10 批次 5/7）：16 个手抄 interface 全部删除改 contract
 // import（别名保持旧名：AgentPmoRef=AgentPmoSummary、EvidenceStats=EvidenceMetrics、
-// CacheHitRateStats=CacheHitRateMetrics、SectionTrimStats=SectionTrimMetrics、
-// EfficiencyStats=EfficiencyMetrics）；响应统一 `{ data }` 壳（原裸对象），消费方
+// CacheHitRateStats=CacheHitRateMetrics）；响应统一 `{ data }` 壳（原裸对象），消费方
 // 解包 res.data → res.data.data。
 // Phase 4 批5（2026-10-17）：getAgentInstance 删除——后端 GET /agent-instances/:id
 // 孤儿端点已删（无活体消费方）；terminateInstance 保留（对应端点仍活，Admin 档）。
@@ -19,7 +18,6 @@ import type {
   CacheHitRateBucket,
   StepCacheHitRate,
   CacheHitRateMetrics,
-  SectionTrimMetrics,
   RoleMetrics,
   HumanInterventionMetrics,
   EfficiencyMetrics,
@@ -45,10 +43,6 @@ export type AgentPmoRef = AgentPmoSummary;
 export type EvidenceStats = EvidenceMetrics;
 /** #120：输入缓存命中率（步/WU/角色/天；契约名 CacheHitRateMetrics） */
 export type CacheHitRateStats = CacheHitRateMetrics;
-/** #120：段 trim 率（按段计数；契约名 SectionTrimMetrics） */
-export type SectionTrimStats = SectionTrimMetrics;
-/** #120：/monitoring/efficiency（契约名 EfficiencyMetrics） */
-export type EfficiencyStats = EfficiencyMetrics;
 
 export const monitoringApi = {
   getAgentSummary: () => api.get<{ data: AgentSummary }>('/monitoring/agents'),

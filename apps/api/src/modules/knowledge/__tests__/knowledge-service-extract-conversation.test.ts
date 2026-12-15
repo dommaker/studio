@@ -66,7 +66,7 @@ vi.mock('../knowledge-singletons.js', () => ({
   UNIFIED_KNOWLEDGE_DIR: '/tmp/unused',
 }));
 
-import { KnowledgeService } from '../knowledge-service.js';
+import { createKnowledgeService } from '../knowledge-service.js';
 
 // ── Mock factories（与 knowledge-service.test.ts 同款） ──
 
@@ -120,7 +120,7 @@ function createKS(opts?: { entries?: any[] }) {
   const query = createMockQuery();
   const eventEmitter = { emit: vi.fn() };
 
-  const ks = new KnowledgeService({
+  const ks = createKnowledgeService({
     store: store as any,
     lifecycle: lifecycle as any,
     ingest: ingest as any,

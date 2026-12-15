@@ -279,10 +279,6 @@ export class AgentProfileService {
     return this.agentStore.getProfile(id);
   }
 
-  async getByName(name: string): Promise<AgentProfileData | null> {
-    const all = await this.agentStore.listProfiles();
-    return all.find(p => p.name === name) ?? null;
-  }
 
   async list(options?: {
     status?: string;

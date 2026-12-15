@@ -178,42 +178,6 @@ export class MCPServer {
     };
   }
 
-  /**
-   * 处理 stdio 输入（逐行 JSON-RPC）
-   */
-  async handleStdio(): Promise<void> {
-    const readline = await import('readline');
-    const rl = readline.createInterface({
-      input: process.stdin,
-      output: process.stdout,
-      terminal: false,
-    });
-
-    logger.info('MCP server started on stdio');
-
-    rl.on('line', async (line: string) => {
-      try {
-        const request = JSON.parse(line) as MCPRequest;
-        const response = await this.handleRequest(request);
-        process.stdout.write(JSON.stringify(response) + '\n');
-      } catch (error) {
-        const errorResponse: MCPResponse = {
-          jsonrpc: '2.0',
-          id: 0,
-          error: {
-            code: MCPErrorCode.ParseError,
-            message: `Parse error: ${error}`,
-          },
-        };
-        process.stdout.write(JSON.stringify(errorResponse) + '\n');
-      }
-    });
-
-    rl.on('close', () => {
-      logger.info('MCP server stdio closed');
-      process.exit(0);
-    });
-  }
 }
 
 // 单例

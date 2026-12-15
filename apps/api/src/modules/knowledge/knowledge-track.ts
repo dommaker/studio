@@ -2,8 +2,7 @@
  * knowledge-track — Track 能力实现（consumption + outcome tracking，反馈闭环）
  *
  * 自 knowledge-service.ts 整块抽出（#669 刀2，纯代码移动不改行为）：
- * KnowledgeService.recordConsumption / recordOutcome / recordSkillExecution 的实现体。
- * 模块级函数（不占 KnowledgeService prototype 方法数，knowledge-service.test.ts 锁定 33），
+ * KnowledgeService.recordConsumption / recordOutcome 的实现体。
  * 门面方法为薄封装。
  */
 
@@ -87,26 +86,4 @@ export async function recordOutcomeImpl(deps: KnowledgeServiceDeps, outcome: Exe
   }
 
   deps.eventEmitter.emit('knowledge', { type: 'recordOutcome', data: { executionId: outcome.executionId, success: outcome.success } });
-}
-
-/**
- * AC-8c: Record Skill execution outcome back to source KnowledgeEntry.
- * Finds the KnowledgeEntry that produced the Skill, records execution result.
- * If successRate drops below 50%, revokes skillCandidate tag.
- */
-export async function recordSkillExecutionImpl(deps: KnowledgeServiceDeps, skillId: string, success: boolean, agentType: string): Promise<void> {
-  try {
-    // Find KnowledgeEntry by skillId
-    const entries = deps.store.list({});
-    const sourceEntry = entries.find(e => e.skillId === skillId);
-    if (!sourceEntry) return;
-
-    // Record reference with execution result
-    deps.lifecycle.recordReference(sourceEntry.id, `skill:${agentType}`, success, 'auto');
-
-    // Check if skillCandidate tag should be revoked
-    if (deps.lifecycle.checkSkillCandidateRevocation) {
-      deps.lifecycle.checkSkillCandidateRevocation(sourceEntry.id);
-    }
-  } catch { /* non-blocking */ }
 }

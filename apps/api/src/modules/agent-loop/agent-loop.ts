@@ -243,18 +243,6 @@ export class AgentLoop {
     this.wuLease.stop();
   }
 
-  /** #178（#63 决议 2）：fencing 校验 —— 步结果回写前 / 状态迁移前比对 claimedAt 代际令牌
-   *  （「每次心跳前」校验由 refreshWorkUnitLease 快速路完成，落盘时锁内复核）。无租约轨道
-   *  （未 start 的测试直调等）不拦，保持既有行为。 */
-  stillHoldsLease(wuId: string): Promise<boolean> {
-    return this.wuLease.stillHolds(wuId);
-  }
-
-  /** #178（#63 决议 2）：易主善后 —— 停止心跳、杀自身 CLI 进程组（best-effort）、
-   *  静默退出该 WU（不发频道消息、不写回：fencing 语义就是「旧 holder 一字不再写」）。 */
-  handleLeaseLost(wuId: string, reason: 'lost' | 'missing'): Promise<void> {
-    return this.wuLease.handleLost(wuId, reason);
-  }
 
   /** #178（#63 决议 2）：状态迁移前 fencing —— 易主即善后并返回 false（调用方立即静默退出），
    *  持有有效才执行真实迁移。 */

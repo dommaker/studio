@@ -2,7 +2,7 @@ import { createSettledTracker, type FileStore } from '@dommaker/studio-shared';
 import { logger } from '@dommaker/studio-shared/node';
 import { EffectService, parseSnapshotMetadata, workUnitSnapshotReader, type EffectRecord, type WorkUnitSnapshot } from '../workunit/index.js';
 import { consumeTranscript, reconcileTranscriptAssignments } from '../transcripts/index.js';
-import { knowledgePorts } from './knowledge-service.js';
+import { knowledgeService } from './knowledge-service.js';
 import type { ConversationExtractionCtx } from './knowledge-types.js';
 
 export const KNOWLEDGE_EXTRACTION_CONSUMER = 'knowledge';
@@ -46,7 +46,7 @@ export class KnowledgeExtractionEffects {
       const messages = entries
         .filter(entry => typeof entry.rawOutput === 'string' && entry.rawOutput.trim())
         .map(entry => ({ role: 'assistant', content: entry.rawOutput! }));
-      await knowledgePorts.produce.extractFromConversation(messages, learning);
+      await knowledgeService.extractFromConversation(messages, learning);
     });
     if (result.hasWriting || result.hasUncommitted) {
       throw new Error('Transcript has uncommitted content');

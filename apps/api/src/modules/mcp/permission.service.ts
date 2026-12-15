@@ -157,20 +157,6 @@ export class MCPPermissionService {
     return { logs, total };
   }
 
-  /**
-   * Cleanup audit logs older than N days
-   */
-  async cleanupAudit(retentionDays = 30): Promise<number> {
-    const cutoff = new Date(Date.now() - retentionDays * 86400_000);
-    const all = await getStore().readJsonl<MCPAuditLogRecord>(AUDIT_PATH);
-    const filtered = all.filter(l => new Date(l.createdAt) >= cutoff);
-    const removed = all.length - filtered.length;
-    if (removed > 0) {
-      await getStore().writeJsonl(AUDIT_PATH, filtered);
-      logger.info(`[MCP Audit] Cleaned up ${removed} old logs`);
-    }
-    return removed;
-  }
 
   private sanitizeInput(input: Record<string, any>): Record<string, any> {
     const sanitized: Record<string, any> = {};

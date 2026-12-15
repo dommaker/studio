@@ -167,9 +167,9 @@ vi.mock('../../modules/ops/index.js', () => ({
 
 vi.mock('../../modules/knowledge/index.js', () => ({
   registerKnowledgeInsightPoster: mockRegisterKnowledgeInsightPoster,
-  knowledgePorts: {
-    produce: { recordPattern: mockKnowledgeRecordPattern },
-    resolve: { createResolution: mockKnowledgeCreateResolution },
+  knowledgeService: {
+    recordPattern: mockKnowledgeRecordPattern,
+    createResolution: mockKnowledgeCreateResolution,
   },
   resolutionService: {
     matchResolutions: mockMatchResolutions,
@@ -262,7 +262,7 @@ describe('bootstrap/module-sinks 装配', () => {
     }));
   });
 
-  it('M4 T2 triage 知识 port：注入实现委托 knowledgePorts（produce/resolve）与 resolutionService', async () => {
+  it('M4 T2 triage 知识 port：注入实现委托 knowledgeService 与 resolutionService', async () => {
     expect(mockRegisterTriageKnowledgePort).toHaveBeenCalledTimes(1);
     const port = mockRegisterTriageKnowledgePort.mock.calls[0][0];
 
