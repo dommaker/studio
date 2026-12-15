@@ -26,6 +26,8 @@ import { studioDir } from '../config/studio-dir';
 import type { AtomicWriteHooks } from '../file-io';
 import { createFileStoreCore } from '../file-io';
 import { applyV12RunStateMigration, type MigrationHooks } from './v12-run-state';
+import { applyV13BoundedRunStateMigration } from './v13-bounded-run-state';
+export { applyV13BoundedRunStateMigration } from './v13-bounded-run-state';
 
 export type { MigrationHooks } from './v12-run-state';
 
@@ -280,10 +282,18 @@ const v12WorkUnitRunState: Migration = {
   apply: async (rootDir, context) => applyV12RunStateMigration(rootDir, context?.hooks),
 };
 
-/** 迁移链（升序）。真实迁移随首次布局变更进，与契约修订同 commit（契约 §4）。 */
-export const MIGRATIONS: Migration[] = [v1EmptyManifest, v2WebhookReplayLedger, v3WorkUnitCurrentProjection, v4ReadModelProjections, v5DeliveryLegLocks, v6EffectReceipts, v7RoleMemoryMaintenance, v8PmoCandidateReview, v9KnowledgeOutcomes, v10RetrievalEvals, v11RetrievalEvalProposals, v12WorkUnitRunState];
+/** v13（M2）：存量 v12 无界 RunState 拆为有界当前态 + attempts/steps/receipts JSONL，逐项对账后抬版。 */
+const v13BoundedRunState: Migration = {
+  version: 13,
+  name: 'v13-bounded-run-state',
+  isApplied: async (rootDir) => (await readSchemaVersion(rootDir)) >= 13,
+  apply: async (rootDir, context) => applyV13BoundedRunStateMigration(rootDir, context?.hooks),
+};
 
-export const CURRENT_SCHEMA_VERSION = 12;
+/** 迁移链（升序）。真实迁移随首次布局变更进，与契约修订同 commit（契约 §4）。 */
+export const MIGRATIONS: Migration[] = [v1EmptyManifest, v2WebhookReplayLedger, v3WorkUnitCurrentProjection, v4ReadModelProjections, v5DeliveryLegLocks, v6EffectReceipts, v7RoleMemoryMaintenance, v8PmoCandidateReview, v9KnowledgeOutcomes, v10RetrievalEvals, v11RetrievalEvalProposals, v12WorkUnitRunState, v13BoundedRunState];
+
+export const CURRENT_SCHEMA_VERSION = 13;
 
 /**
  * 最低支持数据区版本（M6）：正常运行（启动链）只接受本版本；v11 代数据区
@@ -350,7 +360,7 @@ export async function runMigrations(
     const legacyArea = fromVersion > 0 || await hasLegacyV11WorkUnitData(rootDir);
     if (legacyArea) {
       throw new MigrationError(
-        `[Migration] 数据区 schema 版本 v${fromVersion} 低于最低支持版本 v${MIN_SUPPORTED_SCHEMA_VERSION}（v11 代数据区只能显式迁移升级），拒绝启动。\n`
+        `[Migration] 数据区 schema 版本 v${fromVersion} 低于最低支持版本 v${MIN_SUPPORTED_SCHEMA_VERSION}（旧版本数据区只能显式迁移升级），拒绝启动。\n`
         + '请先执行显式迁移：停服后运行 `studio migrate`（迁移前自动备份，逐 Run 迁移并对账）。\n'
         + '迁移完成后再正常启动；若显式迁移失败，按 MigrationError 中的备份路径与回滚指引还原。',
       );

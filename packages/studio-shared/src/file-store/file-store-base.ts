@@ -26,6 +26,8 @@ export class LockTimeoutError extends Error {
 export interface FileStoreLockOptions {
   heartbeatIntervalMs?: number;
   mutexTimeoutMs?: number;
+  /** 回收死进程/超龄 stale 锁时回调：供派生索引感知前 holder 可能遗留「state 已提交、索引未追加」窗口 */
+  onStaleReclaimed?: (info: { lockDir: string; ownerPid?: number; criterion: 'pid_dead' | 'age' }) => void;
 }
 
 /** 原子写各阶段钩子：测试注入真实故障点或子进程 SIGKILL 中断。 */
@@ -40,6 +42,8 @@ export interface AtomicWriteHooks {
   afterDirSync?(dir: string): void | Promise<void>;
   /** unlink 完成后、父目录 fsync 前（删除提交点故障注入） */
   afterUnlink?(targetPath: string): void | Promise<void>;
+  /** JSONL 追加并 fsync（含父目录同步）后、后续 state.json 原子提交前 */
+  afterAppend?(filePath: string): void | Promise<void>;
 }
 
 export interface AtomicWriteOptions {
@@ -291,6 +295,53 @@ export class FileStoreBase {
     }
   }
 
+  /**
+   * 带提交水位的耐久 JSONL 追加：先截断超出 committedOffset 的未提交尾部，再写入并 fsync 文件与父目录。
+   * 供「先追加历史、后原子提交 state」的同事务协议使用；调用方须持有跨进程写锁。
+   */
+  public async appendJsonlDurable(
+    filePath: string,
+    content: string | Uint8Array,
+    options: { committedOffset: number; hooks?: AtomicWriteHooks },
+  ): Promise<{ startOffset: number; endOffset: number }> {
+    if (!options || !Number.isSafeInteger(options.committedOffset) || options.committedOffset < 0) {
+      throw new Error(`appendJsonlDurable requires a non-negative integer committedOffset: ${filePath}`);
+    }
+    const committedOffset = options.committedOffset;
+    const dir = path.dirname(filePath);
+    await this.ensureDir(dir);
+    const buf = typeof content === 'string' ? Buffer.from(content, 'utf8') : content;
+    const fh = await fs.promises.open(filePath, committedOffset === 0 ? 'w' : 'r+', 0o600);
+    try {
+      await fh.chmod(0o600);
+      if (committedOffset > 0) {
+        const stat = await fh.stat();
+        if (stat.size < committedOffset) {
+          const err = new Error(`JSONL file shorter than committed offset (${stat.size} < ${committedOffset}): ${filePath}`);
+          (err as NodeJS.ErrnoException).code = 'EINVAL';
+          throw err;
+        }
+        const last = Buffer.alloc(1);
+        const { bytesRead } = await fh.read(last as Uint8Array, 0, 1, committedOffset - 1);
+        if (bytesRead !== 1 || last[0] !== 0x0a) {
+          const err = new Error(`JSONL committed offset not aligned to newline: ${filePath}`);
+          (err as NodeJS.ErrnoException).code = 'EINVAL';
+          throw err;
+        }
+        await fh.truncate(committedOffset);
+      }
+      if (buf.byteLength > 0) {
+        await fh.write(buf as Uint8Array, 0, buf.byteLength, committedOffset);
+      }
+      await fh.sync();
+    } finally {
+      await fh.close();
+    }
+    await this.syncDirectory(dir);
+    await options.hooks?.afterAppend?.(filePath);
+    return { startOffset: committedOffset, endOffset: committedOffset + buf.byteLength };
+  }
+
   /** 写入全部 JSONL 行（覆盖，原子写：同目录 tmp + rename，崩溃/并发读不见撕裂内容） */
   public async writeJsonl(filePath: string, data: unknown[]): Promise<void> {
     await this.ensureDir(path.dirname(filePath));
@@ -369,7 +420,11 @@ export class FileStoreBase {
             // EEXIST 是预期中的锁冲突，其他错误直接抛
             if (!isErrnoError(err) || err.code !== 'EEXIST') throw err;
             // stale 双判据回收（#64 决议 2），回收成功立即回到 mkdir 竞争
-            if (await this.tryReclaimStaleLock(lockDir)) continue;
+            const reclaimed = await this.tryReclaimStaleLock(lockDir);
+            if (reclaimed) {
+              options?.onStaleReclaimed?.({ lockDir, ownerPid: reclaimed.ownerPid, criterion: reclaimed.criterion });
+              continue;
+            }
             if (Date.now() - start > timeoutMs) {
               // #64 决议 3：首个 LockTimeoutError 即告警，不等回收
               this.emitLockEvent('lock.acquire_timeout', {
@@ -473,7 +528,7 @@ export class FileStoreBase {
    *   超龄裸锁认定持锁方已死，即时回收不毒化并发同步（2026-08-26）。
    * 返回是否发生了回收。
    */
-  private async tryReclaimStaleLock(lockDir: string): Promise<boolean> {
+  private async tryReclaimStaleLock(lockDir: string): Promise<{ ownerPid?: number; criterion: 'pid_dead' | 'age' } | null> {
     const owner = await this.readLockOwner(lockDir);
     let criterion: StaleCriterion | null = null;
     if (owner) {
@@ -487,10 +542,10 @@ export class FileStoreBase {
         const stat = await fs.promises.stat(lockDir);
         if (Date.now() - stat.mtimeMs > OWNERLESS_LOCK_AGE_MS) criterion = 'age';
       } catch {
-        return false; // 锁目录已被对方释放，不算回收，回到正常 mkdir 竞争
+        return null; // 锁目录已被对方释放，不算回收，回到正常 mkdir 竞争
       }
     }
-    if (!criterion) return false;
+    if (!criterion) return null;
     await fs.promises.rm(lockDir, { recursive: true, force: true });
     this.emitLockEvent('lock.stale_reclaimed', {
       lockDir,
@@ -499,7 +554,7 @@ export class FileStoreBase {
       criterion,
       reclaimerPid: process.pid,
     });
-    return true;
+    return { ...(owner ? { ownerPid: owner.pid } : {}), criterion };
   }
 
   /**

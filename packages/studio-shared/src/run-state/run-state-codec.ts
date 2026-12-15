@@ -1,7 +1,10 @@
 import { isDeepStrictEqual } from 'node:util';
 import {
+  RUN_HISTORY_LOGS,
   RUN_STATE_SCHEMA_VERSION,
   RunStateValidationError,
+  type RunHistoryEntry,
+  type RunHistoryWatermarks,
   type RunOutboxEntry,
   type RunSnapshotBase,
   type RunState,
@@ -172,6 +175,42 @@ function validateOutbox(value: unknown, sourcePath: string): RunOutboxEntry[] {
   return value as RunOutboxEntry[];
 }
 
+export function emptyRunHistoryWatermarks(): RunHistoryWatermarks {
+  return {
+    attempts: { offset: 0, count: 0 },
+    steps: { offset: 0, count: 0 },
+    receipts: { offset: 0, count: 0 },
+  };
+}
+
+export function parseRunHistoryWatermarks(value: unknown, sourcePath = 'state.json'): RunHistoryWatermarks {
+  if (!isRecord(value)) throw new RunStateValidationError(sourcePath, 'history must be an object');
+  const keys = Object.keys(value);
+  if (keys.length !== RUN_HISTORY_LOGS.length || keys.some(key => !RUN_HISTORY_LOGS.includes(key as never))) {
+    throw new RunStateValidationError(sourcePath, 'history must contain exactly attempts/steps/receipts');
+  }
+  const result = emptyRunHistoryWatermarks();
+  for (const log of RUN_HISTORY_LOGS) {
+    const wm = value[log];
+    if (!isRecord(wm) || !isNonNegativeInt(wm.offset) || !isNonNegativeInt(wm.count)
+      || wm.count > wm.offset || (wm.offset === 0 && wm.count > 0)) {
+      throw new RunStateValidationError(sourcePath, `invalid history watermark for ${log}`);
+    }
+    result[log] = { offset: wm.offset, count: wm.count };
+  }
+  return result;
+}
+
+export function validateRunHistoryEntry<TEntry extends RunHistoryEntry = RunHistoryEntry>(
+  value: unknown,
+  sourcePath = 'history.jsonl',
+): TEntry {
+  if (!isRecord(value) || !isNonEmptyString(value.id)) {
+    throw new RunStateValidationError(sourcePath, 'history entry must be an object with a non-empty id');
+  }
+  return value as unknown as TEntry;
+}
+
 export function parseRunState<TSnapshot extends RunSnapshotBase>(
   value: unknown,
   expectedRunId?: string,
@@ -191,6 +230,7 @@ export function parseRunState<TSnapshot extends RunSnapshotBase>(
   if (!isIsoDate(value.updatedAt)) throw new RunStateValidationError(sourcePath, 'updatedAt must be an ISO date string');
   const snapshot = validateRunSnapshot<TSnapshot>(value.snapshot, value.runId, sourcePath);
   const outbox = validateOutbox(value.outbox, sourcePath);
+  const history = value.history === undefined ? undefined : parseRunHistoryWatermarks(value.history, sourcePath);
   return {
     schemaVersion: RUN_STATE_SCHEMA_VERSION,
     runId: value.runId,
@@ -198,6 +238,7 @@ export function parseRunState<TSnapshot extends RunSnapshotBase>(
     updatedAt: value.updatedAt,
     snapshot,
     outbox,
+    ...(history ? { history } : {}),
   };
 }
 

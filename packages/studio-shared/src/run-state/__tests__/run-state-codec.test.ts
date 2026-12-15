@@ -2,12 +2,21 @@ import { describe, expect, it } from 'vitest';
 import {
   OUTBOX_PROCESSED_MAX_ENTRIES,
   OUTBOX_PROCESSED_RETENTION_MS,
+  emptyRunHistoryWatermarks,
+  parseRunHistoryWatermarks,
   parseRunState,
   pruneRunOutbox,
   sameRunSnapshot,
+  validateRunHistoryEntry,
   validateRunSnapshot,
 } from '../run-state-codec';
-import { RUN_STATE_SCHEMA_VERSION, RunStateValidationError, type RunOutboxEntry, type RunSnapshotBase } from '../types';
+import {
+  RUN_HISTORY_LOGS,
+  RUN_STATE_SCHEMA_VERSION,
+  RunStateValidationError,
+  type RunOutboxEntry,
+  type RunSnapshotBase,
+} from '../types';
 
 const NOW = '2026-12-11T01:00:00.000Z';
 
@@ -89,5 +98,53 @@ describe('run-state-codec：有效 state 解析、损坏拒读与 outbox 压缩'
   it('sameRunSnapshot 对业务字段做深比较', () => {
     expect(sameRunSnapshot(snapshot(), snapshot())).toBe(true);
     expect(sameRunSnapshot(snapshot(), { ...snapshot(), status: 'done' })).toBe(false);
+  });
+});
+
+describe('run-state-codec：M1 历史提交水位与稳定 ID 校验', () => {
+  it('旧 state 无 history 字段保持兼容；带完整 history 水位原样解析，空水位三日志齐全', () => {
+    const legacy = parseRunState(validState(), 'run-1');
+    expect(legacy.history).toBeUndefined();
+
+    const withHistory = parseRunState({
+      ...validState(),
+      history: {
+        attempts: { offset: 256, count: 2 },
+        steps: { offset: 0, count: 0 },
+        receipts: { offset: 64, count: 1 },
+      },
+    }, 'run-1');
+    expect(withHistory.history).toEqual({
+      attempts: { offset: 256, count: 2 },
+      steps: { offset: 0, count: 0 },
+      receipts: { offset: 64, count: 1 },
+    });
+    expect(RUN_HISTORY_LOGS).toEqual(['attempts', 'steps', 'receipts']);
+    expect(emptyRunHistoryWatermarks()).toEqual({
+      attempts: { offset: 0, count: 0 },
+      steps: { offset: 0, count: 0 },
+      receipts: { offset: 0, count: 0 },
+    });
+  });
+
+  it.each([
+    ['非对象', null],
+    ['数组', []],
+    ['缺日志', { attempts: { offset: 0, count: 0 }, steps: { offset: 0, count: 0 } }],
+    ['未知日志键', { attempts: { offset: 0, count: 0 }, steps: { offset: 0, count: 0 }, receipts: { offset: 0, count: 0 }, other: { offset: 0, count: 0 } }],
+    ['负 offset', { attempts: { offset: -1, count: 0 }, steps: { offset: 0, count: 0 }, receipts: { offset: 0, count: 0 } }],
+    ['小数 count', { attempts: { offset: 10, count: 1.5 }, steps: { offset: 0, count: 0 }, receipts: { offset: 0, count: 0 } }],
+    ['offset=0 但 count>0', { attempts: { offset: 0, count: 1 }, steps: { offset: 0, count: 0 }, receipts: { offset: 0, count: 0 } }],
+    ['count>offset', { attempts: { offset: 1, count: 2 }, steps: { offset: 0, count: 0 }, receipts: { offset: 0, count: 0 } }],
+  ])('拒绝损坏 history 水位：%s', (_label, history) => {
+    expect(() => parseRunHistoryWatermarks(history, '/tmp/state.json')).toThrow(RunStateValidationError);
+    expect(() => parseRunState({ ...validState(), history }, 'run-1', '/tmp/state.json')).toThrow(RunStateValidationError);
+  });
+
+  it('历史条目必须是带非空稳定 id 的 JSON 对象', () => {
+    expect(validateRunHistoryEntry({ id: 'att-1', status: 'succeeded' })).toEqual({ id: 'att-1', status: 'succeeded' });
+    for (const bad of [null, [], 'att-1', {}, { id: '' }, { id: 42 }]) {
+      expect(() => validateRunHistoryEntry(bad, '/tmp/attempts.jsonl')).toThrow(RunStateValidationError);
+    }
   });
 });
