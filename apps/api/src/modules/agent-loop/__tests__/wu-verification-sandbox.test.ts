@@ -51,7 +51,7 @@ describe('WU verification Linux sandbox', () => {
 
     const result = await runWuVerification({ id: 'real' }, {}, worktree);
 
-    expect(result).toEqual({ ran: ['test', 'typecheck', 'lint'], source: 'convention' });
+    expect(result).toEqual({ ran: ['test', 'typecheck', 'lint'], source: 'convention', missing: [] });
     for (const marker of ['test-ran', 'typecheck-ran', 'lint-ran']) {
       expect(fs.existsSync(path.join(worktree, marker))).toBe(true);
     }
@@ -75,7 +75,7 @@ shift
 
     const result = await runWuVerification({ id: 'real' }, {}, worktree);
 
-    expect(result).toEqual({ ran: ['test'], source: 'convention' });
+    expect(result).toEqual({ ran: ['test'], source: 'convention', missing: ['typecheck', 'lint'] });
     expect(fs.readFileSync(path.join(worktree, 'shell-pnpm-ran'), 'utf8')).toBe('ok');
   }, 20_000);
 

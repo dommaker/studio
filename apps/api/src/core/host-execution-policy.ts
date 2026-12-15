@@ -20,6 +20,14 @@ function isWithin(root: string, candidate: string): boolean {
 
 export class HostExecutionPolicyError extends Error {}
 
+/** 沙箱或宿主执行环境不可用（区别于检查命令自身的非零退出）。 */
+export class HostCheckUnavailableError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'HostCheckUnavailableError';
+  }
+}
+
 /** 校验 WU 执行记录：词法路径与真实路径都必须绑定到当前 WU 的受控 worktree。 */
 export function assertTrustedWuWorktree(wuId: string, candidate: string, worktreesDir: string): string {
   const expected = path.resolve(worktreesDir, `wu-${wuId}`);
@@ -73,15 +81,20 @@ export function hostCheckCommand(check: HostCheckName): string {
 }
 
 export async function runHostCheck(check: HostCheckName, cwd: string): Promise<{ stdout: string; stderr: string }> {
-  const handle = await prepareVerificationSandbox({
-    command: hostCheckCommand(check),
-    worktree: cwd,
-    env: {
-      PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
-      CI: '1',
-      NO_COLOR: '1',
-    },
-  });
+  let handle: Awaited<ReturnType<typeof prepareVerificationSandbox>>;
+  try {
+    handle = await prepareVerificationSandbox({
+      command: hostCheckCommand(check),
+      worktree: cwd,
+      env: {
+        PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin',
+        CI: '1',
+        NO_COLOR: '1',
+      },
+    });
+  } catch (error) {
+    throw new HostCheckUnavailableError(error instanceof Error ? error.message : String(error));
+  }
   try {
     return await execSh(handle.command, {
       cwd,

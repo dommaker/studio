@@ -158,6 +158,10 @@ describe('workUnitSchema', () => {
       ...wuRow,
       delivery: { mergeReceipt: { id: 'r', merged: true, targetBranch: 'main', verification: { status: 'maybe', ran: [] } } },
     }).success).toBe(false);
+    expect(mergeReceiptSchema.parse({
+      id: 'r', merged: true, mergeCommit: 'abc', targetBranch: 'main',
+      verification: { status: 'unavailable', ran: ['test'], missing: ['lint'], unavailable: ['typecheck'], reason: 'bwrap missing' },
+    }).verification).toEqual({ status: 'unavailable', ran: ['test'], missing: ['lint'], unavailable: ['typecheck'], reason: 'bwrap missing' });
     expect(workUnitSchema.safeParse({ ...wuRow, task: { title: 't', ac: 'not-array' } }).success).toBe(false);
     expect(workUnitSchema.safeParse({
       ...wuRow,

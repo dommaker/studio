@@ -94,6 +94,12 @@ export function registerWorkUnitSinks(): void {
     projectRead: {
       resolvePmoId: resolvePmoProjectIdForWU,
       resolvePmoBranch: resolvePmoBranchForWU,
+      resolveVerificationPolicy: async (wu, fileStore) => {
+        const projectId = await resolvePmoProjectIdForWU(wu, fileStore);
+        if (!projectId) return undefined;
+        const project = await projectService.get(projectId);
+        return project?.verificationPolicy;
+      },
       selectProjectSnapshots: async (projectId, fileStore, snapshots) => {
         const requirements = await new RequirementService(fileStore).list();
         return selectProjectSnapshots(projectId, requirements, snapshots);

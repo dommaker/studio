@@ -17,6 +17,6 @@ export { applyPlanRuling, PlanRulingError, submitPlanRuling, validateRulingItems
 export { initPmoProgressRollup } from './progress-rollup.js';
 export { projectService, resolveDeliveries, resolveDeliveryPolicy } from './project.service.js';
 export { projectRead } from './project-read.js';
-export type { DeliveryPolicy, ProjectData } from './model.js';
+export type { DeliveryPolicy, ProjectData, ProjectVerificationPolicy } from './model.js';
 export { initSpecMaterialization, parseSpecTasks, serializeSpecTasks, SPEC_TASKS_MAX } from './spec-materialization.js';
 export type { SpecTaskSpec } from './spec-materialization.js';

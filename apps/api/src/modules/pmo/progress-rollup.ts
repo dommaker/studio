@@ -366,7 +366,7 @@ async function doSyncProjectProgress(projectId: string, fileStore: FileStore | u
 
   if (done === snapshots.length) {
     // #768：单腿项目按当前腿分支复核 receipt 目标（branch 为空 = 无当前腿信息，回落任务记录校验）
-    const summary = summarizeEvidence(snapshots, () => legs[0]?.branch);
+    const summary = summarizeEvidence(snapshots, () => legs[0]?.branch, project.verificationPolicy);
     if (summary.deliverable) {
       // 证据齐 → completed（skipValidation 系统汇总直写，自动带 completedAt 与 progress=100）
       await projectService.updateStatus(projectId, PROJECT_STATUS.COMPLETED, true);
@@ -441,7 +441,7 @@ async function doSyncMultiLegProgress(
     let next = leg.status;
     if (snaps.every(isTerminalWu)) {
       // #768：本腿命中 WU 按当前腿分支复核 receipt 目标；公共 WU 回落任务记录校验
-      next = summarizeEvidence(snaps, wu => matchWuToLeg(wu.metadata, leg) ? leg.branch : undefined).deliverable
+      next = summarizeEvidence(snaps, wu => matchWuToLeg(wu.metadata, leg) ? leg.branch : undefined, project.verificationPolicy).deliverable
         ? LEG_STATUS.COMPLETED
         : LEG_STATUS.IN_REVIEW;
     } else {

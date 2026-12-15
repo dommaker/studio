@@ -1,8 +1,9 @@
 import { withAttestation } from '@dommaker/studio-shared';
-import type { WorkUnitData, WorkUnitMetadata, WorkUnitSnapshot } from '../../workunit/index.js';
+import { resolveWuRequiredChecks, type WorkUnitData, type WorkUnitMetadata, type WorkUnitSnapshot } from '../../workunit/index.js';
 import { CODE_WORKTREE_TYPES, runWuVerification } from '../wu-verification.js';
+import { reconcileWuVerification } from '../../../core/wu-verification-policy.js';
 import { prepareRecordBookkeeping } from '../result-bookkeeping.js';
-import type { CompletionGuardNotices } from '../completion-gates.js';
+import { rejectStaleL1Verification, type CompletionGuardNotices } from '../completion-gates.js';
 import type { StepResult } from '../agent-loop.types.js';
 import type { ResultRecorderDeps } from './loop-deps.js';
 import { logger } from '@dommaker/studio-shared/node';
@@ -59,28 +60,17 @@ export async function persistResultBookkeeping(
   });
   const { stepCount, consecutiveStuck, blockReasonUpdates } = bookkeeping;
 
-  // F6-c（断点 1）：步骤超限强制收口前补跑 L1 —— COMPLETE 验证守卫只在 action=complete 时跑，
-  // 超限路径（任意 action）此前完全跳过验证，代码类 WU 被强制 in_review 时永远缺 l1。
-  // 台账写法与 COMPLETE 守卫同结构（approved 全绿 + verifyReport / rejected 留痕），
-  // 但不计 verifyFailCount、不改 blocked 语义——仍按原计划进 in_review 交人工。
-  // 本 step COMPLETE 守卫已跑过验证时不重复跑；无命令可跑 → 不写 attestation（维持现状）。
-  // attestation 合进下方同一次 metadata 原子写回，不单独写库（防竞态）。
+  // F6-c（断点 1）：步骤超限强制收口前补跑 L1 —— 与 COMPLETE 守卫同一验证政策对账；
+  // 完整通过才写 verifyReport + l1 approved，否则清除旧 verifyReport 并落 l1 rejected（仍进 in_review 交人工）。
   const stepLimit = stepSafetyLimit(wu.type);
   const forceClosing = stepLimit !== null && stepCount > stepLimit;
   if (forceClosing && !notices.verifyGuardRan
     && CODE_WORKTREE_TYPES.has(wu.type)
     && typeof metadata.worktreePath === 'string' && metadata.worktreePath.length > 0) {
-    const outcome = await runWuVerification(wu, metadata, metadata.worktreePath);
-    if (outcome.failure) {
-      guardUpdates.attestations = withAttestation(metadata.attestations, 'l1', {
-        verdict: 'rejected',
-        by: deps.role.id,
-        at: new Date().toISOString(),
-        kind: 'verify',
-        summary: `失败命令: ${outcome.failure.command}`.slice(0, 300),
-      });
-      logger.info(`[AgentLoop] Force-close verify: l1 rejected for ${wuId} (command failed: ${outcome.failure.command})`);
-    } else if (outcome.ran.length > 0) {
+    const requiredChecks = await resolveWuRequiredChecks(wu, deps.fileStore);
+    const outcome = await runWuVerification(wu, metadata, metadata.worktreePath, { requiredChecks });
+    const reconciliation = reconcileWuVerification({ required: requiredChecks, ...outcome });
+    if (reconciliation.status === 'passed') {
       guardUpdates.verifyReport = {
         commands: outcome.ran,
         source: outcome.source,
@@ -94,6 +84,10 @@ export async function persistResultBookkeeping(
         summary: outcome.ran.join('；').slice(0, 300),
       });
       logger.info(`[AgentLoop] Force-close verify: all passed for ${wuId}`, { commands: outcome.ran, source: outcome.source });
+    } else {
+      guardUpdates.verifyReport = undefined;
+      guardUpdates.attestations = rejectStaleL1Verification(metadata.attestations, deps.role.id, reconciliation);
+      logger.info(`[AgentLoop] Force-close verify: l1 rejected for ${wuId} (${reconciliation.status})`);
     }
   }
 

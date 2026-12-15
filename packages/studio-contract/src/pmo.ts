@@ -20,6 +20,14 @@ import { workUnitSchema } from './workunit.js';
 export const deliveryPolicySchema = z.enum(['auto-merge', 'branch-only']);
 export type DeliveryPolicy = z.infer<typeof deliveryPolicySchema>;
 
+/** 宿主登记检查名；项目/WU 只能声明检查名子集，不能提供命令、参数或 cwd。 */
+export const hostCheckNameSchema = z.enum(['test', 'typecheck', 'lint']);
+export const verificationPolicySchema = z.object({
+  checks: z.array(hostCheckNameSchema).min(1).optional(),
+  byType: z.record(z.string(), z.array(hostCheckNameSchema).min(1)).optional(),
+});
+export type VerificationPolicy = z.infer<typeof verificationPolicySchema>;
+
 /**
  * PMO 分支名的严格安全子集。除 Git ref 结构规则外，主动拒绝 shell 元字符，
  * 让危险输入在 HTTP/解析边界即失败；执行端仍须用 git check-ref-format 复核。
@@ -130,6 +138,7 @@ export const projectSchema = z.object({
   /** REQ 只读别名（REQ-XXXX），统一编号对象才有；存量 legacy 项目为 null/缺省 */
   reqAlias: z.string().nullable().optional(),
   deliveryPolicy: deliveryPolicySchema.optional(),
+  verificationPolicy: verificationPolicySchema.optional(),
   overallReviewRequired: z.boolean().optional(),
   /** 杂务 PMO（频道常青小活归集），isChore + channelId 联合标识 */
   isChore: z.boolean().optional(),
@@ -420,6 +429,7 @@ export const createProjectBodySchema = z.object({
   /** #114 T8：多工程入参（非空字符串数组；空数组 = 未传，走旧单选行为） */
   gitRepos: z.array(z.string()).optional(),
   deliveryPolicy: deliveryPolicySchema.optional(),
+  verificationPolicy: verificationPolicySchema.optional(),
   overallReviewRequired: z.boolean().optional(),
   requirementsDocId: z.string().optional(),
 });
@@ -443,6 +453,7 @@ export const updateProjectBodySchema = z.object({
   startedAt: z.string().nullable().optional(),
   completedAt: z.string().nullable().optional(),
   deliveryPolicy: deliveryPolicySchema.optional(),
+  verificationPolicy: verificationPolicySchema.optional(),
   overallReviewRequired: z.boolean().optional(),
   requirementsDocId: z.string().nullable().optional(),
   deliveredAt: z.string().nullable().optional(),

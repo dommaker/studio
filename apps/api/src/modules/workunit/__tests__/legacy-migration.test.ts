@@ -18,7 +18,7 @@ const NOW = '2026-11-10T00:00:00.000Z';
 const COMPLETED = '2026-11-09T00:00:00.000Z';
 const operator = { id: 'operator-1', type: 'Operator' } as const;
 const passedVerification: WorkUnitVerificationPort['run'] = async () => ({
-  ran: ['test'], source: 'convention',
+  ran: ['test', 'typecheck', 'lint'], source: 'convention', missing: [],
 });
 
 let tmpDir: string;
@@ -216,7 +216,7 @@ describe('历史完成代码 WU 的真实 Git 对账', () => {
     expect(migrated.completedAt?.toISOString()).toBe(COMPLETED);
     expect(metadata.mergeReceipt).toMatchObject({
       legacy: true, merged: true, mergeCommit, targetBranch: 'main',
-      verification: { status: 'passed', ran: ['test'] },
+      verification: { status: 'passed', ran: ['test', 'typecheck', 'lint'] },
     });
     expect(metadata.legacyEvidence).toMatchObject({ status: 'reconciled' });
     expect(metadata.attestations?.l1).toMatchObject({ verdict: 'approved', ref: mergeCommit });

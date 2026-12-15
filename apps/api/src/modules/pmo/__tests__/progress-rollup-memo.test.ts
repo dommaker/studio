@@ -31,7 +31,7 @@ const fullEvidence = {
   mergeReceipt: {
     id: 'merge-1', merged: true, mergedAt: '2026-07-29T00:45:00Z',
     mergeCommit: 'c0ffee1234567890', targetBranch: 'PMO-1',
-    verification: { status: 'passed', ran: ['pnpm test'] },
+    verification: { status: 'passed', ran: ['test', 'typecheck', 'lint'] },
   },
   mergeCleanedAt: '2026-07-29T00:50:00Z', // #768：清理哨兵是交付证据的一部分，历史夹具显式补齐
   attestations: { l1: att('verify'), l2: att('agent-review'), l3: att('human-confirm') },

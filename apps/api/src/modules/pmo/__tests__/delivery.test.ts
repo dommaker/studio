@@ -79,7 +79,7 @@ const att = (kind: string, extra: Record<string, unknown> = {}) => ({
 const mergeReceipt = {
   id: 'merge-1', merged: true, mergedAt: '2026-07-29T00:45:00Z',
   mergeCommit: 'c0ffee1234567890', targetBranch: 'PMO-11',
-  verification: { status: 'passed', ran: ['pnpm test'] },
+  verification: { status: 'passed', ran: ['test', 'typecheck', 'lint'] },
 };
 const fullEvidence = {
   mergeReceipt,
@@ -154,6 +154,82 @@ describe('getDeliveryStatus（PMO-b 台账）', () => {
     expect(s2!.missing.join(' ')).toContain('缺自动验证');
     expect(s2!.missing.join(' ')).toContain('缺人工确认');
     expect(s2!.missing.join(' ')).toContain('缺有效合并回执');
+  });
+
+  it('passed 回执未覆盖默认最低检查集 → mergeMissing，deliverProject 与 markProjectDelivered 均拒绝', async () => {
+    const partial = wu({ metadataObj: {
+      ...fullEvidence,
+      mergeReceipt: { ...mergeReceipt, verification: { status: 'passed', ran: ['test'] } },
+    } });
+    const autoDeps = makeDeps({ project: project({ deliveryPolicy: 'auto-merge' }), snapshots: [partial] });
+    const s = await getDeliveryStatus('proj-1', undefined, autoDeps);
+    expect(s!.deliverable).toBe(false);
+    expect(s!.evidence.mergeMissing).toEqual([partial.id]);
+    expect(s!.missing.join(' ')).toContain('最低检查集不完整');
+
+    const delivered = await deliverProject('proj-1', 'op-1', undefined, autoDeps);
+    expect(delivered).toMatchObject({ delivered: false, reason: 'not-ready' });
+
+    const branchDeps = makeDeps({ project: project({ deliveryPolicy: 'branch-only' }), snapshots: [partial] });
+    const marked = await markProjectDelivered('proj-1', 'op-1', 'abc1234', undefined, branchDeps);
+    expect(marked).toMatchObject({ marked: false, reason: 'not-ready' });
+  });
+
+  it('项目声明 checks: [test] 子集 → 仅 test 的 passed 回执可交付', async () => {
+    const partial = wu({ metadataObj: {
+      ...fullEvidence,
+      mergeReceipt: { ...mergeReceipt, verification: { status: 'passed', ran: ['test'] } },
+    } });
+    const s = await getDeliveryStatus('proj-1', undefined, makeDeps({
+      project: project({ verificationPolicy: { checks: ['test'] } }),
+      snapshots: [partial],
+    }));
+    expect(s!.deliverable).toBe(true);
+  });
+
+  it('L3 只接受 unavailable，不能豁免 failed 或 not-run 回执', async () => {
+    for (const status of ['failed', 'not-run'] as const) {
+      const item = wu({ metadataObj: {
+        ...fullEvidence,
+        mergeReceipt: { ...mergeReceipt, verification: { status, ran: ['test'] } },
+      } });
+      const s = await getDeliveryStatus('proj-1', undefined, makeDeps({ snapshots: [item] }));
+      expect(s!.deliverable).toBe(false);
+      expect(s!.evidence.mergeMissing).toEqual([item.id]);
+    }
+    const unavailable = wu({ metadataObj: {
+      ...fullEvidence,
+      mergeReceipt: { ...mergeReceipt, verification: { status: 'unavailable', ran: ['test'] } },
+    } });
+    expect((await getDeliveryStatus('proj-1', undefined, makeDeps({ snapshots: [unavailable] })))!.deliverable).toBe(true);
+  });
+
+  it('unavailable 回执对账：混合 missing 即使有 L3 也不可交付；纯 unavailable 或旧无明细回执 + L3 可交付', async () => {
+    const mixed = wu({ metadataObj: {
+      ...fullEvidence,
+      mergeReceipt: {
+        ...mergeReceipt,
+        verification: { status: 'unavailable', ran: ['test'], missing: ['lint'], unavailable: ['typecheck'], reason: 'bwrap missing' },
+      },
+    } });
+    const mixedSummary = await getDeliveryStatus('proj-1', undefined, makeDeps({ snapshots: [mixed] }));
+    expect(mixedSummary!.deliverable).toBe(false);
+    expect(mixedSummary!.evidence.mergeMissing).toEqual([mixed.id]);
+
+    const pureUnavailable = wu({ metadataObj: {
+      ...fullEvidence,
+      mergeReceipt: {
+        ...mergeReceipt,
+        verification: { status: 'unavailable', ran: ['test'], missing: [], unavailable: ['typecheck', 'lint'], reason: 'bwrap missing' },
+      },
+    } });
+    expect((await getDeliveryStatus('proj-1', undefined, makeDeps({ snapshots: [pureUnavailable] })))!.deliverable).toBe(true);
+
+    const legacyUnavailable = wu({ metadataObj: {
+      ...fullEvidence,
+      mergeReceipt: { ...mergeReceipt, verification: { status: 'unavailable', ran: ['test'] } },
+    } });
+    expect((await getDeliveryStatus('proj-1', undefined, makeDeps({ snapshots: [legacyUnavailable] })))!.deliverable).toBe(true);
   });
 
   it('无目标验证命令且缺 L3 → verificationUnavailable + merge 缺口与人工确认文案', async () => {

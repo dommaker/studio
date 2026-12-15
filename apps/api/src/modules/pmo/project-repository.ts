@@ -115,6 +115,7 @@ export const projectRepository = {
         updatedAt: now,
         reqAlias,
         deliveryPolicy: input.deliveryPolicy ?? 'branch-only',
+        ...(input.verificationPolicy ? { verificationPolicy: input.verificationPolicy } : {}),
         overallReviewRequired: input.overallReviewRequired ?? repos.length > 1,
         ...(input.isChore ? { isChore: true, channelId: input.channelId ?? null } : {}),
       };

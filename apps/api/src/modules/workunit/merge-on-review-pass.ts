@@ -24,9 +24,10 @@
  *   3. LLM 返回后重新获取腿锁并重读 WU/Mandate/mergeIntent：核验目标 HEAD 未前进、来源未变化、
  *      提案双父提交与 tree 可复现（改动仅限冲突文件）后，由 Delivery 在真实目标执行最终 merge；
  *      核验失败一律 fail-closed 转人工，不冒认后续 HEAD
- *   4. 合并成功 → 先落真实 mergeReceipt/HEAD，再在合并目标目录重跑 verify；
+ *   4. 合并成功 → 先落真实 mergeReceipt/HEAD，再在合并目标目录按项目/WU 验证政策对账重跑 verify；
+ *      既有 passed 回执的 ran 未覆盖最低检查集时不信任并重跑；
  *      红 → blocked 且保留 merged/commit 事实（不标 mergeConflict、不删 worktree/分支）；
- *      无命令 → verification=unavailable，仅人工 L3 可接受，不伪装自动通过
+ *      缺脚本 not-run → 保持 in_review（人工 L3 不可豁免）；坏配置/沙箱 unavailable → 保持 in_review，仅人工 L3 可接受，不伪装自动通过
  *   5. passed 或 unavailable+L3 → done/completedAt 后移除 worktree、删除已合并 task 分支，
  *      频道发一条简短系统消息；其余情况保留现场
  *
@@ -46,6 +47,12 @@ import { isValidGitBranch } from '@dommaker/studio-contract';
 import { logger } from '@dommaker/studio-shared/node';
 import { studioPath } from '@dommaker/studio-shared/studio-dir';
 import { execTrustedAgentGitAsync } from '../../core/exec-async.js';
+import type { HostCheckName } from '../../core/host-execution-policy.js';
+import {
+  describeVerificationGap,
+  reconcileWuVerification,
+  resolveRequiredChecks,
+} from '../../core/wu-verification-policy.js';
 import { getWorkUnitStore } from '../../core/store.js';
 import { withDeliveryLegLock } from '../../core/delivery-leg-lock.js';
 import { ensurePmoIntegrationWorktree, removePmoIntegrationWorktree } from '@dommaker/studio-agent';
@@ -58,6 +65,7 @@ import { parseSnapshotMetadata, projectSnapshotMetadata } from './run-partitions
 import { parseWuMetadata } from './wu-metadata.js';
 import { assertMandateAllows } from './mandate.js';
 import { workUnitPort, type WorkUnitPmoTarget } from './workunit-ports.js';
+import { resolveWuRequiredChecks } from './wu-required-checks.js';
 import { getErrorMessage } from '../../utils/errors.js';
 import { withExecutionRepo } from '../../utils/execution-repo-policy.js';
 import { EffectService, isMergeCleanupEffect, mergeCleanupIdempotencyKey, type EffectHandlerContext } from './effects.js';
@@ -156,9 +164,11 @@ async function pmoIntegrationCleanupReady(
       continue;
     }
     if (!['done', 'closed'].includes(snapshot.status) || !metadata.mergeCleanedAt
-      || !isAcceptedMergeReceipt(parseSnapshotMetadata(snapshot)) || metadata.mergeReceipt?.targetBranch !== target.branch) {
+      || metadata.mergeReceipt?.targetBranch !== target.branch) {
       return false;
     }
+    const requiredChecks = await resolveWuRequiredChecks(snapshot, fileStore);
+    if (!isAcceptedMergeReceipt(parseSnapshotMetadata(snapshot), requiredChecks)) return false;
   }
   return true;
 }
@@ -546,31 +556,51 @@ async function verifyAndSettleMergedReceipt(
   }
 
   let receipt = baseReceipt;
-  if (receipt.verification.status !== 'passed') {
-    const verify = await runMergeVerification(wu, meta, mergeContext.cwd);
-    const verification: WorkUnitMergeReceipt['verification'] = verify.failure
-      ? { status: 'failed', ran: verify.ran, failure: verify.failure }
-      : verify.ran.length === 0
-        ? { status: 'unavailable', ran: [] }
-        : { status: 'passed', ran: verify.ran };
-    receipt = { ...baseReceipt, verification };
-    if (verify.failure) {
+  const requiredChecks = await resolveWuRequiredChecks({ type: wu.type, reqId: wu.reqId, metadata: wu.metadata }, fileStore);
+  const alreadyPassed = receipt.verification.status === 'passed'
+    && reconcileWuVerification({ required: requiredChecks, ran: receipt.verification.ran }).status === 'passed';
+  if (!alreadyPassed) {
+    const verify = await runMergeVerification(wu, meta, mergeContext.cwd, requiredChecks);
+    const reconciliation = reconcileWuVerification({ required: requiredChecks, ...verify });
+    if (reconciliation.status === 'failed') {
+      const failure = reconciliation.failed!;
+      const verification: WorkUnitMergeReceipt['verification'] = { status: 'failed', ran: verify.ran, failure };
       await wuService.settleMerge(wu.id, {
-        receipt: { ...receipt, failure: { kind: 'verification', detail: verify.failure.command } },
+        receipt: { ...baseReceipt, verification, failure: { kind: 'verification', detail: failure.command } },
         outcome: 'blocked',
-        blockReason: `merge-verify-failed: 合并后验证失败（${verify.failure.command}）`.slice(0, 300),
+        blockReason: `merge-verify-failed: 合并后验证失败（${failure.command}）`.slice(0, 300),
       });
       await postSystemMessage(
         fileStore,
         wu,
-        `任务「${title}」已合并到 ${mergeContext.targetBranch}，但合并后验证失败（${verify.failure.command}），已转人工处理\n失败输出尾部：\n${verify.failure.tail.slice(0, 1000)}`,
+        `任务「${title}」已合并到 ${mergeContext.targetBranch}，但合并后验证失败（${failure.command}），已转人工处理\n失败输出尾部：\n${failure.tail.slice(0, 1000)}`,
       ).catch(err => logger.warn('[MergeOnReviewPass] post verify-failed message failed', { wuId: wu.id, error: String(err) }));
       logger.warn('[MergeOnReviewPass] post-merge verification failed, escalated to human', {
         wuId: wu.id, branch, targetBranch: mergeContext.targetBranch,
-        failedCommand: verify.failure.command, ran: verify.ran,
+        failedCommand: failure.command, ran: verify.ran,
       });
       return { attempted: true, merged: false, conflictFiles: [], reason: 'merge-verify-failed' };
     }
+    if (reconciliation.status === 'not_run' || reconciliation.status === 'unavailable') {
+      const verification: WorkUnitMergeReceipt['verification'] = {
+        status: reconciliation.status === 'not_run' ? 'not-run' : 'unavailable',
+        ran: verify.ran,
+        missing: reconciliation.missing,
+        unavailable: reconciliation.unavailable,
+        ...(reconciliation.reason ? { reason: reconciliation.reason } : {}),
+      };
+      await wuService.settleMerge(wu.id, { receipt: { ...baseReceipt, verification }, outcome: 'in_review' });
+      await postSystemMessage(
+        fileStore,
+        wu,
+        `任务「${title}」已合并到 ${mergeContext.targetBranch}，但合并后验证未完整通过（${reconciliation.status}），保持待验收\n${describeVerificationGap(reconciliation)}`,
+      ).catch(err => logger.warn('[MergeOnReviewPass] post verify-incomplete message failed', { wuId: wu.id, error: String(err) }));
+      logger.info('[MergeOnReviewPass] post-merge verification incomplete; awaiting human', {
+        wuId: wu.id, targetBranch: mergeContext.targetBranch, status: reconciliation.status, ran: verify.ran,
+      });
+      return { attempted: true, merged: true, mergeCommit };
+    }
+    receipt = { ...baseReceipt, verification: { status: 'passed', ran: verify.ran } };
   }
 
   const settled = await wuService.settleMerge(wu.id, { receipt, outcome: 'done' });
@@ -1149,8 +1179,8 @@ async function recordMergeResolution(
 }
 
 /** 合并后 verify：实现由 verification 端口注入，cwdProvenance 语义不变。 */
-async function runMergeVerification(wu: WorkUnitData, meta: WorkUnitMetadata, mergeCwd: string) {
-  return (await workUnitPort('verification')).run(wu, meta, mergeCwd, { cwdProvenance: 'merge-target' });
+async function runMergeVerification(wu: WorkUnitData, meta: WorkUnitMetadata, mergeCwd: string, requiredChecks: HostCheckName[]) {
+  return (await workUnitPort('verification')).run(wu, meta, mergeCwd, { cwdProvenance: 'merge-target', requiredChecks });
 }
 
 /** 持久 merge Effect 的唯一 handler：重试与重启都先核查真实 Git，再续跑领域回执。 */

@@ -14,15 +14,20 @@ import { WorkUnitSnapshotConflictError, type WorkUnitStore } from './persistence
 import type { WorkUnitSnapshot, WorkUnitEvent, MandatePrincipal } from './persistence-types.js';
 import { mergeWorktreeBranchOnReviewPass, performMergeEffect, cleanupPrototypeWorktreeOnReviewPass } from './merge-on-review-pass.js';
 import { MandateService, type MandateExpansion } from './mandate.js';
-import { parseSnapshotMetadata } from './run-partitions.js';
+import { parseSnapshotMetadata, projectSnapshotMetadata } from './run-partitions.js';
 import { WorkUnitMetadataRepository } from './persistence/metadata-repository.js';
 import { isAcceptedMergeReceipt, type WorkUnitMetadata, type ReviewAttestationSource, type WorkUnitMergeIntent, type WorkUnitMergeReceipt } from './workunit.types.js';
 import { snapshotToData, WorkUnitCrudService, type WorkUnitData, type WorkUnitLifecycleRepository, type WorkUnitRepository } from './workunit-crud.js';
 import { WorkUnitLifecycleService, type WorkUnitLifecycle, type WorkUnitLifecyclePersistence } from './workunit-lifecycle.js';
 import { WorkUnitQueryService, type WorkUnitQuery } from './workunit-query.js';
 import { workUnitPort, type WorkUnitAuditActor } from './workunit-ports.js';
+import { resolveWuRequiredChecks } from './wu-required-checks.js';
 import { logger } from '@dommaker/studio-shared/node';
 import { HostExecutionPolicyError } from '../../core/host-execution-policy.js';
+import {
+  describeVerificationGap,
+  reconcileWuVerification,
+} from '../../core/wu-verification-policy.js';
 import { getStore, getWorkUnitStore } from '../../core/store.js';
 import { EffectService, mergeCleanupIdempotencyKey, newMergeEffect } from './effects.js';
 
@@ -43,6 +48,7 @@ export type ManualVerifyResult =
   | { kind: 'no-worktree' }
   | { kind: 'invalid-worktree' }
   | { kind: 'no-commands' }
+  | { kind: 'incomplete'; detail: string }
   | { kind: 'failed'; failure: { command: string; tail: string } }
   | { kind: 'verified'; report: unknown };
 
@@ -84,6 +90,8 @@ export interface WorkUnitReview {
     ran: string[];
     source: 'override' | 'convention';
     failure?: { command: string; tail: string };
+    /** 政策对账未通过的原因（区别于具体检查命令失败） */
+    reason?: string;
   }): Promise<WorkUnitData>;
   verifyManually(id: string, opts: { by: string }): Promise<ManualVerifyResult>;
   blockForMergeFailure(id: string, conflictFiles: string[], opts?: { blockReason?: string; mergeConflict?: boolean }): Promise<WorkUnitData>;
@@ -297,7 +305,10 @@ export class WorkUnitReviewService implements WorkUnitReview {
       delete metadata.conflictFiles;
 
       let outcome = settlement.outcome;
-      if (outcome === 'done' && !isAcceptedMergeReceipt(metadata)) outcome = 'in_review';
+      if (outcome === 'done') {
+        const requiredChecks = await resolveWuRequiredChecks(current, this.fileStore);
+        if (!isAcceptedMergeReceipt(metadata, requiredChecks)) outcome = 'in_review';
+      }
       if (metadata.mergeIntent && (outcome === 'blocked' || outcome === 'done')) {
         metadata.mergeIntent = { ...metadata.mergeIntent, state: outcome === 'done' ? 'succeeded' : 'failed' };
       }
@@ -398,19 +409,23 @@ export class WorkUnitReviewService implements WorkUnitReview {
     ran: string[];
     source: 'override' | 'convention';
     failure?: { command: string; tail: string };
+    reason?: string;
   }): Promise<WorkUnitData> {
     const current = (await this.workUnitStore.getIndex({ id }))[0];
     if (!current) throw new Error('WorkUnit not found');
 
     const now = new Date().toISOString();
     const metadata: WorkUnitMetadata = parseSnapshotMetadata(current);
-    metadata.attestations = withAttestation(metadata.attestations, 'l1', input.failure
+    const rejectionSummary = input.failure
+      ? `失败命令: ${input.failure.command}`
+      : input.reason;
+    metadata.attestations = withAttestation(metadata.attestations, 'l1', rejectionSummary !== undefined
       ? {
           verdict: 'rejected',
           by: input.by,
           at: now,
           kind: 'verify',
-          summary: `失败命令: ${input.failure.command}`.slice(0, 300),
+          summary: rejectionSummary.slice(0, 300),
         }
       : {
           verdict: 'approved',
@@ -419,8 +434,10 @@ export class WorkUnitReviewService implements WorkUnitReview {
           kind: 'verify',
           summary: input.ran.join('；').slice(0, 300),
         });
-    if (!input.failure) {
+    if (rejectionSummary === undefined) {
       metadata.verifyReport = { commands: input.ran, source: input.source, passedAt: now };
+    } else {
+      delete metadata.verifyReport;
     }
 
     const updated = await this.persistSnapshot(current, metadata, { commandType: 'approval', eventType: 'updated' });
@@ -448,21 +465,30 @@ export class WorkUnitReviewService implements WorkUnitReview {
       : null;
     if (!worktreePath) return { kind: 'no-worktree' };
 
+    const requiredChecks = await resolveWuRequiredChecks(wu, this.fileStore);
+
     let outcome;
     try {
-      outcome = await verification.run(wu, metadata, worktreePath);
+      outcome = await verification.run(wu, metadata, worktreePath, { requiredChecks });
     } catch (error) {
       if (error instanceof HostExecutionPolicyError) return { kind: 'invalid-worktree' };
       throw error;
     }
-    if (outcome.ran.length === 0 && !outcome.failure) return { kind: 'no-commands' };
+    const reconciliation = reconcileWuVerification({ required: requiredChecks, ...outcome });
+    if (outcome.ran.length === 0 && reconciliation.status === 'not_run') return { kind: 'no-commands' };
 
     const updated = await this.recordL1Verification(wu.id, {
       by: opts.by,
       ran: outcome.ran,
       source: outcome.source,
-      failure: outcome.failure,
+      failure: reconciliation.failed,
+      ...(reconciliation.status === 'not_run' || reconciliation.status === 'unavailable'
+        ? { reason: describeVerificationGap(reconciliation) }
+        : {}),
     });
+    if (reconciliation.status === 'not_run' || reconciliation.status === 'unavailable') {
+      return { kind: 'incomplete', detail: describeVerificationGap(reconciliation) };
+    }
 
     if (outcome.failure) return { kind: 'failed', failure: outcome.failure };
     const report = parseSnapshotMetadata(updated).verifyReport

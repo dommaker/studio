@@ -792,12 +792,12 @@ describe('WorkUnit API service', () => {
     it('合法服务端检查模板全绿 → verified + 台账 l1 approved + verifyReport', async () => {
       const wu = await service.create({ scope: 'verify ok', type: 'task' });
       testIds.push(wu.id);
-      const worktreePath = await attachWorktree(wu.id, { test: 'node -e ""' });
+      const worktreePath = await attachWorktree(wu.id, { test: 'node -e ""', typecheck: 'node -e ""', lint: 'node -e ""' });
 
       const result = await service.verifyManually(wu.id, { by: 'tester' });
       expect(result).toMatchObject({ kind: 'verified' });
       if (result.kind !== 'verified') return;
-      expect(result.report).toMatchObject({ commands: ['test'], source: 'convention' });
+      expect(result.report).toMatchObject({ commands: ['test', 'typecheck', 'lint'], source: 'convention' });
       expect(mockExecSh).toHaveBeenCalledWith('pnpm exec vitest run', expect.objectContaining({
         cwd: expect.stringMatching(/^\/proc\/\d+\/fd\/\d+$/),
         inheritProcessEnv: false,
@@ -806,14 +806,28 @@ describe('WorkUnit API service', () => {
       const after = await service.getById(wu.id);
       const meta = JSON.parse(after!.metadata ?? '{}');
       expect(meta.attestations.l1).toMatchObject({ verdict: 'approved', by: 'tester', kind: 'verify' });
-      expect(meta.verifyReport.commands).toEqual(['test']);
+      expect(meta.verifyReport.commands).toEqual(['test', 'typecheck', 'lint']);
+    });
+
+    it('部分脚本缺失 → incomplete（422 口径），l1 rejected 摘要不含假命令哨兵，清除旧 verifyReport', async () => {
+      const wu = await service.create({ scope: 'verify incomplete', type: 'task' });
+      testIds.push(wu.id);
+      await attachWorktree(wu.id, { test: 'node -e ""' });
+
+      const result = await service.verifyManually(wu.id, { by: 'tester' });
+
+      expect(result.kind).toBe('incomplete');
+      const meta = JSON.parse((await service.getById(wu.id))!.metadata!);
+      expect(meta.attestations.l1.verdict).toBe('rejected');
+      expect(meta.attestations.l1.summary).not.toContain('verification-policy');
+      expect(meta.verifyReport).toBeUndefined();
     });
 
     it('检查失败 → failed（首个失败检查 + tail）+ 台账 l1 rejected，不写 verifyReport', async () => {
       const wu = await service.create({ scope: 'verify fail', type: 'bug' });
       testIds.push(wu.id);
-      await attachWorktree(wu.id, { test: 'node -e "process.exit(1)"' });
-      mockHostExecFile.mockRejectedValueOnce({ stderr: 'assert failed', message: 'exit 1' });
+      await attachWorktree(wu.id, { test: 'node -e "process.exit(1)"', typecheck: 'node -e ""', lint: 'node -e ""' });
+      mockHostExecFile.mockRejectedValueOnce({ code: 1, stderr: 'assert failed', message: 'exit 1' });
 
       const result = await service.verifyManually(wu.id, { by: 'tester' });
       expect(result.kind).toBe('failed');

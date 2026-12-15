@@ -52,7 +52,7 @@ describe('M5 conflict proposal vs deterministic Delivery (real Git)', () => {
     await git(repo, 'config', 'user.email', 'test@example.invalid');
     await git(repo, 'config', 'user.name', 'Test');
     fs.writeFileSync(path.join(repo, 'shared.txt'), 'base\n');
-    fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ scripts: { test: 'ignored' } }));
+    fs.writeFileSync(path.join(repo, 'package.json'), JSON.stringify({ scripts: { test: 'ignored', typecheck: 'ignored', lint: 'ignored' } }));
     fs.writeFileSync(path.join(repo, '.gitignore'), 'node_modules/\n.daemon/\n');
     writeVitestStub(0);
     await git(repo, 'add', 'shared.txt', 'package.json', '.gitignore');
@@ -104,7 +104,9 @@ describe('M5 conflict proposal vs deterministic Delivery (real Git)', () => {
   function writeVitestStub(exitCode: number): void {
     const binDir = path.join(repo, 'node_modules', '.bin');
     fs.mkdirSync(binDir, { recursive: true });
-    fs.writeFileSync(path.join(binDir, 'vitest'), `#!/usr/bin/env node\nprocess.exit(${exitCode});\n`, { mode: 0o755 });
+    for (const binary of ['vitest', 'tsc', 'eslint']) {
+      fs.writeFileSync(path.join(binDir, binary), `#!/usr/bin/env node\nprocess.exit(${exitCode});\n`, { mode: 0o755 });
+    }
   }
 
   async function resolveAndCommitProposal(cwd: string): Promise<void> {
@@ -153,7 +155,7 @@ describe('M5 conflict proposal vs deterministic Delivery (real Git)', () => {
     expect(llmCalls[0]).toContain(`conflict-resolution/${item.workUnitId}-`);
     expect(metadata.mergeReceipt).toEqual(expect.objectContaining({
       merged: true, mergeCommit: head, targetBranch: 'main',
-      verification: expect.objectContaining({ status: 'passed', ran: ['test'] }),
+      verification: expect.objectContaining({ status: 'passed', ran: ['test', 'typecheck', 'lint'] }),
     }));
     expect(metadata.mergeResolution).toEqual(expect.objectContaining({
       ok: true, expectedTargetHead: item.targetBefore, expectedSourceHead: item.sourceCommit,
@@ -530,8 +532,8 @@ describe('M5 conflict proposal vs deterministic Delivery (real Git)', () => {
         run: async (_wu, _meta, cwd) => {
           const content = fs.readFileSync(path.join(cwd, 'shared.txt'), 'utf-8');
           return content.includes('resolved') && !content.includes('<<<<<<<')
-            ? { ran: ['test'], source: 'convention' }
-            : { ran: ['test'], source: 'convention', failure: { command: 'test', tail: 'unresolved content' } };
+            ? { ran: ['test', 'typecheck', 'lint'], source: 'convention', missing: [] }
+            : { ran: ['test'], source: 'convention', missing: ['typecheck', 'lint'], failure: { command: 'test', tail: 'unresolved content' } };
         },
       },
     });
@@ -576,7 +578,7 @@ describe('M5 conflict proposal vs deterministic Delivery (real Git)', () => {
 
     const updated = (await service.getById(created.id))!;
     const pmMeta = parseSnapshotMetadata(updated);
-    expect(updated.status, pmMeta.blockReason).toBe('done');
+    expect(updated.status, JSON.stringify({ blockReason: pmMeta.blockReason, receipt: pmMeta.mergeReceipt })).toBe('done');
     expect(await git(repo, 'rev-parse', 'HEAD')).toBe(mainBefore);
     expect(await git(repo, 'show', 'PMO-1:shared.txt')).toBe('base\nresolved');
     expect(parseSnapshotMetadata(updated).mergeReceipt?.targetBranch).toBe('PMO-1');

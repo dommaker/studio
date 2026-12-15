@@ -26,7 +26,7 @@ import { FileStore, LockTimeoutError } from '@dommaker/studio-shared';
 import { isValidGitBranch } from '@dommaker/studio-contract';
 import { execTrustedAgentGitAsync } from '../../core/exec-async.js';
 import { withDeliveryLegLock } from '../../core/delivery-leg-lock.js';
-import { projectService, resolveDeliveries, resolveDeliveryPolicy, LEG_STATUS, PROJECT_STATUS, type DeliveryLeg, type DeliveryLegStatus, type DeliveryPolicy, type ProjectData } from './project.service.js';
+import { projectService, resolveDeliveries, resolveDeliveryPolicy, LEG_STATUS, PROJECT_STATUS, type DeliveryLeg, type DeliveryLegStatus, type DeliveryPolicy, type ProjectData, type ProjectVerificationPolicy } from './project.service.js';
 import { RequirementService } from '../requirements/index.js';
 import { selectProjectSnapshots, summarizeEvidence, partitionSnapshotsByLeg, matchWuToLeg, CODE_TYPES, type EvidenceSummary, type ExpectedMergeTarget } from './evidence-summary.js';
 import { postProjectMilestone } from './delivery-notify.js';
@@ -208,8 +208,9 @@ async function buildLedger(
   snapshots: WorkUnitSnapshot[],
   sumTokens: (workUnitIds: Set<string>) => Promise<number>,
   expectedMergeTarget?: ExpectedMergeTarget,
+  verificationPolicy?: ProjectVerificationPolicy,
 ): Promise<EvidenceLedger> {
-  const summary = summarizeEvidence(snapshots, expectedMergeTarget);
+  const summary = summarizeEvidence(snapshots, expectedMergeTarget, verificationPolicy);
   const { l1Missing, l2Missing, l3Missing, mergeMissing, verificationUnavailable, cleanupMissing } = summary;
   const inFlight = summary.inFlight;
 
@@ -240,7 +241,7 @@ async function buildLedger(
   if (l1Missing.length > 0) missing.push(`${l1Missing.length} 个代码类任务缺自动验证（${l1Missing.slice(0, 3).join(', ')}${l1Missing.length > 3 ? '…' : ''}）`);
   if (l2Missing.length > 0) missing.push(`${l2Missing.length} 个任务缺 Agent 评审（${l2Missing.slice(0, 3).join(', ')}${l2Missing.length > 3 ? '…' : ''}）`);
   if (l3Missing.length > 0) missing.push(`${l3Missing.length} 个任务缺人工确认（${l3Missing.slice(0, 3).join(', ')}${l3Missing.length > 3 ? '…' : ''}）`);
-  if (mergeMissing.length > 0) missing.push(`${mergeMissing.length} 个代码类任务缺有效合并回执或目标验证未通过（${mergeMissing.slice(0, 3).join(', ')}${mergeMissing.length > 3 ? '…' : ''}）`);
+  if (mergeMissing.length > 0) missing.push(`${mergeMissing.length} 个代码类任务缺有效合并回执、目标验证未通过或最低检查集不完整（${mergeMissing.slice(0, 3).join(', ')}${mergeMissing.length > 3 ? '…' : ''}）`);
   if (verificationUnavailable.length > 0) missing.push(`${verificationUnavailable.length} 个代码类任务无目标验证命令，需人工确认（${verificationUnavailable.slice(0, 3).join(', ')}${verificationUnavailable.length > 3 ? '…' : ''}）`);
   if (cleanupMissing.length > 0) missing.push(`${cleanupMissing.length} 个代码类任务缺合并后清理，需完成 worktree/任务分支清理（${cleanupMissing.slice(0, 3).join(', ')}${cleanupMissing.length > 3 ? '…' : ''}）`);
 
@@ -281,8 +282,9 @@ async function loadDeliveryStatus(
   // #768：有项目当前腿信息时按当前腿分支复核 receipt 目标（防 PMO 分支记录陈旧仍判完成）。
   // 单腿对全部 WU 复核（branch 为空 = 无当前腿信息，resolver 返回 null 回落任务记录校验）；
   // 多腿项目级台账无单一当前腿，由下方逐腿台账各自复核。
+  const verificationPolicy = project.verificationPolicy;
   const ledger = await buildLedger(snapshots, sumTokens,
-    legs.length <= 1 ? () => legs[0]?.branch : undefined);
+    legs.length <= 1 ? () => legs[0]?.branch : undefined, verificationPolicy);
   const { summary } = ledger;
 
   // #113 T7：显式多腿 → 逐腿台账（腿 WU 集 = 本腿命中 + 未分腿公共 WU，保守口径）
@@ -296,7 +298,7 @@ async function loadDeliveryStatus(
       const legSnaps = [...perLeg[i], ...shared];
       // 本腿命中 WU 按当前腿分支复核；未分腿公共 WU 无单一当前腿，回落任务记录校验
       const legLedger = await buildLedger(legSnaps, sumTokens,
-        wu => matchWuToLeg(wu.metadata, legs[i]) ? legs[i].branch : undefined);
+        wu => matchWuToLeg(wu.metadata, legs[i]) ? legs[i].branch : undefined, verificationPolicy);
       legStatuses.push({
         gitRepo: legs[i].gitRepo,
         branch: legs[i].branch,

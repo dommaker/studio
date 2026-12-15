@@ -26,7 +26,7 @@ const att = (kind: string, extra: Record<string, unknown> = {}) => ({
 const mergeReceipt = {
   id: 'merge-1', merged: true, mergedAt: '2026-07-29T00:45:00Z',
   mergeCommit: 'c0ffee1234567890', targetBranch: 'PMO-1',
-  verification: { status: 'passed', ran: ['pnpm test'] },
+  verification: { status: 'passed', ran: ['test', 'typecheck', 'lint'] },
 };
 const fullEvidence = {
   mergeReceipt,

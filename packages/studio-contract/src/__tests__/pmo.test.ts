@@ -223,6 +223,19 @@ describe('请求 schema', () => {
     expect(createProjectBodySchema.parse({ title: 't', deliveryPolicy: 'auto-merge' }).deliveryPolicy).toBe('auto-merge');
   });
 
+  it('verificationPolicy：只接受 test/typecheck/lint 检查名，命令文本/argv/cwd 不落契约', () => {
+    const parsed = createProjectBodySchema.parse({
+      title: 't',
+      verificationPolicy: { checks: ['test', 'lint'], byType: { bug: ['test'] }, command: 'rm -rf /', cwd: '/etc' },
+    });
+    expect(parsed.verificationPolicy).toEqual({ checks: ['test', 'lint'], byType: { bug: ['test'] } });
+    expect(updateProjectBodySchema.safeParse({ verificationPolicy: { checks: ['pnpm test'] } }).success).toBe(false);
+    expect(updateProjectBodySchema.safeParse({ verificationPolicy: { byType: { bug: ['vitest --run'] } } }).success).toBe(false);
+    expect(createProjectBodySchema.safeParse({ title: 't', verificationPolicy: { checks: [] } }).success).toBe(false);
+    expect(createProjectBodySchema.safeParse({ title: 't', verificationPolicy: { byType: { bug: [] } } }).success).toBe(false);
+    expect(projectSchema.safeParse({ ...projectRow, verificationPolicy: { checks: ['test'] } }).success).toBe(true);
+  });
+
   it('update project body：全可选 + passthrough（service 整体展开的旧行为不变）', () => {
     expect(updateProjectBodySchema.parse({})).toEqual({});
     expect(updateProjectBodySchema.parse({ status: 'active', 任意键: 1 })).toEqual({ status: 'active', 任意键: 1 });

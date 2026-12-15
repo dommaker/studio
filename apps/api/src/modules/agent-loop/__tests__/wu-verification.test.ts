@@ -80,21 +80,38 @@ describe('resolveVerifyCommands', () => {
   it('metadata/workspace 自定义命令不能改变服务端检查模板', async () => {
     writePkg({ test: 't' });
     const r = await resolveVerifyCommands(wu(), { verifyCommands: ['custom-command'] }, tmpDir);
-    expect(r).toEqual({ commands: ['test'], source: 'convention' });
+    expect(r).toEqual({ commands: ['test'], source: 'convention', missing: ['typecheck', 'lint'] });
   });
 
   it('约定：按 scripts 存在性依次取 test/typecheck/lint，lockfile 不改变模板', async () => {
     writePkg({ typecheck: 'tsc', test: 't', lint: 'l' }, { pnpmLock: true });
     const r = await resolveVerifyCommands(wu(), {}, tmpDir);
-    expect(r).toEqual({ commands: ['test', 'typecheck', 'lint'], source: 'convention' });
+    expect(r).toEqual({ commands: ['test', 'typecheck', 'lint'], source: 'convention', missing: [] });
   });
 
-  it('约定：无 scripts / 无 package.json / 坏 JSON → 空数组', async () => {
+  it('无 package.json / 无匹配 scripts → 空命令且记缺失检查', async () => {
     writePkg({ build: 'b' });
-    expect((await resolveVerifyCommands(wu(), {}, tmpDir)).commands).toEqual([]);
-    expect((await resolveVerifyCommands(wu(), {}, path.join(tmpDir, 'nope'))).commands).toEqual([]);
+    const noMatch = await resolveVerifyCommands(wu(), {}, tmpDir);
+    expect(noMatch.commands).toEqual([]);
+    expect(noMatch.missing).toEqual(['test', 'typecheck', 'lint']);
+
+    const noPkg = await resolveVerifyCommands(wu(), {}, path.join(tmpDir, 'nope'));
+    expect(noPkg.commands).toEqual([]);
+    expect(noPkg.missing).toEqual(['test', 'typecheck', 'lint']);
+  });
+
+  it('坏 JSON / scripts 非对象 → 记 unavailable（配置不可用），不混同缺脚本', async () => {
     fs.writeFileSync(path.join(tmpDir, 'package.json'), '{broken');
-    expect((await resolveVerifyCommands(wu(), {}, tmpDir)).commands).toEqual([]);
+    const broken = await resolveVerifyCommands(wu(), {}, tmpDir);
+    expect(broken.commands).toEqual([]);
+    expect(broken.missing).toEqual([]);
+    expect(broken.unavailable?.checks).toEqual(['test', 'typecheck', 'lint']);
+
+    writePkg([]);
+    const badScripts = await resolveVerifyCommands(wu(), {}, tmpDir);
+    expect(badScripts.commands).toEqual([]);
+    expect(badScripts.missing).toEqual([]);
+    expect(badScripts.unavailable?.checks).toEqual(['test', 'typecheck', 'lint']);
   });
 });
 
@@ -125,7 +142,7 @@ describe('runWuVerification', () => {
 
     const r = await runWuVerification(wu(), { verifyCommands: ['custom-command'] }, worktree);
 
-    expect(r).toEqual({ ran: ['test', 'typecheck', 'lint'], source: 'convention' });
+    expect(r).toEqual({ ran: ['test', 'typecheck', 'lint'], source: 'convention', missing: [] });
     expect(mockPrepareVerificationSandbox.mock.calls.map(call => call[0].command)).toEqual([
       'pnpm exec vitest run',
       'pnpm exec tsc --noEmit',
@@ -146,7 +163,7 @@ describe('runWuVerification', () => {
       env: { INJECTED: '1' },
     } as WorkUnitMetadata, worktree);
 
-    expect(r).toEqual({ ran: ['test'], source: 'convention' });
+    expect(r).toEqual({ ran: ['test'], source: 'convention', missing: ['typecheck', 'lint'] });
     expect(mockPrepareVerificationSandbox).toHaveBeenCalledTimes(1);
     expect(mockPrepareVerificationSandbox.mock.calls[0][0].command).toBe('pnpm exec vitest run');
     expect(mockPrepareVerificationSandbox.mock.calls[0][0].env).not.toHaveProperty('INJECTED');
@@ -162,30 +179,99 @@ describe('runWuVerification', () => {
     writePkg({ test: 't', typecheck: 'tsc', lint: 'l' }, {}, worktree);
     mockExecSh
       .mockResolvedValueOnce({ stdout: '', stderr: '' })
-      .mockRejectedValueOnce({ stderr: 'assert failed', message: 'exit 1' });
+      .mockRejectedValueOnce({ code: 1, stderr: 'assert failed', message: 'exit 1' });
 
     const r = await runWuVerification(wu(), {}, worktree);
 
     expect(r.ran).toEqual(['test']);
     expect(r.failure?.command).toBe('typecheck');
     expect(r.failure?.tail).toContain('assert failed');
+    expect(r.unavailable).toBeUndefined();
     expect(mockExecSh).toHaveBeenCalledTimes(2);
     expect(mockDispose).toHaveBeenCalledTimes(2);
   });
 
-  it('无命令可跑 → ran 空、无 failure（跳过验证维持现状）', async () => {
+  it('部分脚本缺失 → 已存在的照常跑，未配置的检查记入 missing', async () => {
+    const worktree = createWorktree();
+    writePkg({ test: 't' }, {}, worktree);
+    const r = await runWuVerification(wu(), {}, worktree);
+    expect(r.ran).toEqual(['test']);
+    expect(r.missing).toEqual(['typecheck', 'lint']);
+    expect(r.failure).toBeUndefined();
+    expect(r.unavailable).toBeUndefined();
+  });
+
+  it('显式 requiredChecks 子集 → 只要求子集内的检查', async () => {
+    const worktree = createWorktree();
+    writePkg({ test: 't' }, {}, worktree);
+    const r = await runWuVerification(wu(), {}, worktree, { requiredChecks: ['test'] });
+    expect(r).toEqual({ ran: ['test'], source: 'convention', missing: [] });
+  });
+
+  it('无 package.json → ran 空、missing 列出默认三项，不 spawn', async () => {
     const worktree = createWorktree();
     const r = await runWuVerification(wu(), {}, worktree);
-    expect(r).toEqual({ ran: [], source: 'convention' });
+    expect(r).toEqual({ ran: [], source: 'convention', missing: ['test', 'typecheck', 'lint'] });
     expect(mockPrepareVerificationSandbox).not.toHaveBeenCalled();
     expect(mockExecFile).not.toHaveBeenCalled();
     expect(mockExecSh).not.toHaveBeenCalled();
   });
 
+  it('坏 package.json → unavailable（配置不可用），不 spawn', async () => {
+    const worktree = createWorktree();
+    fs.writeFileSync(path.join(worktree, 'package.json'), '{broken');
+    const r = await runWuVerification(wu(), {}, worktree);
+    expect(r.ran).toEqual([]);
+    expect(r.unavailable?.checks).toEqual(['test', 'typecheck', 'lint']);
+    expect(r.failure).toBeUndefined();
+    expect(mockPrepareVerificationSandbox).not.toHaveBeenCalled();
+  });
+
+  it('沙箱准备失败 / 命令启动失败（非退出码错误）→ unavailable 仅记当前检查，后续项记 missing', async () => {
+    const worktree = createWorktree();
+    writePkg({ test: 't', typecheck: 'tsc', lint: 'eslint .' }, {}, worktree);
+    mockPrepareVerificationSandbox.mockRejectedValueOnce(new Error('bwrap unsupported'));
+    const sandboxDown = await runWuVerification(wu(), {}, worktree);
+    expect(sandboxDown.ran).toEqual([]);
+    expect(sandboxDown.unavailable?.checks).toEqual(['test']);
+    expect(sandboxDown.missing).toEqual(['typecheck', 'lint']);
+    expect(sandboxDown.failure).toBeUndefined();
+
+    mockExecSh.mockRejectedValueOnce(Object.assign(new Error('spawn bash ENOENT'), { code: 'ENOENT' }));
+    const spawnDown = await runWuVerification(wu(), {}, worktree);
+    expect(spawnDown.ran).toEqual([]);
+    expect(spawnDown.unavailable?.checks).toEqual(['test']);
+    expect(spawnDown.missing).toEqual(['typecheck', 'lint']);
+    expect(spawnDown.failure).toBeUndefined();
+  });
+
+  it('退出码 127 → 按非零退出记 failed，不特批为 unavailable', async () => {
+    const worktree = createWorktree();
+    writePkg({ test: 't' }, {}, worktree);
+    mockExecSh.mockRejectedValueOnce(Object.assign(new Error('Command exited with code 127'), { code: 127, stderr: 'vitest: not found' }));
+
+    const r = await runWuVerification(wu(), {}, worktree);
+
+    expect(r.failure).toEqual({ command: 'test', tail: expect.stringContaining('vitest: not found') });
+    expect(r.unavailable).toBeUndefined();
+  });
+
+  it('退出码 0 但输出含结构化失败信号（judgeTestRun 文本否决，无 executionError）→ 记 failed', async () => {
+    const worktree = createWorktree();
+    writePkg({ test: 't' }, {}, worktree);
+    mockExecSh.mockResolvedValueOnce({ stdout: 'FAIL src/a.test.ts\nTests: 1 failed, 2 total', stderr: '' });
+
+    const r = await runWuVerification(wu(), {}, worktree);
+
+    expect(r.failure?.command).toBe('test');
+    expect(r.failure?.tail).toContain('FAIL src/a.test.ts');
+    expect(r.unavailable).toBeUndefined();
+  });
+
   it('合并后验证可使用服务端合并场景 cwd', async () => {
     writePkg({ test: 't' });
     const r = await runWuVerification(wu(), {}, tmpDir, { cwdProvenance: 'merge-target' });
-    expect(r.ran).toEqual(['test']);
+    expect(r).toEqual({ ran: ['test'], source: 'convention', missing: ['typecheck', 'lint'] });
     expect(mockPrepareVerificationSandbox).toHaveBeenCalledTimes(1);
     expect(mockExecSh).toHaveBeenCalledTimes(1);
     expect(mockExecFile).not.toHaveBeenCalled();
@@ -207,7 +293,7 @@ describe('runWuVerification 证据落盘（#650）', () => {
 
     const r = await runWuVerification(wu(), {}, worktree);
 
-    expect(r).toEqual({ ran: ['test', 'typecheck', 'lint'], source: 'convention' });
+    expect(r).toEqual({ ran: ['test', 'typecheck', 'lint'], source: 'convention', missing: [] });
     const files = evidenceFiles(worktree).filter(f => f.startsWith('test-') && f.endsWith('.json'));
     expect(files).toHaveLength(3);
     const records = files.map(file => JSON.parse(fs.readFileSync(path.join(evidenceDirOf(worktree), file), 'utf-8')));
@@ -227,7 +313,7 @@ describe('runWuVerification 证据落盘（#650）', () => {
     writePkg({ test: 't', typecheck: 'tsc', lint: 'l' }, {}, worktree);
     mockExecSh
       .mockResolvedValueOnce({ stdout: 'ok', stderr: '' })
-      .mockRejectedValueOnce({ stderr: 'assert failed', message: 'exit 1' });
+      .mockRejectedValueOnce({ code: 1, stderr: 'assert failed', message: 'exit 1' });
 
     const r = await runWuVerification(wu(), {}, worktree);
 
@@ -247,7 +333,7 @@ describe('runWuVerification 证据落盘（#650）', () => {
   it('无命令可跑 → 不建证据目录', async () => {
     const worktree = createWorktree();
     const r = await runWuVerification(wu(), {}, worktree);
-    expect(r).toEqual({ ran: [], source: 'convention' });
+    expect(r).toEqual({ ran: [], source: 'convention', missing: ['test', 'typecheck', 'lint'] });
     expect(fs.existsSync(evidenceDirOf(worktree))).toBe(false);
   });
 
@@ -270,6 +356,6 @@ describe('runWuVerification 证据落盘（#650）', () => {
 
     const r = await runWuVerification(wu(), {}, worktree);
 
-    expect(r).toEqual({ ran: ['test'], source: 'convention' });
+    expect(r).toEqual({ ran: ['test'], source: 'convention', missing: ['typecheck', 'lint'] });
   });
 });

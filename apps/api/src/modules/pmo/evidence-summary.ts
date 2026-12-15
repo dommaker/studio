@@ -23,8 +23,9 @@
  *     缺失单列 cleanupMissing——两者都阻断 deliverable。
  */
 import { deriveDisplayState } from '@dommaker/studio-shared';
+import { resolveRequiredChecks, type VerificationPolicyDeclaration } from '../../core/wu-verification-policy.js';
 import { parseWuPmoId } from '../requirements/index.js';
-import { hasCompleteMergeReceipt, MANUAL_GATE_TYPES, parseSnapshotMetadata, projectSnapshotMetadata, type WorkUnitSnapshot } from '../workunit/index.js';
+import { hasCompleteMergeReceipt, isAcceptedMergeReceipt, MANUAL_GATE_TYPES, parseSnapshotMetadata, projectSnapshotMetadata, type WorkUnitSnapshot } from '../workunit/index.js';
 import type { DeliveryLeg } from './model.js';
 import { matchWuToLeg } from './project-read.js';
 
@@ -145,6 +146,7 @@ export type ExpectedMergeTarget = (wu: EvidenceWuInput) => string | null | undef
 export function summarizeEvidence(
   snapshots: EvidenceWuInput[],
   expectedMergeTarget?: ExpectedMergeTarget,
+  verificationPolicy?: VerificationPolicyDeclaration,
 ): EvidenceSummary {
   const byStatus = { unassigned: 0, active: 0, inReview: 0, blocked: 0 };
   let finished = 0;
@@ -167,15 +169,18 @@ export function summarizeEvidence(
     finished++;
     if (CODE_TYPES.has(s.type)) {
       const meta = parseSnapshotMetadata(s);
+      const projected = projectSnapshotMetadata(s);
       const verification = meta.mergeReceipt?.verification?.status;
+      const requiredChecks = resolveRequiredChecks({ type: s.type }, verificationPolicy);
+      const accepted = isAcceptedMergeReceipt(projected, requiredChecks);
+      const awaitingHuman = verification === 'unavailable' && !d.evidence.l3;
       if (!d.evidence.l1 && verification !== 'unavailable') l1Missing.push(s.id);
-      if (!hasCompleteMergeReceipt(projectSnapshotMetadata(s))) {
-        mergeMissing.push(s.id);
-      } else if (mergeTargetMismatch(meta, s, expectedMergeTarget)) {
+      if (!hasCompleteMergeReceipt(projected) || mergeTargetMismatch(meta, s, expectedMergeTarget)) {
         // #768：receipt.targetBranch 必须同时等于任务记录目标与当前腿分支（存在才校验）
         mergeMissing.push(s.id);
       } else {
-        if (verification === 'unavailable' && !d.evidence.l3) verificationUnavailable.push(s.id);
+        if (!accepted && !awaitingHuman) mergeMissing.push(s.id);
+        if (awaitingHuman) verificationUnavailable.push(s.id);
         // #768：清理哨兵缺失单列缺口（与验证待人工可并列），阻断 deliverable
         if (typeof meta.mergeCleanedAt !== 'string' || meta.mergeCleanedAt.length === 0) cleanupMissing.push(s.id);
       }

@@ -14,6 +14,13 @@ const markerFile = process.env.MERGE_MARKER_FILE;
 
 registerWorkUnitPorts({
   audit: async () => {},
+  projectRead: {
+    resolvePmoId: async () => null,
+    resolvePmoBranch: async () => null,
+    resolveVerificationPolicy: async () => ({ checks: ['test'] }),
+    selectProjectSnapshots: async () => [],
+    bindRequirementToProject: async () => {},
+  },
   verification: {
     isCodeWorktreeType: type => ['task', 'bug', 'feature', 'refactor'].includes(type),
     resolveCommands: async () => ({ commands: ['test'], source: 'convention' }),

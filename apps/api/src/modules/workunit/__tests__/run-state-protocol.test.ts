@@ -93,7 +93,7 @@ describe('M3 v12 单文件运行态协议', () => {
       outcome: 'done',
       receipt: {
         id: `merge:${deliveryWu.id}`, merged: true, targetBranch: 'main', mergeCommit: 'abc123', mergedAt: new Date().toISOString(),
-        verification: { status: 'passed', ran: ['pnpm test'] },
+        verification: { status: 'passed', ran: ['test', 'typecheck', 'lint'] },
       },
     });
 
@@ -183,13 +183,13 @@ describe('M3 v12 单文件运行态协议', () => {
         outcome: 'in_review',
         receipt: {
           id: `merge:${wu.id}`, merged: true, targetBranch: 'main', mergeCommit: 'def456',
-          verification: { status: 'passed', ran: ['pnpm test'] },
+          verification: { status: 'passed', ran: ['test', 'typecheck', 'lint'] },
         },
       }).catch(err => {
         if (!(err instanceof WorkUnitSnapshotConflictError)) throw err;
       }),
     ]);
-    await service.recordL1Verification(wu.id, { by: 'operator-1', ran: ['pnpm test'], source: 'convention' });
+    await service.recordL1Verification(wu.id, { by: 'operator-1', ran: ['test', 'typecheck', 'lint'], source: 'convention' });
     const afterRace = await service.getById(wu.id);
     const meta = JSON.parse(afterRace!.metadata!);
     expect(meta.concurrentNote).toBe('kept');

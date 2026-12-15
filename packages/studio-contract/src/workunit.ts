@@ -153,6 +153,9 @@ export const mergeReceiptSchema = z.object({
   verification: z.object({
     status: z.enum(['not-run', 'passed', 'failed', 'unavailable']),
     ran: z.array(z.string()),
+    missing: z.array(z.string()).optional(),
+    unavailable: z.array(z.string()).optional(),
+    reason: z.string().optional(),
     failure: z.object({ command: z.string(), tail: z.string() }).optional(),
   }),
   failure: z.object({

@@ -19,6 +19,7 @@ import { withPmoReviewResultIntent, withReviewDispatchIntent } from './effects.j
 import { postWuSystemMessage } from './wu-messenger.js';
 import { writeStudioEvent } from '@dommaker/studio-shared';
 import { workUnitPort, type WorkUnitAuditActor } from './workunit-ports.js';
+import { resolveWuRequiredChecks } from './wu-required-checks.js';
 import { logger } from '@dommaker/studio-shared/node';
 import { getRunCommandHandler, type RunCommandHandler, type RunCommandType } from './run-command-handler.js';
 
@@ -84,9 +85,11 @@ export class WorkUnitLifecycleService implements WorkUnitLifecycle, WorkUnitLife
 
     if (newStatus === 'done' && ['task', 'bug', 'feature', 'refactor'].includes(current.type)) {
       const metadata = parseSnapshotMetadata(current);
-      if (metadata.worktreeBranch && metadata.worktreeBaseRepo && metadata.worktreeBaseBranch
-        && !isAcceptedMergeReceipt(metadata)) {
-        throw new Error('Cannot complete code WorkUnit without an accepted merge receipt');
+      if (metadata.worktreeBranch && metadata.worktreeBaseRepo && metadata.worktreeBaseBranch) {
+        const requiredChecks = await resolveWuRequiredChecks(current, this.fileStore);
+        if (!isAcceptedMergeReceipt(metadata, requiredChecks)) {
+          throw new Error('Cannot complete code WorkUnit without an accepted merge receipt');
+        }
       }
     }
 

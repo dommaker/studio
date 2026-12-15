@@ -466,6 +466,12 @@ writeRoutes.post('/:id/verify', requireHuman('Verify actions require Operator au
           reason: 'no-commands',
           hint: '请在 worktree 的 package.json scripts(test/typecheck/lint)中启用服务端登记检查',
         });
+      case 'incomplete':
+        return withStatus(422, {
+          verified: false,
+          reason: 'incomplete',
+          hint: result.detail,
+        });
       case 'failed':
         return { verified: false, failed: [result.failure] };
       case 'verified':

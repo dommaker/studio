@@ -100,6 +100,11 @@ function worktreeMeta(extra?: Partial<WorkUnitMetadata>): WorkUnitMetadata {
   };
 }
 
+function writeAllChecks(): void {
+  fs.writeFileSync(path.join(REPO, 'package.json'), JSON.stringify({ scripts: { test: 'vitest', typecheck: 'tsc', lint: 'eslint .' } }));
+  fs.writeFileSync(path.join(REPO, 'pnpm-lock.yaml'), '');
+}
+
 async function createWu(metadata: WorkUnitMetadata, status = 'in_review', type = 'task'): Promise<WorkUnitData> {
   const created = await wuService.create({
     scope: '实现登录接口',
@@ -148,9 +153,10 @@ function mockGit(): void {
       return cb(null, `${commandCwd === WT && sourceCheckout ? sourceCheckout : currentCheckout}\n`, '');
     }
     if (gitArgs[0] === 'worktree' && gitArgs[1] === 'add') {
-      fs.mkdirSync(gitArgs[3], { recursive: true });
+      const target = gitArgs.at(-2)!;
+      fs.mkdirSync(target, { recursive: true });
       for (const file of ['package.json', 'pnpm-lock.yaml']) {
-        if (fs.existsSync(path.join(REPO, file))) fs.copyFileSync(path.join(REPO, file), path.join(gitArgs[3], file));
+        if (fs.existsSync(path.join(REPO, file))) fs.copyFileSync(path.join(REPO, file), path.join(target, file));
       }
     }
     if (gitArgs.includes('worktree') && gitArgs.includes('remove') && gitArgs.at(-1)!.includes('conflict-resolution')) {
@@ -396,13 +402,14 @@ describe('B3b-ii: 评审通过后自动合并', () => {
 
   it('最后一个 PMO 任务清理后删除集成交合目录并保留需求分支', async () => {
     currentCheckout = 'PMO-11';
+    writeAllChecks();
     const wu = await createWu(worktreeMeta({
       pmoBranch: 'PMO-11', pmoId: 'proj-1', attestations: HUMAN_CONFIRMATION,
     }));
 
     const outcome = await mergeWorktreeBranchOnReviewPass(wuService, wu, fileStore);
 
-    expect(outcome.merged).toBe(true);
+    expect(outcome).toMatchObject({ merged: true });
     const commands = calledCommands();
     expect(commands.some(command => command.includes('worktree remove') && command.includes('pmo-proj-1'))).toBe(true);
     expect(commands.some(command => command.includes('branch -d') && command.includes('PMO-11'))).toBe(false);
@@ -412,6 +419,7 @@ describe('B3b-ii: 评审通过后自动合并', () => {
 
   it('集成交合删除失败后恢复只续清理，不重复 merge', async () => {
     currentCheckout = 'PMO-11';
+    writeAllChecks();
     mockExecSh.mockImplementation(async (command: string) => {
       if (command.includes('worktree remove') && command.includes('pmo-proj-1')) throw new Error('integration busy');
       if (command.includes('--git-common-dir')) return { stdout: `${REPO}/.git\n`, stderr: '' };
@@ -439,6 +447,7 @@ describe('B3b-ii: 评审通过后自动合并', () => {
 
   it('同腿两个任务只有最后清理者删除集成交合目录', async () => {
     currentCheckout = 'PMO-11';
+    writeAllChecks();
     const first = await createWu(worktreeMeta({
       pmoBranch: 'PMO-11', pmoId: 'proj-1', attestations: HUMAN_CONFIRMATION,
     }));
@@ -459,6 +468,7 @@ describe('B3b-ii: 评审通过后自动合并', () => {
 
   it('另一个 PMO 的未完成任务不阻断清理，其 worktree 和分支不被触碰', async () => {
     currentCheckout = 'PMO-11';
+    writeAllChecks();
     const otherWorktree = path.join(tmpDir, 'worktrees', 'wu-other');
     fs.mkdirSync(otherWorktree, { recursive: true });
     const other = await createWu(worktreeMeta({
@@ -585,7 +595,8 @@ describe('B3b-ii: 评审通过后自动合并', () => {
     expect((await studioMessages(wu.id)).some(m => m.content.includes('main') && m.content.includes('feature/wip'))).toBe(true);
   });
 
-  it('合并成功：unavailable 有人工 L3 时记 receipt → 清理 worktree+分支 → 频道通知', async () => {
+  it('合并成功：验证通过时记 receipt → 清理 worktree+分支 → 频道通知', async () => {
+    writeAllChecks();
     const wu = await createWu(worktreeMeta({ attestations: HUMAN_CONFIRMATION }));
 
     const outcome = await mergeWorktreeBranchOnReviewPass(wuService, wu, fileStore);
@@ -918,10 +929,9 @@ describe('B3b-ii: 评审通过后自动合并', () => {
   });
 
   it('合并后 verify 红 → blocked 且保留 merged receipt/commit，不伪装冲突或未合并', async () => {
-    fs.writeFileSync(path.join(REPO, 'package.json'), JSON.stringify({ scripts: { typecheck: 'tsc' } }));
-    fs.writeFileSync(path.join(REPO, 'pnpm-lock.yaml'), '');
+    writeAllChecks();
     mockExecSh.mockImplementation(async (cmd: string) => {
-      if (cmd === 'pnpm exec tsc --noEmit') throw Object.assign(new Error('exit 1'), { stderr: 'TS2322: type mismatch in merged code' });
+      if (cmd === 'pnpm exec tsc --noEmit') throw Object.assign(new Error('exit 1'), { code: 1, stderr: 'TS2322: type mismatch in merged code' });
       if (cmd.includes('rev-parse refs/heads/')) return { stdout: `${HEAD}\n`, stderr: '' };
       if (cmd.includes('rev-parse HEAD')) return { stdout: `${HEAD}\n`, stderr: '' };
       return { stdout: '', stderr: '' };
@@ -983,8 +993,7 @@ describe('B3b-ii: 评审通过后自动合并', () => {
   });
 
   it('合并后 verify：无冲突直合也重跑（合并目标目录），全绿 → merged', async () => {
-    fs.writeFileSync(path.join(REPO, 'package.json'), JSON.stringify({ scripts: { test: 'vitest', typecheck: 'tsc' } }));
-    fs.writeFileSync(path.join(REPO, 'pnpm-lock.yaml'), '');
+    writeAllChecks();
     const wu = await createWu(worktreeMeta());
 
     const outcome = await mergeWorktreeBranchOnReviewPass(wuService, wu, fileStore);
@@ -997,9 +1006,128 @@ describe('B3b-ii: 评审通过后自动合并', () => {
     expect(meta.mergedAt).toBeDefined();
   });
 
-  it('worktree 清理失败不写真完成哨兵，保留后续恢复机会', async () => {
+  it('合并后目标目录缺默认要求脚本（not_run）→ 不记 passed，保持 in_review，人工 L3 也不能豁免缺失检查', async () => {
     fs.writeFileSync(path.join(REPO, 'package.json'), JSON.stringify({ scripts: { test: 'vitest' } }));
-    fs.writeFileSync(path.join(REPO, 'pnpm-lock.yaml'), '');
+    const wu = await createWu(worktreeMeta({ attestations: HUMAN_CONFIRMATION }));
+
+    const outcome = await mergeWorktreeBranchOnReviewPass(wuService, wu, fileStore);
+
+    expect(outcome).toEqual({ attempted: true, merged: true, mergeCommit: HEAD });
+    const meta = JSON.parse((await wuService.getById(wu.id))!.metadata!) as WorkUnitMetadata;
+    expect(meta.mergeReceipt?.verification.status).toBe('not-run');
+    expect(meta.mergeReceipt?.verification.ran).toEqual(['test']);
+    expect(meta.mergeCommit).toBe(HEAD);
+    expect((await wuService.getById(wu.id))!.status).toBe('in_review');
+    const confirmed = await wuService.reviewPassed(wu.id, { kind: 'human-confirm', by: 'alice' });
+    expect(confirmed.status).not.toBe('done');
+  });
+
+  it('合并后目标目录坏 package.json（unavailable）→ 保持 in_review；人工 L3 接受且不改写原始状态与 mergeCommit', async () => {
+    fs.writeFileSync(path.join(REPO, 'package.json'), '{broken');
+    const wu = await createWu(worktreeMeta());
+
+    await wuService.reviewPassed(wu.id, { kind: 'agent-review', by: 'reviewer-1' });
+    await waitForReviewPassSettled();
+
+    const waiting = await wuService.getById(wu.id);
+    expect(waiting!.status).toBe('in_review');
+    const waitingMeta = JSON.parse(waiting!.metadata!) as WorkUnitMetadata;
+    expect(waitingMeta.mergeReceipt?.verification.status).toBe('unavailable');
+    expect(waitingMeta.mergeReceipt?.mergeCommit).toBe(HEAD);
+
+    const confirmed = await wuService.reviewPassed(wu.id, { kind: 'human-confirm', by: 'alice' });
+    expect(confirmed.status).toBe('done');
+    await waitForReviewPassSettled();
+    const finalMeta = JSON.parse((await wuService.getById(wu.id))!.metadata!) as WorkUnitMetadata;
+    expect(finalMeta.mergeReceipt?.verification.status).toBe('unavailable');
+    expect(finalMeta.mergeReceipt?.mergeCommit).toBe(HEAD);
+    expect(finalMeta.mergeReceipt?.targetBranch).toBe(BASE);
+  });
+
+  it('合并后混合 missing + unavailable → 回执落明细，人工 L3 也不能豁免缺失检查', async () => {
+    fs.writeFileSync(path.join(REPO, 'package.json'), JSON.stringify({ scripts: { test: 'vitest', typecheck: 'tsc' } }));
+    mockPrepareVerificationSandbox.mockRejectedValueOnce(new Error('bwrap missing'));
+    const wu = await createWu(worktreeMeta());
+
+    await wuService.reviewPassed(wu.id, { kind: 'agent-review', by: 'reviewer-1' });
+    await waitForReviewPassSettled();
+
+    const waiting = (await wuService.getById(wu.id))!;
+    expect(waiting.status).toBe('in_review');
+    const receipt = (JSON.parse(waiting.metadata!) as WorkUnitMetadata).mergeReceipt!;
+    expect(receipt.verification).toMatchObject({
+      status: 'unavailable',
+      ran: [],
+      missing: ['typecheck', 'lint'],
+      unavailable: ['test'],
+    });
+    expect(typeof receipt.verification.reason).toBe('string');
+
+    const confirmed = await wuService.reviewPassed(wu.id, { kind: 'human-confirm', by: 'alice' });
+    expect(confirmed.status).toBe('in_review');
+    expect((await wuService.getById(wu.id))!.status).toBe('in_review');
+  });
+
+  it('直接 transitionStatus(done)：passed 回执 ran 未覆盖默认三项 → 拒绝；覆盖完整 → 放行', async () => {
+    writeAllChecks();
+    const partial = await createWu(worktreeMeta({
+      attestations: HUMAN_CONFIRMATION,
+      mergeReceipt: {
+        id: 'merge:partial', merged: true, mergeCommit: HEAD, targetBranch: BASE,
+        verification: { status: 'passed', ran: ['test'] },
+      },
+    }));
+    await expect(wuService.transitionStatus(partial.id, 'done')).rejects.toThrow(/accepted merge receipt/);
+    expect((await wuService.getById(partial.id))!.status).toBe('in_review');
+
+    const full = await createWu(worktreeMeta({
+      attestations: HUMAN_CONFIRMATION,
+      mergeReceipt: {
+        id: 'merge:full', merged: true, mergeCommit: HEAD, targetBranch: BASE,
+        verification: { status: 'passed', ran: ['test', 'typecheck', 'lint'] },
+      },
+    }));
+    const done = await wuService.transitionStatus(full.id, 'done');
+    expect(done.status).toBe('done');
+  });
+
+  it('PMO 集成交合清理：同腿兄弟单为 done 但 passed 回执 ran 不全 → 不删集成交合目录', async () => {
+    currentCheckout = 'PMO-11';
+    writeAllChecks();
+    const sibling = await createWu(worktreeMeta({
+      pmoBranch: 'PMO-11', pmoId: 'proj-1', attestations: HUMAN_CONFIRMATION,
+      mergeReceipt: {
+        id: 'merge:sibling', merged: true, mergeCommit: HEAD, targetBranch: 'PMO-11',
+        verification: { status: 'passed', ran: ['test'] },
+      },
+      mergeCleanedAt: new Date().toISOString(),
+    }), 'done');
+    const current = await createWu(worktreeMeta({
+      pmoBranch: 'PMO-11', pmoId: 'proj-1', attestations: HUMAN_CONFIRMATION,
+    }));
+
+    sourceCheckout = `task/${current.id}`;
+    await mergeWorktreeBranchOnReviewPass(wuService, current, fileStore);
+
+    expect((await wuService.getById(current.id))!.status).toBe('done');
+    expect(calledCommands().some(command => command.includes('worktree remove') && command.includes('pmo-proj-1'))).toBe(false);
+  });
+
+  it('合并后执行环境不可用（沙箱准备失败）→ 记 unavailable 而非 failed', async () => {
+    fs.writeFileSync(path.join(REPO, 'package.json'), JSON.stringify({ scripts: { test: 'vitest', typecheck: 'tsc', lint: 'eslint .' } }));
+    mockPrepareVerificationSandbox.mockRejectedValueOnce(new Error('bwrap missing'));
+    const wu = await createWu(worktreeMeta());
+
+    const outcome = await mergeWorktreeBranchOnReviewPass(wuService, wu, fileStore);
+
+    expect(outcome.attempted).toBe(true);
+    const meta = JSON.parse((await wuService.getById(wu.id))!.metadata!) as WorkUnitMetadata;
+    expect(meta.mergeReceipt?.verification.status).toBe('unavailable');
+    expect((await wuService.getById(wu.id))!.status).toBe('in_review');
+  });
+
+  it('worktree 清理失败不写真完成哨兵，保留后续恢复机会', async () => {
+    writeAllChecks();
     mockExecSh.mockImplementation(async (cmd: string) => {
       if (cmd.includes('worktree remove')) throw new Error('permission denied');
       if (cmd.includes('rev-parse refs/heads/')) return { stdout: `${HEAD}\n`, stderr: '' };
@@ -1016,8 +1144,7 @@ describe('B3b-ii: 评审通过后自动合并', () => {
   });
 
   it('Effect 清理失败保持可恢复，不写成功 Receipt', async () => {
-    fs.writeFileSync(path.join(REPO, 'package.json'), JSON.stringify({ scripts: { test: 'vitest' } }));
-    fs.writeFileSync(path.join(REPO, 'pnpm-lock.yaml'), '');
+    writeAllChecks();
     mockExecSh.mockImplementation(async (cmd: string) => {
       if (cmd.includes('worktree remove')) throw new Error('permission denied');
       if (cmd.includes('rev-parse refs/heads/')) return { stdout: `${HEAD}\n`, stderr: '' };
@@ -1039,8 +1166,7 @@ describe('B3b-ii: 评审通过后自动合并', () => {
   });
 
   it('base merge receipt 未持久化时 Effect 失败且不清理 worktree/分支', async () => {
-    fs.writeFileSync(path.join(REPO, 'package.json'), JSON.stringify({ scripts: { test: 'vitest' } }));
-    fs.writeFileSync(path.join(REPO, 'pnpm-lock.yaml'), '');
+    writeAllChecks();
     const wu = await createWu(worktreeMeta());
     const commitSnapshot = getWorkUnitStore().commitSnapshot.bind(getWorkUnitStore());
     let failed = false;
@@ -1169,8 +1295,7 @@ describe('B3b-ii: 评审通过后自动合并', () => {
   });
 
   it('reviewPassed 先保持 in_review，merge receipt 与目标验证成功后才完成', async () => {
-    fs.writeFileSync(path.join(REPO, 'package.json'), JSON.stringify({ scripts: { typecheck: 'tsc' } }));
-    fs.writeFileSync(path.join(REPO, 'pnpm-lock.yaml'), '');
+    writeAllChecks();
     const wu = await createWu(worktreeMeta());
 
     const passed = await wuService.reviewPassed(wu.id);
@@ -1203,10 +1328,9 @@ describe('B3b-ii: 评审通过后自动合并', () => {
   });
 
   it('目标验证失败修复后再次评审创建新轮合并，旧失败回执保留在历史', async () => {
-    fs.writeFileSync(path.join(REPO, 'package.json'), JSON.stringify({ scripts: { typecheck: 'tsc' } }));
-    fs.writeFileSync(path.join(REPO, 'pnpm-lock.yaml'), '');
+    writeAllChecks();
     mockExecSh.mockImplementation(async (cmd: string) => {
-      if (cmd === 'pnpm exec tsc --noEmit') throw Object.assign(new Error('exit 1'), { stderr: 'TS2322: type mismatch' });
+      if (cmd === 'pnpm exec tsc --noEmit') throw Object.assign(new Error('exit 1'), { code: 1, stderr: 'TS2322: type mismatch' });
       if (cmd.includes('rev-parse refs/heads/')) return { stdout: `${HEAD}\n`, stderr: '' };
       if (cmd.includes('rev-parse HEAD')) return { stdout: `${HEAD}\n`, stderr: '' };
       return { stdout: '', stderr: '' };
@@ -1240,8 +1364,7 @@ describe('B3b-ii: 评审通过后自动合并', () => {
   });
 
   it('合并冲突修复后再次评审创建新轮合并，旧冲突回执保留在历史', async () => {
-    fs.writeFileSync(path.join(REPO, 'package.json'), JSON.stringify({ scripts: { typecheck: 'tsc' } }));
-    fs.writeFileSync(path.join(REPO, 'pnpm-lock.yaml'), '');
+    writeAllChecks();
     mockConflictProposalGit({ llmLeavesConflicts: true });
     currentCheckout = 'pmo/feature';
     const wu = await createWu(worktreeMeta({ pmoId: 'pmo-1', pmoBranch: 'pmo/feature' }));
@@ -1271,8 +1394,7 @@ describe('B3b-ii: 评审通过后自动合并', () => {
   });
 
   it('并发 reviewPassed 单飞：同一 WU 只执行一次 Git merge', async () => {
-    fs.writeFileSync(path.join(REPO, 'package.json'), JSON.stringify({ scripts: { typecheck: 'tsc' } }));
-    fs.writeFileSync(path.join(REPO, 'pnpm-lock.yaml'), '');
+    writeAllChecks();
     const wu = await createWu(worktreeMeta());
 
     await Promise.all([wuService.reviewPassed(wu.id), wuService.reviewPassed(wu.id)]);
@@ -1287,7 +1409,7 @@ describe('B3b-ii: 评审通过后自动合并', () => {
     const receipt = {
       id: `merge:${wu.id}`, merged: true, mergedAt: new Date().toISOString(),
       mergeCommit: HEAD, targetBranch: BASE,
-      verification: { status: 'passed' as const, ran: ['pnpm test'] },
+      verification: { status: 'passed' as const, ran: ['test', 'typecheck', 'lint'] },
     };
     const original = getWorkUnitStore().commitSnapshot.bind(getWorkUnitStore());
     let calls = 0;
@@ -1308,7 +1430,7 @@ describe('B3b-ii: 评审通过后自动合并', () => {
     const receipt = {
       id: `merge:${wu.id}`, merged: true, mergedAt: new Date().toISOString(),
       mergeCommit: HEAD, targetBranch: BASE,
-      verification: { status: 'passed' as const, ran: ['pnpm test'] },
+      verification: { status: 'passed' as const, ran: ['test', 'typecheck', 'lint'] },
     };
     const completions: string[] = [];
     const handler = (payload: { previousStatus?: string; workunit: { id: string; status: string } }) => {
@@ -1330,7 +1452,8 @@ describe('B3b-ii: 评审通过后自动合并', () => {
     }
   });
 
-  it('无目标验证命令记 unavailable，人工 L3 后完成且同一接受结果只完成一次', async () => {
+  it('目标配置损坏记 unavailable，人工 L3 后完成且同一接受结果只完成一次', async () => {
+    fs.writeFileSync(path.join(REPO, 'package.json'), '{broken');
     const wu = await createWu(worktreeMeta());
     const completions: string[] = [];
     const handler = (payload: { previousStatus?: string; workunit: { id: string; status: string } }) => {
@@ -1348,7 +1471,7 @@ describe('B3b-ii: 评审通过后自动合并', () => {
       expect(waiting!.completedAt).toBeNull();
       expect(JSON.parse(waiting!.metadata!).mergeReceipt).toEqual(expect.objectContaining({
         merged: true,
-        verification: { status: 'unavailable', ran: [] },
+        verification: expect.objectContaining({ status: 'unavailable', ran: [] }),
       }));
       expect(completions).toHaveLength(0);
 

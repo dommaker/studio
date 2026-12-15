@@ -84,6 +84,7 @@ export interface WorkUnitPmoTarget {
 export interface WorkUnitProjectReadPort {
   resolvePmoId(wu: { reqId?: string | null; metadata?: string | null }, fileStore: FileStore): Promise<string | null>;
   resolvePmoBranch(wu: { reqId?: string | null; metadata?: string | null }, fileStore: FileStore): Promise<WorkUnitPmoTarget | null>;
+  resolveVerificationPolicy?(wu: { reqId?: string | null; metadata?: string | null }, fileStore: FileStore): Promise<unknown>;
   selectProjectSnapshots(projectId: string, fileStore: FileStore, snapshots: WorkUnitSnapshot[]): Promise<WorkUnitSnapshot[]>;
   bindRequirementToProject(reqId: string, project: { name: string; path: string }, fileStore: FileStore): Promise<void>;
 }
@@ -91,7 +92,7 @@ export interface WorkUnitProjectReadPort {
 export interface WorkUnitVerificationPort {
   isCodeWorktreeType(type: string): boolean;
   resolveCommands(wu: WorkUnitData, metadata: WorkUnitMetadata, cwd: string): Promise<{ commands: string[]; source: 'override' | 'convention' }>;
-  run(wu: WorkUnitData, metadata: WorkUnitMetadata, cwd: string, options?: { cwdProvenance: 'merge-target' }): Promise<WuVerifyOutcome>;
+  run(wu: WorkUnitData, metadata: WorkUnitMetadata, cwd: string, options?: { cwdProvenance?: 'merge-target'; requiredChecks?: import('../../core/host-execution-policy.js').HostCheckName[] }): Promise<WuVerifyOutcome>;
 }
 
 export interface WorkUnitReviewPort {

@@ -1,4 +1,7 @@
 /** PMO 项目领域模型与纯投影；不持有存储或跨域编排依赖。 */
+import type { VerificationPolicyDeclaration } from '../../core/wu-verification-policy.js';
+
+export type ProjectVerificationPolicy = VerificationPolicyDeclaration;
 
 export interface CreateProjectInput {
   companyId?: string;
@@ -13,6 +16,8 @@ export interface CreateProjectInput {
   gitRepos?: string[];
   requirementsDocId?: string;
   deliveryPolicy?: DeliveryPolicy;
+  /** 代码 WU 最低检查集（默认 test/typecheck/lint）与按 WU 类型覆盖；仅接受检查名。 */
+  verificationPolicy?: ProjectVerificationPolicy;
   /** 新多腿项目默认 true；存量/单腿缺省 false，显式配置优先。 */
   overallReviewRequired?: boolean;
   isChore?: boolean;
@@ -32,6 +37,7 @@ export interface UpdateProjectInput {
   startedAt?: string | null;
   completedAt?: string | null;
   deliveryPolicy?: DeliveryPolicy;
+  verificationPolicy?: ProjectVerificationPolicy;
   /** 新多腿项目默认 true；存量/单腿缺省 false，显式配置优先。 */
   overallReviewRequired?: boolean;
   requirementsDocId?: string | null;
@@ -159,6 +165,7 @@ export interface ProjectData {
   updatedAt: string;
   reqAlias?: string | null;
   deliveryPolicy?: DeliveryPolicy;
+  verificationPolicy?: ProjectVerificationPolicy;
   /** 新多腿项目默认 true；存量/单腿缺省 false，显式配置优先。 */
   overallReviewRequired?: boolean;
   isChore?: boolean;

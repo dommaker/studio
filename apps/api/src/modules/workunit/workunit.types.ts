@@ -31,6 +31,10 @@ export interface WorkUnitMergeReceipt {
   verification: {
     status: 'not-run' | 'passed' | 'failed' | 'unavailable';
     ran: string[];
+    /** additive 对账明细：缺脚本未执行项 / 环境或配置不可用项 / 不可用原因。旧回执可缺省。 */
+    missing?: string[];
+    unavailable?: string[];
+    reason?: string;
     failure?: { command: string; tail: string };
   };
   failure?: {
@@ -73,12 +77,22 @@ export function hasCompleteMergeReceipt(metadata: unknown): boolean {
     && (parts.verification?.status === 'passed' || parts.verification?.status === 'unavailable');
 }
 
-/** 代码 WU 完成唯一接受口径：完整回执 + passed，或 unavailable + 人工 L3。 */
-export function isAcceptedMergeReceipt(metadata: unknown): boolean {
+/** 代码 WU 完成唯一接受口径：完整回执 + passed（覆盖最低检查集），或 unavailable + 人工 L3（不豁免缺失/失败项）。 */
+export function isAcceptedMergeReceipt(metadata: unknown, requiredChecks?: readonly string[]): boolean {
   const parts = mergeReceiptParts(metadata);
   if (!parts || !hasCompleteMergeReceipt(metadata)) return false;
-  return parts.verification?.status === 'passed'
-    || parseAttestations(parts.meta)?.l3?.verdict === 'approved';
+  const verification = parts.verification!;
+  const ran = Array.isArray(verification.ran) ? verification.ran : [];
+  if (verification.status === 'passed') {
+    return !requiredChecks || requiredChecks.every(check => ran.includes(check));
+  }
+  if (parseAttestations(parts.meta)?.l3?.verdict !== 'approved') return false;
+  if (Array.isArray(verification.missing) && verification.missing.length > 0) return false;
+  if (!requiredChecks) return true;
+  const unavailable = Array.isArray(verification.unavailable) ? verification.unavailable : undefined;
+  // 旧无明细 unavailable 回执兼容：未 ran 项均视为 unavailable；新回执必须逐项明确 ran 或 unavailable。
+  if (!unavailable && verification.missing === undefined) return true;
+  return requiredChecks.every(check => ran.includes(check) || unavailable?.includes(check));
 }
 
 /** 恢复与最终交付共用：merge intent 未结束，或已合并但验证/最终 settle 尚未完成。 */
