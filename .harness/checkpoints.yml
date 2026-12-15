@@ -14,4 +14,7 @@ checkpoints:
         type: command_success
         config:
           command: npm test
+          # 本机 3.7GB 内存全量 vitest run 约 11-13 分钟，远超 harness 缺省 300s
+          # 命令超时；显式放宽到 20 分钟（判定口径不变：退出码 0 才通过）。
+          timeout: 1200000
         message: 测试命令必须成功执行
