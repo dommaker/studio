@@ -9,7 +9,7 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "@dommaker/harness": ">=5.1.0 <7",
+    "@dommaker/harness": "6.0.0",
     "@dommaker/studio-agent": "workspace:*",
     "@dommaker/studio-contract": "workspace:*",
     "@dommaker/studio-shared": "workspace:*",

@@ -18,8 +18,8 @@ importers:
   .:
     dependencies:
       '@dommaker/harness':
-        specifier: '>=5.1.0 <7'
-        version: 5.1.0
+        specifier: 6.0.0
+        version: 6.0.0
       bcryptjs:
         specifier: ^2.4.3
         version: 2.4.3
@@ -103,8 +103,8 @@ importers:
   apps/api:
     dependencies:
       '@dommaker/harness':
-        specifier: '>=5.1.0 <7'
-        version: 5.1.0
+        specifier: 6.0.0
+        version: 6.0.0
       '@dommaker/studio-agent':
         specifier: workspace:*
         version: link:../../packages/studio-agent
@@ -300,8 +300,8 @@ importers:
   packages/studio-agent:
     dependencies:
       '@dommaker/harness':
-        specifier: '>=5.1.0 <7'
-        version: 5.1.0
+        specifier: 6.0.0
+        version: 6.0.0
       '@dommaker/studio-shared':
         specifier: workspace:*
         version: link:../studio-shared
@@ -344,8 +344,8 @@ importers:
   packages/studio-shared:
     dependencies:
       '@dommaker/harness':
-        specifier: '>=5.1.0 <7'
-        version: 5.1.0
+        specifier: 6.0.0
+        version: 6.0.0
       pino:
         specifier: ^10.3.1
         version: 10.3.1
@@ -511,8 +511,8 @@ packages:
     resolution: {integrity: sha512-QxULHAm7cNu72w97JUNCBFODFaXpbDg+dP8b/oWFAZ2MTRppA3U00Y2L1HqaS4J6yBqxwa/Y3nMBaxVKbB/NsA==}
     engines: {node: '>=20.19.0'}
 
-  '@dommaker/harness@5.1.0':
-    resolution: {integrity: sha512-6oDp5D964uI1hb8IM+xcKTNQ0mrdUFbUcPQoR4MO/rB4mrNhEZwxMbvNBjBjMMmKJIcjQ5JPO5b+TVWVqHDcuQ==}
+  '@dommaker/harness@6.0.0':
+    resolution: {integrity: sha512-Q0j6dXx9GBSjdTknXGef9PYLuYS0D5CNGmnOlHk+4BhINzBkW2Ig8XXdnpntjFEmtg0pjpJUc7yWWnmGcfyH1g==}
     engines: {node: '>=18.0.0'}
     hasBin: true
 
@@ -3263,7 +3263,7 @@ snapshots:
 
   '@csstools/css-tokenizer@4.0.0': {}
 
-  '@dommaker/harness@5.1.0':
+  '@dommaker/harness@6.0.0':
     dependencies:
       chalk: 4.1.2
       commander: 12.1.0
