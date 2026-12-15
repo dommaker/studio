@@ -12,8 +12,12 @@
  *
  * harness 3.0.0（ADR-0041）：剩余证据标志（hasTest/hasSingleTask/hasRequirement 等）
  * 随「从不置位的死证据标志管道」整体出清，context 不再携带这些键。
+ *
+ * harness 6.0.0：no_hardcoded_credentials 对空 changedFiles 要求 staged diff 可得
+ * 才算清单证据可用；tmp fixture 一律 git init（见 mkProject）。
  */
 import { describe, it, expect } from 'vitest';
+import { execSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -49,9 +53,15 @@ const PASSING_CTX = {
   taskDescription: 'Test task',
 };
 
-/** 建 tmp 工程根；withEvidence=true 时由 harness 真跑命令并生成结构化成功记录。 */
+/**
+ * harness 6.0.0（no_hardcoded_credentials 输入契约收紧）：空 changedFiles 只有
+ * 在 staged diff 可得（真 git 仓）时才算「清单证据可用」判 pass；非 git 目录
+ * 两路证据均不可得 → unknown + EvidenceMissing → 合规 fixture 反而 passed=false。
+ * 故 tmp 工程须 git init（空仓即可，git diff --cached 退出码 0 = diff 可用）。
+ */
 async function mkProject(withEvidence: boolean): Promise<string> {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-ctx-trigger-'));
+  execSync('git init -q', { cwd: root });
   if (withEvidence) {
     await runAndRecord({
       command: 'node -e "process.exit(0)"',
