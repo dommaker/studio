@@ -4,8 +4,8 @@
  * ─── 读穿缓存（A1，工单 26）───
  *
  * 模块级（同进程共享、按绝对路径为 key），任何 FileStore 实例的写/删都会失效对应 key，
- * 因此同进程内写后读立即可见。命中时用 stat 的 mtimeMs 校验缓存新鲜度，
- * 其他进程的外部写入（mtime 变化）也会触发重读——不引入跨进程脏读。
+ * 因此同进程内写后读立即可见。命中时用单次 stat 的 (mtimeMs, size, ino) 校验缓存新鲜度，
+ * 其他进程的外部写入（mtime/size 变化）与同 mtime 粒度内的删除重建（ino 变化）也会触发重读。
  * 缓存对象一律不直接外发（命中返回结构克隆），调用方原地 mutate 返回值不会污染缓存。
  *
  * dirCache 是 readdirCached 的读穿缓存（定义在 file-store-cached.ts 的 CachedFileIo）；
@@ -18,9 +18,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { isErrnoError } from './file-store-base';
 
-export interface CacheEntry<T> {
-  value: T;
+export interface CacheStamp {
   mtimeMs: number;
+  size: number;
+  ino: string;
+}
+
+export interface CacheEntry<T> extends CacheStamp {
+  value: T;
 }
 
 export const dirCache = new Map<string, CacheEntry<fs.Dirent[]>>();
@@ -31,15 +36,25 @@ export function cacheSet<T>(map: Map<string, CacheEntry<T>>, key: string, entry:
   map.set(key, entry);
 }
 
-/** 文件/目录 mtimeMs；不存在返回 null；其他错误抛出（与 readFile 错误语义一致） */
-export async function statMtimeMs(target: string): Promise<number | null> {
+/** 单次 stat 读取缓存指纹：粗粒度时间戳下删除重建（ino 变）或等时覆写（size 变）也必须判失配 */
+export async function statCacheStamp(target: string): Promise<CacheStamp | null> {
   try {
     const st = await fs.promises.stat(target);
-    return st.mtimeMs;
+    return { mtimeMs: st.mtimeMs, size: st.size, ino: String(st.ino) };
   } catch (err: unknown) {
     if (isErrnoError(err) && err.code === 'ENOENT') return null;
     throw err;
   }
+}
+
+export function sameCacheStamp(entry: CacheStamp, stamp: CacheStamp): boolean {
+  return entry.mtimeMs === stamp.mtimeMs && entry.size === stamp.size && entry.ino === stamp.ino;
+}
+
+/** 文件/目录 mtimeMs；不存在返回 null；其他错误抛出（与 readFile 错误语义一致） */
+export async function statMtimeMs(target: string): Promise<number | null> {
+  const stamp = await statCacheStamp(target);
+  return stamp ? stamp.mtimeMs : null;
 }
 
 export const jsonCache = new Map<string, CacheEntry<unknown>>();

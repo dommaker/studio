@@ -82,6 +82,35 @@ describe('@dommaker/studio-shared/file-io', () => {
     await expect(io.readJson(filePath)).resolves.toBeNull();
   });
 
+  it('同一 mtime 粒度内删除重建或等时覆写：凭 ino/size 识别内容已变，不返回旧缓存', async () => {
+    const root = mkTmpDir();
+    const io = createFileIo(root);
+    const jsonlPath = path.join(root, 'archive.jsonl');
+    const jsonPath = path.join(root, 'state.json');
+
+    await io.writeJsonl(jsonlPath, [{ id: 'old-a', assignmentId: 'old' }]);
+    await io.writeJson(jsonPath, { version: 1 });
+    const exactSeconds = 1_700_000_000;
+    const cachedMtime = exactSeconds * 1000;
+    fs.utimesSync(jsonlPath, exactSeconds, exactSeconds);
+    fs.utimesSync(jsonPath, exactSeconds, exactSeconds);
+    await io.readJsonl(jsonlPath);
+    await io.readJson(jsonPath);
+
+    // 外部直接 rm + 同 mtime 粒度内重建（如测试夹具清理后复用路径）
+    fs.rmSync(jsonlPath, { force: true });
+    fs.writeFileSync(jsonlPath, [1, 2].map(step => JSON.stringify({ id: `new-${step}`, assignmentId: 'legacy-a' })).join('\n') + '\n');
+    fs.utimesSync(jsonlPath, exactSeconds, exactSeconds);
+    expect((await fs.promises.stat(jsonlPath)).mtimeMs).toBe(cachedMtime);
+    await expect(io.readJsonl(jsonlPath)).resolves.toHaveLength(2);
+
+    // 同 inode 等时覆写但长度变化：mtimeMs 相同也应重读
+    fs.writeFileSync(jsonPath, JSON.stringify({ version: 2, padded: 'x'.repeat(40) }));
+    fs.utimesSync(jsonPath, exactSeconds, exactSeconds);
+    expect((await fs.promises.stat(jsonPath)).mtimeMs).toBe(cachedMtime);
+    await expect(io.readJson(jsonPath)).resolves.toEqual({ version: 2, padded: 'x'.repeat(40) });
+  });
+
   it('通用缓存原语只经 file-io 子路径公开，不进入包根、web 或 node', () => {
     for (const surface of [sharedRoot, sharedWeb, sharedNode]) {
       expect('statMtimeMs' in surface).toBe(false);
