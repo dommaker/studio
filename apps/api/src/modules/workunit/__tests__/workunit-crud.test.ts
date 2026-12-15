@@ -1125,7 +1125,7 @@ describe('事件负载 claimable 标记（#318 additive）', () => {
   });
 
   it('workunit.created：无依赖不重读全量 index，有依赖仍按实时状态判定', async () => {
-    const reads = vi.spyOn(getWorkUnitStore(), 'getIndex');
+    const reads = vi.spyOn(getWorkUnitStore(), 'querySummaries');
     try {
       await service.create({ scope: '无依赖快速发布', status: 'unassigned' });
       expect(reads).not.toHaveBeenCalled();

@@ -298,7 +298,7 @@ export class WorkUnitLifecycleService implements WorkUnitLifecycle, WorkUnitLife
    * upsertSnapshot，不发 status_changed（状态与证据均未变，无需 rollup 重估）。
    */
   async rebindSourceChannel(fromChannelId: string, toChannelId: string): Promise<number> {
-    const snapshots = await this.workUnitStore.getIndex();
+    const snapshots = await this.workUnitStore.listBoundedSnapshots();
     let rebound = 0;
     for (const s of snapshots) {
       if (s.type !== 'task' || s.parentId !== null || !s.metadata) continue;

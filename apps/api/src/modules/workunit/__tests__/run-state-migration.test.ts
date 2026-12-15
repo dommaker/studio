@@ -5,6 +5,7 @@ import path from 'node:path';
 import { createFileStoreCore } from '@dommaker/studio-shared/file-io';
 import { MigrationError, readSchemaVersion, runMigrationsExplicitly } from '@dommaker/studio-shared/migrations';
 import { RunStateStore } from '@dommaker/studio-shared/run-state';
+import { workUnitSnapshotCodec, type WorkUnitHistoryMap } from '../persistence/run-codec.js';
 import { getRunStateStore, getWorkUnitStore, initStore, resetStoreForTesting } from '../../../core/store.js';
 import { WorkUnitStore } from '../persistence.js';
 import { LegacyV11WorkUnitStore } from '../persistence/legacy-v11-store.js';
@@ -48,9 +49,10 @@ describe('v12 迁移与 v11 启动恢复语义等价（API 接缝）', () => {
       const v11Root = copyFixture(name);
 
       await runMigrationsExplicitly(migratedRoot);
-      const runStates = await new RunStateStore<WorkUnitSnapshot>({
+      const runStates = await new RunStateStore<WorkUnitSnapshot, WorkUnitHistoryMap>({
         dataDir: path.join(migratedRoot, 'data'),
         lockDir: false,
+        snapshotCodec: workUnitSnapshotCodec,
       }).scan();
       const v11Snapshots = await v11RecoveredSnapshots(v11Root);
 
@@ -86,9 +88,10 @@ describe('v12 迁移与 v11 启动恢复语义等价（API 接缝）', () => {
 
     const v11Snapshots = await v11RecoveredSnapshots(v11Root);
     await runMigrationsExplicitly(migratedRoot);
-    const runStates = await new RunStateStore<WorkUnitSnapshot>({
+    const runStates = await new RunStateStore<WorkUnitSnapshot, WorkUnitHistoryMap>({
       dataDir: path.join(migratedRoot, 'data'),
       lockDir: false,
+        snapshotCodec: workUnitSnapshotCodec,
     }).scan();
 
     expect(runStates.map(s => s.snapshot)).toEqual(sortById(v11Snapshots));

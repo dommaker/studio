@@ -1,13 +1,15 @@
 /**
- * WorkUnitStore — WorkUnit 域私有运行态 Store（M3 起以 v12 RunStateStore 为物理提交引擎）
+ * WorkUnitStore — WorkUnit 域私有运行态 Store（v13 有界 RunStateStore 为物理提交引擎）
  *
- * 正常读写只提交 data/workunits/runs/<runId>/state.json：
- * - 点查直读目标 Run 的 state.json；列表读 RunStateStore 内存索引（跨进程目录代际变化自动重扫）；
- * - 写路径在同一把 workunits/lock 内做单文件原子提交（tmp + fsync + rename + 目录 fsync），
- *   同一提交写入需要可靠投递的 outbox；不再写 events.jsonl / index.json / current/ / manifest.json；
- * - 旧 v11 协议实现保留在 persistence/legacy-v11-store.ts 供迁移与旧恢复测试参照。
+ * 正常读写提交 data/workunits/runs/<runId>/{state.json, attempts.jsonl, steps.jsonl, receipts.jsonl}：
+ * - 拆分/重组集中在 persistence/run-codec.ts：state.json 只保有界当前态与提交水位，历史正文在 JSONL；
+ * - 点查直读并重组目标 Run 的已提交历史；列表读内存索引（跨进程目录代际变化自动重扫）；
+ * - 写路径在同一把 workunits/lock 内先 CAS/fencing，再追加 JSONL + fsync，最后原子 rename state.json；
+ *   outbox payload 只存有界快照，投递前经 hydrateSnapshot 重组；不再写 events.jsonl / index.json / current/；
+ * - v11 读取由 shared 显式迁移 codec 承担；旧 v11 协议实现保留在 persistence/legacy-v11-store.ts 供迁移与旧恢复测试参照。
  */
 
+import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { FileStoreCore } from '@dommaker/studio-shared/file-io';
 import { readMetricsBegin, emitReadMetric } from '@dommaker/studio-shared/read-metrics';
@@ -15,25 +17,41 @@ import {
   RunStateConflictError,
   RunStateStore,
   applyWorkUnitFilter,
+  foldVersionedEntries,
   parseWorkUnitIndexContent as parseSharedWorkUnitIndexContent,
+  type RunHistoryWatermarks,
   type RunOutboxEntry,
   type RunState,
 } from '@dommaker/studio-shared/run-state';
-import type { WorkUnitEvent, WorkUnitEventType, WorkUnitSnapshot, WorkUnitFilter } from './persistence-types.js';
+import { parseWuPmoId } from '@dommaker/studio-shared';
+import type { EffectReceipt, WorkUnitEvent, WorkUnitEventType, WorkUnitSnapshot, WorkUnitFilter } from './persistence-types.js';
 import { readRunWait } from './run-partitions.js';
+import { joinWorkUnitSnapshot, toPersistedWorkUnitSnapshot, workUnitSnapshotCodec, type WorkUnitHistoryMap } from './persistence/run-codec.js';
+import { workUnitSummaryCodec, type WorkUnitRunActivity, type WorkUnitRunSummary } from './persistence/run-summary.js';
 export { FileWorkUnitEventLogReader } from './persistence/event-log-reader.js';
+export { joinWorkUnitSnapshot, toPersistedWorkUnitSnapshot, workUnitSnapshotCodec } from './persistence/run-codec.js';
+export type { PersistedWorkUnitSnapshot, WorkUnitHistoryMap } from './persistence/run-codec.js';
+export { toWorkUnitRunSummary, workUnitSummaryCodec } from './persistence/run-summary.js';
+export type { WorkUnitRunActivity, WorkUnitRunSummary } from './persistence/run-summary.js';
 
 /** v12 outbox 已处理活动摘要保留窗口（覆盖 Overview 30d 指标窗口，防压缩丢增量） */
 export const WORKUNIT_OUTBOX_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
 export const WORKUNIT_OUTBOX_MAX_PROCESSED = 200;
 
-export interface WorkUnitRunActivity {
-  revision: number;
-  type: WorkUnitEventType;
-  timestamp: string;
-  assigneeId?: string | null;
-  waitingForInput?: boolean;
-  waitingReason?: string;
+export interface WorkUnitSummaryFilter {
+  type?: string;
+  status?: string;
+  statuses?: readonly string[];
+  /** assigneeId 或 assigneeRoleId 任一命中 */
+  assigneeId?: string;
+  assigneeIds?: readonly string[];
+  channelId?: string;
+  parentId?: string;
+  failureType?: string;
+  timedOutBeforeMs?: number;
+  attributed?: boolean;
+  q?: string;
+  sortBy?: 'createdAt' | 'completedAt';
 }
 
 export function workUnitRunStateStoreOptions(ctx: FileStoreCore) {
@@ -41,6 +59,12 @@ export function workUnitRunStateStoreOptions(ctx: FileStoreCore) {
     core: ctx,
     outboxProcessedRetentionMs: WORKUNIT_OUTBOX_RETENTION_MS,
     outboxProcessedMaxEntries: WORKUNIT_OUTBOX_MAX_PROCESSED,
+    snapshotCodec: workUnitSnapshotCodec,
+    persistentIndex: {
+      dir: path.join(ctx.baseDir, 'workunits', 'indexes'),
+      runsDir: path.join(ctx.baseDir, 'workunits', 'runs'),
+      codec: workUnitSummaryCodec,
+    },
     compactProcessedOutbox: (entry: RunOutboxEntry): RunOutboxEntry => entry.payload.activity
       ? { ...entry, payload: { activity: entry.payload.activity } }
       : entry,
@@ -68,7 +92,7 @@ export type WorkUnitCommitNotification = 'created' | 'status_changed';
 
 export interface FileStoreWorkUnitOptions {
   leaseFlushIntervalMs?: number;
-  runStateStore?: RunStateStore<WorkUnitSnapshot>;
+  runStateStore?: RunStateStore<WorkUnitSnapshot, WorkUnitHistoryMap>;
 }
 
 export interface WorkUnitReconcileResult {
@@ -128,7 +152,7 @@ function outboxEntry(
     id: `outbox:${runId}:${revision}:${kind}`,
     kind: kind === 'created' ? 'workunit.created' : 'workunit.status_changed',
     payload: {
-      snapshot,
+      snapshot: toPersistedWorkUnitSnapshot(snapshot).snapshot,
       ...(previousStatus !== undefined ? { previousStatus } : {}),
       activity: buildRunActivity(revision, eventType, snapshot, at),
     },
@@ -151,17 +175,18 @@ function appendOutbox(
 }
 
 export class WorkUnitStore {
-  readonly runStates: RunStateStore<WorkUnitSnapshot>;
+  readonly runStates: RunStateStore<WorkUnitSnapshot, WorkUnitHistoryMap>;
   private readonly leaseFlushIntervalMs: number;
   private lastLeaseFlushAt: number;
   private readonly pendingLeaseRefreshes = new Map<string, PendingLeaseRefresh>();
 
   constructor(ctx: FileStoreCore, opts?: FileStoreWorkUnitOptions) {
-    this.runStates = opts?.runStateStore ?? new RunStateStore<WorkUnitSnapshot>(workUnitRunStateStoreOptions(ctx));
+    this.runStates = opts?.runStateStore ?? new RunStateStore<WorkUnitSnapshot, WorkUnitHistoryMap>(workUnitRunStateStoreOptions(ctx));
     this.leaseFlushIntervalMs = opts?.leaseFlushIntervalMs ?? LEASE_FLUSH_INTERVAL_MS;
     this.lastLeaseFlushAt = Date.now();
   }
 
+  /** 点查与无 id 列表均重组完整已提交历史（迁移对账/存量冷调用兼容）；热路径列表请用 listCurrentSnapshots/listBoundedSnapshots/querySummaries。 */
   async getIndex(filter?: WorkUnitFilter): Promise<WorkUnitSnapshot[]> {
     const t = readMetricsBegin();
     const t0 = t?.() ?? 0;
@@ -189,7 +214,63 @@ export class WorkUnitStore {
   }
 
   async listCurrentSnapshots(): Promise<WorkUnitSnapshot[]> {
-    return this.getIndex();
+    return this.listBoundedSnapshots();
+  }
+
+  /** 全量扫描只读有界落盘快照（保留完整 Mandate/内联轮次/Effect 卡，不读 JSONL 历史），供观测与启动恢复等内部任务使用。 */
+  async listBoundedSnapshots(filter?: WorkUnitFilter): Promise<WorkUnitSnapshot[]> {
+    if (filter?.id) {
+      const state = await this.runStates.readPersistedSnapshot(filter.id);
+      return state ? applyFilter([state.snapshot], filter) : [];
+    }
+    const states = await this.runStates.listBounded();
+    return applyFilter(states.map(state => state.snapshot), filter);
+  }
+
+  /** M3 列表下推：在持久摘要索引上完成过滤、排序与分页（不逐 Run stat、不读 JSONL）。 */
+  async querySummaries(
+    filter: WorkUnitSummaryFilter = {},
+    page?: { page: number; limit: number },
+  ): Promise<{ items: WorkUnitSnapshot[]; total: number }> {
+    const matches = (s: WorkUnitSnapshot): boolean => {
+      if (filter.type && s.type !== filter.type) return false;
+      if (filter.status && s.status !== filter.status) return false;
+      if (filter.statuses && !filter.statuses.includes(s.status)) return false;
+      if (filter.assigneeId && s.assigneeId !== filter.assigneeId && s.assigneeRoleId !== filter.assigneeId) return false;
+      if (filter.assigneeIds && (!s.assigneeId || !filter.assigneeIds.includes(s.assigneeId))) return false;
+      if (filter.channelId && s.channelId !== filter.channelId) return false;
+      if (filter.parentId && s.parentId !== filter.parentId) return false;
+      if (filter.failureType && s.failureType !== filter.failureType) return false;
+      if (filter.timedOutBeforeMs !== undefined && !(s.timeoutAt && Date.parse(s.timeoutAt) <= filter.timedOutBeforeMs)) return false;
+      if (filter.attributed !== undefined && (!!s.reqId || parseWuPmoId(s.metadata) !== null) !== filter.attributed) return false;
+      if (filter.q && !s.scope.toLowerCase().includes(filter.q.toLowerCase())) return false;
+      return true;
+    };
+    const rows: WorkUnitSnapshot[] = this.runStates.hasPersistentIndex
+      ? (await this.runStates.listIndexedSummaries<WorkUnitRunSummary>()).filter(entry => matches(entry.summary.snapshot)).map(entry => entry.summary.snapshot)
+      : (await this.runStates.listBounded()).map(state => state.snapshot).filter(matches);
+    rows.sort((a, b) => {
+      const diff = filter.sortBy === 'completedAt'
+        ? Date.parse(b.completedAt ?? b.updatedAt) - Date.parse(a.completedAt ?? a.updatedAt)
+        : Date.parse(b.createdAt) - Date.parse(a.createdAt);
+      return diff || a.id.localeCompare(b.id);
+    });
+    const paged = page ? rows.slice((page.page - 1) * page.limit, page.page * page.limit) : rows;
+    return { items: paged, total: rows.length };
+  }
+
+  /** 将有界快照与已提交历史重组；查询页传 preferPersisted 以权威当前态补齐内联轮次，outbox 传 historyWatermarks 还原事件时刻水位。 */
+  async hydrateSnapshot(
+    snapshot: WorkUnitSnapshot,
+    opts?: { preferPersisted?: boolean; historyWatermarks?: RunHistoryWatermarks },
+  ): Promise<WorkUnitSnapshot> {
+    const base = opts?.preferPersisted
+      ? ((await this.runStates.readPersistedSnapshot(snapshot.id))?.snapshot ?? snapshot)
+      : snapshot;
+    const history = opts?.historyWatermarks
+      ? await this.runStates.readHistoryAt(snapshot.id, opts.historyWatermarks)
+      : await this.runStates.readHistory(snapshot.id);
+    return joinWorkUnitSnapshot(base, history);
   }
 
   async reconcileIndex(): Promise<WorkUnitReconcileResult> {
@@ -269,7 +350,8 @@ export class WorkUnitStore {
     assigneeId: string,
     opts?: { assigneeRoleId?: string | null; timeoutAt?: string | null; guard?: (snapshot: WorkUnitSnapshot) => void },
   ): Promise<boolean> {
-    const updated = await this.runStates.update(wuId, current => {
+    let cancelledStaleBatch: import('./persistence-types.js').AssignmentRecord[] = [];
+    const updated = await this.runStates.updateWithHistory(wuId, async current => {
       const wu = current.snapshot;
       if (wu.status !== 'unassigned') return null;
       opts?.guard?.(wu);
@@ -280,18 +362,28 @@ export class WorkUnitStore {
       const assigneeRoleId = opts?.assigneeRoleId ?? null;
       const timeoutAt = opts?.timeoutAt !== undefined ? opts.timeoutAt : wu.timeoutAt;
       const timestamp = new Date().toISOString();
+      // 认领换新轮次时（低频操作）在锁内先折叠版本行，再将遗留非终态旧轮次的取消版本经显式 history 批次追加
+      const historical = foldVersionedEntries(await this.runStates.readHistoryLog(wuId, 'attempts'));
+      cancelledStaleBatch = historical
+        .filter(a => ['queued', 'running', 'waiting'].includes(a.status))
+        .map(a => ({ ...a, status: 'cancelled' as const, updatedAt: timestamp, endedAt: timestamp }));
       const previous = (wu.assignments ?? []).find(a => a.id === wu.currentAssignmentId)
-        ?? wu.assignments?.[wu.assignments.length - 1];
-      const assignments = (wu.assignments ?? []).map(assignment =>
+        ?? (historical.length > 0 ? historical[historical.length - 1] : wu.assignments?.[wu.assignments.length - 1]);
+      const inlineAssignments = (wu.assignments ?? []).map(assignment =>
         ['queued', 'running', 'waiting'].includes(assignment.status)
           ? { ...assignment, status: 'cancelled' as const, updatedAt: timestamp, endedAt: timestamp }
           : assignment
       );
+      const summary = (wu as import('./persistence/run-codec.js').PersistedWorkUnitSnapshot).attemptSummary;
       const assignment = {
         id: randomUUID(),
         workUnitId: wuId,
-        attempt: Math.max(0, ...assignments.map(a => a.attempt)) + 1,
-        previousAssignmentId: previous?.id ?? null,
+        attempt: Math.max(
+          summary?.maxAttempt ?? 0,
+          ...historical.map(a => a.attempt),
+          ...inlineAssignments.map(a => a.attempt),
+        ) + 1,
+        previousAssignmentId: previous?.id ?? summary?.lastAssignmentId ?? null,
         status: 'queued' as const,
         reason: previous?.status === 'running' ? 'recovery' as const : previous ? 'retry' as const : 'claim' as const,
         createdAt: timestamp,
@@ -304,12 +396,14 @@ export class WorkUnitStore {
       const next: WorkUnitSnapshot = {
         ...wu, assigneeId, assigneeRoleId, status: 'active', claimedAt: timestamp, updatedAt: timestamp, timeoutAt,
         currentAssignmentId: assignment.id,
-        assignments: [...assignments, assignment],
+        assignments: [...inlineAssignments, assignment],
       };
       return {
         snapshot: next,
         outbox: appendOutbox(current.outbox, wuId, current.revision + 1, 'status_changed', 'claimed', next, wu.status, timestamp),
       };
+    }, {
+      history: () => cancelledStaleBatch.length > 0 ? { attempts: cancelledStaleBatch } : undefined,
     });
     return updated !== null;
   }
@@ -407,14 +501,27 @@ export class WorkUnitStore {
   }
 
   async listPendingOutbox(): Promise<PendingRunOutbox[]> {
-    const states = await this.runStates.list();
     const pending: PendingRunOutbox[] = [];
-    for (const state of states) {
-      for (const entry of state.outbox) {
-        if (!entry.processedAt) pending.push({ runId: state.runId, entry });
+    if (this.runStates.hasPersistentIndex) {
+      for (const entry of await this.runStates.listIndexedSummaries<WorkUnitRunSummary>()) {
+        for (const item of entry.summary.pendingOutbox) pending.push({ runId: entry.runId, entry: item });
+      }
+    } else {
+      for (const state of await this.runStates.listBounded()) {
+        for (const item of state.outbox) {
+          if (!item.processedAt) pending.push({ runId: state.runId, entry: item });
+        }
       }
     }
     return pending.sort((a, b) => a.entry.createdAt.localeCompare(b.entry.createdAt));
+  }
+
+  /** 终态幂等卡淘汰后的兜底去重：按幂等键查该 Run 已提交 Receipt（不读未提交尾部）。 */
+  async findCommittedEffectReceipt(workUnitId: string, idempotencyKey: string): Promise<EffectReceipt | undefined> {
+    const receipts = await this.runStates.readHistoryLog(workUnitId, 'receipts');
+    return [...receipts].reverse().find(receipt =>
+      receipt.idempotencyKey === idempotencyKey
+      && (receipt.outcome === 'succeeded' || receipt.outcome === 'failed' || receipt.outcome === 'cancelled'));
   }
 
   async ackOutbox(runId: string, ids: readonly string[]): Promise<void> {

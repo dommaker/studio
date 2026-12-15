@@ -261,6 +261,7 @@ describe('M3 v12 单文件运行态协议', () => {
       async function main() {
         eventBus.subscribe('workunit.status_changed', p => console.log('OUTBOX:' + p.workunit.id));
         const store = new WorkUnitStore(createFileStoreCore(process.argv[2]));
+        await store.reconcileIndex();
         await dispatchAllPendingOutbox(store);
       }
       main().catch(err => { console.error(err); process.exit(1); });

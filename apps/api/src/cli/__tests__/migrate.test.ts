@@ -55,8 +55,8 @@ describe('studio migrate（显式迁移入口）', () => {
 
     expect(code).toBe(0);
     const { readSchemaVersion } = await import('@dommaker/studio-shared/migrations');
-    expect(await readSchemaVersion(root)).toBe(12);
-    expect(logs.join('\n')).toContain('迁移完成：v11 → v12');
+    expect(await readSchemaVersion(root)).toBe(13);
+    expect(logs.join('\n')).toContain('迁移完成：v11 → v13');
     expect(logs.join('\n')).toMatch(/备份位置：.*data\.bak-/);
     // 旧 events/index 只读保留
     expect(fs.existsSync(path.join(root, 'data', 'workunits', 'events.jsonl'))).toBe(true);
@@ -83,7 +83,7 @@ describe('studio migrate（显式迁移入口）', () => {
 
     expect(code).toBe(0);
     const { readSchemaVersion } = await import('@dommaker/studio-shared/migrations');
-    expect(await readSchemaVersion(root)).toBe(12);
+    expect(await readSchemaVersion(root)).toBe(13);
   });
 
   it('对照：同一 v11 数据区走正常 runner 被最低版本闸门 fail-closed，错误指向 studio migrate', async () => {

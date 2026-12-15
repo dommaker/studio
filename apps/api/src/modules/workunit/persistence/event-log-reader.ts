@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto';
 import type { FileStoreCore } from '@dommaker/studio-shared/file-io';
 import type { RunStateStore } from '@dommaker/studio-shared/run-state';
 import type { WorkUnitEvent, WorkUnitSnapshot } from '../persistence-types.js';
-import type { WorkUnitRunActivity } from '../persistence.js';
+import type { WorkUnitRunActivity, WorkUnitRunSummary } from '../persistence.js';
 import type {
   WorkUnitCommittedEventDelta,
   WorkUnitEventLogPosition,
@@ -49,7 +49,14 @@ export class FileWorkUnitEventLogReader implements WorkUnitEventLogReader {
   }
 
   async readCommitted(previous: WorkUnitEventLogPosition | null): Promise<WorkUnitCommittedEventDelta> {
-    const states = await this.opts.runStates.list();
+    const states: ReadonlyArray<{ runId: string; revision: number; updatedAt: string; activities: WorkUnitRunActivity[] }> =
+      this.opts.runStates.hasPersistentIndex
+        ? (await this.opts.runStates.listIndexedSummaries<WorkUnitRunSummary>())
+          .map(entry => ({ runId: entry.runId, revision: entry.revision, updatedAt: entry.updatedAt, activities: entry.summary.activities }))
+        : (await this.opts.runStates.listBounded()).map(state => ({
+            runId: state.runId, revision: state.revision, updatedAt: state.updatedAt,
+            activities: state.outbox.flatMap(entry => isRunActivity(entry.payload.activity) ? [entry.payload.activity] : []),
+          }));
     // 代际回绕检测（见文件头 reset 语义）：回绕时全量重放一次，正常路径零影响。
     const generationRewound = !!previous?.v12 && states.some(state => {
       const cursor = previous.v12![state.runId];
@@ -63,8 +70,7 @@ export class FileWorkUnitEventLogReader implements WorkUnitEventLogReader {
 
     for (const state of states) {
       const lastRevision = generationRewound ? 0 : previous?.v12?.[state.runId]?.revision ?? 0;
-      for (const entry of state.outbox) {
-        const activity = entry.payload.activity;
+      for (const activity of state.activities) {
         if (!isRunActivity(activity) || activity.revision <= lastRevision) continue;
         events.push({
           type: activity.type,

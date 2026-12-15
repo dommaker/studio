@@ -368,3 +368,17 @@ full 历史上曾完成 scale/browser：重锚前 `/tmp/studio-perf07-statuses-g
 - **超预算项如实记录、全部只诊断**：1k 档 list 热读 p50 137 ms、API 冷启动 13.4 s、SSE p50 515 ms、10k 档读 p95 64.4 s / 写 p95 16.9 s 均超既有预算参照线，但运行环境为 4 vCPU / 3.7 GiB 内存受限机（首测窗口超订 3 倍，重测窗口近空闲但内存天花板不变），**当前没有支持归因业务回归的证据**（同机 2026-11 §11.1 同口径 SSE 38–46 ms、action-center 全绿），按 PERF-07 口径不据此开优化票。
 - **结构成本有数据支撑的事实**：① 单文件全量重写写放大 ×1196（1k/10k 两档一致，形状不变），这是 v12 协议选型的已知取舍；② list() 热读 = directoryStamp（1k 16 ms / 10k 166 ms）+ 全量 structuredClone，10k 档克隆使 RSS 破 1.4 GiB；③ 启动恢复成本随 Run 数与未处理 outbox 线性增长，10k 档在本机 600 s 内未完成启动（超订窗口实测，结论保留）。
 - **不优化结论**：M7 退出条件「达到性能预算；若已达到，则不产生存储或调度重写票」——测量数据在当前环境下不能证明业务回归，故**不产生存储/调度重写票**；上述三项结构成本记录为本票观察值，若日后在空闲参考机重测仍超预算，再按「对超过预算的单项指标建立独立优化票」流程开票。
+
+### 12.5 有界 RunState M3 摘要索引与分页下推观察值（2026-12-15，同机 1k 档 `--skip-server`）
+
+在 §12.2 同一 1000 runs 合成种子（8.4 MiB，经 v13 迁移拆为有界 `state.json` + `attempts/steps/receipts.jsonl`）上实测 `scripts/perf/run-state-scale.ts`（Node v24.14.0 / 4 vCPU / 3723 MiB RAM，loadAvg 0.48 / 1.24 / 2.06，JSON `/tmp/studio-perf-run-state-1000-1797273613268.json`，correctness 5/5）：
+
+| 测量项 | M3 观察值 | 对比 / 说明 |
+|---|---:|---|
+| 持久摘要索引体积（checkpoint + changes.jsonl） | 2646.3 KiB / 1000 runs | 仅存列表摘要、revision/updatedAt 与 outbox 游标，不复制历史正文 |
+| `querySummaries` 热查询（页 20，下推过滤/排序/分页） | p50 3.2 / p95 3.9 / max 4.0 ms | **逐 Run 目录 stat = 0**（仅 1 次 `changes.jsonl` stat + `readdir(indexes)` 增量同步）；旧全量 join `list()` 热读同窗口 p50 334.7 ms |
+| `WorkUnitQueryService.list({ limit: 10 })` 历史重组 | 仅重组页内 9 个有历史 Run | 未提交尾部不可见；`reconcileIndex` / `listPendingOutbox` / Overview `readCommitted` 零历史 JSONL 读 |
+| 删除 `workunits/indexes/` 后重建 | 结果与删前逐项一致 | 自动从权威 `runs/*/state.json` 全量重建，不读 JSONL 历史 |
+| 小字段更新写盘字节与历史长度解耦 | 2 步 vs 60 步：6766 B vs 9461 B（常数差 < 4 KiB，60 步 `steps.jsonl` > 10 KiB） | 当前内联 Attempt 的 `progress` 截断为最近 5 条并以 `progressTotal` 计数，写盘量不再随历史步数线性增长 |
+
+注：表中「list 冷/热」旧行仍测量兼容读口 `WorkUnitStore.getIndex()`（无 id 时重组全量历史）；生产 `WorkUnitQueryService.list()` 已切换至 `querySummaries` 下推 + 页内 hydrate，对应「M3 摘要索引查询」与「M3 分页列表重组」两行。

@@ -163,6 +163,32 @@ export class EffectService {
       payload?: Record<string, unknown>;
     },
   ): Promise<EffectRecord> {
+    // 快路径只读有界 state；仅当终态幂等卡发生过淘汰且未命中内联卡时，才从已提交 Receipt 认养旧终局，防重复副作用
+    const persisted = await this.workUnitStore.runStates.readPersistedSnapshot(workUnitId);
+    if (!persisted) throw new Error('WorkUnit not found');
+    const inline = persisted.snapshot.effects?.find(effect => effect.idempotencyKey === input.idempotencyKey);
+    if (inline) return inline;
+    const summary = (persisted.snapshot as import('./persistence/run-codec.js').PersistedWorkUnitSnapshot).effectSummary;
+    if (summary && summary.total > (persisted.snapshot.effects?.length ?? 0)) {
+      const prior = await this.workUnitStore.findCommittedEffectReceipt(workUnitId, input.idempotencyKey);
+      if (prior) {
+        const outcome = prior.outcome === 'succeeded' ? 'succeeded' : prior.outcome === 'failed' ? 'failed' : 'cancelled';
+        return {
+          id: prior.effectId,
+          workUnitId,
+          kind: input.kind,
+          idempotencyKey: input.idempotencyKey,
+          trigger: input.trigger,
+          status: outcome,
+          attempts: prior.attempts,
+          maxAttempts: EFFECT_MAX_ATTEMPTS,
+          createdAt: prior.at,
+          updatedAt: prior.at,
+          ...(input.payload ? { payload: input.payload } : {}),
+        };
+      }
+    }
+
     let selected: EffectRecord | undefined;
     const updated = await this.repository.mutateSnapshot(workUnitId, current => {
       const existing = (current.effects ?? []).find(effect => effect.idempotencyKey === input.idempotencyKey);
@@ -352,7 +378,7 @@ export class EffectService {
     } = {},
   ): Promise<EffectRecoveryResult> {
     const result: EffectRecoveryResult = { attempted: 0, succeeded: 0, failed: 0, cancelled: 0 };
-    const snapshots = await this.workUnitStore.getIndex();
+    const snapshots = await this.workUnitStore.listBoundedSnapshots();
     for (const snapshot of snapshots) {
       for (const effect of snapshot.effects ?? []) {
         if (!['queued', 'running', 'needs_reconciliation'].includes(effect.status)) continue;

@@ -3,6 +3,7 @@ import { parseAttestations } from '@dommaker/studio-shared';
 import { getWorkUnitStore } from '../../core/store.js';
 import { WorkUnitMetadataRepository } from './persistence/metadata-repository.js';
 import type { AssignmentRecord, PresentedContextCursor, StepRecord, StepRecordDetails, WorkUnitSnapshot } from './persistence-types.js';
+import type { PersistedWorkUnitSnapshot } from './persistence/run-codec.js';
 import { cancelUnresolvedAssignments, verificationFromMetadata, type WorkUnitData } from './workunit-crud.js';
 import type { WorkUnitMetadata } from './workunit.types.js';
 import { applyMetadataToSnapshot, parseSnapshotMetadata, readRunExecution, readRunWait, writeRunPartition } from './run-partitions.js';
@@ -62,12 +63,14 @@ function nextAssignment(
   reason: AssignmentRecord['reason'],
   at: string,
 ): AssignmentRecord {
+  const summary = (snapshot as PersistedWorkUnitSnapshot).attemptSummary;
   const previous = currentAssignment(snapshot) ?? snapshot.assignments?.[snapshot.assignments.length - 1];
+  const maxAttempt = Math.max(summary?.maxAttempt ?? 0, ...(snapshot.assignments ?? []).map(a => a.attempt));
   return {
     id: randomUUID(),
     workUnitId: snapshot.id,
-    attempt: Math.max(0, ...(snapshot.assignments ?? []).map(a => a.attempt)) + 1,
-    previousAssignmentId: previous?.id ?? null,
+    attempt: maxAttempt + 1,
+    previousAssignmentId: previous?.id ?? summary?.lastAssignmentId ?? null,
     status: 'queued',
     reason,
     createdAt: at,
@@ -269,7 +272,7 @@ export class ExecutionJournal {
     }, 'attempt');
   }
 
-  recordStepResult(input: RecordStepResultInput): Promise<WorkUnitSnapshot | null> {
+  async recordStepResult(input: RecordStepResultInput): Promise<WorkUnitSnapshot | null> {
     const { wu, action, result, guardUpdates, freshnessUpdates, bookkeeping } = input;
     const stepUpdates = result.metadataUpdates ?? {};
     const stepStartReplyCount = parseWuMetadata(wu.metadata).pendingReplies?.length ?? 0;
@@ -277,7 +280,7 @@ export class ExecutionJournal {
     const freshnessHeld = Array.isArray(freshnessUpdates.pendingReplies) ? freshnessUpdates.pendingReplies : [];
     const assignmentId = result.assignmentId ?? wu.execution?.current?.id;
 
-    return this.repository.mutateSnapshot(wu.id, current => {
+    const updated = await this.repository.mutateSnapshot(wu.id, current => {
       const assignment = assignmentId
         ? (current.assignments ?? []).find(a => a.id === assignmentId)
         : undefined;
@@ -346,7 +349,8 @@ export class ExecutionJournal {
           lastError: action === 'failed' ? result.summary.slice(0, 500) : assignment.lastError,
           tokenCount: (assignment.tokenCount ?? 0) + (result.tokenCount ?? 0),
           transcriptCount: (assignment.transcriptCount ?? 0) + (result.transcriptRecorded ? 1 : 0),
-          progress: progress ? [...(assignment.progress ?? []), progress] : assignment.progress ?? [],
+          progress: progress ? [...(assignment.progress ?? []), progress].slice(-5) : assignment.progress ?? [],
+          ...(progress ? { progressTotal: (assignment.progressTotal ?? assignment.progress?.length ?? 0) + 1 } : {}),
           evidence: [...priorEvidence, ...nextEvidence],
           ...(cliSessionId ? { cliSessionId } : {}),
           ...(action !== 'failed' && result.contextCursor && cliSessionId
@@ -381,6 +385,8 @@ export class ExecutionJournal {
         ...(stepRecords ? { stepRecords } : {}),
       };
     }, 'recordStepResult');
+    // 步结果返回完整重组快照：供调用方 reconcileTranscriptAssignments 与知识提取读取本步 StepRecord
+    return updated ? getWorkUnitStore().hydrateSnapshot(updated, { preferPersisted: true }) : null;
   }
 }
 

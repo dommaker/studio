@@ -65,6 +65,29 @@ describe('run-outbox-dispatcher 聚焦单元行为', () => {
     expect(received).toEqual([]);
   });
 
+  it('快速连续提交未即时投递时，created 事件仍携带创建时刻的有界快照状态而非最新状态', async () => {
+    const now = new Date().toISOString();
+    const created: import('../persistence-types.js').WorkUnitSnapshot = {
+      id: 'wu-seq', parentId: null, type: 'task', scope: 'wu-seq', assigneeId: null, status: 'unassigned',
+      failureType: null, retryCount: 0, timeoutAt: null, channelId: null, projectPath: null,
+      metadata: null, createdAt: now, updatedAt: now, claimedAt: null, completedAt: null,
+    };
+    await store.runStates.create(created, {
+      outbox: [{ id: 'ob:created', kind: 'workunit.created', payload: { snapshot: created, activity: { revision: 1, type: 'created', timestamp: now } }, createdAt: now }],
+    });
+    await store.commitSnapshot({ type: 'updated', wuId: 'wu-seq', timestamp: now }, { ...created, status: 'active', updatedAt: new Date(Date.now() + 1000).toISOString() });
+
+    const statuses: string[] = [];
+    const listener = (payload: { workunit: { status: string } }) => { statuses.push(payload.workunit.status); };
+    eventBus.subscribe('workunit.created', listener);
+    try {
+      await dispatchRunOutbox('wu-seq', store);
+    } finally {
+      eventBus.unsubscribe('workunit.created', listener);
+    }
+    expect(statuses).toEqual(['unassigned']);
+  });
+
   it('未知 outbox kind 不发布业务事件但正常 ack，避免重启毒丸循环', async () => {
     await seedPending('wu-unknown', 'custom.unknown');
     expect(await dispatchAllPendingOutbox(store)).toBe(1);

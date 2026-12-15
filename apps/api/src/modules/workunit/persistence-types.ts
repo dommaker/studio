@@ -45,7 +45,9 @@ export interface AssignmentRecord {
   lastError?: string;
   tokenCount: number;
   transcriptCount: number;
+  /** 仅保留最近若干条进度；总数以 progressTotal 为准（缺省回退 progress.length） */
   progress: AssignmentProgress[];
+  progressTotal?: number;
   evidence: AssignmentEvidence[];
 }
 

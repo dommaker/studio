@@ -6,7 +6,7 @@
  * 评审验收在 workunit-review.ts；ARCH-05 起四类用例经构造注入组合，无继承。
  */
 
-import { parseWuPmoId, type FileStore } from '@dommaker/studio-shared';
+import type { FileStore } from '@dommaker/studio-shared';
 import type { WorkUnitStore } from './persistence.js';
 import type { WorkUnitSnapshot } from './persistence-types.js';
 import { snapshotToData, type WorkUnitData } from './workunit-crud.js';
@@ -54,45 +54,35 @@ export class WorkUnitQueryService implements WorkUnitQuery {
   async list(options?: WorkUnitListOptions): Promise<{ data: WorkUnitData[]; total: number }> {
     const { type, status, assigneeId, channelId, parentId, failureType, timedOutBefore, attributed, projectId, q, page = 1, limit = 20 } = options ?? {};
 
-    let snapshots = await this.workUnitStore.getIndex();
+    // M3：过滤/排序/分页下推到持久摘要索引；仅 projectId 需经 project-read 端口在摘要子集上归并后再分页。
+    const { items: matched, total: preProjectTotal } = await this.workUnitStore.querySummaries({
+      type,
+      status,
+      assigneeId,
+      channelId,
+      parentId,
+      failureType,
+      timedOutBeforeMs: timedOutBefore?.getTime(),
+      attributed,
+      q,
+      sortBy: 'createdAt',
+    }, projectId ? undefined : { page, limit });
 
-    // In-memory filter
-    if (type) snapshots = snapshots.filter(s => s.type === type);
-    if (status) snapshots = snapshots.filter(s => s.status === status);
-    // ADR 2026-09-23-role-form-module 决策 7（#630）：assigneeId 或 assigneeRoleId 任一命中。
-    // claim 会把 assigneeId 改写为实例 id（认领快照留在 assigneeRoleId），只认 assigneeId
-    // 会漏掉正在执行的那批——角色删除确认框的在途清单依赖本口径。
-    if (assigneeId) snapshots = snapshots.filter(s => s.assigneeId === assigneeId || s.assigneeRoleId === assigneeId);
-    if (channelId) snapshots = snapshots.filter(s => s.channelId === channelId);
-    if (parentId) snapshots = snapshots.filter(s => s.parentId === parentId);
-    if (failureType) snapshots = snapshots.filter(s => s.failureType === failureType);
-    if (timedOutBefore) {
-      const cutoff = timedOutBefore.getTime();
-      snapshots = snapshots.filter(s => s.timeoutAt && new Date(s.timeoutAt).getTime() <= cutoff);
-    }
-    if (attributed !== undefined) {
-      // #428：已归属 = 有 reqId 或归因戳（pmoId）非 null
-      snapshots = snapshots.filter(s => (!!s.reqId || parseWuPmoId(s.metadata) !== null) === attributed);
-    }
+    let total = preProjectTotal;
+    let pageSnapshots = matched;
     if (projectId) {
       // ARCH-02：归属口径仍由 PMO 实现提供，WorkUnit 只经 project-read 端口消费。
-      snapshots = await (await workUnitPort('projectRead')).selectProjectSnapshots(projectId, this.fileStore, snapshots);
+      const projected = await (await workUnitPort('projectRead')).selectProjectSnapshots(projectId, this.fileStore, matched);
+      projected.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime() || a.id.localeCompare(b.id));
+      total = projected.length;
+      const start = (page - 1) * limit;
+      pageSnapshots = projected.slice(start, start + limit);
     }
-    if (q) {
-      const needle = q.toLowerCase();
-      snapshots = snapshots.filter(s => s.scope.toLowerCase().includes(needle));
-    }
 
-    // Sort by createdAt desc
-    snapshots.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
-
-    const total = snapshots.length;
-
-    // Paginate
-    const start = (page - 1) * limit;
-    const paged = snapshots.slice(start, start + limit);
-
-    return { data: paged.map(snapshotToData), total };
+    // 只对最终页 Run 重组已提交历史，保持公开 WorkUnitData 响应形状不变
+    const data = await Promise.all(pageSnapshots.map(async snapshot =>
+      snapshotToData(await this.workUnitStore.hydrateSnapshot(snapshot, { preferPersisted: true }))));
+    return { data, total };
   }
 
   /**
@@ -102,20 +92,20 @@ export class WorkUnitQueryService implements WorkUnitQuery {
    * （那会漏掉 20 条之外更早的完成单）。
    */
   async lastDoneByAssignee(assigneeIds: readonly string[]): Promise<Record<string, WorkUnitData | null>> {
-    const snapshots = await this.workUnitStore.getIndex();
+    const { items } = await this.workUnitStore.querySummaries({
+      statuses: ['done', 'completed'],
+      assigneeIds,
+      sortBy: 'completedAt',
+    });
     const lastByAssignee = new Map<string, WorkUnitSnapshot>();
-    for (const s of snapshots) {
-      if (!s.assigneeId || (s.status !== 'done' && s.status !== 'completed')) continue;
-      if (!assigneeIds.includes(s.assigneeId)) continue;
-      const cur = lastByAssignee.get(s.assigneeId);
-      if (!cur || (s.completedAt ?? s.updatedAt).localeCompare(cur.completedAt ?? cur.updatedAt) > 0) {
-        lastByAssignee.set(s.assigneeId, s);
-      }
+    for (const s of items) {
+      if (!s.assigneeId || !assigneeIds.includes(s.assigneeId)) continue;
+      if (!lastByAssignee.has(s.assigneeId)) lastByAssignee.set(s.assigneeId, s);
     }
     const result: Record<string, WorkUnitData | null> = {};
     for (const id of assigneeIds) {
       const found = lastByAssignee.get(id);
-      result[id] = found ? snapshotToData(found) : null;
+      result[id] = found ? snapshotToData(await this.workUnitStore.hydrateSnapshot(found, { preferPersisted: true })) : null;
     }
     return result;
   }

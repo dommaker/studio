@@ -27,7 +27,11 @@ describe('WorkUnitPorts', () => {
     registerWorkUnitPorts({
       projectRead: { selectProjectSnapshots } as unknown as WorkUnitPorts['projectRead'],
     });
-    const fileStore = { getIndex: vi.fn().mockResolvedValue([snapshot]) } as unknown as FileStore;
+    const fileStore = {
+      getIndex: vi.fn().mockResolvedValue([snapshot]),
+      querySummaries: vi.fn().mockResolvedValue({ items: [snapshot], total: 1 }),
+      hydrateSnapshot: vi.fn().mockResolvedValue(snapshot),
+    } as unknown as FileStore;
     const service = new WorkUnitService(fileStore, undefined, fileStore as unknown as WorkUnitStore);
 
     const result = await service.list({ projectId: 'pmo-1' });

@@ -70,6 +70,12 @@ export interface RunStateScaleReport {
       readCount: number; writeCount: number;
     };
     restartRecovery: { scanMs: number; firstListMs: number; runCount: number; rssAfterMb: number };
+    m3Index: {
+      indexesBytes: number;
+      warmSummaryList: Distribution;
+      warmRunDirStats: number;
+      pagedList: { limit: number; total: number; hydratedRuns: number };
+    };
     server: null | {
       coldStartMs: number; readyMs: number;
       workUnitsVisible: number;
@@ -259,6 +265,12 @@ export async function runRunStateScale(opts: RunStateScaleOptions): Promise<RunS
         lockWaitMs: { p50: 0, p95: 0, max: 0 }, readCount: 0, writeCount: 0,
       },
       restartRecovery: { scanMs: 0, firstListMs: 0, runCount: 0, rssAfterMb: 0 },
+      m3Index: {
+        indexesBytes: 0,
+        warmSummaryList: { p50: 0, p95: 0, max: 0 },
+        warmRunDirStats: 0,
+        pagedList: { limit: 10, total: 0, hydratedRuns: 0 },
+      },
       server: null,
     },
     referenceBudgets: {
@@ -276,9 +288,10 @@ export async function runRunStateScale(opts: RunStateScaleOptions): Promise<RunS
     process.env.STUDIO_HOME = home;
     process.env.STUDIO_DATA_DIR = dataDir;
     process.env.STUDIO_EVENTS_FILE = path.join(home, 'logs', 'studio-events.jsonl');
-    const { runMigrations } = await import('../../packages/studio-shared/src/migrations/index.js');
+    const { runMigrations, applyV13BoundedRunStateMigration } = await import('../../packages/studio-shared/src/migrations/index.js');
     const { createFileStoreCore } = await import('../../packages/studio-shared/src/file-io.js');
     const { WorkUnitStore } = await import('../../apps/api/src/modules/workunit/persistence.js');
+    const { WorkUnitQueryService } = await import('../../apps/api/src/modules/workunit/workunit-query.js');
     const { ChannelConfigStore } = await import('../../apps/api/src/modules/channels/persistence.js');
 
     log(`合成 ${opts.runs} 条 v12 Run（真实形态合成数据，seed=${opts.seed}）`);
@@ -288,6 +301,8 @@ export async function runRunStateScale(opts: RunStateScaleOptions): Promise<RunS
     report.seedSummary = seed;
     const core = createFileStoreCore(dataDir);
     await writeRunSeedFixtures(core, fixtures);
+    // M3：种子经 v13 迁移拆为有界 state.json + attempts/steps/receipts JSONL
+    await applyV13BoundedRunStateMigration(home);
     const now = Date.now();
     await new ChannelConfigStore(core).create({
       id: 'perf-channel', name: '#perf', type: 'rnd', defaultPath: null,
@@ -352,6 +367,54 @@ export async function runRunStateScale(opts: RunStateScaleOptions): Promise<RunS
     };
     const verify = (await store.getIndex({ id: hotIds[0] }))[0];
     report.correctness.push({ name: 'serial updates persisted', ok: JSON.parse(verify.metadata ?? '{}').countTick !== undefined });
+
+    // ── M3 可重建摘要索引：索引体积、热摘要查询零逐 Run stat、分页只重组页内 Run ──
+    const indexesDir = path.join(dataDir, 'workunits', 'indexes');
+    report.phases.m3Index.indexesBytes = fs.readdirSync(indexesDir)
+      .reduce((sum, f) => sum + fs.statSync(path.join(indexesDir, f)).size, 0);
+    const statSpy = async <T>(fn: () => Promise<T>): Promise<{ result: T; runDirStats: number; historyReads: Set<string> }> => {
+      const realStat = fs.promises.stat.bind(fs.promises);
+      const realRead = fs.promises.readFile.bind(fs.promises);
+      let runDirStats = 0;
+      const historyReads = new Set<string>();
+      fs.promises.stat = (async (target: fs.PathLike, options?: object) => {
+        if (path.dirname(String(target)) === store.runStates.runsDir) runDirStats++;
+        return realStat(target, options as never);
+      }) as typeof fs.promises.stat;
+      fs.promises.readFile = (async (target: fs.PathLike, options?: unknown) => {
+        const p = String(target);
+        if (p.includes(`${path.sep}runs${path.sep}`) && p.endsWith('.jsonl')) historyReads.add(path.basename(path.dirname(p)));
+        return realRead(target, options as never);
+      }) as typeof fs.promises.readFile;
+      try {
+        return { result: await fn(), runDirStats, historyReads };
+      } finally {
+        fs.promises.stat = realStat;
+        fs.promises.readFile = realRead;
+      }
+    };
+    const summarySamples: number[] = [];
+    for (let r = 0; r < opts.repeats; r++) {
+      const { result, runDirStats } = await statSpy(async () => {
+        const start = performance.now();
+        const res = await store.querySummaries({}, { page: 1, limit: 20 });
+        summarySamples.push(performance.now() - start);
+        return res;
+      });
+      report.phases.m3Index.warmRunDirStats += runDirStats;
+      if (r === 0) report.correctness.push({ name: 'm3 summary query count', ok: result.total === opts.runs, detail: `${result.total}/${opts.runs}` });
+    }
+    report.phases.m3Index.warmSummaryList = dist(summarySamples);
+    const { result: pagedResult, historyReads: pagedHistoryReads } = await statSpy(() =>
+      new WorkUnitQueryService(null as never, store).list({ limit: 10 }));
+    report.phases.m3Index.pagedList = {
+      limit: 10, total: pagedResult.total, hydratedRuns: pagedHistoryReads.size,
+    };
+    report.correctness.push({
+      name: 'm3 paged list hydrates only page runs',
+      ok: pagedResult.total === opts.runs && pagedHistoryReads.size <= 10,
+      detail: `total=${pagedResult.total} hydrated=${pagedHistoryReads.size}`,
+    });
 
     // ── 并发读写：readers 全量 list / 点查，writers 更新不同 hot run ──
     const readSamples: number[] = [];
@@ -481,6 +544,8 @@ export function renderRunStateScaleMarkdown(report: RunStateScaleReport): string
     `| 并发写（${report.phases.concurrentReadWrite.writeCount} 样本） | ${report.phases.concurrentReadWrite.writes.p50.toFixed(1)} ms | ${report.phases.concurrentReadWrite.writes.p95.toFixed(1)} ms | ${report.phases.concurrentReadWrite.writes.max.toFixed(1)} ms | 写 ${b.writeP50Ms}/${b.writeP95Ms} ms |`,
     `| 重启恢复 scan（新实例） | ${report.phases.restartRecovery.scanMs} ms | — | — | — |`,
     `| 重启恢复首读 list | ${report.phases.restartRecovery.firstListMs} ms | — | — | 读 ${b.readP50Ms}/${b.readP95Ms} ms |`,
+    `| M3 摘要索引查询（页 20，热） | ${report.phases.m3Index.warmSummaryList.p50.toFixed(1)} ms | ${report.phases.m3Index.warmSummaryList.p95.toFixed(1)} ms | ${report.phases.m3Index.warmSummaryList.max.toFixed(1)} ms | 逐 Run stat=${report.phases.m3Index.warmRunDirStats} |`,
+    `| M3 分页列表重组（limit=${report.phases.m3Index.pagedList.limit}） | 重组 Run 数 ${report.phases.m3Index.pagedList.hydratedRuns} | — | — | 索引体积 ${(report.phases.m3Index.indexesBytes / 1024).toFixed(1)} KiB |`,
   ];
   if (report.phases.server) {
     const s = report.phases.server;

@@ -296,7 +296,7 @@ describe('ReviewDispatcher (AC-4.1 ~ AC-4.5 + F4)', () => {
     let snapshots = await (await workUnitSnapshotReader()).list();
     const children = snapshots.filter(s => s.parentId === parent.id && s.type === 'review');
     expect(children).toHaveLength(1);
-    const persistedParent = snapshots.find(s => s.id === parent.id)!;
+    const persistedParent = (await (await workUnitSnapshotReader()).list({ id: parent.id }))[0]!;
     expect(persistedParent.effects?.[0]).toMatchObject({ status: 'succeeded', attempts: 1 });
     expect(persistedParent.effectReceipts?.at(-1)).toMatchObject({
       outcome: 'succeeded', recovery: 'queued-restarted',
@@ -360,7 +360,8 @@ describe('ReviewDispatcher (AC-4.1 ~ AC-4.5 + F4)', () => {
 
     const snapshots = await (await workUnitSnapshotReader()).list();
     expect(snapshots.filter(s => s.parentId === parent.id && s.type === 'review')).toHaveLength(1);
-    expect(snapshots.find(s => s.id === parent.id)?.effectReceipts?.at(-1)).toMatchObject({
+    const persistedParent = (await (await workUnitSnapshotReader()).list({ id: parent.id }))[0]!;
+    expect(persistedParent.effectReceipts?.at(-1)).toMatchObject({
       outcome: 'succeeded', recovery: 'queued-restarted',
       result: { duplicatePrevented: true },
     });

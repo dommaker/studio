@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createFileStoreCore } from '@dommaker/studio-shared/file-io';
 import { RunStateStore } from '@dommaker/studio-shared/run-state';
 import { FileWorkUnitEventLogReader } from '../event-log-reader.js';
@@ -59,6 +59,34 @@ describe('FileWorkUnitEventLogReader（M6 起 v12-only）', () => {
     await reader.withProjectionLock(async () => {
       expect(fs.existsSync(`${eventsFile}.overview.lock`)).toBe(true);
     });
+  });
+
+  it('无 persistentIndex 回退走 listBounded：只读 state.json，不调用全量 list() join 历史 JSONL', async () => {
+    const codecRunStates = new RunStateStore<WorkUnitSnapshot>({
+      dataDir: root,
+      lockDir: false,
+      snapshotCodec: {
+        split: (_current, next) => ({ snapshot: next }),
+        join: (state, history) => ({ ...state.snapshot, stepRecords: history.steps as WorkUnitSnapshot['stepRecords'] }),
+      },
+    });
+    const codecReader = new FileWorkUnitEventLogReader(createFileStoreCore(root), { runStates: codecRunStates });
+    await codecRunStates.create(
+      { id: 'wu-no-index', status: 'active', createdAt: ISO, updatedAt: ISO },
+      { history: { steps: [{ id: 'step-1' }] } },
+    );
+    const listSpy = vi.spyOn(codecRunStates, 'list');
+    const readSpy = vi.spyOn(fs.promises, 'readFile');
+    try {
+      const delta = await codecReader.readCommitted(null);
+      expect(delta.head?.v12).toEqual({ 'wu-no-index': { revision: 1, updatedAt: ISO } });
+      expect(listSpy).not.toHaveBeenCalled();
+      const jsonlReads = readSpy.mock.calls.filter(call => String(call[0]).endsWith('.jsonl'));
+      expect(jsonlReads).toEqual([]);
+    } finally {
+      listSpy.mockRestore();
+      readSpy.mockRestore();
+    }
   });
 });
 

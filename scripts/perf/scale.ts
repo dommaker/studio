@@ -222,7 +222,7 @@ export async function wireChannelMessageReadPort(
   const { createChannelMessageReadAdapter } = await import('../../apps/api/src/bootstrap/persistence-adapters.js');
   const { registerChannelMessageReadPort } = await import('../../apps/api/src/modules/channels/index.js');
   const messageStore = new ChannelMessageStore(core, {
-    listArchiveAnchors: async () => (await workUnitStore.getIndex()).map(
+    listArchiveAnchors: async () => (await workUnitStore.listBoundedSnapshots()).map(
       ({ id, status, closedAt, updatedAt }) => ({ id, status, closedAt, updatedAt }),
     ),
   });
@@ -484,7 +484,7 @@ async function runScale(opts: ScaleOptions): Promise<ScaleReport> {
       },
       observation: {
         getVersion: () => workUnitStore.getIndexVersion(),
-        list: () => workUnitStore.getIndex(),
+        list: () => workUnitStore.listBoundedSnapshots(),
       },
       lease: {
         refresh: (wuId, expectedAssigneeId, expectedClaimedAt, timeoutAt, expectedAssignmentId) =>

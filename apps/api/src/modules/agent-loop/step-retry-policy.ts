@@ -82,8 +82,8 @@ export interface StepRetryDeps {
   recordTokenEvent: (res: ExecutionResult) => unknown;
   /** #90 failure outcome 落盘（agent-loop 绑死 success=false + errorType='execution_failed' + 注入知识 ids） */
   recordFailureOutcome: (detail: string) => void;
-  /** #172 失败步 execution_step 事件（agent-loop 闭包，读取 effectiveSessionId/sessionResumed 当前值） */
-  emitFailedStep: (action: 'failed' | 'need_input', detail: string, res?: ExecutionResult) => void;
+  /** #172 失败步 execution_step 事件（agent-loop 闭包，读取 effectiveSessionId/sessionResumed 当前值；fire-and-forget 不抛出） */
+  emitFailedStep: (action: 'failed' | 'need_input', detail: string, res?: ExecutionResult) => void | Promise<void>;
   /** 新会话号签发（默认 randomUUID；单测注入定值） */
   newSessionId?: () => string;
   /** #705：实际换会话前持久化 Assignment 换代与新 executionId。 */

@@ -212,6 +212,12 @@ describe('OverviewProjection 生产增量端口', () => {
     await wuStore.commitSnapshot(event('wu-current'), current);
     await wuStore.commitSnapshot({ ...event('wu-current'), type: 'updated', data: { status: 'done' } }, { ...current, status: 'done' });
 
-    await expect(wuStore.listCurrentSnapshots()).resolves.toEqual([{ ...current, status: 'done' }]);
+    await expect(wuStore.listCurrentSnapshots()).resolves.toEqual([{
+      ...current,
+      status: 'done',
+      attemptSummary: { count: 0, maxAttempt: 0, lastAssignmentId: null, totals: { tokenCount: 0, transcriptCount: 0, progressCount: 0, evidenceCount: 0 } },
+      effectSummary: { total: 0, byStatus: {} },
+      receiptSummary: { byOutcome: {}, recoveryChecks: 0, duplicatesPrevented: 0 },
+    }]);
   });
 });

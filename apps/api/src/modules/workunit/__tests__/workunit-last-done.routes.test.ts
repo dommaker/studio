@@ -23,7 +23,20 @@ vi.mock('@dommaker/studio-shared', async (importOriginal) => {
 
 vi.mock('../../../core/store.js', async importOriginal => ({
   ...await importOriginal<typeof import('../../../core/store.js')>(),
-  getWorkUnitStore: () => ({ getIndex: mockGetIndex }),
+  getWorkUnitStore: () => ({
+    getIndex: mockGetIndex,
+    querySummaries: async (filter: { assigneeIds?: readonly string[]; statuses?: readonly string[] }) => {
+      const all = await mockGetIndex();
+      const items = all
+        .filter((s: { assigneeId?: string | null; status: string }) =>
+          (!filter.assigneeIds || (s.assigneeId && filter.assigneeIds.includes(s.assigneeId)))
+          && (!filter.statuses || filter.statuses.includes(s.status)))
+        .sort((a: { completedAt?: string | null; updatedAt: string }, b: { completedAt?: string | null; updatedAt: string }) =>
+          (b.completedAt ?? b.updatedAt).localeCompare(a.completedAt ?? a.updatedAt));
+      return { items, total: items.length };
+    },
+    hydrateSnapshot: async (s: unknown) => s,
+  }),
 }));
 
 import { workunitOpenRoutes, workunitWriteRoutes } from '../workunit.routes.js';

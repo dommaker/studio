@@ -595,13 +595,31 @@ function aggregateEffects(ctx: OverviewContext): EffectMetrics {
   let recoveryChecks = 0;
   let duplicatesPrevented = 0;
   for (const snapshot of ctx.input.snapshots) {
-    for (const effect of snapshot.effects ?? []) {
-      byStatus[effect.status] = (byStatus[effect.status] ?? 0) + 1;
+    const summary = (snapshot as WorkUnitSnapshot & { effectSummary?: { byStatus?: Record<string, number> } }).effectSummary;
+    if (summary?.byStatus) {
+      for (const [status, count] of Object.entries(summary.byStatus)) {
+        byStatus[status] = (byStatus[status] ?? 0) + count;
+      }
+    } else {
+      for (const effect of snapshot.effects ?? []) {
+        byStatus[effect.status] = (byStatus[effect.status] ?? 0) + 1;
+      }
     }
-    for (const receipt of snapshot.effectReceipts ?? []) {
-      receiptsByOutcome[receipt.outcome] = (receiptsByOutcome[receipt.outcome] ?? 0) + 1;
-      if (receipt.recovery === 'queued-restarted' || receipt.recovery === 'running-reconciled') recoveryChecks++;
-      if (receipt.result?.duplicatePrevented === true) duplicatesPrevented++;
+    const receiptSummary = (snapshot as WorkUnitSnapshot & {
+      receiptSummary?: { byOutcome?: Record<string, number>; recoveryChecks?: number; duplicatesPrevented?: number };
+    }).receiptSummary;
+    if (receiptSummary) {
+      for (const [outcome, count] of Object.entries(receiptSummary.byOutcome ?? {})) {
+        receiptsByOutcome[outcome] = (receiptsByOutcome[outcome] ?? 0) + count;
+      }
+      recoveryChecks += receiptSummary.recoveryChecks ?? 0;
+      duplicatesPrevented += receiptSummary.duplicatesPrevented ?? 0;
+    } else {
+      for (const receipt of snapshot.effectReceipts ?? []) {
+        receiptsByOutcome[receipt.outcome] = (receiptsByOutcome[receipt.outcome] ?? 0) + 1;
+        if (receipt.recovery === 'queued-restarted' || receipt.recovery === 'running-reconciled') recoveryChecks++;
+        if (receipt.result?.duplicatePrevented === true) duplicatesPrevented++;
+      }
     }
   }
   return {

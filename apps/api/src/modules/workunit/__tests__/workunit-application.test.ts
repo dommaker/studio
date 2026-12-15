@@ -7,7 +7,10 @@ import {
 } from '../workunit-application.js';
 import { validWorkUnit } from './route-fixtures.js';
 
-const fileStore = { getIndex: vi.fn() } as any;
+const fileStore = {
+  getIndex: vi.fn(),
+  querySummaries: async () => ({ items: await fileStore.getIndex(), total: 1 }),
+} as any;
 
 describe('WorkUnit application use cases（ARCH-06）', () => {
   it('领域错误只携带 code/message，不携带 HTTP status', () => {

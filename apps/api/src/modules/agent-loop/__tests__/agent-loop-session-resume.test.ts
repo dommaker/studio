@@ -441,6 +441,16 @@ describe('#94: 会话号 per-WU 化与续用降级', () => {
     expect(step.metadataUpdates).not.toHaveProperty('sessionCount');
   });
 
+  it('失败步 fire-and-forget 事件在数据目录清理后不产生未处理拒绝', async () => {
+    const wu = await setupWorkUnit();
+    mockExecuteLightweight.mockRejectedValue(new Error('spawn claude ENOENT'));
+
+    const step = await (agentLoop).agentStep({ workUnit: wu });
+    expect(step.action).toBe('need_input');
+    fs.rmSync(path.join(testDir, 'workunits', 'runs', wu.id), { recursive: true, force: true });
+    await new Promise(resolve => setTimeout(resolve, 30));
+  });
+
   it('#95: 续用不命中（会话文件缺）且 stepCount>0 → task.prompt 注入前序进展段', async () => {
     const wu = await setupWorkUnit({
       sessionId: 'sess-gone', sessionCount: 1, stepCount: 2,

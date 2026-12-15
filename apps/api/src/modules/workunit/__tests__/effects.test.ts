@@ -128,4 +128,32 @@ describe('EffectService', () => {
     });
   });
 
+  it('终态幂等卡超过 50 条淘汰后，从已提交 Receipt 认养同幂等键，不重复执行副作用', async () => {
+    const wu = await service.create({ scope: '幂等淘汰', type: 'task', status: 'active' });
+    let calls = 0;
+    const handler = async () => { calls++; return { dispatched: true }; };
+
+    const first = await effects.enqueue(wu.id, {
+      kind: 'review-dispatch', idempotencyKey: `review-dispatch:${wu.id}:0`, trigger: 'automatic',
+    });
+    await effects.execute(wu.id, first.id, handler);
+    for (let i = 1; i < 55; i++) {
+      const next = await effects.enqueue(wu.id, {
+        kind: 'review-dispatch', idempotencyKey: `review-dispatch:${wu.id}:${i}`, trigger: 'automatic',
+      });
+      await effects.execute(wu.id, next.id, handler);
+    }
+    expect(calls).toBe(55);
+    expect((await effects.getProjection(wu.id)).effects).toHaveLength(50);
+
+    const reloaded = new EffectService(store, { retryDelayMs: 0 });
+    const duplicate = await reloaded.enqueue(wu.id, {
+      kind: 'review-dispatch', idempotencyKey: `review-dispatch:${wu.id}:0`, trigger: 'automatic',
+    });
+    expect(duplicate.id).toBe(first.id);
+    await reloaded.execute(wu.id, duplicate.id, handler);
+    expect(calls).toBe(55);
+    expect((await reloaded.getProjection(wu.id)).effects.filter(e => e.idempotencyKey === `review-dispatch:${wu.id}:0`)).toHaveLength(0);
+  }, 20_000);
+
 });

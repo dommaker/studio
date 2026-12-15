@@ -138,7 +138,7 @@ async function pmoIntegrationCleanupReady(
   target: WorkUnitPmoTarget,
 ): Promise<boolean> {
   const projectRead = await workUnitPort('projectRead');
-  const snapshots = await getWorkUnitStore().getIndex();
+  const snapshots = await getWorkUnitStore().listBoundedSnapshots();
   for (const snapshot of snapshots) {
     if (snapshot.id === currentWuId || !['task', 'bug', 'feature', 'refactor'].includes(snapshot.type)) continue;
     const metadata = parseSnapshotMetadata(snapshot);
@@ -1208,7 +1208,7 @@ export async function recoverWorktreeMerges(
 ): Promise<{ attempted: number; failed: number }> {
   const workUnitStore = getWorkUnitStore();
   const effects = new EffectService(workUnitStore);
-  const snapshots = await workUnitStore.getIndex();
+  const snapshots = await workUnitStore.listBoundedSnapshots();
   let failed = 0;
   for (const snapshot of snapshots) {
     const metadata = parseSnapshotMetadata(snapshot);

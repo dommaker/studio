@@ -258,7 +258,7 @@ function toAssignmentSummary(assignment: AssignmentRecord): AssignmentSummary {
     lastError: assignment.lastError,
     tokenCount: assignment.tokenCount ?? 0,
     transcriptCount: assignment.transcriptCount ?? 0,
-    progressCount: assignment.progress?.length ?? 0,
+    progressCount: assignment.progressTotal ?? assignment.progress?.length ?? 0,
     evidenceCount: assignment.evidence?.length ?? 0,
   };
 }
@@ -401,12 +401,15 @@ function toExecutionSummary(snapshot: WorkUnitSnapshot): WorkUnitExecutionSummar
     progressLog: toPublicProgressLog(state.progressLog),
     hasWorktree: typeof state.worktreePath === 'string' && state.worktreePath.length > 0,
     staleSleeping,
-    totals: summaries.reduce((totals, assignment) => ({
-      tokenCount: totals.tokenCount + assignment.tokenCount,
-      transcriptCount: totals.transcriptCount + assignment.transcriptCount,
-      progressCount: totals.progressCount + assignment.progressCount,
-      evidenceCount: totals.evidenceCount + assignment.evidenceCount,
-    }), { tokenCount: 0, transcriptCount: 0, progressCount: 0, evidenceCount: 0 }),
+    totals: (snapshot as import('./persistence/run-codec.js').PersistedWorkUnitSnapshot).attemptSummary
+      && assignments.length < (snapshot as import('./persistence/run-codec.js').PersistedWorkUnitSnapshot).attemptSummary!.count
+      ? (snapshot as import('./persistence/run-codec.js').PersistedWorkUnitSnapshot).attemptSummary!.totals
+      : summaries.reduce((totals, assignment) => ({
+          tokenCount: totals.tokenCount + assignment.tokenCount,
+          transcriptCount: totals.transcriptCount + assignment.transcriptCount,
+          progressCount: totals.progressCount + assignment.progressCount,
+          evidenceCount: totals.evidenceCount + assignment.evidenceCount,
+        }), { tokenCount: 0, transcriptCount: 0, progressCount: 0, evidenceCount: 0 }),
   };
 }
 
@@ -723,7 +726,7 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
   private async resolveEventClaimable(snapshot: WorkUnitSnapshot): Promise<boolean> {
     if (snapshot.status !== 'unassigned') return false;
     if (parseBlockedBy(projectSnapshotMetadata(snapshot)).length === 0) return true;
-    const statusById = buildStatusById(await this.workUnitStore.getIndex());
+    const statusById = buildStatusById((await this.workUnitStore.querySummaries()).items);
     return resolveClaimable(snapshot, statusById);
   }
 
@@ -777,8 +780,8 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
       return;
     }
 
-    const existing = await this.workUnitStore.getIndex();
-    if (existing.some(s => s.parentId === parent.id)) return;
+    const existing = await this.workUnitStore.querySummaries({ parentId: parent.id });
+    if (existing.total > 0) return;
 
     const firstProfile = await (await workUnitPort('agentProfiles')).get(routing.profileId);
     if (!firstProfile) return; // 解析与建单间的竞态（角色刚被删）——按不展开处理
@@ -942,11 +945,9 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
     if (!files || !Array.isArray(files) || files.length === 0) return [];
 
     const fileSet = new Set(files);
-    // B6：一次 getIndex 读盘，内存过滤 active/in_review 两状态（原各调一次 = 两次全量读 index）
-    const snapshots = await this.workUnitStore.getIndex();
-    const activeWorkUnits = snapshots.filter(
-      s => s.id !== id && (s.status === 'active' || s.status === 'in_review'),
-    );
+    // B6：一次有界摘要查询，内存过滤 active/in_review 两状态（不重组历史）
+    const { items: snapshots } = await this.workUnitStore.querySummaries({ statuses: ['active', 'in_review'] });
+    const activeWorkUnits = snapshots.filter(s => s.id !== id);
 
     const conflicts: string[] = [];
     for (const wu of activeWorkUnits) {
@@ -1112,7 +1113,7 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
    * Skips if parent doesn't exist.
    */
   async aggregateParentStatus(childId: string): Promise<void> {
-    const snapshots = await this.workUnitStore.getIndex();
+    const { items: snapshots } = await this.workUnitStore.querySummaries();
     const child = snapshots.find(s => s.id === childId);
     if (!child?.parentId) return;
 

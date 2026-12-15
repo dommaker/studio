@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -13,6 +13,7 @@ import {
 import { registerWorkUnitPersistencePorts } from '../../../bootstrap/workunit-persistence-sinks.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
 import { ExecutionJournal } from '../../workunit/execution-journal.js';
+import { EffectService } from '../../workunit/effects.js';
 import { OverviewProjection } from '../overview-projection.js';
 import { MetricsService } from '../metrics.service.js';
 
@@ -140,6 +141,37 @@ describe('纯 v12 与迁移数据根的 Overview 活动指标（经 RunStateStor
     expect(delta.reset).toBe(false);
   });
 
+  it('v13 有界持久化 → listCurrent 有界快照 → Overview effects 指标完整统计 Receipt 结果/恢复核查/去重', async () => {
+    const wu = await service.create({ scope: '副作用指标', type: 'task', status: 'active' });
+    const store = getWorkUnitStore();
+    const effects = new EffectService(store, { retryDelayMs: 0 });
+
+    const recoveredEffect = await effects.enqueue(wu.id, { kind: 'external-reply', idempotencyKey: 'eff-recovered', trigger: 'automatic' });
+    const runningSnap = (await store.getIndex({ id: wu.id }))[0];
+    await store.commitSnapshot({ type: 'updated', wuId: wu.id, timestamp: new Date().toISOString() }, {
+      ...runningSnap,
+      effects: (runningSnap.effects ?? []).map(item => item.id === recoveredEffect.id
+        ? { ...item, status: 'running' as const, attempts: 1, startedAt: new Date().toISOString() }
+        : item),
+    });
+    await effects.recover(async () => ({ delivered: true }));
+
+    const dupEffect = await effects.enqueue(wu.id, { kind: 'external-reply', idempotencyKey: 'eff-dup', trigger: 'automatic' });
+    await effects.execute(wu.id, dupEffect.id, async () => ({ duplicatePrevented: true }));
+
+    const failEffect = await effects.enqueue(wu.id, { kind: 'external-reply', idempotencyKey: 'eff-fail', trigger: 'automatic' });
+    await effects.execute(wu.id, failEffect.id, async () => { throw new Error('temporary'); });
+
+    const bounded = (await store.listCurrentSnapshots()).find(s => s.id === wu.id);
+    expect(bounded?.effectReceipts ?? []).toEqual([]);
+
+    const metrics = await new MetricsService().getOverviewMetrics({ windowDays: 7, now: Date.now() });
+    expect(metrics.effects.byStatus).toMatchObject({ succeeded: 2, queued: 1 });
+    expect(metrics.effects.receiptsByOutcome).toEqual({ succeeded: 2, retrying: 1 });
+    expect(metrics.effects.recoveryChecks).toBe(1);
+    expect(metrics.effects.duplicatesPrevented).toBe(1);
+  });
+
   it('高频 Run 30 天内 >200 条活动：ack 压缩后删除投影重建不丢事件，重启水位续读零重复', async () => {
     const wu = await service.create({ scope: '高频任务', type: 'task', status: 'unassigned' });
     const store = getWorkUnitStore();
@@ -152,7 +184,9 @@ describe('纯 v12 与迁移数据根的 Overview 活动指标（经 RunStateStor
       );
     }
     const { dispatchAllPendingOutbox } = await import('../../workunit/run-outbox-dispatcher.js');
+    const ackSpy = vi.spyOn(store, 'ackOutbox');
     await dispatchAllPendingOutbox(store);
+    expect(ackSpy.mock.calls.length).toBeLessThanOrEqual(3);
     const raw = JSON.parse(fs.readFileSync(store.runStates.statePath(wu.id), 'utf8'));
     expect(raw.outbox.filter((e: { payload: { activity?: unknown } }) => e.payload.activity)).toHaveLength(totalEvents);
     expect(raw.outbox.every((e: { payload: Record<string, unknown> }) => !('snapshot' in e.payload))).toBe(true);

@@ -112,10 +112,13 @@ export class KnowledgeExtractionEffects {
     await this.effects.recover(({ effect }) => this.perform(effect), {
       include: (_snapshot, effect) => effect.kind === 'knowledge-extraction',
     });
-    const snapshots = await (await workUnitSnapshotReader()).list();
+    const snapshots = await (await workUnitSnapshotReader()).listCurrent();
     for (const snapshot of snapshots) {
       try {
-        await this.ensureDoneEffect(snapshot);
+        const full = snapshot.status === 'done'
+          ? ((await (await workUnitSnapshotReader()).list({ id: snapshot.id }))[0] ?? snapshot)
+          : snapshot;
+        await this.ensureDoneEffect(full);
       } catch (error) {
         logger.warn('[KnowledgeExtractionEffects] recovery enqueue failed', { workUnitId: snapshot.id, error: String(error) });
       }

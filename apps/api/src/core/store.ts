@@ -37,13 +37,14 @@ import {
   FileWorkUnitEventLogReader,
   WorkUnitStore,
   workUnitRunStateStoreOptions,
+  type WorkUnitHistoryMap,
 } from '../modules/workunit/persistence.js';
 
 interface StoreEntry {
   readonly core: FileStoreCore;
   readonly store: FileStore;
   readonly workUnitStore: WorkUnitStore;
-  readonly runStateStore: RunStateStore<WorkUnitSnapshot>;
+  readonly runStateStore: RunStateStore<WorkUnitSnapshot, WorkUnitHistoryMap>;
   readonly workUnitEventLogReader: FileWorkUnitEventLogReader;
   readonly archiveAnchorReader: WorkUnitArchiveAnchorReader;
 }
@@ -71,10 +72,10 @@ function resolveDefaultRoot(): string {
 
 function createEntry(root: string): StoreEntry {
   const core = createFileStoreCore(root);
-  const runStateStore = new RunStateStore<WorkUnitSnapshot>(workUnitRunStateStoreOptions(core));
+  const runStateStore = new RunStateStore<WorkUnitSnapshot, WorkUnitHistoryMap>(workUnitRunStateStoreOptions(core));
   const workUnitStore = new WorkUnitStore(core, { runStateStore });
   const archiveAnchorReader = {
-    listArchiveAnchors: async () => (await workUnitStore.getIndex()).map(
+    listArchiveAnchors: async () => (await workUnitStore.listBoundedSnapshots()).map(
       ({ id, status, closedAt, updatedAt }) => ({ id, status, closedAt, updatedAt }),
     ),
   };
@@ -163,7 +164,7 @@ export function getWorkUnitStore(): WorkUnitStore {
 }
 
 /** RunState 单文件 Store（v12）；与 getWorkUnitStore() 共享同一物理引擎与内存索引。 */
-export function getRunStateStore(): RunStateStore<WorkUnitSnapshot> {
+export function getRunStateStore(): RunStateStore<WorkUnitSnapshot, WorkUnitHistoryMap> {
   return getEntry().workUnitStore.runStates;
 }
 

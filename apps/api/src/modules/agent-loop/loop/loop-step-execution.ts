@@ -193,31 +193,37 @@ export async function executeAgentStep(
   // 读取调用时的 effectiveSessionId/sessionResumed 当前值（重试降级后可能被改写）。
   // fire-and-forget，与成功路径发射同形态，绝不影响失败处理流程。
   const emitFailedStep = async (action: string, detail: string, res?: ExecutionResult) => {
-    if (!(await assignmentIsCurrent())) return;
-    // #453: 失败路径保持按原文解析（票内决议）——失败步仅此一个消费点，解析一次；
-    // 成功路径的解析产物复用不延伸到这里（失败步与成功步互斥，无重复解析可省）。
-    const failedRaw = res?.rawOutput;
-    const failedCliSessionId = failedRaw ? extractCliSessionId(taskProvider, failedRaw) : null;
-    void emitExecutionStepEvent({
-      workUnitId: wu.id,
-      channelId: wu.channelId,
-      assignmentId,
-      executionId: task.executionId,
-      sessionId: effectiveSessionId ?? undefined,
-      // #639: 失败步同样落 CLI 真实会话号（流内有才带，不编造）
-      ...(failedCliSessionId ? { cliSessionId: failedCliSessionId } : {}),
-      sessionResumed,
-      context: activeComposed.context,
-      contextOverflow: isContextOverflowError(detail),
-      recoveredFrom,
-      step: stepNo,
-      action,
-      events: failedRaw && failedRaw.trim().length > 0 ? parseStreamEvents(failedRaw) : [],
-      skills: skillMatched,
-      status: 'failed',
-      errorType: 'execution_failed',
-      errorDetail: detail,
-    }).catch(() => {});
+    try {
+      if (!(await assignmentIsCurrent())) return;
+      // #453: 失败路径保持按原文解析（票内决议）——失败步仅此一个消费点，解析一次；
+      // 成功路径的解析产物复用不延伸到这里（失败步与成功步互斥，无重复解析可省）。
+      const failedRaw = res?.rawOutput;
+      const failedCliSessionId = failedRaw ? extractCliSessionId(taskProvider, failedRaw) : null;
+      void emitExecutionStepEvent({
+        workUnitId: wu.id,
+        channelId: wu.channelId,
+        assignmentId,
+        executionId: task.executionId,
+        sessionId: effectiveSessionId ?? undefined,
+        // #639: 失败步同样落 CLI 真实会话号（流内有才带，不编造）
+        ...(failedCliSessionId ? { cliSessionId: failedCliSessionId } : {}),
+        sessionResumed,
+        context: activeComposed.context,
+        contextOverflow: isContextOverflowError(detail),
+        recoveredFrom,
+        step: stepNo,
+        action,
+        events: failedRaw && failedRaw.trim().length > 0 ? parseStreamEvents(failedRaw) : [],
+        skills: skillMatched,
+        status: 'failed',
+        errorType: 'execution_failed',
+        errorDetail: detail,
+      }).catch(() => {});
+    } catch (error) {
+      logger.warn('[AgentLoop] emitFailedStep skipped: assignment check failed', {
+        workUnitId: wu.id, assignmentId, error: getErrorMessage(error),
+      });
+    }
   };
 
   try {

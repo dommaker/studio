@@ -219,7 +219,7 @@ async function ensureRepair(
   workUnitStore: WorkUnitStore,
 ): Promise<void> {
   const metadata = parseSnapshotMetadata(snapshot);
-  const findRepair = async () => (await workUnitStore.getIndex())
+  const findRepair = async () => (await workUnitStore.listBoundedSnapshots())
     .find(item => parseSnapshotMetadata(item).legacyRepairOf === snapshot.id);
   const existing = await findRepair();
   const created = existing ? null : await service.createGuarded({
@@ -348,7 +348,7 @@ export async function migrateLegacyWorkUnits(
   const repository = new WorkUnitMetadataRepository(workUnitStore, 'recovery');
   const service = new WorkUnitService(fileStore, undefined, workUnitStore);
   const result: LegacyMigrationResult = { assignments: 0, mandates: 0, reauthorizations: 0, receipts: 0, repairs: 0 };
-  const snapshots = await workUnitStore.getIndex();
+  const snapshots = await workUnitStore.listBoundedSnapshots();
   for (const snapshot of snapshots) {
     const metadata = parseSnapshotMetadata(snapshot);
     if (snapshot.status === 'done' && CODE_TYPES.has(snapshot.type) && !metadata.mergeReceipt) {

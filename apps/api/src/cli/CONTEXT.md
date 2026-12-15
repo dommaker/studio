@@ -10,7 +10,7 @@
 ## 核心导出
 
 - `studio-cli.ts`：入口/分发/帮助文本；`run web [--port <n>]` 与 `migrate` 动词；#613 隐藏 `knowledge-eval-worker` 仅作隔离子进程入口，不进入帮助文本。
-- `migrate.ts`：M6 显式数据区升级入口；调用 `runMigrationsExplicitly()` 放开 v11→v12，正常启动不自动解释旧版本；成功输出完成，MigrationError 保留备份/回滚指引并非零退出。
+- `migrate.ts`：M6 显式数据区升级入口；调用 `runMigrationsExplicitly()` 放开旧版本（v11/v12）→ 当前版本（v13），正常启动不自动解释旧版本；成功输出完成，MigrationError 保留备份/回滚指引并非零退出。
 - `run-web.ts`：`studioRunWeb()`——启动链：ensureDataDirs/ensureDaemonSecrets → 端口解析 → 首启面板 → preflight（存储探针 + frontend dist）→ ensureDefaults → `await import('../index.js')`。数据区迁移钩子接入点（#572）在其 preflight 之前。
 - `bootstrap.ts`：ensureDataDirs / ensureDaemonSecrets（env > .daemon/ 文件 > 生成落盘）/ probeStorageWritable；run web 与 up 共用。SEC-07 起 `.daemon` 恒 0700、密钥文件恒 0600，写后 `fchmod` 并修历史权限。
 - `port-probe.ts`：probePortFree（net 模块探测，跨平台不走 lsof）/ resolvePort（默认 3001 起顺延上限 +100；显式 --port/PORT 占用即拒启）/ parsePortFlag / explicitPortFromEnv。

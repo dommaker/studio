@@ -271,7 +271,7 @@ async function loadDeliveryStatus(
   const fs = fileStore ?? getStore();
   const listRequirements = deps?.listRequirements
     ?? (async () => new RequirementService(fs).list());
-  const getIndex = deps?.getIndex ?? (async () => (await workUnitSnapshotReader()).list());
+  const getIndex = deps?.getIndex ?? (async () => (await workUnitSnapshotReader()).listCurrent());
 
   const snapshots = selectProjectSnapshots(projectId, await listRequirements(), await getIndex());
   // P2-c 拆环：pmo→agents 静态边转动态 import（包装保持 sumTokens 注入签名不变）

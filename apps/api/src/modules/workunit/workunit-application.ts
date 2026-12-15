@@ -32,7 +32,7 @@ export class WorkUnitApplicationError extends Error {
 export interface WorkUnitApplicationDeps {
   service: Pick<WorkUnitQuery, 'getById' | 'list'>;
   fileStore: FileStore;
-  workUnitStore?: Pick<WorkUnitStore, 'getIndex'>;
+  workUnitStore?: Pick<WorkUnitStore, 'querySummaries'>;
   read?: WorkUnitReadPort;
   review?: WorkUnitReviewPort;
 }
@@ -65,7 +65,7 @@ export async function listClaimableWorkUnits(
   const result = await deps.service.list(options);
   // 仅当本页含 unassigned 行才读 index 做依赖判定；其余行 claimable 恒 false。
   const statusById = result.data.some(w => w.status === 'unassigned')
-    ? buildStatusById(await (deps.workUnitStore ?? getWorkUnitStore()).getIndex())
+    ? buildStatusById((await (deps.workUnitStore ?? getWorkUnitStore()).querySummaries()).items)
     : new Map<string, string>();
   return {
     data: result.data.map(w => ({ ...w, claimable: resolveClaimable(w, statusById) })),

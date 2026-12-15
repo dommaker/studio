@@ -144,7 +144,7 @@ export async function requestDocUpdate(input: DocUpdateFinding, fileStore: FileS
 
   const request: DocUpdateRequestMetadata = { ...normalized, ...requestIdentity(normalized) };
   const workUnits = new WorkUnitService(fileStore, undefined, workUnitStore);
-  const before = findDuplicate(await workUnitStore.getIndex(), request);
+  const before = findDuplicate(await workUnitStore.listBoundedSnapshots(), request);
   if (before) return { outcome: 'duplicate', workUnitId: before.id };
 
   const scope = buildScope(request);
@@ -169,7 +169,7 @@ export async function requestDocUpdate(input: DocUpdateFinding, fileStore: FileS
   }, snapshots => !findDuplicate(snapshots, request));
 
   if (!created) {
-    const duplicate = findDuplicate(await workUnitStore.getIndex(), request);
+    const duplicate = findDuplicate(await workUnitStore.listBoundedSnapshots(), request);
     if (duplicate) return { outcome: 'duplicate', workUnitId: duplicate.id };
     throw new Error('文档申请未创建：去重守卫拒绝且找不到已有工单');
   }

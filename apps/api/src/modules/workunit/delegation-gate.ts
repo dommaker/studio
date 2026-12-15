@@ -92,7 +92,7 @@ export async function checkTreeBudget(
   rootId: string,
   _fileStore: FileStore,
 ): Promise<{ pass: boolean; reason?: string; treeTotal: number }> {
-  const snapshots = await getWorkUnitStore().getIndex();
+  const snapshots = await getWorkUnitStore().listBoundedSnapshots();
   const treeWuIds = new Set<string>([rootId]);
   for (const s of snapshots) {
     const collab = readCollab(s.metadata);
@@ -160,7 +160,7 @@ export async function checkDelegation(input: DelegationCheckInput): Promise<Dele
     return { pass: false, reason: `本任务委派次数已达上限（${MAX_DELEGATIONS_PER_PARENT}）` };
   }
 
-  const snapshots = await getWorkUnitStore().getIndex();
+  const snapshots = await getWorkUnitStore().listBoundedSnapshots();
 
   // 5. 树规模上限（按 rootId 计数，含根自身）
   const treeSize = snapshots.filter(s =>

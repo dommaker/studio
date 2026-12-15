@@ -1,6 +1,7 @@
 import { eventBus } from '@dommaker/studio-shared';
 import { logger } from '@dommaker/studio-shared/node';
 import { getWorkUnitStore } from '../../core/store.js';
+import type { RunHistoryWatermarks } from '@dommaker/studio-shared/run-state';
 import type { WorkUnitStore } from './persistence.js';
 import { getRunCommandHandler } from './run-command-handler.js';
 import type { WorkUnitSnapshot } from './persistence-types.js';
@@ -13,7 +14,7 @@ const inFlight = new Map<string, Promise<void>>();
 async function resolveEntryClaimable(snapshot: WorkUnitSnapshot, store: WorkUnitStore): Promise<boolean> {
   if (snapshot.status !== 'unassigned') return false;
   if (parseBlockedBy(projectSnapshotMetadata(snapshot)).length === 0) return true;
-  return resolveClaimable(snapshot, buildStatusById(await store.getIndex()));
+  return resolveClaimable(snapshot, buildStatusById((await store.querySummaries()).items));
 }
 
 /** 提交后锁外投递：EventBus/SSE 只做即时唤醒；投递成功后经命令队列 ack 并压缩已处理记录。 */
@@ -31,10 +32,14 @@ async function deliverRunOutbox(runId: string, store: WorkUnitStore): Promise<vo
     const state = await store.runStates.read(runId);
     const pending = state?.outbox.filter(entry => !entry.processedAt) ?? [];
     if (!state || pending.length === 0) return;
+    const deliveredIds: string[] = [];
     for (const entry of pending) {
-      const snapshot = entry.payload.snapshot as WorkUnitSnapshot | undefined;
+      const boundedSnapshot = entry.payload.snapshot as WorkUnitSnapshot | undefined;
       if ((entry.kind === 'workunit.created' || entry.kind === 'workunit.status_changed')
-        && snapshot && snapshot.id === runId) {
+        && boundedSnapshot && boundedSnapshot.id === runId) {
+        // 新条目按提交时记录的历史水位重组，迟到投递不混入后续步骤；无水位旧条目回退当前已提交水位
+        const historyWatermarks = entry.payload.history as RunHistoryWatermarks | undefined;
+        const snapshot = await store.hydrateSnapshot(boundedSnapshot, historyWatermarks ? { historyWatermarks } : undefined);
         const claimable = await resolveEntryClaimable(snapshot, store);
         eventBus.publish(entry.kind, {
           workunit: { ...snapshotToData(snapshot), claimable },
@@ -45,10 +50,14 @@ async function deliverRunOutbox(runId: string, store: WorkUnitStore): Promise<vo
       } else if (entry.kind !== 'workunit.created' && entry.kind !== 'workunit.status_changed') {
         logger.warn('[WorkUnit] Unknown run outbox kind; marking processed', { runId, entryId: entry.id, kind: entry.kind });
       }
+      deliveredIds.push(entry.id);
+    }
+    // 每轮投递完成后一次批量 ack：崩溃窗口仍按至少一次语义重投未 ack 条目，避免逐条全量重写 state.json 的 O(N²) 写放大
+    if (deliveredIds.length > 0) {
       await getRunCommandHandler(store).execute({
         type: 'recovery',
         runId,
-        commit: current => current.ackOutbox(runId, [entry.id]),
+        commit: current => current.ackOutbox(runId, deliveredIds),
       });
     }
   }
