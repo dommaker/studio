@@ -38,10 +38,10 @@ function snapshot(id: string, title = id): RunSnapshotBase & { title: string } {
   return { id, status: 'active', title, createdAt: NOW, updatedAt: NOW };
 }
 
-function makeStore(root: string): RunStateStore {
+function makeStore(root: string, checkpointEvery = 3): RunStateStore {
   return new RunStateStore({
     dataDir: root,
-    persistentIndex: { dir: path.join(root, 'workunits', 'indexes'), codec, checkpointEvery: 3 },
+    persistentIndex: { dir: path.join(root, 'workunits', 'indexes'), codec, checkpointEvery },
   });
 }
 
@@ -231,6 +231,18 @@ describe('RunStateStore 可重建持久摘要索引', () => {
     const before = fs.readFileSync(path.join(root, 'workunits', 'indexes', 'changes.jsonl'), 'utf8');
     await healthy.listIndexedSummaries();
     expect(fs.readFileSync(path.join(root, 'workunits', 'indexes', 'changes.jsonl'), 'utf8')).toBe(before);
+  });
+
+  it('索引尚未加载时删除 Run 也写 tombstone，重启不会从旧 checkpoint 复活', async () => {
+    const root = mkRoot();
+    const first = makeStore(root, 1);
+    await first.create(snapshot('run-1', 'deleted'));
+    expect((await first.listIndexedSummaries<TitleSummary>()).map(entry => entry.runId)).toEqual(['run-1']);
+
+    const coldWriter = makeStore(root, 1);
+    expect(await coldWriter.remove('run-1')).toBe(true);
+
+    expect((await makeStore(root, 1).listIndexedSummaries<TitleSummary>()).map(entry => entry.runId)).toEqual([]);
   });
 
   it('checkpoint 真正保留最近 2 代：连续多代后中间代与最新代并存，最老代被清理', async () => {

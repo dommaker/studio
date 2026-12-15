@@ -6,9 +6,10 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { eventBus, FileStore } from '@dommaker/studio-shared';
-import { getChannelConfigStore, getChannelMessageStore, initStore } from '../../../core/store.js';
+import { getChannelConfigStore, getChannelMessageStore, getWorkUnitStore, initStore } from '../../../core/store.js';
 import { WorkUnitService } from '../workunit-review.js';
 import { ExecutionJournal } from '../execution-journal.js';
+import { WorkUnitMetadataRepository } from '../persistence/metadata-repository.js';
 import { getChannelMessageService } from '../../channels/channel-message.service.js';
 
 const { mockHostExecFile, mockExecSh, mockPrepareVerificationSandbox } = vi.hoisted(() => {
@@ -550,6 +551,39 @@ describe('WorkUnit API service', () => {
 
       const updated = await service.getById(parent.id);
       expect(updated!.status).toBe('active');
+    });
+
+    it('聚合只改父单状态，不用列表摘要覆盖当前 Attempt、StepRecord 和 Mandate', async () => {
+      const parent = await service.create({
+        scope: 'parent-with-history',
+        status: 'unassigned',
+        authorization: { requestedBy: { id: 'operator-1', type: 'Operator' }, source: { kind: 'api' } },
+      });
+      await service.claim(parent.id, 'parent-instance');
+      const store = getWorkUnitStore();
+      const journal = new ExecutionJournal(new WorkUnitMetadataRepository(store, 'attempt'));
+      const begun = (await journal.beginStep({ wu: (await service.getById(parent.id))!, provider: 'claude' }))!;
+      await journal.recordStepResult({
+        wu: begun,
+        metadata: {},
+        action: 'progress',
+        result: { action: 'progress', summary: '父单执行记录', assignmentId: begun.currentAssignmentId! },
+        guardUpdates: {},
+        freshnessUpdates: {},
+        bookkeeping: { stepCount: 0, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
+      });
+      await store.mutateSnapshot(parent.id, current => ({ ...current, status: 'unassigned' }));
+      const before = (await store.getIndex({ id: parent.id }))[0];
+      const child = await service.create({ scope: 'child-reactivates-parent', parentId: parent.id, status: 'active' });
+      testIds.push(parent.id, child.id);
+
+      await service.aggregateParentStatus(child.id);
+
+      const after = (await store.getIndex({ id: parent.id }))[0];
+      expect(after.status).toBe('active');
+      expect(after.assignments).toEqual(before.assignments);
+      expect(after.stepRecords).toEqual(before.stepRecords);
+      expect(after.mandate).toEqual(before.mandate);
     });
 
     it('direct: any child blocked → parent blocked', async () => {

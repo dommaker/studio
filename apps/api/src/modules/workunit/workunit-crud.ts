@@ -1124,8 +1124,10 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
     const newStatus = this.computeAggregatedStatus(siblings.map(s => s.status));
     if (!newStatus) return;
 
-    const parent = snapshots.find(s => s.id === child.parentId);
-    if (!parent || parent.status === newStatus) return;
+    const parentSummary = snapshots.find(s => s.id === child.parentId);
+    if (!parentSummary || parentSummary.status === newStatus) return;
+    const parent = (await this.workUnitStore.getIndex({ id: parentSummary.id }))[0];
+    if (!parent || parent.status !== parentSummary.status) return;
 
     // #126（T4）：pending = 待确认人闸，只能人工确认（pending→unassigned）解除，
     // 子单聚合不覆盖（否则子单 active 会顶掉人闸）。

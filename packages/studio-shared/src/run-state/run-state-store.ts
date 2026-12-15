@@ -303,6 +303,7 @@ export class RunStateStore<
     runId: string,
     batch: RunHistoryBatch<THistory> | null | undefined,
     baseWatermarks: RunHistoryWatermarks,
+    dedupeAllCommitted = false,
   ): Promise<{ watermarks: RunHistoryWatermarks; appended: boolean }> {
     const watermarks = structuredClone(baseWatermarks);
     if (!batch) return { watermarks, appended: false };
@@ -312,8 +313,10 @@ export class RunStateStore<
       if (!rawEntries || rawEntries.length === 0) continue;
       const filePath = this.historyPath(runId, log);
       const entries = rawEntries.map(entry => validateRunHistoryEntry<THistory[typeof log]>(entry, filePath));
-      const tail = await this.readCommittedTail(filePath, baseWatermarks[log]);
-      const byId = new Map(tail.map(entry => [entry.id, entry]));
+      const committed = dedupeAllCommitted
+        ? await this.readCommittedEntries(filePath, baseWatermarks[log])
+        : await this.readCommittedTail(filePath, baseWatermarks[log]);
+      const byId = new Map(committed.map(entry => [entry.id, entry]));
       const versioned = this.snapshotCodec?.versionedLogs?.includes(log) === true;
       const fresh: RunHistoryEntry[] = [];
       for (const entry of entries) {
@@ -663,7 +666,7 @@ export class RunStateStore<
       const baseWatermarks = emptyRunHistoryWatermarks();
       const split = this.snapshotCodec
         ? this.snapshotCodec.split(null, { ...snapshot, updatedAt: snapshotUpdatedAt }, { mode: 'full-snapshot', currentWatermarks: baseWatermarks })
-        : { snapshot, history: options.history };
+        : { snapshot, history: undefined };
       const state: RunState<TSnapshot> = {
         schemaVersion: RUN_STATE_SCHEMA_VERSION,
         runId: snapshot.id,
@@ -672,7 +675,12 @@ export class RunStateStore<
         snapshot: validateRunSnapshot({ ...split.snapshot, updatedAt: snapshotUpdatedAt }, snapshot.id, filePath),
         outbox: structuredClone(Array.from(options.outbox ?? [])),
       };
-      const { watermarks, appended } = await this.appendHistoryBatch(snapshot.id, options.history ?? split.history, baseWatermarks);
+      const { watermarks, appended } = await this.appendHistoryBatch(
+        snapshot.id,
+        this.mergeHistoryBatches(split.history, options.history),
+        baseWatermarks,
+        Boolean(options.history),
+      );
       if (appended) state.history = watermarks;
       state.outbox = this.stampOutboxWatermarks(state.outbox, watermarks);
       const validated = this.parse(state, snapshot.id, filePath);
@@ -722,7 +730,7 @@ export class RunStateStore<
       const next = this.buildNextState(persisted, { ...draft, snapshot: split.snapshot }, options.preserveSnapshotUpdatedAt);
       const explicitBatch = typeof options.history === 'function' ? await options.history(current) : options.history;
       const mergedBatch = this.mergeHistoryBatches(split.history, explicitBatch);
-      const { watermarks, appended } = await this.appendHistoryBatch(runId, mergedBatch, baseWatermarks);
+      const { watermarks, appended } = await this.appendHistoryBatch(runId, mergedBatch, baseWatermarks, Boolean(explicitBatch));
       if (appended) next.history = watermarks;
       next.outbox = this.stampOutboxWatermarks(next.outbox, watermarks);
       const filePath = this.statePath(runId);

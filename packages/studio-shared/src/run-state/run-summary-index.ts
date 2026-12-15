@@ -418,7 +418,6 @@ export class RunSummaryIndex<TSnapshot extends RunSnapshotBase, TSummary = unkno
   }
 
   async recordDeleted(runId: string): Promise<void> {
-    if (!this.entries.has(runId)) return;
     await this.recordCommitted(null, runId);
   }
 

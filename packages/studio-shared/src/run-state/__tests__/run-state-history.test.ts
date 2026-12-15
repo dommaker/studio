@@ -200,6 +200,28 @@ describe('RunStateStore 同事务历史 append 与提交水位读取', () => {
     await store.create(makeSnapshot('run-1'));
     expect(await store.readHistory('run-1')).toEqual({ attempts: [], steps: [], receipts: [] });
   });
+
+  it('create 同时收到 codec 与显式历史时合并两路增量', async () => {
+    const root = mkRoot();
+    const store = new RunStateStore<TestSnapshot, TestHistory>({
+      dataDir: root,
+      lockDir: false,
+      snapshotCodec: {
+        split: (_current, next) => ({
+          snapshot: next,
+          history: { steps: [{ id: 'codec-step', attemptId: 'att-1', summary: 'codec' }] },
+        }),
+        join: state => state.snapshot,
+      },
+    });
+
+    await store.create(makeSnapshot('run-1'), {
+      history: { steps: [{ id: 'explicit-step', attemptId: 'att-1', summary: 'explicit' }] },
+    });
+
+    expect((await store.readHistoryLog('run-1', 'steps')).map(entry => entry.id))
+      .toEqual(['codec-step', 'explicit-step']);
+  });
 });
 
 describe('RunStateStore 未提交尾部隔离与稳定 ID 去重', () => {
@@ -255,6 +277,29 @@ describe('RunStateStore 未提交尾部隔离与稳定 ID 去重', () => {
       history: { attempts: [{ id: 'att-1', attempt: 1, status: 'failed' }] },
     })).rejects.toMatchObject({ name: 'RunStateConflictError', reason: 'history-id' });
     expect((await restarted.readHistoryLog('run-1', 'attempts'))[0]?.status).toBe('succeeded');
+  });
+
+  it('显式历史重试在 64KiB 尾窗外仍按稳定 ID 幂等并拒绝异内容冲突', async () => {
+    const root = mkRoot();
+    const store = makeStore(root);
+    const first = { id: 'step-old', attemptId: 'att-1', summary: 'x'.repeat(70 * 1024) };
+    await store.create(makeSnapshot('run-1'), {
+      history: {
+        steps: [first, { id: 'step-latest', attemptId: 'att-1', summary: 'latest' }],
+      },
+    });
+
+    await store.updateWithHistory('run-1', current => ({ snapshot: current.snapshot }), {
+      history: { steps: [first] },
+    });
+    expect((await store.readHistoryLog('run-1', 'steps')).map(entry => entry.id))
+      .toEqual(['step-old', 'step-latest']);
+
+    await expect(store.updateWithHistory('run-1', current => ({ snapshot: current.snapshot }), {
+      history: { steps: [{ ...first, summary: 'conflicting retry' }] },
+    })).rejects.toMatchObject({ name: 'RunStateConflictError', reason: 'history-id' });
+    expect((await store.readHistoryLog('run-1', 'steps')).map(entry => entry.id))
+      .toEqual(['step-old', 'step-latest']);
   });
 
   it('state rename 后故障（afterRename）：历史与水位已提交可见，重启可继续提交', async () => {
