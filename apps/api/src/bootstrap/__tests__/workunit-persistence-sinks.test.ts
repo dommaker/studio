@@ -41,10 +41,16 @@ describe('WorkUnit persistence sinks', () => {
       snapshot,
     );
 
+    const bounded = {
+      ...snapshot,
+      attemptSummary: { count: 0, maxAttempt: 0, lastAssignmentId: null, totals: { tokenCount: 0, transcriptCount: 0, progressCount: 0, evidenceCount: 0 } },
+      effectSummary: { total: 0, byStatus: {} },
+      receiptSummary: { byOutcome: {}, recoveryChecks: 0, duplicatesPrevented: 0 },
+    };
     await expect((await workUnitSnapshotReader()).list({ id: snapshot.id })).resolves.toEqual([snapshot]);
-    await expect((await workUnitSnapshotReader()).listCurrent()).resolves.toEqual([snapshot]);
+    await expect((await workUnitSnapshotReader()).listCurrent()).resolves.toEqual([bounded]);
     expect((await workUnitObservationReader()).getVersion()).toBe(getWorkUnitStore().getIndexVersion());
-    await expect((await workUnitObservationReader()).list()).resolves.toEqual([snapshot]);
+    await expect((await workUnitObservationReader()).list()).resolves.toEqual([bounded]);
     expect(await workUnitEventLogReader()).toBe(getWorkUnitEventLogReader());
     expect(await workUnitLeasePort()).not.toHaveProperty('flushWorkUnitLeases');
   });

@@ -21,7 +21,7 @@ import { initChannels } from './channels.js';
 import { registerScanHandlers } from './handlers.js';
 import { createHttpServer, installErrorHandlers, listen, registerShutdown } from './lifecycle.js';
 import { startTunnelIfEnabled } from './tunnel.js';
-import { markReady } from './readiness.js';
+import { markReady, reportCapabilityStatus } from './readiness.js';
 import { registerModuleSinks } from './module-sinks.js';
 import { registerKnowledgeAdapters } from './knowledge.js';
 import { logger } from '@dommaker/studio-shared/node';
@@ -30,23 +30,42 @@ export async function bootstrap(): Promise<void> {
   initConfig();
   // P2-b：钉定进程级 FileStore（core/store.ts）——必须先于一切消费（迁移/路由/service），
   // 此后 apps/api 与 packages 共享同一实例；消费方一律函数内 getStore()，禁 import 期捕获。
-  initStore();
+  try {
+    initStore();
+    reportCapabilityStatus('coreWrite', 'ok');
+  } catch (error) {
+    reportCapabilityStatus('coreWrite', 'failed', error);
+    throw error;
+  }
   // Knowledge adapter 在路由流量前显式注册，保证重启后存量 pending 提案可审批。
   registerKnowledgeAdapters();
   // Phase 5 SCC 第一刀：装配期注入跨模块 sink（auth 审计 → audit-logs），须在路由流量前完成
   registerModuleSinks();
+  const standby = process.env.STUDIO_AGENT_LOOP_ENABLED === 'false';
   try {
-    await runDataMigrations();
-    await reconcileWorkUnitIndex();
-    await seedBuiltinSkillsStep();
+    try {
+      await runDataMigrations();
+      reportCapabilityStatus('migrations', 'ok');
+    } catch (error) {
+      reportCapabilityStatus('migrations', 'failed', error);
+      throw error;
+    }
+    try {
+      await reconcileWorkUnitIndex();
+      reportCapabilityStatus('runRecovery', 'ok');
+    } catch (error) {
+      reportCapabilityStatus('runRecovery', 'failed', error);
+      throw error;
+    }
+    if (!standby) await seedBuiltinSkillsStep();
 
-    startWarmupTasks();
+    startWarmupTasks({ standby });
 
     // 注册路由
     await registerRoutes();
     logger.info('Routes registered');
 
-    startPostRoutesWarmup();
+    startPostRoutesWarmup({ standby });
 
     // 创建 HTTP 服务器
     const server = createHttpServer(app);
@@ -62,7 +81,7 @@ export async function bootstrap(): Promise<void> {
     registerShutdown(server);
 
     // ── 核心服务 ──
-    await startCoreServices();
+    await startCoreServices({ standby });
 
     // ── AS-026: AgentLoop per AgentProfile（含事件订阅 bridges）──
     await startAgentLoops();
@@ -71,10 +90,10 @@ export async function bootstrap(): Promise<void> {
     await initChannels();
 
     // ── #363: 存量空实例目录一次性清扫 ──
-    await sweepEmptyAgentDirs();
+    await sweepEmptyAgentDirs({ standby });
 
     // ── Trigger EXECUTE handler 注册 ──
-    await registerScanHandlers();
+    await registerScanHandlers({ standby });
 
     // ── 全量就绪点：/readyz 由此翻 200（listen 前移后 deploy 健康检查以 readiness 为准）──
     markReady();

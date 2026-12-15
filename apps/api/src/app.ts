@@ -16,7 +16,7 @@ import { buildRouteTable } from './route-registry.js';
 import { mountApiDocs } from './openapi/index.js';
 import { isAllowedOrigin } from './cors-origin.js';
 import { apiRateLimit } from './middleware/rate-limit.js';
-import { isReady, readyTimestamp } from './bootstrap/readiness.js';
+import { getReadinessSnapshot } from './bootstrap/readiness.js';
 import { localNetworkGuard } from './middleware/local-network.js';
 import { streamTicketAuth } from './middleware/stream-ticket.js';
 import { isTrustedReverseProxy, shouldEnableLurkWall } from './bootstrap/exposure-policy.js';
@@ -63,11 +63,13 @@ app.get('/health', (req: any, res: any) => {
 // Readiness（免认证）——全量就绪口径：bootstrap 初始化链尾 markReady() 后才 200，
 // 此前 503。listen 前移（ff546ba9）后端口可服务 ≠ 全量就绪，deploy 健康检查以本
 // 端点为准（判绿即真实可交付流量），/health 只作 liveness。见 bootstrap/readiness.ts
+// M4：必需能力失败仍 503；执行/可选能力失败保留 200 soft start，但 status='degraded'。
 app.get('/readyz', (req: any, res: any) => {
-  if (isReady()) {
-    res.json({ status: 'ready', timestamp: readyTimestamp() });
+  const snapshot = getReadinessSnapshot();
+  if (!snapshot.ready) {
+    res.status(503).json(snapshot);
   } else {
-    res.status(503).json({ status: 'starting' });
+    res.json(snapshot);
   }
 });
 

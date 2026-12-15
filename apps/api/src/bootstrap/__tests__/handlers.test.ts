@@ -96,4 +96,10 @@ describe('registerScanHandlers', () => {
     spies.failOnRegister.value = true;
     await expect(registerScanHandlers()).resolves.toBeUndefined();
   });
+
+  it('standby：保留 evolution 审批 adapter 构造，但不注册任何会写运行态的 EXECUTE scan handler', async () => {
+    await registerScanHandlers({ standby: true });
+    expect(registry.size).toBe(0);
+    expect(spies.getEvolutionService).toHaveBeenCalled();
+  });
 });

@@ -60,6 +60,8 @@ vi.mock('../tunnel.js', () => ({
 }));
 vi.mock('../readiness.js', () => ({
   markReady: () => calls.push('markReady'),
+  reportCapabilityStatus: (name: string, status: string, error?: unknown) =>
+    calls.push(`capability:${name}:${status}${error ? `:${String(error)}` : ''}`),
 }));
 vi.mock('../module-sinks.js', () => ({
   registerModuleSinks: () => calls.push('registerModuleSinks'),
@@ -97,10 +99,13 @@ describe('bootstrap 装配', () => {
     await bootstrap();
     expect(calls).toEqual([
       'initConfig',
+      'capability:coreWrite:ok',
       'registerKnowledgeAdapters',
       'registerModuleSinks',
       'runDataMigrations',
+      'capability:migrations:ok',
       'reconcileWorkUnitIndex',
+      'capability:runRecovery:ok',
       'seedBuiltinSkillsStep',
       'startWarmupTasks',
       'registerRoutes',
@@ -117,21 +122,40 @@ describe('bootstrap 装配', () => {
       'registerScanHandlers',
       'markReady',
     ]);
+    expect(calls).toContain('capability:coreWrite:ok');
+    expect(calls).toContain('capability:migrations:ok');
+    expect(calls).toContain('capability:runRecovery:ok');
     expect(processExitSpy).not.toHaveBeenCalled();
   });
 
-  it('数据区迁移失败 = 拒启：exit(1)，后续步骤不执行', async () => {
+  it('数据区迁移失败 = 拒启：登记必需能力失败 + exit(1)，后续步骤不执行', async () => {
     state.migrationsError = new Error('MigrationError: boom');
     await bootstrap();
-    expect(calls).toEqual(['initConfig', 'registerKnowledgeAdapters', 'registerModuleSinks', 'runDataMigrations']);
+    expect(calls).toEqual([
+      'initConfig',
+      'capability:coreWrite:ok',
+      'registerKnowledgeAdapters',
+      'registerModuleSinks',
+      'runDataMigrations',
+      'capability:migrations:failed:Error: MigrationError: boom',
+    ]);
     expect(processExitSpy).toHaveBeenCalledWith(1);
     expect(runDataMigrations).toHaveBeenCalledOnce();
   });
 
-  it('RunState 启动扫描/恢复失败 = 拒启：exit(1)，不注册路由、不 listen、不开放写', async () => {
+  it('RunState 启动扫描/恢复失败 = 拒启：登记必需能力失败 + exit(1)，不注册路由、不 listen、不开放写', async () => {
     state.reconcileError = new Error('[WorkUnit] RunState 启动扫描/恢复失败，拒绝启动: corrupt state.json');
     await bootstrap();
-    expect(calls).toEqual(['initConfig', 'registerKnowledgeAdapters', 'registerModuleSinks', 'runDataMigrations', 'reconcileWorkUnitIndex']);
+    expect(calls).toEqual([
+      'initConfig',
+      'capability:coreWrite:ok',
+      'registerKnowledgeAdapters',
+      'registerModuleSinks',
+      'runDataMigrations',
+      'capability:migrations:ok',
+      'reconcileWorkUnitIndex',
+      'capability:runRecovery:failed:Error: [WorkUnit] RunState 启动扫描/恢复失败，拒绝启动: corrupt state.json',
+    ]);
     expect(processExitSpy).toHaveBeenCalledWith(1);
   });
 });

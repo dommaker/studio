@@ -8,13 +8,18 @@
 
 import { getChannelMessageStore } from '../core/store.js';
 import { mountSoftSteps, type SoftStep } from './soft-steps.js';
+import { reportCapabilityStatus } from './readiness.js';
 import { logger } from '@dommaker/studio-shared/node';
 
+// 全部 warmup 任务均会写共享数据根：知识消费探针/RKB seed/规则扫描/环境快照、
+// session 摘要 LLM 提取、知识冷启动导入、事件/审计日志 gzip 轮转删除、频道消息冷热归档。
+// standby 不挂载，避免与活动实例并发改写共享文件或产生学习副作用。
 const WARMUP_TASKS: readonly SoftStep[] = [
   {
     // knowledge 域冷启动任务组（同一 barrel 单次 import，各任务独立 catch 互不阻断）：
     // GAP-16 消费链完整性验证 / RKB Resolution Seed / G-002 规则扫描 / G-003 环境快照
     name: 'knowledge',
+    capability: 'knowledge',
     run: async () => {
       const { verifyConsumptionChain, resolutionService, ruleScanner, getEnvSnapper } = await import('../modules/knowledge/index.js');
       verifyConsumptionChain().catch(err => logger.warn('[ConsumptionChain] verify failed', { error: String(err) }));
@@ -34,6 +39,7 @@ const WARMUP_TASKS: readonly SoftStep[] = [
   {
     // P1b 知识冷启动导入（P2-d 刀7：knowledgeCurator 随知识维护 Agent 迁 agent-knowledge）
     name: 'agent-knowledge',
+    capability: 'knowledge',
     run: async () => {
       const { getKnowledgeCurator } = await import('../modules/agent-knowledge/index.js');
       getKnowledgeCurator().coldStartAll().catch(() => { /* non-blocking */ });
@@ -96,10 +102,16 @@ const POST_ROUTES_WARMUP: readonly SoftStep[] = [
   },
 ];
 
-export function startWarmupTasks(): void {
+export function startWarmupTasks(options?: { standby?: boolean }): void {
+  if (options?.standby) {
+    reportCapabilityStatus('knowledge', 'standby');
+    return;
+  }
   mountSoftSteps(WARMUP_TASKS);
 }
 
-export function startPostRoutesWarmup(): void {
+export function startPostRoutesWarmup(options?: { standby?: boolean }): void {
+  // local-workspace 会写 Workspace 记录并重扫本地 CLI，standby 跳过
+  if (options?.standby) return;
   mountSoftSteps(POST_ROUTES_WARMUP);
 }

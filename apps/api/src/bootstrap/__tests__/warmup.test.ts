@@ -81,4 +81,17 @@ describe('warmup 冷启动任务挂载', () => {
     expect(() => startPostRoutesWarmup()).not.toThrow();
     await vi.waitFor(() => expect(spies.ensureLocalWorkspace).toHaveBeenCalled());
   });
+
+  it('standby：不挂载任何写知识/学习提取/日志轮转/消息归档/Workspace 注册任务', async () => {
+    vi.useFakeTimers();
+    try {
+      for (const spy of Object.values(spies)) spy.mockClear();
+      expect(() => startWarmupTasks({ standby: true })).not.toThrow();
+      expect(() => startPostRoutesWarmup({ standby: true })).not.toThrow();
+      await vi.advanceTimersByTimeAsync(60_000);
+      for (const spy of Object.values(spies)) expect(spy).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

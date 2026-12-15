@@ -6,10 +6,13 @@
 import { runSoftSteps, type SoftStep } from './soft-steps.js';
 import { getStore } from '../core/store.js';
 
+// M4：除纯内存 WorkunitEventsBridge 外，其余订阅（Effect 恢复、评审派单、PMO 接力、
+// 记忆/Skill/蒸馏）均会写运行态。standby 实例只保留 standbySafe 项，避免第二个控制面写者。
 const EVENT_SUBSCRIPTIONS: readonly SoftStep[] = [
   {
     // #716：知识提取 Effect 启动恢复 + 完成 WU transcript 补扫。
     name: 'KnowledgeExtractionRecovery',
+    capability: 'knowledge',
     run: async () => {
       const service = (await import('../modules/knowledge/index.js')).getKnowledgeExtractionEffects(getStore());
       await service.recoverPending();
@@ -18,6 +21,7 @@ const EVENT_SUBSCRIPTIONS: readonly SoftStep[] = [
   {
     // #722：整体评审拒绝/最终交付失败的知识结果 Effect 启动恢复。
     name: 'KnowledgeOutcomeRecovery',
+    capability: 'knowledge',
     run: async () => {
       const service = (await import('../modules/knowledge/index.js')).getKnowledgeOutcomeEffects(getStore());
       await service.recoverPending();
@@ -26,11 +30,13 @@ const EVENT_SUBSCRIPTIONS: readonly SoftStep[] = [
   {
     // AC-4.1: ReviewDispatcher subscribes to workunit.status_changed
     name: 'ReviewDispatcher',
+    capability: 'review',
     run: async () => (await import('../modules/agent-loop/index.js')).getReviewDispatcher().subscribeToEvents(),
   },
   {
-    // WorkUnit 事件 → SSE（前端 WU 列表/抽屉实时刷新）
+    // WorkUnit 事件 → SSE（前端 WU 列表/抽屉实时刷新）；纯内存转发，不写运行态
     name: 'WorkunitEventsBridge',
+    standbySafe: true,
     run: async () => (await import('../modules/events/index.js')).initWorkunitEventsBridge(),
   },
   {
@@ -101,6 +107,9 @@ const EVENT_SUBSCRIPTIONS: readonly SoftStep[] = [
   },
 ];
 
-export async function initEventSubscriptions(): Promise<void> {
-  await runSoftSteps(EVENT_SUBSCRIPTIONS);
+export async function initEventSubscriptions(options?: { standby?: boolean }): Promise<void> {
+  const steps = options?.standby
+    ? EVENT_SUBSCRIPTIONS.filter((step) => step.standbySafe)
+    : EVENT_SUBSCRIPTIONS;
+  await runSoftSteps(steps);
 }

@@ -6,6 +6,7 @@
 
 import { getStore } from '../core/store.js';
 import { runSoftSteps } from './soft-steps.js';
+import { reportCapabilityStatus } from './readiness.js';
 import { logger } from '@dommaker/studio-shared/node';
 
 type ScanHandler = readonly [string, () => Promise<void>];
@@ -44,23 +45,34 @@ const SCAN_HANDLERS: readonly ScanHandler[] = [
   }],
 ];
 
-export async function registerScanHandlers(): Promise<void> {
-  await runSoftSteps([{ name: 'ScanHandlers', run: registerScanHandlersInner }]);
+export async function registerScanHandlers(options?: { standby?: boolean }): Promise<void> {
+  const standby = options?.standby === true;
+  await runSoftSteps([{
+    name: 'ScanHandlers',
+    ...(standby ? {} : { capability: 'queue' as const }),
+    run: () => registerScanHandlersInner(standby),
+  }]);
+  if (standby) reportCapabilityStatus('queue', 'standby');
 }
 
-async function registerScanHandlersInner(): Promise<void> {
-  const { registerExecuteHandler } = await import('../modules/triggers/index.js');
-  for (const [name, fn] of SCAN_HANDLERS) registerExecuteHandler(name, fn);
+async function registerScanHandlersInner(standby: boolean): Promise<void> {
+  if (!standby) {
+    const { registerExecuteHandler } = await import('../modules/triggers/index.js');
+    for (const [name, fn] of SCAN_HANDLERS) registerExecuteHandler(name, fn);
+  }
   // ── E1 约束进化（vision §6）：evolution-scan handler + review-proposal adapter 注册（#623 正本卡片人审）──
   // 单次 import 两用：构造单例即注册 adapter（kind='evolution'）——保证通用审批端点
-  // /review-proposals/evolution/* 在首次扫描前已可分发；scan handler 闭包复用同一引用。
+  // /review-proposals/evolution/* 在首次扫描前已可分发（standby 也保留该只读 HTTP 装配）；
+  // 会写运行态的 EXECUTE scan handler 仅活动实例注册。
   const { getEvolutionService } = await import('../modules/evolution/index.js');
-  getEvolutionService();
+  const evolutionService = getEvolutionService();
+  if (standby) return;
+  const { registerExecuteHandler } = await import('../modules/triggers/index.js');
   registerExecuteHandler('evolution-scan', async () => {
     const { loadPmoBoundRepoPaths } = await import('../modules/projects/index.js');
     const repoRoots = await loadPmoBoundRepoPaths();
     for (const repoRoot of repoRoots) {
-      const result = await getEvolutionService().runScan(repoRoot);
+      const result = await evolutionService.runScan(repoRoot);
       if (result.created.length > 0) {
         logger.info(`[Evolution] Daily scan created ${result.created.length} proposal(s)`, { repoRoot });
       }

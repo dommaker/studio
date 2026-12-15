@@ -15,7 +15,7 @@ export function registerWorkUnitPersistencePorts(): void {
     },
     observation: {
       getVersion: () => store.getIndexVersion(),
-      list: () => store.getIndex(),
+      list: () => store.listBoundedSnapshots(),
     },
     events: getWorkUnitEventLogReader(),
     lease: {
