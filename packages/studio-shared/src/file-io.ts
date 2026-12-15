@@ -117,7 +117,7 @@ export function createFileIoFromCore(core: FileStoreCore): FileIo {
 }
 
 export { createFileStoreCore, type FileStoreCore };
-export { cacheSet, cloneCached, invalidateFileKey, invalidateRemovedPath, jsonCache, statMtimeMs } from './file-store/cache-primitives';
+export { cacheSet, cloneCached, invalidateFileKey, invalidateRemovedPath, jsonCache, sameCacheStamp, statCacheStamp, statMtimeMs } from './file-store/cache-primitives';
 export { LockTimeoutError } from './file-store/file-store-base';
 export type { AtomicWriteHooks, AtomicWriteOptions, FileStoreLockOptions } from './file-store/file-store-base';
 export { parseFrontmatter, serializeFrontmatter } from './frontmatter';

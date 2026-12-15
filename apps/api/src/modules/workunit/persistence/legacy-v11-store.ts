@@ -13,7 +13,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { FileStoreCore } from '@dommaker/studio-shared/file-io';
-import { jsonCache, cacheSet, statMtimeMs, cloneCached } from '@dommaker/studio-shared/file-io';
+import { jsonCache, cacheSet, statCacheStamp, sameCacheStamp, cloneCached } from '@dommaker/studio-shared/file-io';
 import { readMetricsBegin, emitReadMetric } from '@dommaker/studio-shared/read-metrics';
 import {
   applyWorkUnitFilter,
@@ -278,15 +278,15 @@ export class LegacyV11WorkUnitStore {
     const filePath = this.indexPath;
     const t = readMetricsBegin();
     const t0 = t?.() ?? 0;
-    const mtimeMs = await statMtimeMs(filePath);
+    const stamp = await statCacheStamp(filePath);
     const t1 = t?.() ?? 0;
-    if (mtimeMs === null) {
+    if (stamp === null) {
       jsonCache.delete(filePath);
       if (t) emitReadMetric({ file: filePath, op: 'readIndexForQuery', cacheHit: false, statMs: t1 - t0, readParseMs: 0, cloneMs: 0 });
       return null;
     }
     const hit = jsonCache.get(filePath);
-    if (hit && hit.mtimeMs === mtimeMs) {
+    if (hit && sameCacheStamp(hit, stamp)) {
       // 共享缓存数组上按引用选行（applyFilter 不 mutate），克隆只发生在命中子集上
       const matched = hit.value === null ? null : applyFilter(hit.value as WorkUnitSnapshot[], filter);
       const cached = cloneCached(matched) as WorkUnitSnapshot[] | null;
@@ -306,7 +306,7 @@ export class LegacyV11WorkUnitStore {
       }
     }
     const t2 = t?.() ?? 0;
-    cacheSet(jsonCache, filePath, { value, mtimeMs });
+    cacheSet(jsonCache, filePath, { value, ...stamp });
     const cloned = cloneCached(value === null ? null : applyFilter(value, filter)) as WorkUnitSnapshot[] | null;
     if (t) emitReadMetric({ file: filePath, op: 'readIndexForQuery', cacheHit: false, statMs: t1 - t0, readParseMs: t2 - t1, cloneMs: t() - t2 });
     return cloned;
