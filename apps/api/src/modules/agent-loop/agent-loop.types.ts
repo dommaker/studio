@@ -15,6 +15,10 @@ export interface StepResult {
   // 'skipped': B2 测试特征 WU 守卫 —— agentStep 已自行关闭 WU，recordResult 直接跳过
   action: ExecutionAction;
   summary: string;
+  /** M3（执行输出协议收紧）：输出分类——'action' = 显式合法 ACTION 行；
+   *  'default-progress' = 无 ACTION 的实质裸文本（合法回落，不计畸形）；
+   *  'malformed' = 含 ACTION 意图行但无法解析、或空白输出（有限重试后转人工）。 */
+  outputProtocol?: 'action' | 'default-progress' | 'malformed';
   /** A2A §4.1: DELEGATE 协议解析结果（action='delegate' 时存在） */
   delegate?: { targetName: string; scope: string };
   /** #279（决策 #250 D3）：NEED_INPUT 下一行 OPTIONS: 解析出的结构化选项，
@@ -38,6 +42,8 @@ export interface StepResult {
   transcriptRecorded?: boolean;
   /** #711：Agent 报告与工具事件派生的结构化步骤详情。 */
   stepRecord?: StepRecordDetails;
+  /** M5-3：context-overflow 滚动摘要的结构化落点（随 StepRecord 追加，不写旧 metadata.sessionSummary）。 */
+  sessionSummary?: string;
   /** #715：学习在最终守卫与 StepRecord 落库后消费原始执行结果和实际知识曝光。 */
   learningConversation?: { role: string; content: string }[];
   executionResult?: ExecutionResult;

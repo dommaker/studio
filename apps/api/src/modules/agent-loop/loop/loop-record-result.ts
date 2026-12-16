@@ -8,7 +8,7 @@
  * ARCH-05：只组合 ResultRecorderDeps；fencing 归 WuLeaseTracker，原子写归 ExecutionJournal。
  */
 import {
-  mergedWuView, postWuSystemMessage, workUnitSnapshotReader,
+  currentWorktree, mergedWuView, postWuSystemMessage, workUnitSnapshotReader,
   type WorkUnitData, type WorkUnitMetadata,
 } from '../../workunit/index.js';
 import type { MessageMeta } from '../../channels/index.js';
@@ -59,7 +59,7 @@ export class ResultRecorder {
             ? new Date(Date.now() - result.executionResult.totalDurationMs).toISOString()
             : undefined);
           for (const file of await listWorkspaceChangedFiles(
-            cwd, metadata.worktreeBaseBranch, metadata.docUpdateRequest.mode === 'review', stepStartedAt,
+            cwd, currentWorktree(metadata).worktreeBaseBranch, metadata.docUpdateRequest.mode === 'review', stepStartedAt,
           )) {
             modifiedFiles.add(file);
             gitModifiedFiles.add(file);

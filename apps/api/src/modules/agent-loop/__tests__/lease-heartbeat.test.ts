@@ -14,7 +14,7 @@ import { WorkUnitService } from '../../workunit/workunit-review.js';
 import { WU_LEASE_TTL_MS } from '../../workunit/workunit.types.js';
 import { registerWorkUnitReadPorts, resetWorkUnitReadPorts } from '../../workunit/index.js';
 import { startLeaseHeartbeat } from '../lease-heartbeat.js';
-import { getChannelConfigStore, getWorkUnitStore, initStore } from '../../../core/store.js';
+import { getAgentStore, getChannelConfigStore, getWorkUnitStore, initStore } from '../../../core/store.js';
 
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
@@ -57,6 +57,11 @@ afterEach(() => {
 });
 
 async function createClaimed(assigneeId: string) {
+  await getAgentStore().createState(assigneeId, {
+    id: assigneeId, roleId: 'role-1', sessionId: null, status: 'active',
+    currentWorkUnitId: null, startedAt: new Date().toISOString(), terminatedAt: null,
+    lastHeartbeat: null, metadata: null,
+  });
   const wu = await wuService.create({
     scope: '租约心跳任务', type: 'task', channelId,
     status: 'unassigned', // #126：task 默认落 pending（不可认领），显式置 unassigned

@@ -154,7 +154,6 @@ describe('#671: composeStepPrompt 全段产出快照（拆分前后逐字节等�
     const metadata = {
       pmoId: 'pmo-1',
       stepCount: 2,
-      progressLog: [{ step: 1, action: 'PROGRESS', summary: '搭好登录模块骨架' }],
       pendingReplies: ['人类回复：按方案 B 继续'],
       waitingQuestion: '要不要连带改掉旧登录入口？',
       commitGuardHint: '上次 COMPLETE 缺测试被提交守卫打回',
@@ -171,7 +170,10 @@ describe('#671: composeStepPrompt 全段产出快照（拆分前后逐字节等�
     } as any;
 
     const out = await composeStepPrompt(
-      { wu, metadata, isNewSession: true },
+      {
+        wu, metadata, isNewSession: true,
+        progressLog: [{ step: 1, action: 'PROGRESS', summary: '搭好登录模块骨架' }],
+      },
       {
         role,
         acceptedTypes: ['implement'],

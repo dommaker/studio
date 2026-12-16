@@ -136,7 +136,9 @@ describe('Assignee-aware claiming（observe 过滤）', () => {
     });
     const claimed = await wuService.claim(target!.workUnit.id, SELF_INSTANCE_ID);
     expect(claimed.status).toBe('active');
-    expect(claimed.assigneeId).toBe(SELF_INSTANCE_ID);
+    expect(claimed.assigneeId).toBe(SELF_ROLE_ID);
+    expect(claimed.assigneeRoleId).toBe(SELF_ROLE_ID);
+    expect(claimed.assigneeInstanceId).toBe(SELF_INSTANCE_ID);
 
     // 认领后进入 myActive（同一 loop 继续执行；F5 resume 亦经此路径拾取）
     const obs2 = await observe();
@@ -233,14 +235,14 @@ describe('Assignee-aware claiming（observe 过滤）', () => {
     expect(ids).toContain(independent.id);
   });
 
-  it('(e) myActive 作用域：仅拾取 assigneeId === 本实例 id 的 active/blocked WorkUnit', async () => {
+  it('(e) myActive 作用域：仅拾取 assigneeInstanceId === 本实例 id 的 active/blocked WorkUnit', async () => {
     const mine = await wuService.create({
       scope: '我的进行中任务', channelId: MY_CHANNEL, type: 'task',
-      status: 'active', assigneeId: SELF_INSTANCE_ID,
+      status: 'active', assigneeRoleId: SELF_ROLE_ID, assigneeInstanceId: SELF_INSTANCE_ID,
     });
     const others = await wuService.create({
       scope: '其他实例的进行中任务', channelId: MY_CHANNEL, type: 'task',
-      status: 'active', assigneeId: 'instance-other',
+      status: 'active', assigneeRoleId: OTHER_ROLE_ID, assigneeInstanceId: 'instance-other',
     });
 
     const obs = await observe();

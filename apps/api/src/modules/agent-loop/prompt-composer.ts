@@ -23,9 +23,9 @@ import { FileStore } from '@dommaker/studio-shared';
 import type { AgentProfileData } from '../agents/index.js';
 import { estimateTokens } from '@dommaker/harness';
 import { knowledgeService } from '../knowledge/index.js';
-import { loadRecoveryPacket, postWuSystemMessage, workUnitSnapshotReader } from '../workunit/index.js';
+import { currentWorktree, loadRecoveryPacket, postWuSystemMessage, workUnitSnapshotReader } from '../workunit/index.js';
 import { projectReadPort, resolvePmoProjectIdForWU } from '../requirements/index.js';
-import type { PresentedContextCursor, WorkUnitData, WorkUnitMetadata } from '../workunit/index.js';
+import type { PresentedContextCursor, ProgressLogEntry, WorkUnitData, WorkUnitMetadata } from '../workunit/index.js';
 import { buildContinuePrompt, buildReplyPrompt } from './agent-loop-parsers.js';
 import { metricsFileStore } from './agent-loop-events.js';
 import { getErrorMessage } from '../../utils/errors.js';
@@ -62,6 +62,8 @@ export interface PromptComposerCtx {
   isNewSession?: boolean;
   /** #714：调用方只在同一真实 CLI session 续用时传入已呈现游标。 */
   presentedCursor?: PresentedContextCursor;
+  /** M5-3：公开进度视图（由 progress-projection 从 StepRecord 派生；prompt 不读旧 metadata.progressLog）。 */
+  progressLog?: readonly ProgressLogEntry[];
 }
 
 /** prompt 组装外部依赖（loop 绑定状态下传；度量事件路径惰性解析，测试可改 env 生效）。 */
@@ -101,10 +103,11 @@ export interface ComposedStepPrompt {
 
 /** #713：评审 diff 在组装时从真实 worktree 读取；失败只保留 base/head 定位，不伪造空 diff。 */
 async function readReviewDiff(metadata: WorkUnitMetadata): Promise<string | null> {
-  const root = metadata.worktreePath ?? metadata.workspaceRoot;
-  const base = metadata.worktreeBaseBranch;
+  const worktree = currentWorktree(metadata);
+  const root = worktree.worktreePath ?? metadata.workspaceRoot;
+  const base = worktree.worktreeBaseBranch;
   if (!root || !base) return null;
-  const head = metadata.worktreeBranch ?? 'HEAD';
+  const head = worktree.worktreeBranch ?? 'HEAD';
   try {
     return await withDirectoryCapability(root, cwd => execFileAsync(
       'git', ['diff', '--no-ext-diff', `${base}...${head}`, '--'],
@@ -294,7 +297,7 @@ export async function composeStepPrompt(
   const companyId = projectId
     ? await projectReadPort().then(port => port.get(projectId)).then(project => project?.companyId).catch(() => null)
     : null;
-  const repo = metadata.worktreeBaseRepo ?? metadata.workspaceRoot ?? wu.projectPath
+  const repo = currentWorktree(metadata).worktreeBaseRepo ?? metadata.workspaceRoot ?? wu.projectPath
     ?? wu.mandate?.repositories[0]?.repo ?? undefined;
   const learningScope = { roleId: deps.role.id, companyId: companyId ?? undefined, projectId: projectId ?? undefined, repo };
 
@@ -360,6 +363,7 @@ export async function composeStepPrompt(
       metadata, ctx.isNewSession === true, budget,
       committedRecovery,
       { purpose: committedRecovery && purpose === 'implementation' ? 'recovery' : purpose, wu, diff },
+      ctx.progressLog ?? [],
     );
   });
 

@@ -1,5 +1,6 @@
 import { ensureWuWorktree, ensureBranchExists, getDefaultBranch } from '@dommaker/studio-agent';
 import type { WorkUnitData, WorkUnitMetadata } from '../../workunit/index.js';
+import { currentWorktree } from '../../workunit/index.js';
 import { resolvePmoBranchForWU, resolvePmoProjectIdForWU } from '../../requirements/index.js';
 import { getErrorMessage } from '../../../utils/errors.js';
 import { CODE_WORKTREE_TYPES } from '../wu-verification.js';
@@ -44,6 +45,7 @@ export async function resolveStepWorktree(
   // #157（T6）：analysis 原型单（建单显式 metadata.prototype=true）同样挂专属 worktree，
   // 分支前缀 prototype/（永不合并）；无标记的普通 analysis 行为逐字节不变。
   const cwdDeps = { getWuById: (wuId: string) => deps.workUnits.getById(wuId) };
+  const currentWorktreeMeta = currentWorktree(metadata);
   let workspaceRoot = resolveExecutionWorkspaceRoot(metadata);
   const wantsWuWorktree = CODE_WORKTREE_TYPES.has(wu.type)
     || (wu.type === 'analysis' && metadata.prototype === true);
@@ -68,9 +70,8 @@ export async function resolveStepWorktree(
           await ensureBranchExists({
             repoDir: capabilityRepo,
             branch: pmoResolution.branch,
-            baseBranch: typeof metadata.worktreeBaseBranch === 'string' && metadata.worktreeBaseBranch.length > 0
-              ? metadata.worktreeBaseBranch
-              : getDefaultBranch(capabilityRepo),
+            baseBranch: currentWorktreeMeta.worktreeBaseBranch
+              ?? getDefaultBranch(capabilityRepo),
           });
           pmoBaseBranch = pmoResolution.branch;
         }
@@ -78,14 +79,11 @@ export async function resolveStepWorktree(
           wuId: wu.id,
           repoDir: capabilityRepo,
           worktreesDir: resolveWorktreesDir(),
-          baseBranch: pmoBaseBranch
-            ?? (typeof metadata.worktreeBaseBranch === 'string' && metadata.worktreeBaseBranch.length > 0
-              ? metadata.worktreeBaseBranch
-              : undefined),
+          baseBranch: pmoBaseBranch ?? currentWorktreeMeta.worktreeBaseBranch,
           // #157（T6）：analysis 原型单分支 = prototype/<wuId>（永不合并）
           branchPrefix: wu.type === 'analysis' ? 'prototype' : undefined,
         });
-        if (metadata.worktreePath !== info.worktreePath) {
+        if (currentWorktreeMeta.worktreePath !== info.worktreePath) {
           metadataUpdates.worktreePath = info.worktreePath;
           metadataUpdates.worktreeBranch = info.branch;
           metadataUpdates.worktreeBaseBranch = info.baseBranch;

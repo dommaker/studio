@@ -12,6 +12,7 @@
  */
 import {
   WorkUnitSnapshotConflictError,
+  assignmentMatchesInstance,
   workUnitSnapshotReader,
   type WorkUnitData,
 } from '../workunit/index.js';
@@ -50,7 +51,7 @@ export class WuLeaseTracker {
     const assigneeId = this.deps.getAssigneeId();
     const claimedAt = wu.claimedAt?.toISOString();
     const assignmentId = expectedAssignmentId ?? wu.execution?.current?.id;
-    if (!assigneeId || !claimedAt || wu.assigneeId !== assigneeId) return;
+    if (!assigneeId || !claimedAt || !assignmentMatchesInstance(wu, assigneeId)) return;
     if (this.lease && this.lease.wuId === wu.id && this.lease.claimedAt === claimedAt
       && this.lease.assignmentId === assignmentId) return;
     this.stop();
@@ -85,7 +86,7 @@ export class WuLeaseTracker {
     const assigneeId = this.deps.getAssigneeId();
     if (!this.lease || this.lease.wuId !== wuId || !assigneeId) return true;
     const snap = (await (await workUnitSnapshotReader()).list({ id: wuId }))[0];
-    return !!snap && snap.assigneeId === assigneeId && snap.claimedAt === this.lease.claimedAt
+    return !!snap && assignmentMatchesInstance(snap, assigneeId) && snap.claimedAt === this.lease.claimedAt
       && (this.lease.assignmentId === undefined || snap.currentAssignmentId === this.lease.assignmentId);
   }
 

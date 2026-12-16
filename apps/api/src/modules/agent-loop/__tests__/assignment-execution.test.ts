@@ -242,8 +242,11 @@ describe('AgentLoop Assignment 执行轮次', () => {
     });
     const afterLateResult = await service.getById(claimed.id);
     expect(afterLateResult?.status).toBe('active');
-    expect(parseSnapshotMetadata(afterLateResult!)).toMatchObject({ sessionId: 'sess-old', stepCount: 1 });
-    expect(parseSnapshotMetadata(afterLateResult!)).not.toHaveProperty('staleWrite');
+    const afterMeta = parseSnapshotMetadata(afterLateResult!);
+    expect(afterMeta).toMatchObject({ stepCount: 1 });
+    expect(afterMeta.sessionId).toBeTruthy();
+    expect(afterMeta.sessionId).not.toBe('sess-old');
+    expect(afterMeta).not.toHaveProperty('staleWrite');
     expect(afterLateResult?.execution?.current?.id).toBe(result.assignmentId);
   });
 

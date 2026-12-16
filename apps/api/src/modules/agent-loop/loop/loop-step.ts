@@ -7,7 +7,14 @@
  * ARCH-05：输入为显式 StepContext，执行 id 由本类独占，依赖限 StepDeps。
  */
 import type { ExecutionResult } from '@dommaker/studio-agent';
-import { ExecutionJournal, parseWuMetadata, type WorkUnitData, type WorkUnitMetadata } from '../../workunit/index.js';
+import {
+  currentSessionMeta,
+  currentWorktree,
+  ExecutionJournal,
+  parseWuMetadata,
+  type WorkUnitData,
+  type WorkUnitMetadata,
+} from '../../workunit/index.js';
 import { resolveStudioEventsFile } from '@dommaker/studio-shared';
 import { knowledgeService } from '../../knowledge/index.js';
 import { runStepGuards } from '../step-guards.js';
@@ -65,19 +72,24 @@ export class StepRunner {
       { wu, metadata, workspaceRoot: worktree.workspaceRoot, traceId },
       deps,
     );
-    const { composed, composeDeps } = await composeAgentStepPrompt(
+    const { composed, composeDeps, progressLog } = await composeAgentStepPrompt(
       { target, wu, metadata, resumeSessionId, metadataUpdates },
       deps,
     );
     const session = issueStepSession({ wu, metadata, resumeSessionId, metadataUpdates });
     if (session.failure) return session.failure;
 
+    const mergedHot = currentWorktree({ ...metadata, ...metadataUpdates });
+    const mergedSession = currentSessionMeta({ ...metadata, ...metadataUpdates });
     const assignmentSnapshot = await deps.executionJournal.beginStep({
       wu,
       provider: taskProvider,
-      sessionId: resumeSessionId ?? session.newSessionId ?? undefined,
-      worktreePath: metadataUpdates.worktreePath ?? metadata.worktreePath,
-      worktreeBranch: metadataUpdates.worktreeBranch ?? metadata.worktreeBranch,
+      sessionId: resumeSessionId ?? session.newSessionId ?? mergedSession.sessionId,
+      cliSessionId: mergedSession.cliSessionId,
+      worktreePath: mergedHot.worktreePath,
+      worktreeBranch: mergedHot.worktreeBranch,
+      worktreeBaseBranch: mergedHot.worktreeBaseBranch,
+      worktreeBaseRepo: mergedHot.worktreeBaseRepo,
     });
     const assignmentId = assignmentSnapshot?.currentAssignmentId;
     if (!assignmentId) return { action: 'failed', summary: '执行轮次已失效，放弃本步写回' };
@@ -98,6 +110,7 @@ export class StepRunner {
       sessionsUsed: session.sessionsUsed,
       composed,
       composeDeps,
+      progressLog,
     }, {
       step: deps,
       setCurrentExecutionId: executionId => { this.currentExecutionId = executionId; },

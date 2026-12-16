@@ -196,34 +196,38 @@ describe('runStepRetry: session-resume-lost（#94 续用丢失降级）', () => 
 });
 
 describe('runStepRetry: context-overflow（#96 上下文溢出）', () => {
-  const overflowMetadata: WorkUnitMetadata = {
-    progressLog: [{ step: 1, action: 'progress', summary: '完成数据层', at: '2026-08-12T10:00:00Z' }],
-  };
+  const progressLog = [{ step: 1, action: 'progress', summary: '完成数据层', at: '2026-08-12T10:00:00Z' }];
 
   it('重试成功：摘要落盘、prompt = 重算（isNewSession:false）+ 摘要段、sessionCount+1、簿记落新号', async () => {
     const ctx = makeCtx({
       detail: OVERFLOW_DETAIL,
       firstResult: failureResult(OVERFLOW_DETAIL),
       resumeSessionId: null,
-      metadata: overflowMetadata,
+      progressLog,
     });
     const deps = makeDeps();
 
     const out = await runStepRetry(ctx, deps);
 
     expect(deps.execute).toHaveBeenCalledTimes(1);
-    // 摘要先于配额判定落盘（scope + progressLog）
-    expect(ctx.metadataUpdates.sessionSummary).toContain('实现登录功能');
-    expect(ctx.metadataUpdates.sessionSummary).toContain('完成数据层');
+    // M5-3：摘要随 StepResult.sessionSummary 落 StepRecord，不写 metadata 副本
+    expect(ctx.metadataUpdates).not.toHaveProperty('sessionSummary');
+    expect(out.kind).toBe('retried');
+    if (out.kind !== 'retried') return;
+    expect(out.sessionSummary).toContain('实现登录功能');
+    expect(out.sessionSummary).toContain('完成数据层');
     // prompt 重算：isNewSession=false（避免与 handoff 前序进展段重复），摘要段追加在后
     expect(deps.recomposePrompt).toHaveBeenCalledWith({ isNewSession: false });
     expect(ctx.task.prompt).toBe(
-      `RECOMPOSED-PROMPT\n\n## 会话摘要（上下文溢出）\n\n${ctx.metadataUpdates.sessionSummary}`,
+      `RECOMPOSED-PROMPT\n\n## 会话摘要（上下文溢出）\n\n${out.sessionSummary}`,
     );
     expect(ctx.metadataUpdates.sessionCount).toBe(2);
     expect(ctx.metadataUpdates.sessionId).toBe(NEW_SESSION_ID);
     expect(ctx.metadataUpdates.lastSessionResumed).toBe(false);
-    expect(out).toEqual({ kind: 'retried', result: SUCCESS_RESULT, sessionId: NEW_SESSION_ID });
+    expect(out).toEqual({
+      kind: 'retried', result: SUCCESS_RESULT, sessionId: NEW_SESSION_ID,
+      sessionSummary: expect.stringContaining('完成数据层'),
+    });
   });
 
   it('配额已满 → 摘要仍落盘 + terminal need_input，不再起新会话', async () => {
@@ -231,7 +235,7 @@ describe('runStepRetry: context-overflow（#96 上下文溢出）', () => {
       detail: OVERFLOW_DETAIL,
       firstResult: failureResult(OVERFLOW_DETAIL),
       resumeSessionId: null,
-      metadata: overflowMetadata,
+      progressLog,
       sessionsUsed: MAX_SESSIONS_PER_WU,
     });
     const deps = makeDeps();
@@ -239,9 +243,10 @@ describe('runStepRetry: context-overflow（#96 上下文溢出）', () => {
     const out = await runStepRetry(ctx, deps);
 
     expect(deps.execute).not.toHaveBeenCalled();
-    expect(typeof ctx.metadataUpdates.sessionSummary).toBe('string');
+    expect(ctx.metadataUpdates).not.toHaveProperty('sessionSummary');
     expect(out.kind).toBe('terminal');
     if (out.kind !== 'terminal') return;
+    expect(out.result.sessionSummary).toContain('实现登录功能');
     expect(out.result.action).toBe('need_input');
     expect(out.result.summary).toContain('上下文溢出且会话重建已达上限');
     expect(deps.recordFailureOutcome).toHaveBeenCalledWith(OVERFLOW_DETAIL);
@@ -255,7 +260,7 @@ describe('runStepRetry: context-overflow（#96 上下文溢出）', () => {
       detail: OVERFLOW_DETAIL,
       firstResult: failureResult(OVERFLOW_DETAIL),
       resumeSessionId: null,
-      metadata: overflowMetadata,
+      progressLog,
     });
     const deps = makeDeps({ execute: vi.fn().mockResolvedValue(retryFailure) });
 
@@ -263,13 +268,14 @@ describe('runStepRetry: context-overflow（#96 上下文溢出）', () => {
 
     expect(out.kind).toBe('terminal');
     if (out.kind !== 'terminal') return;
+    expect(out.result.sessionSummary).toContain('实现登录功能');
+    expect(ctx.metadataUpdates).not.toHaveProperty('sessionSummary');
     expect(out.result.action).toBe('need_input');
     expect(out.result.summary).toContain('上下文溢出');
     expect(out.result.summary).toContain('新会话带摘要重试一次仍失败');
     expect(deps.recordTokenEvent).toHaveBeenCalledWith(retryFailure);
     expect(deps.recordFailureOutcome).toHaveBeenCalledWith('Prompt is too long');
     expect(deps.emitFailedStep).toHaveBeenCalledWith('need_input', 'Prompt is too long', retryFailure);
-    expect(typeof ctx.metadataUpdates.sessionSummary).toBe('string');
     expect(ctx.metadataUpdates).not.toHaveProperty('sessionId');
     expect(ctx.metadataUpdates).not.toHaveProperty('lastSessionResumed');
     expect(ctx.metadataUpdates.sessionCount).toBe(2);

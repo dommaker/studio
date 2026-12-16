@@ -122,7 +122,7 @@ describe('#330: observe 扫描裁剪 + 事件驱动唤醒', () => {
   async function createBlockedWu(instanceId: string, ch: string | null) {
     return wuService.create({
       scope: '挂起等回复的任务', channelId: ch, type: 'task',
-      status: 'blocked', assigneeId: instanceId,
+      status: 'blocked', assigneeRoleId: mockRole.id, assigneeInstanceId: instanceId,
       metadata: { waitingForInput: true, waitingSince: new Date().toISOString() },
     });
   }

@@ -9,7 +9,7 @@ import os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
 import type { ExecutionResult } from '@dommaker/studio-agent';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
-import { getChannelConfigStore, initStore } from '../../../core/store.js';
+import { getAgentStore, getChannelConfigStore, initStore } from '../../../core/store.js';
 import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
 
 const { mockExecuteLightweight, mockStopProcessGroup } = vi.hoisted(() => ({
@@ -83,6 +83,11 @@ afterEach(async () => {
 });
 
 async function createClaimed(assigneeId: string) {
+  await getAgentStore().createState(assigneeId, {
+    id: assigneeId, roleId: mockRole.id, sessionId: null, status: 'active',
+    currentWorkUnitId: null, startedAt: new Date().toISOString(), terminatedAt: null,
+    lastHeartbeat: null, metadata: null,
+  });
   const wu = await wuService.create({
     scope: '租约任务', type: 'task', channelId, status: 'unassigned',
   });
@@ -98,12 +103,18 @@ describe('#178: recordResult fencing（易主即放弃回写 + 杀自身 CLI 进
     const executionId = agentLoop.currentExecutionId;
 
     await wuService.unclaim(claimed.id);
+    await getAgentStore().createState('inst-2', {
+      id: 'inst-2', roleId: mockRole.id, sessionId: null, status: 'active',
+      currentWorkUnitId: null, startedAt: new Date().toISOString(), terminatedAt: null,
+      lastHeartbeat: null, metadata: null,
+    });
     const reclaimed = await wuService.claim(claimed.id, 'inst-2');
     await agentLoop.recordResult({ workUnit: reclaimed }, { action: 'complete', summary: '做完了' });
 
     const after = (await wuService.getById(claimed.id))!;
     expect(after.status).toBe('active');
-    expect(after.assigneeId).toBe('inst-2');
+    expect(after.assigneeRoleId).toBe(mockRole.id);
+    expect(after.assigneeInstanceId).toBe('inst-2');
     const meta: WorkUnitMetadata = JSON.parse(after.metadata ?? '{}');
     expect(meta.stepCount).toBeUndefined();
     expect(mockStopProcessGroup).toHaveBeenCalledWith(executionId);
@@ -115,12 +126,18 @@ describe('#178: recordResult fencing（易主即放弃回写 + 杀自身 CLI 进
     agentLoop.ensureLease(claimed);
 
     await wuService.unclaim(claimed.id);
+    await getAgentStore().createState('inst-2', {
+      id: 'inst-2', roleId: mockRole.id, sessionId: null, status: 'active',
+      currentWorkUnitId: null, startedAt: new Date().toISOString(), terminatedAt: null,
+      lastHeartbeat: null, metadata: null,
+    });
     await wuService.claim(claimed.id, 'inst-2');
     await agentLoop.recordResult({ workUnit: claimed }, { action: 'need_input', summary: '等输入' });
 
     const after = (await wuService.getById(claimed.id))!;
     expect(after.status).toBe('active');
-    expect(after.assigneeId).toBe('inst-2');
+    expect(after.assigneeRoleId).toBe(mockRole.id);
+    expect(after.assigneeInstanceId).toBe('inst-2');
   });
 
   it('持有有效 → 回写与迁移照常（fencing 不误伤正常路径）', async () => {

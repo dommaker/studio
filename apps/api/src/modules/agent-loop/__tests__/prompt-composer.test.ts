@@ -708,7 +708,7 @@ describe('#91: composeStepPrompt 分段软定额 + 池内余量共享 + trim 埋
       await renderUntrimmed(
         'handoff',
         () => composeStepPrompt(
-          { wu: makeWu(), metadata: { stepCount: 25, progressLog: HANDOFF_FIXTURE } as any, isNewSession: true },
+          { wu: makeWu(), metadata: { stepCount: 25 } as any, isNewSession: true, progressLog: HANDOFF_FIXTURE },
           deps(makeRole()),
         ),
         o => o.prompt.slice(o.prompt.indexOf('## 前序进展')),
@@ -1051,12 +1051,12 @@ describe('#95: handoff 前序进展段', () => {
     resolveEventsFile: () => path.join(testDir, 'studio-events.jsonl'),
   });
 
+  const progressLog = [
+    { step: 1, action: 'progress', summary: '完成数据层', at: '2026-08-12T10:00:00Z' },
+    { step: 2, action: 'progress', summary: '完成接口层', at: '2026-08-12T10:05:00Z' },
+  ];
   const meta = (overrides: Record<string, unknown> = {}) => ({
     stepCount: 2,
-    progressLog: [
-      { step: 1, action: 'progress', summary: '完成数据层', at: '2026-08-12T10:00:00Z' },
-      { step: 2, action: 'progress', summary: '完成接口层', at: '2026-08-12T10:05:00Z' },
-    ],
     ...overrides,
   });
 
@@ -1072,7 +1072,7 @@ describe('#95: handoff 前序进展段', () => {
 
   it('续用不命中（isNewSession）+ stepCount>0 → prompt 含前序进展段（progressLog 逐条渲染）', async () => {
     const { prompt } = await composeStepPrompt(
-      { wu: makeWu(), metadata: meta() as any, isNewSession: true },
+      { wu: makeWu(), metadata: meta() as any, isNewSession: true, progressLog },
       deps(makeRole()),
     );
 
@@ -1083,7 +1083,7 @@ describe('#95: handoff 前序进展段', () => {
 
   it('续用命中（非新会话）→ 不注入前序进展段', async () => {
     const { prompt } = await composeStepPrompt(
-      { wu: makeWu(), metadata: meta() as any, isNewSession: false },
+      { wu: makeWu(), metadata: meta() as any, isNewSession: false, progressLog },
       deps(makeRole()),
     );
 
@@ -1092,7 +1092,7 @@ describe('#95: handoff 前序进展段', () => {
 
   it('stepCount=0（首步）→ 不注入前序进展段', async () => {
     const { prompt } = await composeStepPrompt(
-      { wu: makeWu(), metadata: meta({ stepCount: 0 }) as any, isNewSession: true },
+      { wu: makeWu(), metadata: meta({ stepCount: 0 }) as any, isNewSession: true, progressLog },
       deps(makeRole()),
     );
 
@@ -1101,7 +1101,7 @@ describe('#95: handoff 前序进展段', () => {
 
   it('errorType 存在 → 附「上一步失败」行（失败步不落 log 但注入失败行）', async () => {
     const { prompt } = await composeStepPrompt(
-      { wu: makeWu(), metadata: meta({ errorType: 'execution_failed' }) as any, isNewSession: true },
+      { wu: makeWu(), metadata: meta({ errorType: 'execution_failed' }) as any, isNewSession: true, progressLog },
       deps(makeRole()),
     );
 
@@ -1112,7 +1112,7 @@ describe('#95: handoff 前序进展段', () => {
 
   it('挂载位：base 之后、hint 之前', async () => {
     const { prompt } = await composeStepPrompt(
-      { wu: makeWu(), metadata: meta({ commitGuardHint: '有未提交改动' }) as any, isNewSession: true },
+      { wu: makeWu(), metadata: meta({ commitGuardHint: '有未提交改动' }) as any, isNewSession: true, progressLog },
       deps(makeRole()),
     );
 
@@ -1126,7 +1126,21 @@ describe('#95: handoff 前序进展段', () => {
 
   it('progressLog 空且无 errorType → 不注入（空段）', async () => {
     const { prompt } = await composeStepPrompt(
-      { wu: makeWu(), metadata: { stepCount: 2 } as any, isNewSession: true },
+      { wu: makeWu(), metadata: { stepCount: 2 } as any, isNewSession: true, progressLog: [] },
+      deps(makeRole()),
+    );
+
+    expect(prompt).not.toContain('## 前序进展');
+  });
+
+  it('只认投影 progressLog，不读旧 metadata.progressLog', async () => {
+    const { prompt } = await composeStepPrompt(
+      {
+        wu: makeWu(),
+        metadata: meta({ progressLog: progressLog }) as any,
+        isNewSession: true,
+        progressLog: [],
+      },
       deps(makeRole()),
     );
 

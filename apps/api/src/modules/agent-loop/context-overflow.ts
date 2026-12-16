@@ -4,11 +4,11 @@
  * 纯反应式：只在 CLI 回报溢出错误时触发，不建 token 记账/阈值预警预防层（预防层不建）。
  * 溢出反应链：溢出错误 → 会话滚动摘要落盘 → 新会话带摘要注入重试一次 → 再败 NEED_INPUT。
  *
- * 摘要来源 = wu.scope + metadata.progressLog（#95 成功步环形簿记）+ errorType ——
+ * 摘要来源 = wu.scope + progressLog（由 StepRecord 派生的公开进度视图）+ errorType ——
  * 「只摘要会话内对话历史」：progressLog 是会话内逐步 action summary 的滚动记录，
  * 不递归摘要（不 LLM 摘要摘要）、不建语义搜索（YAGNI，选最简可靠来源）。
  */
-import type { WorkUnitMetadata } from '../workunit/index.js';
+import type { ProgressLogEntry } from '../workunit/index.js';
 
 /**
  * 溢出错误识别正则（与 session-resume 的 RESUME_FAILURE_RE「会话不存在」是不同失败类型，别混）。
@@ -31,14 +31,18 @@ export const OVERFLOW_SUMMARY_HEADER = '## 会话摘要（上下文溢出）';
 /**
  * 会话滚动摘要：任务 scope + 已完成步骤（progressLog 旧→新）+ 上一步失败（errorType）。
  * 空 scope / 空 log / 无 errorType → 相应行省略；三者皆空 → 空串。
- * progressLog 条目逐字段窄断言（metadata 是 JSON 反序列化的 unknown，畸形条目跳过不渲染脏数据）。
+ * progressLog 条目逐字段窄断言（投影输出可能来自旧数据，畸形条目跳过不渲染脏数据）。
  */
-export function buildRollingSummary(scope: string | undefined, metadata: WorkUnitMetadata): string {
+export function buildRollingSummary(
+  scope: string | undefined,
+  progressLog: readonly ProgressLogEntry[],
+  errorType?: string,
+): string {
   const lines: string[] = [];
   if (scope && scope.trim().length > 0) {
     lines.push(`任务：${scope.trim()}`);
   }
-  const log = Array.isArray(metadata.progressLog) ? metadata.progressLog : [];
+  const log = Array.isArray(progressLog) ? progressLog : [];
   if (log.length > 0) {
     lines.push('已完成步骤：');
     for (const entry of log) {
@@ -48,8 +52,8 @@ export function buildRollingSummary(scope: string | undefined, metadata: WorkUni
       lines.push(`- 第 ${step} 步 [${action}]：${summary}`);
     }
   }
-  if (metadata.errorType) {
-    lines.push(`上一步执行失败（${metadata.errorType}）。`);
+  if (errorType) {
+    lines.push(`上一步执行失败（${errorType}）。`);
   }
   return lines.join('\n');
 }

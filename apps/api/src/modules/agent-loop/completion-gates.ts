@@ -38,7 +38,7 @@ import {
   type VerificationReconciliation,
 } from '../../core/wu-verification-policy.js';
 import { getStore } from '../../core/store.js';
-import { resolveWuRequiredChecks, type WorkUnitData, type WorkUnitMetadata } from '../workunit/index.js';
+import { currentWorktree, resolveWuRequiredChecks, type WorkUnitData, type WorkUnitMetadata } from '../workunit/index.js';
 import type { StepResult } from './agent-loop.js';
 import { writeStudioEvent } from '@dommaker/studio-shared';
 import { logger } from '@dommaker/studio-shared/node';
@@ -332,6 +332,7 @@ async function runSoftObservation(
   deps: CompletionGuardDeps,
 ): Promise<{ hint: string | null }> {
   const deadline = Date.now() + SOFT_CHECK_TOTAL_BUDGET_MS;
+  const worktree = currentWorktree(metadata);
   const loadCheckers = deps.loadCompletionCheckers ?? defaultLoadCompletionCheckers;
   const emit = deps.writeSoftCheckEvent ?? defaultWriteSoftCheckEvent;
 
@@ -351,12 +352,12 @@ async function runSoftObservation(
   // commit 类两 checker（tdd-chain / phase-format）仅圈定 CODE_WORKTREE_TYPES；
   // 无 worktreePath/baseBranch = 无提交集可判，静默跳过（不记事件）
   if (CODE_WORKTREE_TYPES.has(wu.type)
-    && typeof metadata.worktreePath === 'string' && metadata.worktreePath.length > 0
-    && typeof metadata.worktreeBaseBranch === 'string' && metadata.worktreeBaseBranch.length > 0) {
+    && worktree.worktreePath
+    && worktree.worktreeBaseBranch) {
     const readCommits = deps.readWuCommits ?? defaultReadWuCommits;
     let commits: CommitInput[] | null = null;
     try {
-      commits = await readCommits(metadata.worktreePath, metadata.worktreeBaseBranch);
+      commits = await readCommits(worktree.worktreePath, worktree.worktreeBaseBranch);
     } catch {
       commits = null;
     }
@@ -442,6 +443,7 @@ export async function runCompletionGuards(
   deps: CompletionGuardDeps,
 ): Promise<CompletionGuardOutcome> {
   const { wu, wuId, metadata, roleId } = ctx;
+  const worktree = currentWorktree(metadata);
   const dirty = deps.hasUncommittedChanges ?? hasUncommittedChanges;
   const headHash = deps.readHeadHash ?? readHeadHash;
   const verify = deps.runVerification ?? runWuVerification;
@@ -513,22 +515,22 @@ export async function runCompletionGuards(
   // diffEmptyCount ≥3 → blocked（模式同 verifyFailCount）。
   if (action === 'complete'
     && CODE_WORKTREE_TYPES.has(wu.type)
-    && typeof metadata.worktreePath === 'string' && metadata.worktreePath.length > 0
-    && typeof metadata.worktreeBaseBranch === 'string' && metadata.worktreeBaseBranch.length > 0) {
+    && worktree.worktreePath
+    && worktree.worktreeBaseBranch) {
     const countCommits = deps.countBranchCommits ?? countBranchCommits;
     let commitCount: number | null = null;
     try {
-      commitCount = await countCommits(metadata.worktreePath, metadata.worktreeBaseBranch);
+      commitCount = await countCommits(worktree.worktreePath, worktree.worktreeBaseBranch);
     } catch {
       commitCount = null;
     }
     if (commitCount === 0) {
       const failCount = (metadata.diffEmptyCount ?? 0) + 1;
       guardUpdates.diffEmptyCount = failCount;
-      guardUpdates.diffEmptyHint = `你报告了完成，但相对 ${metadata.worktreeBaseBranch} 没有任何提交内容（第 ${failCount} 次）。请实现并 commit，或说明为何无需改动`;
+      guardUpdates.diffEmptyHint = `你报告了完成，但相对 ${worktree.worktreeBaseBranch} 没有任何提交内容（第 ${failCount} 次）。请实现并 commit，或说明为何无需改动`;
       action = 'progress';
       notices.diffEmptyBlocked = failCount >= 3;
-      logger.info(`[AgentLoop] Diff guard: COMPLETE downgraded for ${wuId} (no commits since ${metadata.worktreeBaseBranch}, count ${failCount})`);
+      logger.info(`[AgentLoop] Diff guard: COMPLETE downgraded for ${wuId} (no commits since ${worktree.worktreeBaseBranch}, count ${failCount})`);
     } else if (commitCount !== null && (metadata.diffEmptyCount ?? 0) > 0) {
       guardUpdates.diffEmptyCount = 0; // 有提交内容 → 计数归零（与 verifyFailCount 同模式）
     }
@@ -562,9 +564,9 @@ export async function runCompletionGuards(
   // 完整通过 → verifyReport 落档 + l1 approved + 频道简报。无 worktree → 跳过（维持现状）。
   if (action === 'complete'
     && CODE_WORKTREE_TYPES.has(wu.type)
-    && typeof metadata.worktreePath === 'string' && metadata.worktreePath.length > 0) {
+    && worktree.worktreePath) {
     const requiredChecks = await loadRequiredChecks(wu, metadata, deps);
-    const outcome = await verify(wu, metadata, metadata.worktreePath, { requiredChecks });
+    const outcome = await verify(wu, metadata, worktree.worktreePath, { requiredChecks });
     const reconciliation = reconcileWuVerification({ required: requiredChecks, ...outcome });
     notices.verifyGuardRan = true;
     if (reconciliation.status !== 'passed') {

@@ -1,6 +1,7 @@
 import { randomUUID } from 'crypto';
 import type { AgentTask } from '@dommaker/studio-agent';
 import type { WorkUnitData, WorkUnitMetadata } from '../../workunit/index.js';
+import { currentSessionMeta } from '../../workunit/index.js';
 import { shouldResumeSession } from '../session-resume.js';
 import { MAX_SESSIONS_PER_WU } from '../step-retry-policy.js';
 import type { StepResult } from '../agent-loop.types.js';
@@ -34,7 +35,8 @@ export function resolveStepSession(input: StepSessionInput, deps: StepDeps): Ste
   // metadata.cliSessionId（CLI 真实会话号，无 id 文件可查 → 只判有无，编号失效由 CLI
   // 报错 + #94 降级链兜底）。无 CLI 会话号 = 新建——cwd 维度「接最新」已撤除（#637：
   // 非代码 WU 共享 cwd，交错执行静默接错别家会话）。
-  const resumeCandidateId = taskProvider === 'claude' ? metadata.sessionId : metadata.cliSessionId;
+  const sessionMeta = currentSessionMeta(metadata);
+  const resumeCandidateId = taskProvider === 'claude' ? sessionMeta.sessionId : sessionMeta.cliSessionId;
   const resumeSessionId = shouldResumeSession(taskProvider, resumeCandidateId, workspaceRoot)
     ? resumeCandidateId!
     : null;
@@ -44,7 +46,7 @@ export function resolveStepSession(input: StepSessionInput, deps: StepDeps): Ste
     provider: taskProvider,
     resumed: resumeSessionId !== null,
     cwd: workspaceRoot ?? null,
-    cliSessionId: metadata.cliSessionId ?? null,
+    cliSessionId: sessionMeta.cliSessionId ?? null,
     traceId,
   });
   return { taskProvider, resumeSessionId };
@@ -70,7 +72,7 @@ export function issueStepSession(input: StepSessionIssueInput): StepSessionIssue
   // B5（2026-08-03 token-burn issue P1-1，决策记录 #3）：每 WU 会话数上限。
   // 新建会话 = 从零重读 SKILL.md/探索文件 + 后续 step 全文重放，是最大的 token 放大器；
   // 超限转 need_input 等人工评估，替代静默重开。旧数据无 sessionCount 字段：已有 sessionId 的按已用 1 个计。
-  const sessionsUsed = metadata.sessionCount ?? (metadata.sessionId ? 1 : 0);
+  const sessionsUsed = metadata.sessionCount ?? (currentSessionMeta(metadata).sessionId ? 1 : 0);
   if (!resumeSessionId) {
     if (sessionsUsed >= MAX_SESSIONS_PER_WU) {
       logger.warn('[AgentLoop] Session limit reached — need human evaluation', {

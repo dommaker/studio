@@ -69,7 +69,7 @@ describe('#175: 认领/步失败频道发声（#55 决议）', () => {
     await getChannelConfigStore().create({
       id: channelId, name: '#175-test', type: 'rnd',
        defaultPath: null,
-      discordChannelId: null, discordWebhookUrl: null, members: '[]',
+      discordChannelId: null, discordWebhookUrl: null, members: '["role-175"]',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     });
     agentLoop = new AgentLoop(mockRole, fileStore, {
@@ -119,7 +119,10 @@ describe('#175: 认领/步失败频道发声（#55 决议）', () => {
     expect(ok).toBe(true);
     const after = (await wuService.getById(wu.id))!;
     expect(after.status).toBe('active');
-    expect(after.assigneeId).toBe('instance-175');
+    // M5-1 归属三元组：assigneeId 写角色别名，实例落 assigneeInstanceId。
+    expect(after.assigneeId).toBe(mockRole.id);
+    expect(after.assigneeRoleId).toBe(mockRole.id);
+    expect(after.assigneeInstanceId).toBe('instance-175');
 
     const msgs = await channelMessages(wu.id);
     expect(msgs).toHaveLength(1);

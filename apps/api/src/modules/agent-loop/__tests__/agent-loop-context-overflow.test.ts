@@ -130,7 +130,8 @@ describe('#96: CLI 上下文溢出纯反应式策略', () => {
     expect(taskAt(1).prompt).toContain('完成数据层');
     expect(step.action).toBe('progress');
     expect(step.metadataUpdates?.sessionCount).toBe(2);
-    expect(step.metadataUpdates?.sessionSummary).toContain('实现登录功能');
+    expect(step.metadataUpdates).not.toHaveProperty('sessionSummary');
+    expect(step.sessionSummary).toContain('实现登录功能');
   });
 
   it('新建会话（首步后）溢出 → 同样落盘摘要并重试一次', async () => {
@@ -145,7 +146,8 @@ describe('#96: CLI 上下文溢出纯反应式策略', () => {
     expect(mockExecuteLightweight).toHaveBeenCalledTimes(2);
     expect(step.action).toBe('progress');
     expect(step.metadataUpdates?.sessionCount).toBe(2);
-    expect(typeof step.metadataUpdates?.sessionSummary).toBe('string');
+    expect(step.metadataUpdates).not.toHaveProperty('sessionSummary');
+    expect(typeof step.sessionSummary).toBe('string');
     expect(taskAt(1).prompt).toContain('## 会话摘要（上下文溢出）');
   });
 
@@ -188,7 +190,7 @@ describe('#96: CLI 上下文溢出纯反应式策略', () => {
     expect(mockExecuteLightweight).toHaveBeenCalledTimes(1);
     expect(step.action).toBe('need_input');
     expect(step.summary).toContain('会话重建已达上限');
-    expect(typeof step.metadataUpdates?.sessionSummary).toBe('string');
+    expect(typeof step.sessionSummary).toBe('string');
     expect(step.metadataUpdates).not.toHaveProperty('sessionCount');
   });
 
@@ -203,6 +205,7 @@ describe('#96: CLI 上下文溢出纯反应式策略', () => {
     expect(mockExecuteLightweight).toHaveBeenCalledTimes(1);
     expect(step.action).toBe('failed');
     expect(step.metadataUpdates).not.toHaveProperty('sessionSummary');
+    expect(step.sessionSummary).toBeUndefined();
   });
 
   it('#95 收口：续用降级（会话不存在）且会话配额已满 → 直接 NEED_INPUT，不再绕过 MAX 起新会话', async () => {

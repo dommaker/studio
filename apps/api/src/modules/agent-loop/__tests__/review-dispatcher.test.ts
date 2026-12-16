@@ -192,6 +192,8 @@ describe('ReviewDispatcher (AC-4.1 ~ AC-4.5 + F4)', () => {
     expect(child!.scope).toContain('+code-review');
     expect(child!.scope).toContain('needs-info');
     expect(child!.scope).toContain('REVIEW_RESULT');
+    // M3：契约收紧——缺失/损坏/verdict 非法一律转人工，不按关键词猜测结论
+    expect(child!.scope).toContain('关键词猜测');
     const meta = metaOf(child!.metadata);
     expect(meta.reviewInput).toEqual({ mode: 'diff-only', skill: 'code-review' });
   });
@@ -498,6 +500,37 @@ describe('ReviewDispatcher (AC-4.1 ~ AC-4.5 + F4)', () => {
       expect.objectContaining({ id: parent.id }),
       expect.stringContaining('转人工'),
       expect.objectContaining({ milestone: true, fileStore }),
+    );
+  });
+
+  it('M3: child done + verdict=needs-info -> 父保持 in_review，结构化转人工（不是 reject 打回）', async () => {
+    const { parent, child } = await createParentAndReview('实现功能 F2', executorProfile.id);
+    expect(child).toBeDefined();
+
+    await wuService.transitionStatus(child!.id, 'active');
+    await wuService.transitionStatus(child!.id, 'in_review');
+    const reviewReport = { verdict: 'needs-info' as const, approved: false, reason: 'diff 取不到基线' };
+    await new ExecutionJournal().recordStepResult({
+      wu: child!, metadata: {}, action: 'progress',
+      result: { action: 'progress', summary: 'seed needs-info report', metadataUpdates: { reviewReport } },
+      guardUpdates: {}, freshnessUpdates: {},
+      bookkeeping: { stepCount: 1, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
+    });
+    await wuService.transitionStatus(child!.id, 'done');
+    await dispatcher.waitForSettled();
+
+    // needs-info = 评审上下文不足，父 WU 保持 in_review 等人工，不走 reviewRejected 返工
+    const updatedParent = await wuService.getById(parent.id);
+    expect(updatedParent!.status).toBe('in_review');
+    expect(mockPostWuSystemMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ id: parent.id }),
+      expect.stringContaining('needs-info'),
+      expect.objectContaining({ milestone: true, fileStore }),
+    );
+    expect(mockPostWuSystemMessage).not.toHaveBeenCalledWith(
+      expect.objectContaining({ id: parent.id }),
+      expect.stringContaining('已退回返工'),
+      expect.anything(),
     );
   });
 

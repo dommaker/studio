@@ -7,9 +7,13 @@
  */
 import { parseChannels } from '../../../core/persistence/string-array-codec.js';
 import {
-  claimWorkUnitAndAnnounce, ExecutionJournal, parseWuMetadata, withBlockedCta,
+  claimWorkUnitAndAnnounce, ExecutionJournal, getWorkQueue, parseWuMetadata, snapshotToData, withBlockedCta,
+  type WorkQueue,
+  type WorkQueueClaimFailCode,
   type WorkUnitData,
+  hasDesignatedRole,
 } from '../../workunit/index.js';
+import { isSharedPoolCandidate } from './fairness.js';
 import { isSystemRole } from '../../../core/system-role.js';
 import { agentProfileReadPort } from '../../agents/index.js';
 import { writeStudioEvent } from '@dommaker/studio-shared';
@@ -18,8 +22,19 @@ import { judgeClaimFitness, parseUnfitRoles } from '../claim-fitness.js';
 import type { ClaimDeps } from './loop-deps.js';
 import { logger } from '@dommaker/studio-shared/node';
 
+export interface LoopClaimOutcome {
+  readonly ok: boolean;
+  readonly code?: WorkQueueClaimFailCode;
+}
+
 export class LoopClaim {
-  constructor(private readonly deps: ClaimDeps) {}
+  constructor(
+    private readonly deps: ClaimDeps,
+    /** M6-2：认领权威入口（缺省生产 getWorkQueue）；测试可注入错误码。 */
+    private readonly queue?: Pick<WorkQueue, 'claim'>,
+    /** M6-2：共同候选 CAS 成功后推进共享公平游标。 */
+    private readonly onCommonClaimed?: () => void,
+  ) {}
 
   /**
    * #175（#55 决策 1）：认领即发声 —— 每次成功认领在 WU 线程发一条普通系统消息
@@ -27,21 +42,44 @@ export class LoopClaim {
    * 后的再认领走同一路径同样发声，与「已释放回池」消息配对成完整叙事。
    * 系统通知待遇：不过 §4.2 发言层新鲜度检查、不带里程碑 meta；
    * 发帖失败只记日志，绝不阻断认领后的执行。
-   * #445（spec #441）：原语提升为 workunit/claim-announce（REST claim 端点同路径），
-   * 本方法仅为 loop 语义的薄封装（失败 → false 走重试）。
+   * M6-2：认领 CAS 统一经 WorkQueue.claim 门面（错误码统一），公告仍复用
+   * workunit/claim-announce 原语（单赢家、audit、系统消息语义不变）。
    * @returns 认领是否成功（竞争失败 → false，调用方走重试）
    */
   async claimAndAnnounce(workUnit: WorkUnitData): Promise<boolean> {
+    return (await this.claimAndAnnounceResult(workUnit)).ok;
+  }
+
+  async claimAndAnnounceResult(workUnit: WorkUnitData): Promise<LoopClaimOutcome> {
     const deps = this.deps;
+    const instanceId = deps.getInstance()?.id;
+    if (!instanceId) return { ok: false, code: 'NOT_CLAIMABLE' };
+    const queue = (this.queue ?? getWorkQueue()) as Pick<WorkQueue, 'claim'>;
+    let failureCode: WorkQueueClaimFailCode | null = null;
     try {
-      await claimWorkUnitAndAnnounce(workUnit.id, deps.getInstance()!.id, deps.role.name, {
-        wuService: deps.workUnits,
+      await claimWorkUnitAndAnnounce(workUnit.id, instanceId, deps.role.name, {
+        wuService: {
+          claim: async (wuId, claimerId) => {
+            const result = await queue.claim({
+              workUnitId: wuId,
+              instanceId: claimerId,
+              roleId: deps.role.id,
+              expectedUpdatedAt: workUnit.updatedAt.toISOString(),
+            });
+            if (!result.ok) {
+              failureCode = result.code;
+              throw new Error(result.message ?? result.code);
+            }
+            return snapshotToData(result.wu);
+          },
+        },
         fileStore: deps.fileStore,
       });
     } catch {
-      return false;
+      return { ok: false, ...(failureCode ? { code: failureCode } : {}) };
     }
-    return true;
+    if (isSharedPoolCandidate(workUnit)) this.onCommonClaimed?.();
+    return { ok: true };
   }
 
   /**
@@ -53,7 +91,7 @@ export class LoopClaim {
    */
   async ensureClaimFit(wu: WorkUnitData): Promise<boolean> {
     const deps = this.deps;
-    if (wu.assigneeId) return true;
+    if (hasDesignatedRole(wu)) return true;
     // 2026-09-25 判定台账：计时 + 结构化事件（agent:claim_fitness）落 studio-events.jsonl，
     // 作为后续优化（生产侧路由/单候选豁免/轻模型）的数据源——判定频次、判 no 率、
     // 时延分布、按角色/wu.type 切片均可离线对齐。fire-and-forget，不写失败不阻断认领。

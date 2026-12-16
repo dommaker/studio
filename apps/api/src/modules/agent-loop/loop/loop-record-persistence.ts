@@ -1,5 +1,5 @@
 import { withAttestation } from '@dommaker/studio-shared';
-import { resolveWuRequiredChecks, type WorkUnitData, type WorkUnitMetadata, type WorkUnitSnapshot } from '../../workunit/index.js';
+import { currentWorktree, resolveWuRequiredChecks, type WorkUnitData, type WorkUnitMetadata, type WorkUnitSnapshot } from '../../workunit/index.js';
 import { CODE_WORKTREE_TYPES, runWuVerification } from '../wu-verification.js';
 import { reconcileWuVerification } from '../../../core/wu-verification-policy.js';
 import { prepareRecordBookkeeping } from '../result-bookkeeping.js';
@@ -64,11 +64,12 @@ export async function persistResultBookkeeping(
   // 完整通过才写 verifyReport + l1 approved，否则清除旧 verifyReport 并落 l1 rejected（仍进 in_review 交人工）。
   const stepLimit = stepSafetyLimit(wu.type);
   const forceClosing = stepLimit !== null && stepCount > stepLimit;
+  const worktreePath = currentWorktree(metadata).worktreePath;
   if (forceClosing && !notices.verifyGuardRan
     && CODE_WORKTREE_TYPES.has(wu.type)
-    && typeof metadata.worktreePath === 'string' && metadata.worktreePath.length > 0) {
+    && worktreePath) {
     const requiredChecks = await resolveWuRequiredChecks(wu, deps.fileStore);
-    const outcome = await runWuVerification(wu, metadata, metadata.worktreePath, { requiredChecks });
+    const outcome = await runWuVerification(wu, metadata, worktreePath, { requiredChecks });
     const reconciliation = reconcileWuVerification({ required: requiredChecks, ...outcome });
     if (reconciliation.status === 'passed') {
       guardUpdates.verifyReport = {

@@ -1,13 +1,13 @@
 import { parseStreamEvents, extractCliSessionId } from '@dommaker/studio-shared';
 import { estimateTokens } from '@dommaker/harness';
 import type { AgentTask, ExecutionResult } from '@dommaker/studio-agent';
-import { workUnitSnapshotReader, type StepRecordDetails, type WorkUnitData, type WorkUnitMetadata } from '../../workunit/index.js';
+import { currentWorktree, workUnitSnapshotReader, type ProgressLogEntry, type StepRecordDetails, type WorkUnitData, type WorkUnitMetadata } from '../../workunit/index.js';
 import { writeStudioEvent, resolveStudioEventsFile } from '@dommaker/studio-shared';
 import { getErrorMessage } from '../../../utils/errors.js';
 import { emitExecutionStepEvent, emitExecutionStreamLine, emitExecutionStreamStepStart } from '../execution-step-events.js';
 import { harvestCompletionMetadata } from '../completion-harvest.js';
 import type { StepResult, Target } from '../agent-loop.types.js';
-import { parseAgentOutput, stepActivityFromEvents } from '../agent-loop-parsers.js';
+import { parseAgentOutput, malformedOutputLimit, stepActivityFromEvents } from '../agent-loop-parsers.js';
 import {
   resolveRealUsage, writeWorkunitTokenEvent,
   resolveToolTraceFile, writeToolCallEvents, type RealUsage,
@@ -48,6 +48,8 @@ export interface StepExecutionInput {
   sessionsUsed: number;
   composed: ComposedStepPrompt;
   composeDeps: PromptComposerDeps;
+  /** M5-3：prompt 同源的 StepRecord 进度投影（重试摘要复用）。 */
+  progressLog?: readonly ProgressLogEntry[];
 }
 
 export interface StepExecutionDeps {
@@ -70,7 +72,7 @@ export async function executeAgentStep(
 ): Promise<StepResult> {
   const {
     target, wu, metadata, metadataUpdates, traceId, channelVersion, workspaceRoot,
-    taskProvider, resumeSessionId, newSessionId, sessionsUsed, composed, composeDeps,
+    taskProvider, resumeSessionId, newSessionId, sessionsUsed, composed, composeDeps, progressLog = [],
   } = input;
   const { step } = deps;
   const { prompt, pendingReplies, knowledgeContext, skillMatched, injectedKnowledgeIds } = composed;
@@ -81,6 +83,8 @@ export async function executeAgentStep(
   let effectiveSessionId: string | null = resumeSessionId ?? newSessionId;
   let sessionResumed = resumeSessionId !== null;
   let recoveredFrom: 'full' | 'delta' | undefined;
+  // M5-3：context-overflow 滚动摘要随本步 StepRecord 追加，不再写 metadata.sessionSummary。
+  let retrySessionSummary: string | undefined;
   const executionId = `${wu.id}-${Date.now()}`;
   // 本步步号（与 recordResult 的 stepCount+1 同口径）——Layer A 执行步事件与 Layer B 步内流式共用
   const stepNo = (metadata.stepCount ?? 0) + 1;
@@ -109,8 +113,8 @@ export async function executeAgentStep(
       transcriptPath: transcriptPath(wu.id),
       agentProfileId: step.role.id,
       ...(workspaceRoot ? { workspaceRoot } : {}),
-      ...(metadataUpdates.worktreeBaseRepo ?? metadata.worktreeBaseRepo
-        ? { worktreeBaseRepo: metadataUpdates.worktreeBaseRepo ?? metadata.worktreeBaseRepo }
+      ...(currentWorktree({ ...metadata, ...metadataUpdates }).worktreeBaseRepo
+        ? { worktreeBaseRepo: currentWorktree({ ...metadata, ...metadataUpdates }).worktreeBaseRepo }
         : {}),
       ...(metadata.docUpdateRequest || metadata.triggerId === 'doc-semantic-review' ? {
         writeScope: {
@@ -262,7 +266,7 @@ export async function executeAgentStep(
       // 本处只保留编排：注入 executor/prompt 重算/记账/失败事件 deps，按 outcome 分流。
       // 非续用类错误（超时/业务失败）与 catch 分支（spawn 异常）不触发；每步至多烧一次重试。
       const retryOutcome = await runStepRetry(
-        { wu, metadata, provider: taskProvider, task, firstResult: result, detail, sessionsUsed, resumeSessionId, metadataUpdates, traceId },
+        { wu, metadata, provider: taskProvider, task, firstResult: result, detail, sessionsUsed, resumeSessionId, metadataUpdates, progressLog, traceId },
         {
           execute: (t) => step.executor.execute(t),
           recomposePrompt: async ({ isNewSession }) => {
@@ -271,7 +275,7 @@ export async function executeAgentStep(
             recoveredFrom = composed.context.mode;
             // 两种重试都已替换真实 CLI session，禁止携带旧游标；prompt 与稳定前缀一起换新。
             activeComposed = await composeStepPrompt(
-              { wu, metadata, newReplies: target.newReplies?.map(r => r.content), isNewSession },
+              { wu, metadata, newReplies: target.newReplies?.map(r => r.content), isNewSession, progressLog },
               composeDeps,
             );
             task.parameters!.knowledgeContext = activeComposed.knowledgeContext || undefined;
@@ -297,6 +301,7 @@ export async function executeAgentStep(
         result = retryOutcome.result;
         effectiveSessionId = retryOutcome.sessionId;
         sessionResumed = false;
+        retrySessionSummary = retryOutcome.sessionSummary;
       } else {
         // 非重试类失败（no-retry）：首 step 失败会话未必已建立，重置避免下步 --resume
         // 一个从未建立的会话
@@ -319,6 +324,33 @@ export async function executeAgentStep(
     metadataUpdates.errorType = undefined;
     metadataUpdates.errorDetail = undefined;
     metadataUpdates.errorAt = undefined;
+
+    // M3（执行输出协议收紧）：连续畸形输出有限计数——含 ACTION 意图行但无法解析、
+    // 或空白输出记 malformed；显式合法 ACTION 与有实质内容的裸文本（default-progress）
+    // 会复位计数，绝不清零误杀。低于阈值保持既有默认 progress 容差；达到阈值
+    // （默认 3，STUDIO_MALFORMED_OUTPUT_LIMIT 覆盖）转 NEED_INPUT 挂起转人工：
+    // failureKind 结构化留痕（wait.waitingReason='malformed-output' + execution.errorType），
+    // 原始输出随本步 transcript 归档，最近 StepRecord（带 transcriptRefs）即检查点引用。
+    if (stepResult.outputProtocol === 'malformed') {
+      const nextCount = (metadata.malformedOutputCount ?? 0) + 1;
+      metadataUpdates.malformedOutputCount = nextCount;
+      if (nextCount >= malformedOutputLimit()) {
+        logger.warn('[AgentLoop] malformed output limit reached — escalating to NEED_INPUT', {
+          workUnitId: wu.id, executionId: task.executionId, step: stepNo, malformedOutputCount: nextCount, traceId,
+        });
+        stepResult.action = 'need_input';
+        stepResult.summary = `连续 ${nextCount} 次输出无法解析为合法 ACTION，已暂停转人工；原始输出见本任务 transcript，恢复后可继续重试`;
+        metadataUpdates.errorType = 'malformed_output';
+        metadataUpdates.errorAt = new Date().toISOString();
+        metadataUpdates.waitingReason = 'malformed-output';
+      } else {
+        logger.warn('[AgentLoop] malformed agent output tolerated as default progress', {
+          workUnitId: wu.id, executionId: task.executionId, step: stepNo, malformedOutputCount: nextCount, traceId,
+        });
+      }
+    } else if (metadata.malformedOutputCount) {
+      metadataUpdates.malformedOutputCount = undefined;
+    }
 
     // M2 成本与注入预算度量 + B6 真实记账: 每次 CLI 执行完成记一条 workunit:tokens 事件
     // （注入估算 estimateTokens 口径 vs 参考值 INJECT_TOKEN_BUDGET；执行 tokens 取 CLI 真实 usage，未回报记 null 不编造）。
@@ -446,6 +478,7 @@ export async function executeAgentStep(
       context: activeComposed.context,
       metadataUpdates,
       channelVersion,
+      ...(retrySessionSummary !== undefined ? { sessionSummary: retrySessionSummary } : {}),
     };
   } catch (err) {
     // W-3 fix: executeLightweight 失败返回 { success:false } 不抛错 —— 已在上方

@@ -1,7 +1,7 @@
 // recordResult 簿记段单测（result-bookkeeping，#655）：纯 input 对象驱动，无 vi.mock 模块工厂、
 // 不整类构造 AgentLoop（对称 step-guards / completion-gates 的可测试性契约）。
 // 覆盖：stepCount/consecutiveStuck 推导、F5 挂起标记（#467 rulings / #567 directions 优先）、
-// B4 blocked 原因各分支、#170 锁内合并 mutator（字段优先级 / progressLog 环形 /
+// B4 blocked 原因各分支、#170 锁内合并 mutator（字段优先级 / StepRecord 派生进度 /
 // pendingReplies 三段合成 / guardUpdates 引用闭包——F6-c 后置 mutate 须被包含）。
 import { describe, it, expect } from 'vitest';
 import {
@@ -258,7 +258,7 @@ describe('ExecutionJournal: #170 锁内合并', () => {
     expect(next.attestations).toEqual(guardUpdates.attestations);
   });
 
-  it('progressLog 环形：progress 追加（截 200、保留最近 5 条、step=锁内 nextStepCount）', () => {
+  it('M5-3：progress 追加 StepRecord，公开 progressLog 由 StepRecord 派生（截 200、step=锁内 nextStepCount）', () => {
     const input = makeInput({
       action: 'progress',
       result: makeResult({ action: 'progress', summary: 's'.repeat(300) }),
@@ -266,16 +266,16 @@ describe('ExecutionJournal: #170 锁内合并', () => {
     const out = prepareRecordBookkeeping(input);
     const prevLog = [1, 2, 3, 4, 5].map(step => ({ step, action: 'progress', summary: `old-${step}`, at: '2026-09-01T00:00:00Z' }));
     const next = applyJournal(input, out, { stepCount: 5, progressLog: prevLog });
-    expect(next.progressLog).toHaveLength(5);
-    expect(next.progressLog?.[0].step).toBe(2);
-    const appended = next.progressLog?.[4];
+    // 有 StepRecord 后忽略旧副本，只输出正本派生结果
+    expect(next.progressLog).toHaveLength(1);
+    const appended = next.progressLog?.[0];
     expect(appended?.step).toBe(6);
     expect(appended?.action).toBe('progress');
     expect(appended?.summary).toBe('s'.repeat(200));
     expect(typeof appended?.at).toBe('string');
   });
 
-  it('progressLog 环形：complete 也追加；failed 不追加', () => {
+  it('M5-3：complete 进入公开 progressLog；failed 不进入（且不读取旧副本）', () => {
     const completeInput = makeInput({
       action: 'complete',
       result: makeResult({ action: 'complete', summary: 'done' }),
@@ -292,7 +292,7 @@ describe('ExecutionJournal: #170 锁内合并', () => {
     const failed = prepareRecordBookkeeping(failedInput);
     const prevLog = [{ step: 1, action: 'progress', summary: 'old', at: '2026-09-01T00:00:00Z' }];
     const afterFailed = applyJournal(failedInput, failed, { progressLog: prevLog });
-    expect(afterFailed.progressLog).toEqual(prevLog);
+    expect(afterFailed.progressLog).toEqual([]);
   });
 
   it('pendingReplies 三段合成：consumedPending 精确 slice 掉 stepStartReplyCount 条，保留锁内新到回复', () => {
