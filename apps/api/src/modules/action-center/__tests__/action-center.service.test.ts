@@ -45,13 +45,15 @@ describe('ActionCenterService（#468）', () => {
     const pending = await wuService.create({ type: 'task', scope: '确认', status: 'pending' });
     const reader = await workUnitSnapshotReader();
     const list = vi.spyOn(reader, 'list');
+    const listSummaries = vi.spyOn(reader, 'listSummaries');
     const listCurrent = vi.spyOn(reader, 'listCurrent');
 
     const { stateItems } = await new ActionCenterService(fileStore).getActionCenter('local');
 
-    expect(list.mock.calls).toEqual([
+    expect(listSummaries.mock.calls).toEqual([
       [{ statuses: ['blocked', 'in_review', 'pending'] }],
     ]);
+    expect(list).not.toHaveBeenCalled();
     expect(listCurrent).not.toHaveBeenCalled();
     expect(stateItems.filter(item => [blocked.id, review.id, pending.id].includes(item.wuId)).map(item => item.kind).sort()).toEqual(['confirm', 'reply', 'review']);
   });
@@ -64,6 +66,7 @@ describe('ActionCenterService（#468）', () => {
     const pending = await wuService.create({ type: 'task', scope: '确认', status: 'pending' });
     const reader = await workUnitSnapshotReader();
     const list = vi.spyOn(reader, 'list');
+    const listSummaries = vi.spyOn(reader, 'listSummaries');
     const listCurrent = vi.spyOn(reader, 'listCurrent');
     const originalRead = fs.promises.readFile.bind(fs.promises);
     let stateReads = 0;
@@ -76,8 +79,9 @@ describe('ActionCenterService（#468）', () => {
 
     const results = await Promise.all(Array.from({ length: 10 }, () => service.getActionCenter('local')));
 
-    expect(list).toHaveBeenCalledTimes(10);
-    expect(list.mock.calls.every(([filter]) => filter && Object.keys(filter).length === 1 && 'statuses' in filter)).toBe(true);
+    expect(listSummaries).toHaveBeenCalledTimes(10);
+    expect(listSummaries.mock.calls.every(([filter]) => filter && Object.keys(filter).length === 1 && 'statuses' in filter)).toBe(true);
+    expect(list).not.toHaveBeenCalled();
     expect(stateReads).toBe(0);
     expect(scanSpy).not.toHaveBeenCalled();
     expect(listCurrent).not.toHaveBeenCalled();

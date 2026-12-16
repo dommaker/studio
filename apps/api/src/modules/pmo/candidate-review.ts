@@ -10,6 +10,7 @@ import { withExecutionRepo } from '../../utils/execution-repo-policy.js';
 import {
   EffectService,
   WorkUnitService,
+  assignedRoleId,
   parseSnapshotMetadata,
   projectSnapshotMetadata,
   workUnitSnapshotReader,
@@ -111,7 +112,7 @@ export async function buildPmoCandidate(
   }
   const implementerIds = [...new Set(snapshots.filter(snapshot => CODE_TYPES.has(snapshot.type) && !isCandidateReview(snapshot))
     // requestedBy/grantedBy 会沿派生链继承，不能据此认定实际实现者。
-    .flatMap(snapshot => [snapshot.assigneeRoleId, snapshot.assigneeId])
+    .flatMap(snapshot => [assignedRoleId(snapshot)])
     .filter((id): id is string => Boolean(id)))].sort();
   return { id: hash(candidateLegs), legs: candidateLegs, implementerIds };
 }

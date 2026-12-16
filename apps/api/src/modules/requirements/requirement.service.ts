@@ -23,6 +23,8 @@ import {
   type FileStore,
 } from '@dommaker/studio-shared';
 import {
+  assignedInstanceId,
+  assignedRoleId,
   projectSnapshotMetadata,
   toApprovalSummary,
   toDeliverySummary,
@@ -342,8 +344,9 @@ export class RequirementService {
           id: s.id,
           title: extractWorkUnitTitle(s.metadata, s.scope),
           status: s.status,
-          assigneeId: s.assigneeId,
-          assigneeRoleId: s.assigneeRoleId ?? null,
+          assigneeId: assignedRoleId(s),
+          assigneeRoleId: assignedRoleId(s),
+          assigneeInstanceId: assignedInstanceId(s),
           metadata: projectSnapshotMetadata(s),
           // M2：链路条目带公开读模型分区（与 workunit 域 snapshotToData 同投影），
           // Web 链路徽章/泳道/依赖图消费 typed 分区，不再解析 metadata

@@ -67,9 +67,13 @@ describe('纯 v12 与迁移数据根的 Overview 活动指标（经 RunStateStor
     const firstId = await createClaimAndBlock('第一个任务');
     const store = getWorkUnitStore();
     const stateBefore = JSON.parse(fs.readFileSync(store.runStates.statePath(firstId), 'utf8'));
-    expect(stateBefore.outbox.length).toBeGreaterThanOrEqual(3);
-    expect(stateBefore.outbox.every((entry: { processedAt?: string }) => !!entry.processedAt)).toBe(true);
-    expect(stateBefore.outbox.every((entry: { payload: Record<string, unknown> }) => !('snapshot' in entry.payload) && !!entry.payload.activity)).toBe(true);
+    // M1 ack 搬移：已处理 activity 追加进 activities.jsonl（第四类历史水位）并从 state outbox 移除
+    expect(stateBefore.outbox).toEqual([]);
+    expect(stateBefore.history.activities.count).toBeGreaterThanOrEqual(3);
+    const activityLines = fs.readFileSync(path.join(path.dirname(store.runStates.statePath(firstId)), 'activities.jsonl'), 'utf8')
+      .trim().split('\n');
+    expect(activityLines).toHaveLength(stateBefore.history.activities.count);
+    expect(JSON.parse(activityLines[0])).toMatchObject({ id: `activity:${firstId}:1`, type: 'created' });
     expect(fs.existsSync(path.join(root, 'data', 'workunits', 'events.jsonl'))).toBe(false);
 
     const reader = getWorkUnitEventLogReader();
@@ -122,6 +126,14 @@ describe('纯 v12 与迁移数据根的 Overview 活动指标（经 RunStateStor
     const wuDir = path.join(root, 'data', 'workunits');
     fs.mkdirSync(wuDir, { recursive: true });
     fs.writeFileSync(path.join(wuDir, 'events.jsonl'), legacyEvents.map(e => JSON.stringify(e)).join('\n') + '\n');
+    // v15 归属迁移按 agents 登记表解析旧 assigneeId：登记 legacy 实例 → role
+    const legacyAgentDir = path.join(root, 'data', 'agents', 'inst-legacy');
+    fs.mkdirSync(legacyAgentDir, { recursive: true });
+    fs.writeFileSync(path.join(legacyAgentDir, 'state.json'), JSON.stringify({
+      id: 'inst-legacy', roleId: 'role-legacy', sessionId: null, status: 'terminated',
+      currentWorkUnitId: null, startedAt: legacySnap.createdAt, terminatedAt: legacySnap.updatedAt,
+      lastHeartbeat: null, metadata: null,
+    }));
     await runMigrationsExplicitly(root);
 
     // M6 政策：迁移后 Overview 不合并 v11 events.jsonl（v11 读只保留在显式迁移 codec），
@@ -188,8 +200,12 @@ describe('纯 v12 与迁移数据根的 Overview 活动指标（经 RunStateStor
     await dispatchAllPendingOutbox(store);
     expect(ackSpy.mock.calls.length).toBeLessThanOrEqual(3);
     const raw = JSON.parse(fs.readFileSync(store.runStates.statePath(wu.id), 'utf8'));
-    expect(raw.outbox.filter((e: { payload: { activity?: unknown } }) => e.payload.activity)).toHaveLength(totalEvents);
-    expect(raw.outbox.every((e: { payload: Record<string, unknown> }) => !('snapshot' in e.payload))).toBe(true);
+    // M1：230 条已处理 activity 全部搬进 activities.jsonl，state outbox 与 history 水位严格有界
+    expect(raw.outbox).toEqual([]);
+    expect(raw.history.activities.count).toBe(totalEvents);
+    const movedActivities = fs.readFileSync(path.join(path.dirname(store.runStates.statePath(wu.id)), 'activities.jsonl'), 'utf8')
+      .trim().split('\n');
+    expect(movedActivities).toHaveLength(totalEvents);
 
     const projection = new OverviewProjection(getStore(), getWorkUnitEventLogReader());
     const first = await projection.load(Date.now());

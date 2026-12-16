@@ -131,7 +131,8 @@ describe('桥事件 wire round-trip 过契约', () => {
       attestations: { l2: { verdict: 'approved', by: 'reviewer', at: TS, kind: 'agent-review', selfReview: true } },
     });
     expect(parsed.data.workunit.delivery).toEqual({
-      mergeIntent: { id: 'merge-1', state: 'queued', requestedAt: TS, sourceBranch: 'task/wu-1', targetBranch: 'main' },
+      mergeStage: 'succeeded',
+      mergeIntent: { id: 'merge-1', state: 'succeeded', requestedAt: TS, sourceBranch: 'task/wu-1', targetBranch: 'main' },
       mergeReceipt: {
         id: 'receipt-1', merged: true, mergedAt: TS, mergeCommit: 'abc', targetBranch: 'main',
         verification: { status: 'passed', ran: ['pnpm test'] },

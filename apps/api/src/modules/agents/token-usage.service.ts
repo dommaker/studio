@@ -24,7 +24,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { FileStore } from '@dommaker/studio-shared';
 import type { AgentStore } from './persistence.js';
-import { TREE_TOKEN_BUDGET, readCollab, buildAssigneeProfileResolver, workUnitSnapshotReader, type WorkUnitSnapshot } from '../workunit/index.js';
+import { TREE_TOKEN_BUDGET, readCollab, buildAssigneeProfileResolver, resolveAssignmentProfile, workUnitSnapshotReader, type WorkUnitSnapshot } from '../workunit/index.js';
 import { resolveStudioEventsFile } from '@dommaker/studio-shared';
 // #342：窗口读口（尾部倒读 + 窗口外早停）——三个事件读点切到此读口
 import { readStudioEventsSince } from '../../utils/studio-events-tail.js';
@@ -185,8 +185,8 @@ async function computeAgentTokenUsage(
     if (!wuId) continue;
 
     const wu = wuById.get(wuId);
-    if (!wu?.assigneeId) continue;
-    if (resolveAssigneeProfile(wu.assigneeId) !== profileId) continue;
+    if (!wu) continue;
+    if (resolveAssignmentProfile(wu, resolveAssigneeProfile) !== profileId) continue;
 
     const injected = typeof payload.injectedTokens === 'number' && Number.isFinite(payload.injectedTokens) ? payload.injectedTokens : 0;
     const execution = typeof payload.executionTokens === 'number' && Number.isFinite(payload.executionTokens) ? payload.executionTokens : 0;
@@ -313,7 +313,7 @@ export async function aggregateTreeTokens(
   let rootTotal = 0;
   for (const [wuId, snap] of treeNodes) {
     const tokens = perWuTokens.get(wuId);
-    const profileId = resolveAssigneeProfile(snap.assigneeId) ?? undefined;
+    const profileId = resolveAssignmentProfile(snap, resolveAssigneeProfile) ?? undefined;
     const profileName = profileId ? profileNameById.get(profileId) ?? null : null;
     const injected = tokens?.injected ?? null;
     const execution = tokens?.execution ?? null;

@@ -9,7 +9,7 @@ import { eventBus, FileStore } from '@dommaker/studio-shared';
 import { logger } from '@dommaker/studio-shared/node';
 import { getStore } from '../../core/store.js';
 import { consumeTranscript, reconcileTranscriptAssignments } from '../transcripts/index.js';
-import { workUnitSnapshotReader, type WorkUnitData } from '../workunit/index.js';
+import { resolveAssignmentRoleId, workUnitSnapshotReader, type AssignmentIdentityCarrier, type WorkUnitData } from '../workunit/index.js';
 import { buildCompletionLearningMetadata } from './completion-extraction.js';
 import { roleMemoryStore, type RoleMemoryStore } from './role-memory.js';
 
@@ -64,20 +64,20 @@ export class RoleMemoryUsageScanner {
     }
   }
 
-  /** assigneeId → profile id；实例 id 则读 state.roleId（与完成提取同口径）。 */
-  private async resolveRoleId(assigneeId: string | null): Promise<string | null> {
-    if (!assigneeId) return null;
+  /** 归属三元组 → 角色（profile id），与完成提取同口径。 */
+  private async resolveRoleId(carrier: AssignmentIdentityCarrier): Promise<string | null> {
     const { agentProfileReadPort, agentStateReadPort } = await import('../agents/index.js');
-    if (await (await agentProfileReadPort()).get(assigneeId)) return assigneeId;
-    const state = await (await agentStateReadPort()).get(assigneeId).catch(() => null);
-    return state?.roleId ?? null;
+    return resolveAssignmentRoleId(carrier, {
+      hasProfile: async id => Boolean(await (await agentProfileReadPort()).get(id)),
+      getStateRole: async id => (await (await agentStateReadPort()).get(id).catch(() => null))?.roleId ?? null,
+    });
   }
 
   /** 扫描 committed 增量；全部实际存在的 topic 写回成功后才由 consumeTranscript 推进水位。 */
   async scan(wu: Pick<WorkUnitData, 'id'>): Promise<string[]> {
     const snapshot = (await (await workUnitSnapshotReader()).list({ id: wu.id }))[0];
     if (snapshot) await reconcileTranscriptAssignments(snapshot);
-    const roleId = snapshot ? await this.resolveRoleId(snapshot.assigneeId) : null;
+    const roleId = snapshot ? await this.resolveRoleId(snapshot) : null;
     const learning = snapshot && roleId ? buildCompletionLearningMetadata(snapshot, roleId) : undefined;
 
     const result = await consumeTranscript(wu.id, 'role-memory-usage', async entries => {

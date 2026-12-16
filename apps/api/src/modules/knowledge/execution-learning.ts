@@ -1,7 +1,7 @@
 import type { FileStore } from '@dommaker/studio-shared';
 import { logger } from '@dommaker/studio-shared/node';
 import type { ExecutionResult } from '@dommaker/studio-agent';
-import { parseSnapshotMetadata, type WorkUnitSnapshot } from '../workunit/index.js';
+import { currentWorktree, parseSnapshotMetadata, type WorkUnitSnapshot } from '../workunit/index.js';
 import { CODE_WORKTREE_TYPES } from '../../core/wu-verification.js';
 import { getStore } from '../../core/store.js';
 import { getErrorMessage } from '../../utils/errors.js';
@@ -40,7 +40,7 @@ export function buildStepLearningSource(
   const stepRecord = assignmentId
     ? [...(snapshot.stepRecords ?? [])].reverse().find(record => record.assignmentId === assignmentId)
     : undefined;
-  const repo = metadata.worktreeBaseRepo ?? metadata.workspaceRoot ?? snapshot.projectPath ?? undefined;
+  const repo = currentWorktree(snapshot).worktreeBaseRepo ?? metadata.workspaceRoot ?? snapshot.projectPath ?? undefined;
   const scope = repo ? { kind: 'repo' as const, id: repo }
     : metadata.pmoId ? { kind: 'project' as const, id: metadata.pmoId }
       : { kind: 'role' as const, id: fallbackRoleId };

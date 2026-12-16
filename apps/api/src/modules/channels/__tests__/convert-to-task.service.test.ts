@@ -219,7 +219,10 @@ describe('AC-E1+E2: Convert to Task', () => {
       expect(claimed).toBe(true);
       const snapshot = (await (await workUnitSnapshotReader()).list()).find(s => s.id === workUnit.id);
       expect(snapshot?.status).toBe('active');
-      expect(snapshot?.assigneeId).toBe(instanceId);
+      // M5-1：assigneeId 写角色别名，实例归属落 assigneeInstanceId
+      expect(snapshot?.assigneeId).toBe(agentId);
+      expect(snapshot?.assigneeRoleId).toBe(agentId);
+      expect(snapshot?.assigneeInstanceId).toBe(instanceId);
     });
 
     it('#699: 空频道不接受 LLM/调用方建议的非成员 assigneeId', async () => {

@@ -48,7 +48,7 @@ export interface ScanStaleInstancesResult {
  */
 async function releaseWorkUnitsOfDeadInstance(fileStore: FileStore, instanceId: string): Promise<number> {
   const wuService = new WorkUnitService(fileStore);
-  const held = await wuService.list({ assigneeId: instanceId, status: 'active', limit: 1000 });
+  const held = await wuService.list({ assigneeInstanceId: instanceId, status: 'active', limit: 1000 });
   let released = 0;
   for (const wu of held.data) {
     if (wu.type === 'decision' || wu.type === 'plan') continue;

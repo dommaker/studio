@@ -1,6 +1,6 @@
 import { createSettledTracker, type FileStore } from '@dommaker/studio-shared';
 import { logger } from '@dommaker/studio-shared/node';
-import { EffectService, parseSnapshotMetadata, workUnitSnapshotReader, type EffectRecord, type WorkUnitSnapshot } from '../workunit/index.js';
+import { EffectService, assignedRoleId, currentWorktree, parseSnapshotMetadata, workUnitSnapshotReader, type EffectRecord, type WorkUnitSnapshot } from '../workunit/index.js';
 import { consumeTranscript, reconcileTranscriptAssignments } from '../transcripts/index.js';
 import { knowledgeService } from './knowledge-service.js';
 import type { ConversationExtractionCtx } from './knowledge-types.js';
@@ -85,10 +85,14 @@ export class KnowledgeExtractionEffects {
 
     const metadata = parseSnapshotMetadata(snapshot);
     const stepRecord = [...(snapshot.stepRecords ?? [])].reverse().find(item => item.assignmentId === assignment.id);
-    const repo = metadata.worktreeBaseRepo ?? metadata.workspaceRoot ?? snapshot.projectPath ?? undefined;
+    const repo = currentWorktree({
+      metadata: snapshot.metadata,
+      assignments: snapshot.assignments,
+      currentAssignmentId: assignment.id,
+    }).worktreeBaseRepo ?? metadata.workspaceRoot ?? snapshot.projectPath ?? undefined;
     const scope = repo ? { kind: 'repo' as const, id: repo }
       : metadata.pmoId ? { kind: 'project' as const, id: metadata.pmoId }
-        : { kind: 'role' as const, id: snapshot.assigneeRoleId ?? 'unknown' };
+        : { kind: 'role' as const, id: assignedRoleId(snapshot) ?? 'unknown' };
     await this.trigger(snapshot.id, assignment.id, {
       workUnitId: snapshot.id,
       assignmentId: assignment.id,

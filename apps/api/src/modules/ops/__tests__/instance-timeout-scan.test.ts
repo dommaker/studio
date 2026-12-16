@@ -168,7 +168,7 @@ describe('2026-09 性能治理：terminate 死实例连带释放其持有的 act
   async function createHeldWu(instanceId: string, type = 'task', metadata?: WorkUnitMetadata) {
     return wuService.create({
       scope: `${type} 单`, channelId, type,
-      status: 'active', assigneeId: instanceId,
+      status: 'active', assigneeRoleId: 'role-1', assigneeInstanceId: instanceId,
       ...(metadata ? { metadata } : {}),
     });
   }
@@ -218,7 +218,8 @@ describe('2026-09 性能治理：terminate 死实例连带释放其持有的 act
     expect(result.releasedWorkUnits).toBe(0); // 但 WU 不动
     const after = (await wuService.getById(wu.id))!;
     expect(after.status).toBe('active');
-    expect(after.assigneeId).toBe(instId);
+    expect(after.assigneeId).toBe('role-1');
+    expect(after.assigneeInstanceId).toBe(instId);
   });
 
   it('心跳过期但 pid 活（FileStore 故障嫌疑）→ 不 terminate 也不释放 WU', async () => {

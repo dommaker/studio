@@ -23,7 +23,7 @@ import { deriveDisplayState, FileStore } from '@dommaker/studio-shared';
 import { parseChannels } from '../../core/persistence/string-array-codec.js';
 // P2-c 拆环：summarizeRoleStates 转函数内动态 import（channels→agents 静态边清零）
 import { MANUAL_GATE_TYPES, workUnitSnapshotReader, type WorkUnitSnapshot } from '../workunit/index.js';
-import { parseSnapshotMetadata, projectSnapshotMetadata } from '../workunit/index.js';
+import { parseSnapshotMetadata, projectSnapshotMetadata, publicDelivery } from '../workunit/index.js';
 import { summarizeBlockReason } from '../workunit/index.js';
 import { getChannelConfigStore, getStore } from '../../core/store.js';
 import { logger } from '@dommaker/studio-shared/node';
@@ -242,7 +242,7 @@ async function deriveChannelSuggestionsInner(
       };
     }
 
-    const { column, delivery, evidence } = deriveDisplayState({ status: current.status, metadata: projectSnapshotMetadata(current) });
+    const { column, delivery, evidence } = deriveDisplayState({ status: current.status, delivery: publicDelivery(current), metadata: projectSnapshotMetadata(current) });
 
     // #446（spec #441 prompt 形态第一种）：blocked → 「诊断阻塞」prompt 片，
     // 点击预填进输入框、人可编辑后发送，走既有 @mention 消息路由（不建确定性接口）。

@@ -1,6 +1,6 @@
 import { deriveDisplayState, POOL_STAGNATION_WARN_MS } from '@dommaker/studio-shared';
 import { parseStudioEventPayload, getStudioEventTime, percentile } from '@dommaker/studio-shared';
-import { isAcceptedMergeReceipt, parseSnapshotMetadata, parseWuMetadata, projectSnapshotMetadata } from '../workunit/index.js';
+import { isAcceptedMergeReceipt, activityAssigneeCarrier, parseSnapshotMetadata, parseWuMetadata, projectSnapshotMetadata, resolveAssignmentProfile } from '../workunit/index.js';
 import type { AssigneeProfileResolver, WorkUnitEvent, WorkUnitSnapshot } from '../workunit/index.js';
 import { CODE_TYPES } from '../pmo/index.js';
 import type {
@@ -285,7 +285,7 @@ function aggregateRoles(ctx: OverviewContext, samples: NeedInputSamples): RoleMe
   }>();
   const roleOfWu = (wuId: string): string | null => {
     const s = wuById.get(wuId);
-    return input.resolveAssigneeProfile(s?.assigneeId);
+    return s ? resolveAssignmentProfile(s, input.resolveAssigneeProfile) : null;
   };
   const roleEntry = (profileId: string) => {
     let e = roleAgg.get(profileId);
@@ -298,14 +298,20 @@ function aggregateRoles(ctx: OverviewContext, samples: NeedInputSamples): RoleMe
 
   for (const e of input.wuEvents) {
     if (e.type !== 'claimed' || !inWindow(iso(e.timestamp))) continue;
-    // claimed 事件的 data 携带 assigneeId
-    const assigneeId = typeof (e.data as any)?.assigneeId === 'string' ? (e.data as any).assigneeId
-      : input.snapshots.find(x => x.id === e.wuId)?.assigneeId;
-    const profileId = input.resolveAssigneeProfile(assigneeId);
+    // claimed 事件的 data 携带 assigneeId / assigneeRoleId / assigneeInstanceId（旧事件可能只有 assigneeId）
+    const data = (e.data ?? {}) as Record<string, unknown>;
+    const carrier = activityAssigneeCarrier(
+      typeof data.assigneeId === 'string' ? data.assigneeId : input.snapshots.find(x => x.id === e.wuId)?.assigneeId,
+      {
+        ...(typeof data.assigneeRoleId === 'string' ? { assigneeRoleId: data.assigneeRoleId } : {}),
+        ...(typeof data.assigneeInstanceId === 'string' ? { assigneeInstanceId: data.assigneeInstanceId } : {}),
+      },
+    );
+    const profileId = resolveAssignmentProfile(carrier, input.resolveAssigneeProfile);
     if (profileId) roleEntry(profileId).claims++;
   }
   for (const s of completedSnapshots) {
-    const profileId = input.resolveAssigneeProfile(s.assigneeId);
+    const profileId = resolveAssignmentProfile(s, input.resolveAssigneeProfile);
     if (!profileId) continue;
     const entry = roleEntry(profileId);
     entry.completions++;
@@ -403,7 +409,7 @@ function aggregateTokens(ctx: OverviewContext): TokenMetrics {
     if (wuId) {
       tokenWuIds.add(wuId);
       const wu = wuById.get(wuId);
-      const profileId = input.resolveAssigneeProfile(wu?.assigneeId);
+      const profileId = wu ? resolveAssignmentProfile(wu, input.resolveAssigneeProfile) : null;
       if (profileId) {
         let rt = roleTokens.get(profileId);
         if (!rt) {

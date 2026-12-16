@@ -16,7 +16,7 @@
 import { eventBus, FileStore } from '@dommaker/studio-shared';
 import { resolveStudioEventsFile } from '@dommaker/studio-shared';
 import { getErrorMessage } from '../../utils/errors.js';
-import { DerivationLedger, WorkUnitService, parseSnapshotMetadata, parseWuMetadata, workUnitSnapshotReader, type WorkUnitData, type WorkUnitSnapshot } from '../workunit/index.js';
+import { DerivationLedger, WorkUnitService, currentWorktree, getCurrentAttempt, parseSnapshotMetadata, parseWuMetadata, resolveAssignmentRoleId, workUnitSnapshotReader, type AssignmentIdentityCarrier, type WorkUnitData, type WorkUnitSnapshot } from '../workunit/index.js';
 import { consumeTranscript, reconcileTranscriptAssignments, type TranscriptEntry } from '../transcripts/index.js';
 import { roleMemoryStore } from './role-memory.js';
 import type { AppendDraftInput, LearningMetadata, MemoryDraftEntry } from './role-memory.js';
@@ -107,12 +107,11 @@ export function buildCompletionLearningMetadata(
   roleId: string,
 ): LearningMetadata {
   const metadata = parseSnapshotMetadata(snapshot);
-  const assignments = snapshot.assignments ?? [];
-  const assignment = assignments.find(item => item.id === snapshot.currentAssignmentId) ?? assignments[assignments.length - 1];
+  const assignment = getCurrentAttempt(snapshot);
   const stepRecord = assignment
     ? [...(snapshot.stepRecords ?? [])].reverse().find(item => item.assignmentId === assignment.id)
     : undefined;
-  const repo = metadata.worktreeBaseRepo ?? metadata.workspaceRoot ?? snapshot.projectPath ?? undefined;
+  const repo = currentWorktree(assignment ? snapshot : metadata).worktreeBaseRepo ?? metadata.workspaceRoot ?? snapshot.projectPath ?? undefined;
   return {
     scope: repo ? { kind: 'repo', id: repo }
       : metadata.pmoId ? { kind: 'project', id: metadata.pmoId }
@@ -169,7 +168,7 @@ export class WuCompletionExtractor {
     const meta = parseWuMetadata(fresh.metadata);
     if (meta.memoryExtractedAt) return;
 
-    const roleId = await this.resolveRoleId(fresh.assigneeId);
+    const roleId = await this.resolveRoleId(fresh);
     if (!roleId) {
       logger.info('[WuCompletionExtractor] skip: no role id', { wuId: fresh.id });
       await this.emitEvent({ outcome: 'skipped', reason: 'no-role-id', workUnitId: fresh.id });
@@ -204,13 +203,13 @@ export class WuCompletionExtractor {
     }
   }
 
-  /** assigneeId → profile id（roleId）：getProfile 命中即 profile id；否则 state.roleId（同 review-dispatcher 单 WU 口径） */
-  private async resolveRoleId(assigneeId: string | null): Promise<string | null> {
-    if (!assigneeId) return null;
+  /** 归属三元组 → 角色（roleId），统一走 assignment-identity 口径。 */
+  private async resolveRoleId(carrier: AssignmentIdentityCarrier): Promise<string | null> {
     const { agentProfileReadPort, agentStateReadPort } = await import('../agents/index.js');
-    if (await (await agentProfileReadPort()).get(assigneeId)) return assigneeId;
-    const state = await (await agentStateReadPort()).get(assigneeId).catch(() => null);
-    return state?.roleId ?? null;
+    return resolveAssignmentRoleId(carrier, {
+      hasProfile: async id => Boolean(await (await agentProfileReadPort()).get(id)),
+      getStateRole: async id => (await (await agentStateReadPort()).get(id).catch(() => null))?.roleId ?? null,
+    });
   }
 
   /** 每日 token 预算熔断判定：守卫关闭 / 预算 <=0 → 不熔断；当日已耗 ≥ 预算 → true */

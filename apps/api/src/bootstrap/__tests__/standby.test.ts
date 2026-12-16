@@ -12,6 +12,8 @@ import { getReadinessSnapshot, resetReadiness } from '../readiness.js';
 
 const sideEffects = vi.hoisted(() => [] as string[]);
 const lifecycleCalls = vi.hoisted(() => [] as string[]);
+// M6-2：standby 只读观察，既有/新增 store 写入口全零（FileStore/RunState/WorkUnit/Agent/Channel）。
+const storeWrites = vi.hoisted(() => [] as string[]);
 
 vi.mock('../config.js', () => ({
   initConfig: () => lifecycleCalls.push('initConfig'),
@@ -48,13 +50,26 @@ vi.mock('../../openapi/index.js', () => ({
 }));
 vi.mock('../../core/store.js', () => ({
   initStore: () => ({}),
-  getStore: () => ({}),
-  getWorkUnitStore: () => ({}),
+  getStore: () => ({
+    writeFile: async () => { storeWrites.push('FileStore.writeFile'); },
+    deleteFile: async () => { storeWrites.push('FileStore.deleteFile'); },
+    writeJson: async () => { storeWrites.push('FileStore.writeJson'); },
+  }),
+  getWorkUnitStore: () => ({
+    commitSnapshot: async () => { storeWrites.push('WorkUnitStore.commitSnapshot'); },
+    claimWorkUnit: async () => { storeWrites.push('WorkUnitStore.claimWorkUnit'); return false; },
+    transitionStatus: async () => { storeWrites.push('WorkUnitStore.transitionStatus'); return false; },
+    querySummaries: async () => { storeWrites.push('WorkUnitStore.querySummaries'); return { items: [], total: 0 }; },
+    getIndex: async () => { storeWrites.push('WorkUnitStore.getIndex'); return []; },
+  }),
   getAgentStore: () => ({
     listProfiles: async () => [{ name: 'dev' }],
+    createProfile: async () => { storeWrites.push('AgentStore.createProfile'); },
+    updateProfile: async () => { storeWrites.push('AgentStore.updateProfile'); },
   }),
   getChannelMessageStore: () => ({
     archiveChannelMessages: async () => { sideEffects.push('archiveChannelMessages'); return { archivedMessages: 0 }; },
+    appendMessage: async () => { storeWrites.push('ChannelMessageStore.appendMessage'); },
   }),
 }));
 
@@ -183,6 +198,7 @@ describe('bootstrap() standby 写边界', () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
 
     expect(sideEffects).toEqual([]);
+    expect(storeWrites).toEqual([]);
     expect(lifecycleCalls).toContain('listen');
     expect(lifecycleCalls).toContain('initWorkunitEventsBridge');
 

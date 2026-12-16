@@ -25,6 +25,7 @@ import {
   workUnitSnapshotReader,
   type WorkUnitSnapshot,
 } from '../workunit/index.js';
+import { assignedRoleId, hasDesignatedRole } from '../workunit/index.js';
 import { buildDeadLetterNotice, DerivationLedger } from '../workunit/index.js';
 import { parseSnapshotMetadata, parseWuMetadata } from '../workunit/index.js';
 import { postWuSystemMessage } from '../workunit/index.js';
@@ -130,8 +131,8 @@ export async function checkPoolStagnation(snapshots: WorkUnitSnapshot[]): Promis
   const unassigned = snapshots.filter(s => s.status === 'unassigned');
 
   const groups: Array<{ label: string; items: typeof unassigned }> = [
-    { label: '无人认领', items: unassigned.filter(w => !w.assigneeId) },
-    { label: '指名未认领', items: unassigned.filter(w => w.assigneeId) },
+    { label: '无人认领', items: unassigned.filter(w => !hasDesignatedRole(w)) },
+    { label: '指名未认领', items: unassigned.filter(w => hasDesignatedRole(w)) },
   ];
 
   for (const { label, items } of groups) {
@@ -139,7 +140,7 @@ export async function checkPoolStagnation(snapshots: WorkUnitSnapshot[]): Promis
     const oldest = items.reduce((a, b) => (new Date(a.createdAt).getTime() <= new Date(b.createdAt).getTime() ? a : b));
     const stalledMs = Date.now() - new Date(oldest.createdAt).getTime();
     const hours = Math.floor(stalledMs / 3_600_000);
-    const designated = oldest.assigneeId ? `（@${oldest.assigneeId}）` : '';
+    const designated = assignedRoleId(oldest) ? `（@${assignedRoleId(oldest)}）` : '';
 
     const level = stagnationLevel(stalledMs, POOL_STAGNATION_WARN_MS, POOL_STAGNATION_CRIT_MS);
     if (level) {
@@ -216,7 +217,7 @@ export async function checkStaleClaimGuard(fileStore: FileStore, snapshots: Work
     // 落盘标记与现 updatedAt 不一致，若再沉睡下轮会正常告警（自愈）。
     if (!written || written.updatedAt !== s.updatedAt) continue;
     const days = Math.floor((now - new Date(s.updatedAt).getTime()) / 86_400_000);
-    const designated = s.assigneeId ? `（指名 @${s.assigneeId}）` : '';
+    const designated = assignedRoleId(s) ? `（指名 @${assignedRoleId(s)}）` : '';
     alerts.push({
       source: 'stale_claim_guard',
       level: 'warning',

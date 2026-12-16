@@ -441,7 +441,7 @@ async function doSyncMultiLegProgress(
     let next = leg.status;
     if (snaps.every(isTerminalWu)) {
       // #768：本腿命中 WU 按当前腿分支复核 receipt 目标；公共 WU 回落任务记录校验
-      next = summarizeEvidence(snaps, wu => matchWuToLeg(wu.metadata, leg) ? leg.branch : undefined, project.verificationPolicy).deliverable
+      next = summarizeEvidence(snaps, wu => matchWuToLeg(projectSnapshotMetadata(wu), leg) ? leg.branch : undefined, project.verificationPolicy).deliverable
         ? LEG_STATUS.COMPLETED
         : LEG_STATUS.IN_REVIEW;
     } else {

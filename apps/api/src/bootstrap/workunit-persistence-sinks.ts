@@ -12,6 +12,7 @@ export function registerWorkUnitPersistencePorts(): void {
     snapshots: {
       list: filter => store.getIndex(filter),
       listCurrent: () => store.listCurrentSnapshots(),
+      listSummaries: async filter => (await store.querySummaries(filter)).items,
     },
     observation: {
       getVersion: () => store.getIndexVersion(),

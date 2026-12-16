@@ -9,6 +9,7 @@ import { studioDir as resolveStudioDir, warnIfNonProdUsesProdRoot } from '@domma
 import { resolveListenHost } from '../cli/listen-host.js';
 import { assertExposurePolicy } from './exposure-policy.js';
 import { logger } from '@dommaker/studio-shared/node';
+import { parseWorkQueueMaxDepth, setWorkQueueMaxDepth } from '../modules/workunit/work-queue-config.js';
 
 let PORT: string | number = 3001;
 let HOST = '127.0.0.1';
@@ -47,6 +48,8 @@ export function initConfig(): void {
   PORT = process.env.PORT || 3001;
   HOST = resolveListenHost(process.env);
   assertExposurePolicy({ ...process.env, HOST });
+  // M6：工作队列容量启动校验（正整数，默认 10000）；非法值 fail-fast。
+  setWorkQueueMaxDepth(parseWorkQueueMaxDepth(process.env.STUDIO_WORK_QUEUE_MAX_DEPTH));
   // 软护栏：非 production 指向生产缺省根时启动落 warning（幂等，显式触发不靠间接 import 链）
   warnIfNonProdUsesProdRoot();
 }

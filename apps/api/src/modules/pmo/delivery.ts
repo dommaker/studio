@@ -31,7 +31,7 @@ import { RequirementService } from '../requirements/index.js';
 import { selectProjectSnapshots, summarizeEvidence, partitionSnapshotsByLeg, matchWuToLeg, CODE_TYPES, type EvidenceSummary, type ExpectedMergeTarget } from './evidence-summary.js';
 import { postProjectMilestone } from './delivery-notify.js';
 // P2-c 拆环：sumTokensForWorkUnits 转调用点动态 import（pmo→agents 静态边清零）
-import { assertMandateAllows, hasUnsettledMergeEffect, parseSnapshotMetadata, parseWuMetadata, workUnitSnapshotReader, type WorkUnitSnapshot } from '../workunit/index.js';
+import { assertMandateAllows, hasUnsettledMergeEffect, parseSnapshotMetadata, parseWuMetadata, projectSnapshotMetadata, workUnitSnapshotReader, type WorkUnitSnapshot } from '../workunit/index.js';
 import type { TerminalLearningOutcomeInput } from '../knowledge/index.js';
 import { getErrorMessage } from '../../utils/errors.js';
 import { getStore } from '../../core/store.js';
@@ -173,7 +173,7 @@ async function recordDeliveryFailure(
 
 function mergePendingIds(snapshots: WorkUnitSnapshot[]): string[] {
   return snapshots.filter(snapshot => snapshot.status === 'in_review'
-    && hasUnsettledMergeEffect(parseSnapshotMetadata(snapshot))).map(snapshot => snapshot.id);
+    && hasUnsettledMergeEffect(snapshot)).map(snapshot => snapshot.id);
 }
 
 function legSnapshots(project: ProjectData, snapshots: WorkUnitSnapshot[], leg: Pick<DeliveryLeg, 'gitRepo' | 'branch'>): WorkUnitSnapshot[] {
@@ -298,7 +298,7 @@ async function loadDeliveryStatus(
       const legSnaps = [...perLeg[i], ...shared];
       // 本腿命中 WU 按当前腿分支复核；未分腿公共 WU 无单一当前腿，回落任务记录校验
       const legLedger = await buildLedger(legSnaps, sumTokens,
-        wu => matchWuToLeg(wu.metadata, legs[i]) ? legs[i].branch : undefined, verificationPolicy);
+        wu => matchWuToLeg(projectSnapshotMetadata(wu), legs[i]) ? legs[i].branch : undefined, verificationPolicy);
       legStatuses.push({
         gitRepo: legs[i].gitRepo,
         branch: legs[i].branch,

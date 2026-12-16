@@ -34,6 +34,13 @@ function event(id: string): WorkUnitEvent {
   return { type: 'created', wuId: id, timestamp: ISO };
 }
 
+/** M1：activity 只在 ack 时进入 activities.jsonl——提交后驱动一次真实 ack 搬移。 */
+async function commitAndAck(id: string): Promise<void> {
+  await wuStore.commitSnapshot(event(id), snapshot(id));
+  const pending = (await wuStore.runStates.read(id))!.outbox.filter(entry => !entry.processedAt);
+  await wuStore.runStates.ackOutbox(id, pending.map(entry => entry.id));
+}
+
 function snapshot(id: string): WorkUnitSnapshot {
   return {
     id, parentId: null, type: 'task', scope: id, assigneeId: null, status: 'active',
@@ -117,7 +124,7 @@ describe('OverviewProjection 生产增量端口', () => {
 
   it('损坏 projection 与跨实例恢复都从 v12 真源重建且不重复计数', async () => {
     await messageStore.appendMessage('ch-1', message('m1'));
-    await wuStore.commitSnapshot(event('wu-1'), snapshot('wu-1'));
+    await commitAndAck('wu-1');
     const first = new OverviewProjection(store, wuReader);
     await first.load(NOW);
     fs.writeFileSync(projectionFile(), 'not-json');
@@ -134,13 +141,13 @@ describe('OverviewProjection 生产增量端口', () => {
     const projection = new OverviewProjection(store, wuReader);
     expect((await projection.load(NOW)).wuEvents).toEqual([]);
 
-    await wuStore.commitSnapshot(event('wu-v12'), snapshot('wu-v12'));
+    await commitAndAck('wu-v12');
     const recovered = await new OverviewProjection(store, wuReader).load(NOW);
     expect(recovered.wuEvents.map(row => row.wuId)).toEqual(['wu-v12']);
   });
 
   it('M6：v3 旧投影（带 v11 计数）一次性失效重建为 v4，v11 计数清空且之后不再全量重放', async () => {
-    await wuStore.commitSnapshot(event('wu-v12'), snapshot('wu-v12'));
+    await commitAndAck('wu-v12');
     const projection = new OverviewProjection(store, wuReader);
     await projection.load(NOW);
 
@@ -153,10 +160,10 @@ describe('OverviewProjection 生产增量端口', () => {
     fs.writeFileSync(file, JSON.stringify(stale));
 
     const rebuilt = await new OverviewProjection(store, wuReader).load(NOW);
-    // v11 计数不保留：整窗只从 v12 真源重建（一次），文件升级为 v4
+    // v11 计数不保留：整窗只从 v12 真源重建（一次），文件升级为 v5
     expect(rebuilt.wuEvents.map(row => row.wuId)).toEqual(['wu-v12']);
     const after = JSON.parse(fs.readFileSync(file, 'utf8'));
-    expect(after.version).toBe(4);
+    expect(after.version).toBe(5);
     expect(after.wu.head.dev).toBe(0);
 
     // 之后回到正常增量：重复 load 不丢、不重放全量（计数稳定）

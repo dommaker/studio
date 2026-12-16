@@ -25,7 +25,7 @@
 import { deriveDisplayState } from '@dommaker/studio-shared';
 import { resolveRequiredChecks, type VerificationPolicyDeclaration } from '../../core/wu-verification-policy.js';
 import { parseWuPmoId } from '../requirements/index.js';
-import { hasCompleteMergeReceipt, isAcceptedMergeReceipt, MANUAL_GATE_TYPES, parseSnapshotMetadata, projectSnapshotMetadata, type WorkUnitSnapshot } from '../workunit/index.js';
+import { currentWorktree, hasCompleteMergeReceipt, isAcceptedMergeReceipt, MANUAL_GATE_TYPES, parseSnapshotMetadata, projectSnapshotMetadata, type WorkUnitSnapshot } from '../workunit/index.js';
 import type { DeliveryLeg } from './model.js';
 import { matchWuToLeg } from './project-read.js';
 
@@ -130,7 +130,7 @@ function mergeTargetMismatch(
   expectedMergeTarget?: ExpectedMergeTarget,
 ): boolean {
   const target = meta.mergeReceipt?.targetBranch;
-  const recorded = meta.pmoBranch || meta.worktreeBaseBranch || undefined;
+  const recorded = meta.pmoBranch || currentWorktree(meta).worktreeBaseBranch || undefined;
   const current = expectedMergeTarget?.(wu) || undefined;
   return Boolean((recorded && target !== recorded) || (current && target !== current));
 }
