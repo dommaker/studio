@@ -57,8 +57,12 @@ describe('run-outbox-dispatcher 聚焦单元行为', () => {
     expect(received).toEqual(['wu-1']);
     expect(ackSpy).toHaveBeenCalledTimes(1);
     const raw = JSON.parse(fs.readFileSync(store.runStates.statePath('wu-1'), 'utf8'));
-    expect(raw.outbox[0].processedAt).toEqual(expect.any(String));
-    expect(raw.outbox[0].payload).toEqual({ activity: expect.objectContaining({ revision: 1 }) });
+    // M1 ack 搬移：已处理条目移出 state outbox，activity 追加进 activities.jsonl（第四类历史水位）。
+    expect(raw.outbox).toEqual([]);
+    expect(raw.history.activities.count).toBe(1);
+    const activities = fs.readFileSync(path.join(path.dirname(store.runStates.statePath('wu-1')), 'activities.jsonl'), 'utf8').trim().split('\n');
+    expect(activities).toHaveLength(1);
+    expect(JSON.parse(activities[0])).toMatchObject({ id: 'activity:wu-1:1', revision: 1, type: 'updated' });
 
     received.length = 0;
     expect(await dispatchAllPendingOutbox(store)).toBe(0);
@@ -88,11 +92,14 @@ describe('run-outbox-dispatcher 聚焦单元行为', () => {
     expect(statuses).toEqual(['unassigned']);
   });
 
-  it('未知 outbox kind 不发布业务事件但正常 ack，避免重启毒丸循环', async () => {
+  it('未知 outbox kind 不发布业务事件但正常 ack（条目移出 outbox，其 activity 仍搬移进历史），避免重启毒丸循环', async () => {
     await seedPending('wu-unknown', 'custom.unknown');
     expect(await dispatchAllPendingOutbox(store)).toBe(1);
     expect(received).toEqual([]);
     const state = await store.runStates.read('wu-unknown');
-    expect(state?.outbox[0].processedAt).toEqual(expect.any(String));
+    expect(state?.outbox).toEqual([]);
+    expect(state?.history?.activities.count).toBe(1);
+    const activities = fs.readFileSync(path.join(path.dirname(store.runStates.statePath('wu-unknown')), 'activities.jsonl'), 'utf8').trim().split('\n');
+    expect(activities).toHaveLength(1);
   });
 });

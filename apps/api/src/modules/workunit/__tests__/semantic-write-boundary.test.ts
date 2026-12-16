@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { findSemanticWriteViolations } from './semantic-write-boundary-scanner.js';
 import { findPhysicalStoreWriteViolations } from './run-command-boundary-scanner.js';
+import { DOMAIN_METADATA_WRITE_FORBIDDEN, assertNoDomainMetadataKeys } from '../run-partitions.js';
 
 const API_SRC = path.resolve(__dirname, '../../..');
 
@@ -62,6 +63,18 @@ describe('ARCH-03 写口检测夹具', () => {
     'applyMetadataToSnapshot(snapshot, { waitingForInput: true })',
   ])('开放 metadata 或分区 mutator 不能绕过领域状态机：%s', source => {
     expect(findSemanticWriteViolations(source, 'modules/channels/fake.ts').length).toBeGreaterThan(0);
+  });
+
+  it.each([
+    'sessionId',
+    'cliSessionId',
+    'worktreePath',
+    'worktreeBranch',
+    'worktreeBaseBranch',
+    'worktreeBaseRepo',
+  ])('M5-2 旧 Attempt 热键 %s 是 legacy-only，开放 metadata 写入口拒绝', key => {
+    expect(() => assertNoDomainMetadataKeys({ [key]: 'x' }, 'updateMetadata'))
+      .toThrowError(expect.objectContaining({ code: DOMAIN_METADATA_WRITE_FORBIDDEN }));
   });
 });
 

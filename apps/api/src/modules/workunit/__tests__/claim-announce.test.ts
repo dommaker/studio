@@ -77,11 +77,11 @@ import { AgentLoop } from '../../agent-loop/agent-loop.js';
 
 const nowIso = () => new Date().toISOString();
 
-async function createChannel(_fileStore: FileStore, id: string) {
+async function createChannel(_fileStore: FileStore, id: string, members = '[]') {
   await getChannelConfigStore().create({
     id, name: '#445-test', type: 'rnd',
      defaultPath: null,
-    discordChannelId: null, discordWebhookUrl: null, members: '[]',
+    discordChannelId: null, discordWebhookUrl: null, members: members,
     createdAt: nowIso(), updatedAt: nowIso(),
   });
 }
@@ -207,7 +207,7 @@ describe('认领即发声两入口同路径契约（AC1）', () => {
     fileStore = initStore(testDir);
     wuService = new WorkUnitService(fileStore);
     channelId = `ch-445c-${Date.now()}`;
-    await createChannel(fileStore, channelId);
+    await createChannel(fileStore, channelId, '["role-445"]');
   });
 
   afterEach(() => {

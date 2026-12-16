@@ -67,13 +67,14 @@ describe('M4 Run typed 分区与语义命令行为契约', () => {
     expect(raw.execution?.stepCount).toBe(1);
     expect(raw.wait?.pendingReplies).toEqual(['补充约束']);
     expect(raw.approval?.attestations?.l1?.verdict).toBe('approved');
-    expect(raw.delivery?.mergeIntent?.state).toBe('running');
+    expect(raw.delivery?.mergeIntent?.state).toBeUndefined();
+    expect(raw.effects?.some(effect => effect.kind === 'merge' && effect.status === 'running')).toBe(true);
     expect(raw.effects?.some(effect => effect.kind === 'external-reply')).toBe(true);
 
     const projected = await service.getById(wu.id);
     expect(JSON.parse(projected!.metadata!)).toMatchObject({
       priority: 'high', stepCount: 1, sessionResumes: 1, pendingReplies: ['补充约束'], traceId: 'trace-1',
-      attestations: { l1: { verdict: 'approved' } }, mergeIntent: { state: 'running' },
+      attestations: { l1: { verdict: 'approved' } }, mergeIntent: { id: `merge:${wu.id}` },
     });
 
     // 进程重启后从单文件 state.json 独立恢复全部分区

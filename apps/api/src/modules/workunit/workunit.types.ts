@@ -8,10 +8,9 @@
 import { parseAttestations, type WuAttestations } from '@dommaker/studio-shared';
 
 export interface WorkUnitMergeIntent {
+  /** attempt 关联键 / merge Effect 幂等键稳定来源（重试生成新 id 与 `merge:<wuId>:attempt:N`）。 */
   id: string;
-  state: 'queued' | 'running' | 'failed' | 'succeeded';
   requestedAt: string;
-  startedAt?: string;
   sourceBranch: string;
   targetBranch: string;
   /** M5：首次 merge 冲突后由 Delivery 在腿锁内确定性 rebase 得到的新来源提交（仅 rebase 重试路径记录）。 */
@@ -95,16 +94,6 @@ export function isAcceptedMergeReceipt(metadata: unknown, requiredChecks?: reado
   return requiredChecks.every(check => ran.includes(check) || unavailable?.includes(check));
 }
 
-/** 恢复与最终交付共用：merge intent 未结束，或已合并但验证/最终 settle 尚未完成。 */
-export function hasUnsettledMergeEffect(metadata: unknown): boolean {
-  const meta = parseMetadataRecord(metadata);
-  const intent = asRecord(meta?.mergeIntent)?.state;
-  if (intent === 'queued' || intent === 'running') return true;
-  const receipt = asRecord(meta?.mergeReceipt);
-  const verification = asRecord(receipt?.verification)?.status;
-  return receipt?.merged === true && (verification === 'not-run' || verification === 'passed');
-}
-
 export interface DocUpdateDocument {
   path: string;
   currentClaim: string;
@@ -169,6 +158,7 @@ export interface WorkUnitMetadata {
   stepCount?: number;         // 已执行步骤数
   startedAt?: string;         // 首次执行时间
   consecutiveStuck?: number;  // 连续无进展步数
+  malformedOutputCount?: number; // M3：连续畸形输出计数（含 ACTION 意图行但无法解析、或空白输出；合法 ACTION/实质裸文本/人工回复复活即复位，达 malformedOutputLimit 默认 3 转 NEED_INPUT，见 agent-loop-parsers）
   sessionResumes?: number;    // session 恢复次数
   sessionCount?: number;      // B5（2026-08-03 token-burn issue）：本 WU 已建立的独立会话数（≥2 转人工，防全文重放烧钱）
   lastSessionResumed?: boolean; // #94: 本步会话续用(true)/新建(false) 标记（内部状态，不上频道）
@@ -343,6 +333,8 @@ export interface WorkUnitMetadata {
   manualReleaseReason?: string; // 强制释放原因（如 terminate instance <id>）
   /** AC-4.5: reviewer 角色 complete 时写入，ReviewDispatcher 据此调 reviewPassed/reviewRejected */
   reviewReport?: {
+    /** M3：严格 verdict 词表（缺省 = 旧数据二态，approved 字段自证） */
+    verdict?: 'pass' | 'reject' | 'needs-info';
     approved: boolean;
     reason?: string;
     issues?: Array<{ severity: string; message: string; leg?: string }>;

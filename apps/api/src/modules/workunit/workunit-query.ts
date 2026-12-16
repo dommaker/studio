@@ -10,6 +10,7 @@ import type { FileStore } from '@dommaker/studio-shared';
 import type { WorkUnitStore } from './persistence.js';
 import type { WorkUnitSnapshot } from './persistence-types.js';
 import { snapshotToData, type WorkUnitData } from './workunit-crud.js';
+import { assignmentMatchesInstance, assignmentMatchesRole } from './assignment-identity.js';
 import { workUnitPort } from './workunit-ports.js';
 import { getStore, getWorkUnitStore } from '../../core/store.js';
 
@@ -23,6 +24,8 @@ export interface WorkUnitListOptions {
   type?: string;
   status?: string;
   assigneeId?: string;
+  /** M5-1 additive：按执行实例归属筛选 */
+  assigneeInstanceId?: string;
   channelId?: string;
   parentId?: string;
   failureType?: string;
@@ -52,13 +55,14 @@ export class WorkUnitQueryService implements WorkUnitQuery {
    * List WorkUnits with optional filters and pagination.
    */
   async list(options?: WorkUnitListOptions): Promise<{ data: WorkUnitData[]; total: number }> {
-    const { type, status, assigneeId, channelId, parentId, failureType, timedOutBefore, attributed, projectId, q, page = 1, limit = 20 } = options ?? {};
+    const { type, status, assigneeId, assigneeInstanceId, channelId, parentId, failureType, timedOutBefore, attributed, projectId, q, page = 1, limit = 20 } = options ?? {};
 
     // M3：过滤/排序/分页下推到持久摘要索引；仅 projectId 需经 project-read 端口在摘要子集上归并后再分页。
     const { items: matched, total: preProjectTotal } = await this.workUnitStore.querySummaries({
       type,
       status,
       assigneeId,
+      assigneeInstanceId,
       channelId,
       parentId,
       failureType,
@@ -99,8 +103,9 @@ export class WorkUnitQueryService implements WorkUnitQuery {
     });
     const lastByAssignee = new Map<string, WorkUnitSnapshot>();
     for (const s of items) {
-      if (!s.assigneeId || !assigneeIds.includes(s.assigneeId)) continue;
-      if (!lastByAssignee.has(s.assigneeId)) lastByAssignee.set(s.assigneeId, s);
+      const key = assigneeIds.find(id => assignmentMatchesRole(s, id) || assignmentMatchesInstance(s, id));
+      if (!key) continue;
+      if (!lastByAssignee.has(key)) lastByAssignee.set(key, s);
     }
     const result: Record<string, WorkUnitData | null> = {};
     for (const id of assigneeIds) {

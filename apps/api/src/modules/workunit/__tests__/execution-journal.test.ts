@@ -75,6 +75,11 @@ describe('ExecutionJournal.recordStepResult', () => {
     expect(metadata.keep).toBe(true);
     expect(metadata.pendingReplies).toBeUndefined();
     expect(metadata.progressLog).toHaveLength(1);
+    // M5-3：公开 progressLog 是由 StepRecord 派生的投影，原始 metadata 不再存第二份副本。
+    const rawMeta = JSON.parse(current.metadata ?? '{}') as Record<string, unknown>;
+    expect(rawMeta.progressLog).toBeUndefined();
+    expect(rawMeta.sessionSummary).toBeUndefined();
+    expect(current.stepRecords?.[0]).toMatchObject({ assignmentId: 'legacy-assignment:wu-1:1', step: 2 });
   });
 
   it('WU 不存在时返回 null 且不写 state.json', async () => {

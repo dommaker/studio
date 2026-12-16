@@ -170,7 +170,7 @@ describe('第二轮复审：大历史与累计摘要不变量', () => {
       history: { attempts: [zombie] },
     });
 
-    expect(await store.claimWorkUnit(wu.id, 'inst-1')).toBe(true);
+    expect(await store.claimWorkUnit(wu.id, 'inst-1', { assigneeRoleId: 'inst-1', assigneeInstanceId: null })).toBe(true);
     const claimed = (await store.getIndex({ id: wu.id }))[0];
     const assignments = claimed.assignments!;
     const a = assignments.find(item => item.id === aId);
@@ -233,7 +233,7 @@ describe('第二轮复审：大历史与累计摘要不变量', () => {
       bookkeeping: { stepCount: 1, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
     });
     await store.mutateSnapshot(wu.id, current => ({ ...current, status: 'unassigned' }));
-    expect(await store.claimWorkUnit(wu.id, 'inst-1')).toBe(true);
+    expect(await store.claimWorkUnit(wu.id, 'inst-1', { assigneeRoleId: 'inst-1', assigneeInstanceId: null })).toBe(true);
 
     const persistedAfterClaim = JSON.parse(fs.readFileSync(store.runStates.statePath(wu.id), 'utf8')) as { snapshot: PersistedWorkUnitSnapshot };
     expect(persistedAfterClaim.snapshot.attemptSummary?.totals).toEqual({
@@ -247,6 +247,64 @@ describe('第二轮复审：大历史与累计摘要不变量', () => {
     expect(data.execution?.current?.id).toBe(claimed.currentAssignmentId);
     expect(data.execution?.current?.id).not.toBe(a1);
     expect(data.execution?.current?.id).not.toBe(a2);
+  });
+
+  it('有界列表公开 execution.totals 形状不变，progressCount 按 StepRecord 跨 Attempt 累计', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wu-list-progress-shape-'));
+    roots.push(root);
+    const store = new WorkUnitStore(createFileStoreCore(root));
+    const journal = new ExecutionJournal(new WorkUnitMetadataRepository(store, 'attempt'));
+    const wu = seed('wu-list-progress-shape');
+    await store.commitSnapshot({ type: 'created', wuId: wu.id, timestamp: NOW }, wu);
+
+    const first = (await journal.beginStep({ wu: snapshotToData(wu), provider: 'claude' }))!;
+    const a1 = first.currentAssignmentId!;
+    await journal.recordStepResult({
+      wu: snapshotToData((await store.getIndex({ id: wu.id }))[0]),
+      action: 'progress',
+      result: { action: 'progress', summary: 'round-1', assignmentId: a1 },
+      guardUpdates: {}, freshnessUpdates: {},
+      bookkeeping: { stepCount: 0, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
+    });
+    const replaced = (await journal.replaceForSession(wu.id, a1, 'session-2'))!;
+    const a2 = replaced.currentAssignmentId!;
+    await journal.recordStepResult({
+      wu: snapshotToData((await store.getIndex({ id: wu.id }))[0]),
+      action: 'progress',
+      result: { action: 'progress', summary: 'round-2', assignmentId: a2 },
+      guardUpdates: {}, freshnessUpdates: {},
+      bookkeeping: { stepCount: 1, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
+    });
+
+    const persisted = JSON.parse(fs.readFileSync(store.runStates.statePath(wu.id), 'utf8')) as { snapshot: PersistedWorkUnitSnapshot };
+    expect(persisted.snapshot.attemptSummary?.totals.progressCount).toBe(2);
+    const bounded = (await store.listBoundedSnapshots()).find(s => s.id === wu.id)!;
+    const data = snapshotToData(bounded);
+    expect(data.execution?.totals).toEqual({ tokenCount: 0, transcriptCount: 0, progressCount: 2, evidenceCount: 0 });
+    expect(Object.keys(data.execution?.totals ?? {}).sort()).toEqual(['evidenceCount', 'progressCount', 'tokenCount', 'transcriptCount']);
+    expect(data).not.toHaveProperty('attemptSummary');
+  });
+
+  it('有界列表对无 StepRecord 的旧 Attempt 回退 progressTotal，保持公开形状', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'wu-list-legacy-progress-'));
+    roots.push(root);
+    const store = new WorkUnitStore(createFileStoreCore(root));
+    const wu = seed('wu-list-legacy-progress');
+    const legacy: WorkUnitSnapshot = {
+      ...wu,
+      currentAssignmentId: 'att-legacy',
+      assignments: [{
+        id: 'att-legacy', workUnitId: wu.id, attempt: 1, status: 'running', reason: 'claim',
+        createdAt: NOW, updatedAt: NOW, tokenCount: 0, transcriptCount: 0,
+        progress: [{ step: 1 }], progressTotal: 4, evidence: [],
+      }],
+    };
+    await store.commitSnapshot({ type: 'created', wuId: wu.id, timestamp: NOW }, legacy);
+
+    const bounded = (await store.listBoundedSnapshots()).find(s => s.id === wu.id)!;
+    const data = snapshotToData(bounded);
+    expect(data.execution?.totals).toEqual({ tokenCount: 0, transcriptCount: 0, progressCount: 4, evidenceCount: 0 });
+    expect(Object.keys(data.execution?.totals ?? {}).sort()).toEqual(['evidenceCount', 'progressCount', 'tokenCount', 'transcriptCount']);
   });
 
   it('full-snapshot 对 attempt <= prevMax 的未知新 ID 显式校验失败，绝不静默丢弃', async () => {
@@ -294,7 +352,7 @@ describe('第二轮复审：大历史与累计摘要不变量', () => {
         { id: 'a1', workUnitId: wu.id, attempt: 1, previousAssignmentId: null, status: 'superseded', reason: 'claim', createdAt: NOW, updatedAt: NOW, tokenCount: 0, transcriptCount: 0, progress: [], evidence: [] },
       ] },
     });
-    expect(await store.claimWorkUnit(wu.id, 'inst-1')).toBe(true);
+    expect(await store.claimWorkUnit(wu.id, 'inst-1', { assigneeRoleId: 'inst-1', assigneeInstanceId: null })).toBe(true);
     const claimed = (await store.getIndex({ id: wu.id }))[0];
     expect(claimed.assignments?.filter(a => ['queued', 'running', 'waiting'].includes(a.status))).toHaveLength(1);
     expect(claimed.assignments?.at(-1)).toMatchObject({ attempt: 3, reason: 'retry' });

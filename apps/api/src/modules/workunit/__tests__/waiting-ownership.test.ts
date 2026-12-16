@@ -211,7 +211,7 @@ describe('B3a: 回复解析绑定工程（唯一命中）', () => {
     expect(metaOf(await findWu(wu.id)).workspaceRoot).toBe(repoDir);
   });
 
-  it('复活后 unassigned + assigneeId=profile id → 可被指名 loop 认领（claim 改写为 instance id）', async () => {
+  it('复活后 unassigned + assigneeId=profile id → 可被指名 loop 认领（角色写 assigneeId，实例写 assigneeInstanceId）', async () => {
     makeDiscoveredProject('alpha');
     const { wu } = await createOwnershipParkedWu();
 
@@ -229,7 +229,9 @@ describe('B3a: 回复解析绑定工程（唯一命中）', () => {
     const claimed = await wuService.claim(wu.id, MENTIONED_INSTANCE_ID);
 
     expect(claimed.status).toBe('active');
-    expect(claimed.assigneeId).toBe(MENTIONED_INSTANCE_ID);
+    expect(claimed.assigneeId).toBe(MENTIONED_PROFILE_ID);
+    expect(claimed.assigneeRoleId).toBe(MENTIONED_PROFILE_ID);
+    expect(claimed.assigneeInstanceId).toBe(MENTIONED_INSTANCE_ID);
     // 归属回复保留到首次 agentStep 注入（buildReplyPrompt 含 scope + 回复，注入后即清除）
     expect(metaOf(await findWu(wu.id)).pendingReplies).toEqual(['alpha']);
   });

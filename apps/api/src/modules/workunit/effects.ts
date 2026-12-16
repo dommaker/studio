@@ -6,6 +6,7 @@ import type { EffectReceipt, EffectRecord, WorkUnitSnapshot } from './persistenc
 import { assertMandateActive } from './mandate.js';
 import { MANUAL_GATE_TYPES } from './workunit.types.js';
 import { parseSnapshotMetadata } from './run-partitions.js';
+import { assignedRoleId } from './assignment-identity.js';
 
 export const EFFECT_MAX_ATTEMPTS = 3;
 export const EFFECT_RETRY_DELAY_MS = 30_000;
@@ -100,7 +101,7 @@ export function withPmoReviewResultIntent(
   if (typeof projectId !== 'string' || typeof candidate !== 'object' || candidate === null) return updated;
   const report = metadata.reviewReport;
   const approved = typeof report?.approved === 'boolean' ? report.approved : null;
-  const reviewerId = updated.assigneeRoleId ?? updated.assigneeId;
+  const reviewerId = assignedRoleId(updated);
   const idempotencyKey = `pmo-review-result:${updated.id}`;
   const effect = newEffect(updated.id, 'pmo-review-result', idempotencyKey, 'automatic', updated.updatedAt, {
     projectId,

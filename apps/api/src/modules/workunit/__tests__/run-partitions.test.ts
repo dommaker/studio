@@ -14,6 +14,7 @@ import {
   writeRunPartition,
 } from '../run-partitions.js';
 import type { WorkUnitSnapshot } from '../persistence-types.js';
+import { currentSessionMeta, currentWorktree } from '../current-attempt.js';
 
 function snapshot(metadata: Record<string, unknown> | null = null): WorkUnitSnapshot {
   const now = '2026-12-11T00:00:00.000Z';
@@ -40,12 +41,58 @@ describe('run-partitions 纯函数：typed 分区、legacy 投影兼容与领域
     expect(readRunExecution(next).stepCount).toBe(1);
   });
 
-  it('readRunExecution 兼容旧 metadata 投影，typed 分区存在时覆盖同名字段', () => {
-    const legacyOnly = snapshot({ stepCount: 2, sessionId: 'sess-old' });
-    expect(readRunExecution(legacyOnly)).toEqual({ stepCount: 2, sessionId: 'sess-old' });
+  it('readRunExecution 只保留角色级聚合；legacy session/worktree 经当前 Attempt 访问器回退', () => {
+    const legacyOnly = snapshot({ stepCount: 2, sessionId: 'sess-old', worktreePath: '/legacy/wt' });
+    expect(readRunExecution(legacyOnly)).toEqual({ stepCount: 2 });
+    expect(currentSessionMeta(legacyOnly).sessionId).toBe('sess-old');
+    expect(currentWorktree(legacyOnly).worktreePath).toBe('/legacy/wt');
 
-    const merged = { ...legacyOnly, execution: { stepCount: 5, consecutiveStuck: 0 } };
-    expect(readRunExecution(merged)).toEqual({ stepCount: 5, sessionId: 'sess-old', consecutiveStuck: 0 });
+    const merged = { ...legacyOnly, execution: { stepCount: 5, consecutiveStuck: 0, sessionId: 'sess-exec' } };
+    expect(readRunExecution(merged)).toEqual({ stepCount: 5, consecutiveStuck: 0 });
+    expect(currentSessionMeta(merged).sessionId).toBe('sess-exec');
+  });
+
+  it('projectSnapshotMetadata 从当前 Attempt 派生 session/worktree 公开字段，不改写原 metadata', () => {
+    const now = '2026-12-11T00:00:00.000Z';
+    const base = snapshot({ priority: 'high' });
+    const withAttempt: WorkUnitSnapshot = {
+      ...base,
+      currentAssignmentId: 'a-2',
+      assignments: [
+        {
+          id: 'a-1', workUnitId: 'wu-1', attempt: 1, previousAssignmentId: null, status: 'superseded',
+          reason: 'recovery', createdAt: now, updatedAt: now, sessionId: 'old-session', worktreePath: '/old/wt',
+        },
+        {
+          id: 'a-2', workUnitId: 'wu-1', attempt: 2, previousAssignmentId: 'a-1', status: 'running',
+          reason: 'retry', createdAt: now, updatedAt: now, provider: 'codex',
+          sessionId: 'new-session', cliSessionId: 'cli-2', worktreePath: '/new/wt',
+          worktreeBranch: 'task/x', worktreeBaseBranch: 'main', worktreeBaseRepo: '/repo',
+        },
+      ],
+      execution: { stepCount: 1 },
+    };
+    expect(JSON.parse(projectSnapshotMetadata(withAttempt)!)).toMatchObject({
+      priority: 'high', stepCount: 1, sessionId: 'new-session', cliSessionId: 'cli-2',
+      worktreePath: '/new/wt', worktreeBranch: 'task/x', worktreeBaseBranch: 'main', worktreeBaseRepo: '/repo',
+    });
+    expect(JSON.parse(withAttempt.metadata!)).toEqual({ priority: 'high' });
+  });
+
+  it('当前 Attempt 缺部分热键时，全量替换保留这些 legacy 键供只读回退', () => {
+    const now = '2026-12-11T00:00:00.000Z';
+    const partial: WorkUnitSnapshot = {
+      ...snapshot({ priority: 'high', sessionId: 'legacy-session', worktreePath: '/legacy/wt' }),
+      currentAssignmentId: 'a-1',
+      assignments: [{
+        id: 'a-1', workUnitId: 'wu-1', attempt: 1, previousAssignmentId: null, status: 'running',
+        reason: 'claim', createdAt: now, updatedAt: now, sessionId: 'new-session',
+      }],
+    };
+    const replaced = replaceLegacyMetadataOnSnapshot(partial, JSON.parse(partial.metadata!) as Record<string, unknown>);
+    expect(JSON.parse(replaced.metadata!)).toEqual({ priority: 'high', worktreePath: '/legacy/wt' });
+    expect(currentSessionMeta(replaced).sessionId).toBe('new-session');
+    expect(currentWorktree(replaced).worktreePath).toBe('/legacy/wt');
   });
 
   it('projectSnapshotMetadata/parseSnapshotMetadata 不会把公开 WorkUnitData.execution 摘要误当执行簿记分区', () => {

@@ -14,11 +14,20 @@ import { randomUUID } from 'node:crypto';
 import type { FileStoreCore } from '@dommaker/studio-shared/file-io';
 import { readMetricsBegin, emitReadMetric } from '@dommaker/studio-shared/read-metrics';
 import {
+  assignedInstanceId,
+  assignedRoleId,
+  allowsClaimBy,
+  claimAssignment,
+  assignmentMatchesInstance,
+  assignmentMatchesRole,
+} from './assignment-identity.js';
+import {
   RunStateConflictError,
   RunStateStore,
   applyWorkUnitFilter,
   foldVersionedEntries,
   parseWorkUnitIndexContent as parseSharedWorkUnitIndexContent,
+  type RunHistoryEntry,
   type RunHistoryWatermarks,
   type RunOutboxEntry,
   type RunState,
@@ -26,8 +35,10 @@ import {
 import { parseWuPmoId } from '@dommaker/studio-shared';
 import type { EffectReceipt, WorkUnitEvent, WorkUnitEventType, WorkUnitSnapshot, WorkUnitFilter } from './persistence-types.js';
 import { readRunWait } from './run-partitions.js';
+import { assertWorkQueueTransition } from './work-queue-policy.js';
+import { getWorkQueueMaxDepth } from './work-queue-config.js';
 import { joinWorkUnitSnapshot, toPersistedWorkUnitSnapshot, workUnitSnapshotCodec, type WorkUnitHistoryMap } from './persistence/run-codec.js';
-import { workUnitSummaryCodec, type WorkUnitRunActivity, type WorkUnitRunSummary } from './persistence/run-summary.js';
+import { isWorkUnitRunActivity, workUnitSummaryCodec, type WorkUnitRunActivity, type WorkUnitRunSummary } from './persistence/run-summary.js';
 export { FileWorkUnitEventLogReader } from './persistence/event-log-reader.js';
 export { joinWorkUnitSnapshot, toPersistedWorkUnitSnapshot, workUnitSnapshotCodec } from './persistence/run-codec.js';
 export type { PersistedWorkUnitSnapshot, WorkUnitHistoryMap } from './persistence/run-codec.js';
@@ -42,8 +53,10 @@ export interface WorkUnitSummaryFilter {
   type?: string;
   status?: string;
   statuses?: readonly string[];
-  /** assigneeId 或 assigneeRoleId 任一命中 */
+  /** 角色筛选：assigneeRoleId / assigneeId 任一命中 */
   assigneeId?: string;
+  /** M5-1 additive：按执行实例归属筛选 */
+  assigneeInstanceId?: string;
   assigneeIds?: readonly string[];
   channelId?: string;
   parentId?: string;
@@ -65,9 +78,14 @@ export function workUnitRunStateStoreOptions(ctx: FileStoreCore) {
       runsDir: path.join(ctx.baseDir, 'workunits', 'runs'),
       codec: workUnitSummaryCodec,
     },
-    compactProcessedOutbox: (entry: RunOutboxEntry): RunOutboxEntry => entry.payload.activity
-      ? { ...entry, payload: { activity: entry.payload.activity } }
-      : entry,
+    // M1（greenfield 反方改造）：ack 时把已处理条目的紧凑 activity 以稳定 id 追加进
+    // activities.jsonl（第四类历史水位），随后该条目移出 state outbox（见数据目录契约 §4）。
+    processedActivityFromEntry: (entry: RunOutboxEntry): RunHistoryEntry | null => {
+      const activity = entry.payload.activity;
+      const snapshotId = (entry.payload.snapshot as { id?: unknown } | undefined)?.id;
+      if (!isWorkUnitRunActivity(activity) || typeof snapshotId !== 'string' || snapshotId.length === 0) return null;
+      return { id: `activity:${snapshotId}:${activity.revision}`, ...activity };
+    },
   };
 }
 
@@ -93,6 +111,8 @@ export type WorkUnitCommitNotification = 'created' | 'status_changed';
 export interface FileStoreWorkUnitOptions {
   leaseFlushIntervalMs?: number;
   runStateStore?: RunStateStore<WorkUnitSnapshot, WorkUnitHistoryMap>;
+  /** M6：测试/装配可注入队列容量上限；缺省走 getWorkQueueMaxDepth()。 */
+  workQueueMaxDepth?: number;
 }
 
 export interface WorkUnitReconcileResult {
@@ -129,7 +149,8 @@ function buildRunActivity(
     revision,
     type,
     timestamp: at,
-    ...(snapshot.assigneeId ? { assigneeId: snapshot.assigneeId } : {}),
+    ...(assignedRoleId(snapshot) ? { assigneeId: assignedRoleId(snapshot), assigneeRoleId: assignedRoleId(snapshot) } : {}),
+    ...(assignedInstanceId(snapshot) ? { assigneeInstanceId: assignedInstanceId(snapshot) } : {}),
     ...(wait.waitingForInput === true
       ? {
           waitingForInput: true,
@@ -179,11 +200,35 @@ export class WorkUnitStore {
   private readonly leaseFlushIntervalMs: number;
   private lastLeaseFlushAt: number;
   private readonly pendingLeaseRefreshes = new Map<string, PendingLeaseRefresh>();
+  private readonly workQueueMaxDepth?: number;
 
   constructor(ctx: FileStoreCore, opts?: FileStoreWorkUnitOptions) {
     this.runStates = opts?.runStateStore ?? new RunStateStore<WorkUnitSnapshot, WorkUnitHistoryMap>(workUnitRunStateStoreOptions(ctx));
     this.leaseFlushIntervalMs = opts?.leaseFlushIntervalMs ?? LEASE_FLUSH_INTERVAL_MS;
+    this.workQueueMaxDepth = opts?.workQueueMaxDepth;
     this.lastLeaseFlushAt = Date.now();
+  }
+
+  /**
+   * M6：RunState 写锁内的迁移守卫（计数 + 写入同一临界区，防并发超卖）。
+   * 口径见 work-queue-policy.ts；只对“从非占位进入 runnable”的写入计数，
+   * 已有 unassigned/active 的更新/claim 直接放行。
+   */
+  private queueGuardTransition() {
+    return async (
+      current: WorkUnitSnapshot | null,
+      next: WorkUnitSnapshot,
+      listAll: () => Promise<readonly { snapshot: WorkUnitSnapshot }[]>,
+    ): Promise<void> => {
+      // 写锁内走持久摘要索引（O(1) stat + 内存遍历），避免每次状态/依赖变化或 create 全量裸读所有 state.json。
+      const readAll = this.runStates.hasPersistentIndex
+        ? async () => {
+          const entries = await this.runStates.listGuardSummaryEntries<WorkUnitRunSummary>();
+          return entries.map(entry => ({ snapshot: (entry.summary as WorkUnitRunSummary).snapshot }));
+        }
+        : listAll;
+      await assertWorkQueueTransition(current, next, readAll, this.workQueueMaxDepth ?? getWorkQueueMaxDepth());
+    };
   }
 
   /** 点查与无 id 列表均重组完整已提交历史（迁移对账/存量冷调用兼容）；热路径列表请用 listCurrentSnapshots/listBoundedSnapshots/querySummaries。 */
@@ -236,8 +281,9 @@ export class WorkUnitStore {
       if (filter.type && s.type !== filter.type) return false;
       if (filter.status && s.status !== filter.status) return false;
       if (filter.statuses && !filter.statuses.includes(s.status)) return false;
-      if (filter.assigneeId && s.assigneeId !== filter.assigneeId && s.assigneeRoleId !== filter.assigneeId) return false;
-      if (filter.assigneeIds && (!s.assigneeId || !filter.assigneeIds.includes(s.assigneeId))) return false;
+      if (filter.assigneeId && !assignmentMatchesRole(s, filter.assigneeId)) return false;
+      if (filter.assigneeInstanceId && !assignmentMatchesInstance(s, filter.assigneeInstanceId)) return false;
+      if (filter.assigneeIds && !filter.assigneeIds.some(id => assignmentMatchesRole(s, id) || assignmentMatchesInstance(s, id))) return false;
       if (filter.channelId && s.channelId !== filter.channelId) return false;
       if (filter.parentId && s.parentId !== filter.parentId) return false;
       if (filter.failureType && s.failureType !== filter.failureType) return false;
@@ -246,15 +292,23 @@ export class WorkUnitStore {
       if (filter.q && !s.scope.toLowerCase().includes(filter.q.toLowerCase())) return false;
       return true;
     };
-    const rows: WorkUnitSnapshot[] = this.runStates.hasPersistentIndex
-      ? (await this.runStates.listIndexedSummaries<WorkUnitRunSummary>()).filter(entry => matches(entry.summary.snapshot)).map(entry => entry.summary.snapshot)
-      : (await this.runStates.listBounded()).map(state => state.snapshot).filter(matches);
-    rows.sort((a, b) => {
+    const compare = (a: WorkUnitSnapshot, b: WorkUnitSnapshot): number => {
       const diff = filter.sortBy === 'completedAt'
         ? Date.parse(b.completedAt ?? b.updatedAt) - Date.parse(a.completedAt ?? a.updatedAt)
         : Date.parse(b.createdAt) - Date.parse(a.createdAt);
       return diff || a.id.localeCompare(b.id);
-    });
+    };
+    if (this.runStates.hasPersistentIndex) {
+      // M2：索引上单遍过滤 + 排序感知分页，不物化全部 Run 摘要数组、不深克隆快照
+      const { items, total } = await this.runStates.queryIndexedSummaries<WorkUnitRunSummary>({
+        filter: entry => matches(entry.summary.snapshot),
+        compare: (a, b) => compare(a.summary.snapshot, b.summary.snapshot),
+        ...(page ? { offset: (page.page - 1) * page.limit, limit: page.limit } : {}),
+      });
+      return { items: items.map(entry => entry.summary.snapshot), total };
+    }
+    const rows: WorkUnitSnapshot[] = (await this.runStates.listBounded()).map(state => state.snapshot).filter(matches);
+    rows.sort(compare);
     const paged = page ? rows.slice((page.page - 1) * page.limit, page.page * page.limit) : rows;
     return { items: paged, total: rows.length };
   }
@@ -275,11 +329,14 @@ export class WorkUnitStore {
 
   async reconcileIndex(): Promise<WorkUnitReconcileResult> {
     const states = await this.runStates.scan();
+    const indexCount = this.runStates.hasPersistentIndex
+      ? await this.runStates.countIndexedSummaries()
+      : states.length;
     return {
       consistent: true,
       rebuilt: false,
       eventCount: 0,
-      indexCount: states.length,
+      indexCount,
       missingInIndex: 0,
       staleInIndex: 0,
       diverged: 0,
@@ -305,6 +362,7 @@ export class WorkUnitStore {
         expectedUpdatedAt: opts?.expectedUpdatedAt,
         expectedAssignmentId: opts?.expectedAssignmentId,
         preserveSnapshotUpdatedAt: true,
+        guardTransition: this.queueGuardTransition(),
         buildOutbox: (current, nextRevision) => {
           if (!current) {
             return appendOutbox([], snapshot.id, 1, opts?.notify ?? 'created', 'created', snapshot, undefined, event.timestamp);
@@ -332,9 +390,20 @@ export class WorkUnitStore {
     try {
       await this.runStates.create(snapshot, {
         outbox: [outboxEntry(snapshot.id, 1, 'created', 'created', snapshot, undefined, snapshot.createdAt)],
-        guard: states => {
-          if (!guard(states.map(state => state.snapshot))) throw new WorkUnitSnapshotConflictError(snapshot.id);
-        },
+        guardTransition: this.queueGuardTransition(),
+        ...(this.runStates.hasPersistentIndex
+          ? {
+            guardSummaries: (entries: Iterable<{ summary: unknown }>) => {
+              const snapshots: WorkUnitSnapshot[] = [];
+              for (const entry of entries) snapshots.push((entry.summary as WorkUnitRunSummary).snapshot);
+              if (!guard(snapshots)) throw new WorkUnitSnapshotConflictError(snapshot.id);
+            },
+          }
+          : {
+            guard: (states: ReadonlyArray<{ snapshot: WorkUnitSnapshot }>) => {
+              if (!guard(states.map(state => state.snapshot))) throw new WorkUnitSnapshotConflictError(snapshot.id);
+            },
+          }),
       });
       return true;
     } catch (error) {
@@ -348,18 +417,43 @@ export class WorkUnitStore {
   async claimWorkUnit(
     wuId: string,
     assigneeId: string,
-    opts?: { assigneeRoleId?: string | null; timeoutAt?: string | null; guard?: (snapshot: WorkUnitSnapshot) => void },
+    opts?: {
+      assignment?: { assigneeId: string | null; assigneeRoleId: string | null; assigneeInstanceId: string | null };
+      assigneeRoleId?: string | null;
+      assigneeInstanceId?: string | null;
+      timeoutAt?: string | null;
+      expectedUpdatedAt?: string;
+      guard?: (snapshot: WorkUnitSnapshot) => void;
+    },
   ): Promise<boolean> {
+    const claimOpts = opts;
+    if (!claimOpts) {
+      throw new Error('store.claimWorkUnit requires an explicit assignment or assigneeRoleId/assigneeInstanceId');
+    }
+    if (!claimOpts.assignment && claimOpts.assigneeRoleId === undefined && claimOpts.assigneeInstanceId === undefined) {
+      throw new Error('store.claimWorkUnit requires an explicit assignment or assigneeRoleId/assigneeInstanceId');
+    }
     let cancelledStaleBatch: import('./persistence-types.js').AssignmentRecord[] = [];
     const updated = await this.runStates.updateWithHistory(wuId, async current => {
       const wu = current.snapshot;
       if (wu.status !== 'unassigned') return null;
+      if (opts?.expectedUpdatedAt !== undefined && wu.updatedAt !== opts.expectedUpdatedAt) {
+        throw new WorkUnitSnapshotConflictError(wuId);
+      }
       opts?.guard?.(wu);
-      if (wu.assigneeId && wu.assigneeId !== assigneeId && wu.assigneeId !== (opts?.assigneeRoleId ?? null)) {
+      if (!allowsClaimBy(wu, { claimantId: assigneeId, roleId: opts?.assignment?.assigneeRoleId ?? opts?.assigneeRoleId ?? null })) {
         return null;
       }
 
-      const assigneeRoleId = opts?.assigneeRoleId ?? null;
+      // M5-1/v15：角色归属写 assigneeId/assigneeRoleId，实例归属写 assigneeInstanceId；
+      // 不接受无显式归属选项的旧调用（禁止再把实例 id 写进 assigneeId）。
+      const identity = claimOpts.assignment
+        ?? claimAssignment({
+          roleId: claimOpts.assigneeRoleId ?? null,
+          instanceId: claimOpts.assigneeInstanceId !== undefined
+            ? claimOpts.assigneeInstanceId
+            : (claimOpts.assigneeRoleId !== undefined ? assigneeId : null),
+        });
       const timeoutAt = opts?.timeoutAt !== undefined ? opts.timeoutAt : wu.timeoutAt;
       const timestamp = new Date().toISOString();
       // 认领换新轮次时（低频操作）在锁内先折叠版本行，再将遗留非终态旧轮次的取消版本经显式 history 批次追加
@@ -394,7 +488,7 @@ export class WorkUnitStore {
         evidence: [],
       };
       const next: WorkUnitSnapshot = {
-        ...wu, assigneeId, assigneeRoleId, status: 'active', claimedAt: timestamp, updatedAt: timestamp, timeoutAt,
+        ...wu, ...identity, status: 'active', claimedAt: timestamp, updatedAt: timestamp, timeoutAt,
         currentAssignmentId: assignment.id,
         assignments: [...inlineAssignments, assignment],
       };
@@ -404,12 +498,16 @@ export class WorkUnitStore {
       };
     }, {
       history: () => cancelledStaleBatch.length > 0 ? { attempts: cancelledStaleBatch } : undefined,
+      guardTransition: this.queueGuardTransition(),
     });
     return updated !== null;
   }
 
   async upsertSnapshot(snapshot: WorkUnitSnapshot): Promise<void> {
-    await this.runStates.upsert(snapshot, { preserveSnapshotUpdatedAt: true });
+    await this.runStates.upsert(snapshot, {
+      preserveSnapshotUpdatedAt: true,
+      guardTransition: this.queueGuardTransition(),
+    });
   }
 
   async removeSnapshot(id: string): Promise<void> {
@@ -431,7 +529,10 @@ export class WorkUnitStore {
           updatedAt: opts?.touchUpdatedAt === false ? current.snapshot.updatedAt : isoNow,
         },
       };
-    }, { preserveSnapshotUpdatedAt: opts?.touchUpdatedAt === false });
+    }, {
+      preserveSnapshotUpdatedAt: opts?.touchUpdatedAt === false,
+      guardTransition: this.queueGuardTransition(),
+    });
     return updated?.snapshot ?? null;
   }
 
@@ -455,7 +556,7 @@ export class WorkUnitStore {
   ): Promise<'ok' | 'lost' | 'missing'> {
     const current = (await this.getIndex({ id: wuId }))[0];
     if (!current) return 'missing';
-    if (current.assigneeId !== expectedAssigneeId || current.claimedAt !== expectedClaimedAt
+    if (!assignmentMatchesInstance(current, expectedAssigneeId) || current.claimedAt !== expectedClaimedAt
       || (expectedAssignmentId !== undefined && current.currentAssignmentId !== expectedAssignmentId)) {
       this.pendingLeaseRefreshes.delete(wuId);
       return 'lost';
@@ -486,7 +587,7 @@ export class WorkUnitStore {
       const updated = await this.runStates.update(wuId, current => {
         const wu = current.snapshot;
         if (wu.status !== 'active'
-          || wu.assigneeId !== pending.assigneeId || wu.claimedAt !== pending.claimedAt
+          || !assignmentMatchesInstance(wu, pending.assigneeId) || wu.claimedAt !== pending.claimedAt
           || (pending.assignmentId !== undefined && wu.currentAssignmentId !== pending.assignmentId)) {
           return null;
         }
@@ -503,7 +604,7 @@ export class WorkUnitStore {
   async listPendingOutbox(): Promise<PendingRunOutbox[]> {
     const pending: PendingRunOutbox[] = [];
     if (this.runStates.hasPersistentIndex) {
-      for (const entry of await this.runStates.listIndexedSummaries<WorkUnitRunSummary>()) {
+      for await (const entry of this.runStates.iterateIndexedSummaries<WorkUnitRunSummary>()) {
         for (const item of entry.summary.pendingOutbox) pending.push({ runId: entry.runId, entry: item });
       }
     } else {

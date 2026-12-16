@@ -23,7 +23,8 @@ interface ExpectedCorpus {
 }
 
 function expectedSnapshots(name: string): WorkUnitSnapshot[] {
-  const expected = JSON.parse(fs.readFileSync(path.join(FIXTURES, name, 'expected.json'), 'utf8')) as ExpectedCorpus;
+  // expected.json 是 v12 迁移后的形状（shared v12 迁移测试使用）；API 接缝跑完整迁移链到当前版本。
+  const expected = JSON.parse(fs.readFileSync(path.join(FIXTURES, name, 'expected-current.json'), 'utf8')) as ExpectedCorpus;
   return expected.snapshots;
 }
 

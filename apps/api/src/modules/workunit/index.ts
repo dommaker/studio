@@ -4,15 +4,101 @@
  * 跨模块只允许 import 本文件（模块根）；深路径 import 由 eslint local/no-deep-module-import 拦截。
  * 公共面 = 生成时实际被模块外消费的符号；新增跨模块消费时在此补导出。
  */
+export {
+  activityAssigneeCarrier,
+  allowsClaimBy,
+  assignedInstanceId,
+  assignedRoleId,
+  assignmentMatchesInstance,
+  assignmentMatchesRole,
+  claimAssignment,
+  claimAssignmentForClaimant,
+  clearedAssignment,
+  createAssignmentFields,
+  hasDesignatedRole,
+  resolveAssignmentProfile,
+  resolveAssignmentRoleId,
+  updateAssignmentFields,
+} from './assignment-identity.js';
+export type {
+  AssignmentFields,
+  AssignmentIdentityCarrier,
+  AssignmentPatchInput,
+  AssignmentRoleLookup,
+} from './assignment-identity.js';
 export { buildAssigneeProfileResolver } from './assignee-resolver.js';
 export type { AssigneeProfileResolver } from './assignee-resolver.js';
 export { buildDeadLetterNotice, summarizeBlockReason, withBlockedCta } from './blocked-cta.js';
 export { claimWorkUnitAndAnnounce } from './claim-announce.js';
+export {
+  WorkQueue,
+  createWorkQueue,
+  getWorkQueue,
+  WORK_QUEUE_FULL_CODE,
+  WorkQueueFullError,
+  parseWorkQueueExcludeAssignees,
+  isRoleUnfitForQueue,
+} from './work-queue.js';
+export type {
+  WorkQueueClaimableViewInput,
+  WorkQueueClaimFailCode,
+  WorkQueueClaimInput,
+  WorkQueueClaimResult,
+  WorkQueueDepth,
+  WorkQueueDepthFilter,
+  WorkQueuePorts,
+  WorkQueueReaderPort,
+  WorkQueueStorePort,
+} from './work-queue.js';
+export {
+  DEFAULT_WORK_QUEUE_MAX_DEPTH,
+  WORK_QUEUE_MAX_DEPTH_ENV,
+  getWorkQueueMaxDepth,
+  parseWorkQueueMaxDepth,
+  setWorkQueueMaxDepth,
+} from './work-queue-config.js';
+export {
+  assertWorkQueueTransition,
+  computeQueueDepth,
+  isClaimableQueueSnapshot,
+  isQueueOccupancyStatus,
+  isRunnableSnapshot,
+} from './work-queue-policy.js';
+export {
+  attemptHotProjection,
+  currentSessionMeta,
+  currentWorktree,
+  extractAttemptHotPatch,
+  getCurrentAttempt,
+  hasCurrentAssignmentContext,
+  isLegacyAttemptHotKey,
+  LEGACY_ATTEMPT_HOT_KEYS,
+  updateCurrentAttempt,
+} from './current-attempt.js';
+export type {
+  AccessorInput,
+  AttemptHotPatch,
+  AttemptSnapshotCarrier,
+  CurrentAttemptPatch,
+  CurrentSessionMeta,
+  CurrentWorktree,
+  LegacyAttemptHotKey,
+} from './current-attempt.js';
 export { checkDelegation, effectiveParentCollab, MAX_DELEGATIONS_PER_PARENT, readCollab, resolveMaxDepth, TREE_TOKEN_BUDGET } from './delegation-gate.js';
 export type { CollabMeta } from './delegation-gate.js';
 export { DerivationLedger } from './derivation-ledger.js';
 export { renderDocUpdateRequestMessage, requestDocUpdate } from './doc-update-request.js';
 export type { DocUpdateFinding, DocUpdateRequestResult } from './doc-update-request.js';
+export {
+  attemptProgressCount,
+  currentSteps,
+  hasLegacyProgressLog,
+  legacyProgressLogEntries,
+  progressLogView,
+  publicProgress,
+  sessionSummaryView,
+} from './progress-projection.js';
+export type { ProgressLogEntry, ProjectionSnapshot, PublicProgress } from './progress-projection.js';
 export { ExecutionJournal } from './execution-journal.js';
 export type { ExecutionAction, ExecutionStepResult, RecordStepResultInput, StepBookkeeping } from './execution-journal.js';
 export { EffectService } from './effects.js';
@@ -46,6 +132,7 @@ export {
   DOMAIN_METADATA_WRITE_FORBIDDEN,
   findDomainMetadataKeys,
   hasRunPartitions,
+  LEGACY_PROGRESS_KEYS,
   parseSnapshotMetadata,
   projectSnapshotMetadata,
   readRunApproval,
@@ -68,7 +155,9 @@ export { recoverWorktreeMerges } from './merge-on-review-pass.js';
 export { getRunCommandHandler } from './run-command-handler.js';
 export type { RunCommand, RunCommandHandler, RunCommandType } from './run-command-handler.js';
 export { WorkUnitService } from './workunit-review.js';
-export { ANALYSIS_TASKS_MAX, DECISION_SPEC_TYPES, hasCompleteMergeReceipt, hasUnsettledMergeEffect, INSPECTION_OPPORTUNITIES_MAX, isAcceptedMergeReceipt, MANUAL_GATE_TYPES, PLAN_STEP_LIMIT, WU_LEASE_TTL_MS } from './workunit.types.js';
+export { ANALYSIS_TASKS_MAX, DECISION_SPEC_TYPES, hasCompleteMergeReceipt, INSPECTION_OPPORTUNITIES_MAX, isAcceptedMergeReceipt, MANUAL_GATE_TYPES, PLAN_STEP_LIMIT, WU_LEASE_TTL_MS } from './workunit.types.js';
+export { hasUnsettledMergeEffect, isMergeAccepted, isMergeInFlight, isMergeSettled, mergeStage, needsMergeRecovery, projectMerge, publicDelivery } from './merge-projection.js';
+export type { LegacyMergeIntentState, MergeProjection, MergeStage, PublicMergeDelivery, PublicMergeIntent } from './merge-projection.js';
 export type { DocUpdateDocument, DocUpdateIssue, DocUpdateRequestMetadata, UnfitRoleEntry, WorkUnitMetadata } from './workunit.types.js';
 export { buildStatusById, hasUnfinishedDeps } from './wu-dependencies.js';
 export { postWuSystemMessage } from './wu-messenger.js';

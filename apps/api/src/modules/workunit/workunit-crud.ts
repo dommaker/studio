@@ -11,29 +11,48 @@
  */
 
 import { randomUUID } from 'crypto';
-import { eventBus, FileStore, parseAttestations, parseWuPmoId } from '@dommaker/studio-shared';
+import { eventBus, FileStore, isStaleClaimSleep, parseAttestations, parseWuPmoId } from '@dommaker/studio-shared';
 import type { WuAttestations } from '@dommaker/studio-shared';
-import type { WorkUnitStore } from './persistence.js';
+import { WorkUnitSnapshotConflictError, type WorkUnitStore } from './persistence.js';
 import { WorkUnitMetadataRepository } from './persistence/metadata-repository.js';
 import type { AssignmentRecord, EffectReceipt, EffectRecord, MandateRecord, StepVerificationRecord, WorkUnitSnapshot, WorkUnitEvent } from './persistence-types.js';
 import { assertExecutionMandate, issueMandate, type MandateAuthorization } from './mandate.js';
 import { workUnitPort } from './workunit-ports.js';
 import { postWuSystemMessage } from './wu-messenger.js';
 import { resolveInitialStatus, WU_LEASE_TTL_MS } from './workunit.types.js';
-import { buildStatusById, parseBlockedBy, resolveClaimable } from './wu-dependencies.js';
+import { buildStatusById, hasUnfinishedDeps, parseBlockedBy, resolveClaimable } from './wu-dependencies.js';
 import { assertNoDomainMetadataKeys, projectSnapshotMetadata, readRunAnalysis, readRunApproval, readRunDelivery, readRunExecution, readRunTask, readRunWait, replaceLegacyMetadataOnSnapshot, type RunAnalysisState } from './run-partitions.js';
+import { currentWorktree, getCurrentAttempt } from './current-attempt.js';
+import { attemptProgressCount, hasLegacyProgressLog, progressLogView } from './progress-projection.js';
 import type { WorkUnitMetadata } from './workunit.types.js';
+import { publicDelivery } from './merge-projection.js';
 import { getStore, getWorkUnitStore } from '../../core/store.js';
 import { logger } from '@dommaker/studio-shared/node';
 import type { WorkUnit } from '@dommaker/studio-contract';
 import { inspectionOpportunitySchema, mergeIntentSchema, mergeReceiptSchema, taskSpecSchema } from '@dommaker/studio-contract';
 import { getRunCommandHandler, type RunCommandHandler } from './run-command-handler.js';
 import { dispatchRunOutbox } from './run-outbox-dispatcher.js';
+import {
+  assignedInstanceId,
+  assignedRoleId,
+  claimAssignment,
+  claimAssignmentForClaimant,
+  createAssignmentFields,
+  updateAssignmentFields,
+  allowsClaimBy,
+  clearedAssignment,
+  hasDesignatedRole,
+} from './assignment-identity.js';
+import { WorkQueueFullError } from './work-queue-policy.js';
 
 export interface CreateWorkUnitInput {
   type?: string;
   scope: string;
   assigneeId?: string;
+  /** M5-1 additive：角色归属正本（旧 assigneeId 输入按角色兼容） */
+  assigneeRoleId?: string | null;
+  /** M5-1 additive：执行实例归属 */
+  assigneeInstanceId?: string | null;
   status?: string;
   channelId?: string | null;
   parentId?: string | null;
@@ -54,6 +73,10 @@ export interface UpdateWorkUnitInput {
   type?: string;
   scope?: string;
   assigneeId?: string | null;
+  /** M5-1 additive：显式角色归属；与 assigneeId 同口径 */
+  assigneeRoleId?: string | null;
+  /** M5-1 additive：显式执行实例归属 */
+  assigneeInstanceId?: string | null;
   channelId?: string | null;
   parentId?: string | null;
   projectPath?: string | null;
@@ -116,7 +139,9 @@ export interface WorkUnitApprovalSummary {
 
 /** M2-B1：公开交付读模型——持久合并意图/回执（复用 WorkUnitMetadata 形状，不另造解释）。 */
 export interface WorkUnitDeliverySummary {
-  mergeIntent?: WorkUnitMetadata['mergeIntent'];
+  /** M5-4 additive：merge 生命周期投影（Effect/Receipt 派生）。 */
+  mergeStage?: import('./merge-projection.js').MergeStage;
+  mergeIntent?: WorkUnitMetadata['mergeIntent'] & { state?: import('./merge-projection.js').LegacyMergeIntentState };
   mergeReceipt?: WorkUnitMetadata['mergeReceipt'];
 }
 
@@ -142,7 +167,9 @@ export interface WorkUnitData {
   channelId: string | null;
   projectPath: string | null;
   reqId?: string | null;        // REQ 需求编号（旧 WorkUnit 无此字段 → null）
-  assigneeRoleId?: string | null;  // 认领时冗余的认领方 roleId 快照（旧 WorkUnit 无此字段 → null）
+  assigneeRoleId?: string | null;  // 角色归属正本（旧 WorkUnit 无此字段 → null）
+  /** M5-1 additive：执行实例归属；claim 后非空，释放/requeue 清空 */
+  assigneeInstanceId?: string | null;
   metadata: string | null;
   createdAt: Date;
   updatedAt: Date;
@@ -227,7 +254,7 @@ export function syncCurrentAssignmentEvidence(
   };
 }
 
-function toAssignmentSummary(assignment: AssignmentRecord): AssignmentSummary {
+function toAssignmentSummary(assignment: AssignmentRecord, snapshot: WorkUnitSnapshot): AssignmentSummary {
   return {
     id: assignment.id,
     workUnitId: assignment.workUnitId,
@@ -244,7 +271,7 @@ function toAssignmentSummary(assignment: AssignmentRecord): AssignmentSummary {
     lastError: assignment.lastError,
     tokenCount: assignment.tokenCount ?? 0,
     transcriptCount: assignment.transcriptCount ?? 0,
-    progressCount: assignment.progressTotal ?? assignment.progress?.length ?? 0,
+    progressCount: attemptProgressCount(snapshot, assignment.id),
     evidenceCount: assignment.evidence?.length ?? 0,
   };
 }
@@ -338,13 +365,14 @@ export function toApprovalSummary(snapshot: WorkUnitSnapshot): WorkUnitApprovalS
 }
 
 export function toDeliverySummary(snapshot: WorkUnitSnapshot): WorkUnitDeliverySummary | undefined {
-  const state = readRunDelivery(snapshot);
-  const delivery: WorkUnitDeliverySummary = {};
-  const mergeIntent = sanitizeMergeIntent(state.mergeIntent);
+  const projected = publicDelivery(snapshot);
+  if (!projected) return undefined;
+  const delivery: WorkUnitDeliverySummary = { mergeStage: projected.mergeStage };
+  const mergeIntent = sanitizeMergeIntent(projected.mergeIntent);
   if (mergeIntent) delivery.mergeIntent = mergeIntent;
-  const mergeReceipt = sanitizeMergeReceipt(state.mergeReceipt);
+  const mergeReceipt = sanitizeMergeReceipt(projected.mergeReceipt);
   if (mergeReceipt) delivery.mergeReceipt = mergeReceipt;
-  return Object.keys(delivery).length > 0 ? delivery : undefined;
+  return delivery;
 }
 
 function toAnalysisSummary(snapshot: WorkUnitSnapshot): RunAnalysisState | undefined {
@@ -370,22 +398,25 @@ function toAnalysisSummary(snapshot: WorkUnitSnapshot): RunAnalysisState | undef
 function toExecutionSummary(snapshot: WorkUnitSnapshot): WorkUnitExecutionSummary | undefined {
   const assignments = snapshot.assignments ?? [];
   const state = readRunExecution(snapshot);
+  const worktree = currentWorktree(snapshot);
   // M2-B1：认领陈旧守卫协议在服务端收口——unassigned 且守卫首拦时间戳未随 updatedAt 前进 = 仍在沉睡；
   // 内部时间戳不公开，只暴露布尔（Web StaleSleepBadge 同源消费）。
   const staleSleeping = snapshot.status === 'unassigned'
     && typeof state.staleGuardBlockedAt === 'string'
     && state.staleGuardBlockedAt === snapshot.updatedAt;
+  const progressLog = progressLogView(snapshot);
+  const hasProgressSource = (snapshot.stepRecords?.length ?? 0) > 0 || hasLegacyProgressLog(snapshot);
   if (assignments.length === 0 && state.stepCount === undefined
-    && state.progressLog === undefined && state.worktreePath === undefined && !staleSleeping) return undefined;
-  const summaries = assignments.map(toAssignmentSummary);
-  const current = assignments.find(a => a.id === snapshot.currentAssignmentId) ?? assignments[assignments.length - 1];
+    && !hasProgressSource && worktree.worktreePath === undefined && !staleSleeping) return undefined;
+  const summaries = assignments.map(assignment => toAssignmentSummary(assignment, snapshot));
+  const current = getCurrentAttempt(snapshot);
   return {
-    current: current ? toAssignmentSummary(current) : null,
+    current: current ? toAssignmentSummary(current, snapshot) : null,
     assignments: summaries,
     stepCount: typeof state.stepCount === 'number' && Number.isInteger(state.stepCount) && state.stepCount >= 0
       ? state.stepCount : 0,
-    progressLog: toPublicProgressLog(state.progressLog),
-    hasWorktree: typeof state.worktreePath === 'string' && state.worktreePath.length > 0,
+    progressLog: toPublicProgressLog(progressLog),
+    hasWorktree: typeof worktree.worktreePath === 'string' && worktree.worktreePath.length > 0,
     staleSleeping,
     totals: (snapshot as import('./persistence/run-codec.js').PersistedWorkUnitSnapshot).attemptSummary
       && assignments.length < (snapshot as import('./persistence/run-codec.js').PersistedWorkUnitSnapshot).attemptSummary!.count
@@ -445,7 +476,8 @@ export function snapshotToData(s: WorkUnitSnapshot): WorkUnitData {
     parentId: s.parentId,
     type: s.type,
     scope: s.scope,
-    assigneeId: s.assigneeId,
+    assigneeId: assignedRoleId(s),
+    assigneeRoleId: s.assigneeRoleId ?? null,
     status: s.status,
     failureType: s.failureType,
     retryCount: s.retryCount,
@@ -453,7 +485,7 @@ export function snapshotToData(s: WorkUnitSnapshot): WorkUnitData {
     channelId: s.channelId,
     projectPath: s.projectPath,
     reqId: s.reqId ?? null,
-    assigneeRoleId: s.assigneeRoleId ?? null,
+    assigneeInstanceId: assignedInstanceId(s),
     metadata: projectSnapshotMetadata(s),
     createdAt: new Date(s.createdAt),
     updatedAt: new Date(s.updatedAt),
@@ -499,7 +531,7 @@ function inputToSnapshot(
     parentId: input.parentId ?? null,
     type: input.type ?? 'task',
     scope: input.scope,
-    assigneeId: input.assigneeId ?? null,
+    ...createAssignmentFields(input),
     // #126（T4）：扩范围类型（feature/task/spec）未显式给 status 时默认落 pending（待确认人闸）
     status: resolveInitialStatus(input.type ?? 'task', input.status),
     failureType: input.failureType ?? null,
@@ -508,7 +540,6 @@ function inputToSnapshot(
     channelId: input.channelId ?? null,
     projectPath: input.projectPath ?? null,
     reqId: input.reqId ?? null,
-    assigneeRoleId: null,  // 认领快照仅在 claim 时写入（create 无认领方 roleId 来源）
     metadata: input.metadata ? JSON.stringify(input.metadata) : null,
     mandate: issueMandate({
       workUnitId: id,
@@ -536,9 +567,7 @@ function patchSnapshot(
     ...base,
     type: input.type ?? existing.type,
     scope: input.scope ?? existing.scope,
-    assigneeId: input.assigneeId !== undefined ? input.assigneeId : existing.assigneeId,
-    // 一致性规则：显式释放（assigneeId: null）连带清 roleId 认领快照，不留悬空的旧 roleId
-    assigneeRoleId: input.assigneeId === null ? null : existing.assigneeRoleId ?? null,
+    ...(updateAssignmentFields(existing, input) ?? {}),
     channelId: input.channelId !== undefined ? input.channelId : existing.channelId,
     parentId: input.parentId !== undefined ? input.parentId : existing.parentId,
     projectPath: input.projectPath !== undefined ? input.projectPath : existing.projectPath,
@@ -555,6 +584,25 @@ interface WorkUnitMessageLinker {
   linkWorkUnit(messageId: string, workUnitId: string, channelId?: string): Promise<unknown>;
 }
 
+/** 队列认领失败码（与 WorkQueue 对外契约同口径）。 */
+export type WorkUnitClaimFailCode =
+  | 'NOT_CLAIMABLE'
+  | 'ALREADY_CLAIMED'
+  | 'WORK_QUEUE_FULL'
+  | 'ASSIGNEE_MISMATCH'
+  | 'VERSION_CONFLICT';
+
+export interface ClaimForQueueInput {
+  workUnitId: string;
+  instanceId: string;
+  roleId: string;
+  expectedUpdatedAt?: string;
+}
+
+export type ClaimForQueueResult =
+  | { ok: true; workUnit: WorkUnitSnapshot }
+  | { ok: false; code: WorkUnitClaimFailCode; message: string };
+
 /** Repository 用例面：持久化 CRUD、认领与生命周期段所需的领域事件原语。 */
 export interface WorkUnitRepository {
   create(input: CreateWorkUnitInput): Promise<WorkUnitData>;
@@ -564,6 +612,7 @@ export interface WorkUnitRepository {
   updateMetadata(id: string, patch: WorkUnitMetadata): Promise<WorkUnitData | null>;
   delete(id: string, opts?: { reason?: string }): Promise<void>;
   claim(id: string, agentId: string): Promise<WorkUnitData>;
+  claimForQueue(input: ClaimForQueueInput): Promise<ClaimForQueueResult>;
   unclaim(id: string): Promise<WorkUnitData>;
   aggregateParentStatus(childId: string): Promise<void>;
 }
@@ -573,6 +622,13 @@ export interface WorkUnitLifecycleRepository {
   aggregateParentStatus(childId: string): Promise<void>;
   expandRoutingHead(parent: WorkUnitData): Promise<void>;
   publishStatusChanged(snapshot: WorkUnitSnapshot, previousStatus?: string): Promise<void>;
+}
+
+class QueueClaimRejectedError extends Error {
+  constructor(readonly code: 'NOT_CLAIMABLE' | 'ASSIGNEE_MISMATCH', message: string) {
+    super(message);
+    this.name = 'QueueClaimRejectedError';
+  }
 }
 
 export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycleRepository {
@@ -777,7 +833,7 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
         rootId: parent.id,
         depth: 1,
         chain: [firstProfile.id],
-        delegatedBy: { profileId: parent.assigneeId ?? '', workUnitId: parent.id },
+        delegatedBy: { profileId: assignedRoleId(parent) ?? '', workUnitId: parent.id },
         delegationCount: 0,
       },
     };
@@ -947,6 +1003,125 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
     return conflicts;
   }
 
+  private async channelMemberRoles(channelId: string | null): Promise<readonly string[] | null> {
+    if (!channelId) return null;
+    try {
+      const channels = await workUnitPort('channel');
+      const channel = await channels.get(channelId);
+      const raw = channel?.members;
+      if (!raw) return null;
+      const parsed: unknown = JSON.parse(raw);
+      return Array.isArray(parsed)
+        ? parsed.filter((value): value is string => typeof value === 'string')
+        : null;
+    } catch {
+      // 频道端口未装配/查询失败按开放处理（与 claimableView 频道缺省口径一致）。
+      return null;
+    }
+  }
+
+  /**
+   * 队列认领语义口：物理写只经（命名命令）claim 提交，完整保留 mandate 校验、file conflict 检查、
+   * claimAssignment 归属写入、5min 租约与 status_changed 发布；锁内 guard 再校验陈旧/频道/身份防竞态。
+   */
+  async claimForQueue(input: ClaimForQueueInput): Promise<ClaimForQueueResult> {
+    const { workUnitId, instanceId, roleId, expectedUpdatedAt } = input;
+    const wuToClaim = (await this.workUnitStore.getIndex({ id: workUnitId }))[0];
+    if (!wuToClaim) {
+      return { ok: false, code: 'NOT_CLAIMABLE', message: `WorkUnit ${workUnitId} not found` };
+    }
+    assertExecutionMandate(wuToClaim);
+    const conflicts = await this.checkFileConflicts(workUnitId, wuToClaim.metadata);
+    if (conflicts.length > 0) {
+      throw new Error(`File conflict with WorkUnit(s): ${conflicts.join(', ')}`);
+    }
+    if (expectedUpdatedAt !== undefined && wuToClaim.updatedAt !== expectedUpdatedAt) {
+      return { ok: false, code: 'VERSION_CONFLICT', message: 'WorkUnit updatedAt changed' };
+    }
+    if (wuToClaim.status !== 'unassigned') {
+      return {
+        ok: false,
+        code: wuToClaim.status === 'active' ? 'ALREADY_CLAIMED' : 'NOT_CLAIMABLE',
+        message: `WorkUnit ${workUnitId} status is ${wuToClaim.status}`,
+      };
+    }
+    if (!allowsClaimBy(wuToClaim, { claimantId: instanceId, roleId })) {
+      return { ok: false, code: 'ASSIGNEE_MISMATCH', message: 'WorkUnit is designated to another role' };
+    }
+    const channelMembers = hasDesignatedRole(wuToClaim) ? null : await this.channelMemberRoles(wuToClaim.channelId);
+    if (!hasDesignatedRole(wuToClaim) && channelMembers !== null && !channelMembers.includes(roleId)) {
+      return { ok: false, code: 'NOT_CLAIMABLE', message: 'WorkUnit channel excludes this role' };
+    }
+    if (isStaleClaimSleep(wuToClaim.updatedAt, Date.now())) {
+      return { ok: false, code: 'NOT_CLAIMABLE', message: 'WorkUnit is stale' };
+    }
+    const all = (await this.workUnitStore.querySummaries()).items;
+    if (hasUnfinishedDeps(wuToClaim.metadata, buildStatusById(all))) {
+      return { ok: false, code: 'NOT_CLAIMABLE', message: 'WorkUnit has unfinished dependencies' };
+    }
+
+    let claimed = false;
+    try {
+      claimed = await this.commands.execute({
+        type: 'claim', runId: workUnitId,
+        commit: store => store.claimWorkUnit(workUnitId, instanceId, {
+          assignment: claimAssignment({ roleId, instanceId }),
+          timeoutAt: new Date(Date.now() + WU_LEASE_TTL_MS).toISOString(),
+          ...(expectedUpdatedAt !== undefined ? { expectedUpdatedAt } : {}),
+          guard: (snapshot) => {
+            assertExecutionMandate(snapshot);
+            if (!allowsClaimBy(snapshot, { claimantId: instanceId, roleId })) {
+              throw new QueueClaimRejectedError('ASSIGNEE_MISMATCH', 'WorkUnit is designated to another role');
+            }
+            if (!hasDesignatedRole(snapshot) && channelMembers !== null
+              && !channelMembers.includes(roleId)) {
+              throw new QueueClaimRejectedError('NOT_CLAIMABLE', 'WorkUnit channel excludes this role');
+            }
+            if (isStaleClaimSleep(snapshot.updatedAt, Date.now())) {
+              throw new QueueClaimRejectedError('NOT_CLAIMABLE', 'WorkUnit is stale');
+            }
+          },
+        }),
+      });
+    } catch (error) {
+      if (error instanceof WorkQueueFullError) {
+        return { ok: false, code: 'WORK_QUEUE_FULL', message: error.message };
+      }
+      if (error instanceof WorkUnitSnapshotConflictError) {
+        return { ok: false, code: 'VERSION_CONFLICT', message: error.message };
+      }
+      if (error instanceof QueueClaimRejectedError) {
+        return { ok: false, code: error.code, message: error.message };
+      }
+      throw error;
+    }
+    if (!claimed) {
+      const latest = (await this.workUnitStore.getIndex({ id: workUnitId }))[0];
+      if (!latest) return { ok: false, code: 'NOT_CLAIMABLE', message: 'WorkUnit disappeared' };
+      if (expectedUpdatedAt !== undefined && latest.updatedAt !== expectedUpdatedAt) {
+        return { ok: false, code: 'VERSION_CONFLICT', message: 'WorkUnit updatedAt changed' };
+      }
+      if (latest.status !== 'unassigned') {
+        return {
+          ok: false,
+          code: latest.status === 'active' ? 'ALREADY_CLAIMED' : 'NOT_CLAIMABLE',
+          message: `WorkUnit ${workUnitId} status is ${latest.status}`,
+        };
+      }
+      if (!allowsClaimBy(latest, { claimantId: instanceId, roleId })) {
+        return { ok: false, code: 'ASSIGNEE_MISMATCH', message: 'WorkUnit is designated to another role' };
+      }
+      if (isStaleClaimSleep(latest.updatedAt, Date.now())) {
+        return { ok: false, code: 'NOT_CLAIMABLE', message: 'WorkUnit is stale' };
+      }
+      return { ok: false, code: 'NOT_CLAIMABLE', message: 'Claim lost CAS race' };
+    }
+    const wu = (await this.workUnitStore.getIndex({ id: workUnitId }))[0];
+    if (!wu) return { ok: false, code: 'NOT_CLAIMABLE', message: 'WorkUnit disappeared' };
+    await this.publishStatusChanged(wu);
+    return { ok: true, workUnit: wu };
+  }
+
   /**
    * Claim a WorkUnit（flock 悲观互斥锁，mkdir 原子目录跨进程互斥；非乐观锁——
    * 无版本号/读后再验，冲突在锁内以 status!=='unassigned' 拒绝）。
@@ -972,14 +1147,18 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
       throw new Error(`File conflict with WorkUnit(s): ${conflicts.join(', ')}`);
     }
 
-    // 认领方是运行实例时取其 roleId 冗余快照到 WU（实例回收后展示层仍能解析角色名）；
-    // 人工 REST 认领 agentId=用户 id，getState 落空 → null（回退短 UUID，与既有表现一致）
-    const assigneeRoleId = (await (await workUnitPort('agentStates')).get(agentId))?.roleId ?? null;
+    // M5-1：认领方是运行实例时取其实例 roleId，分别落角色归属与实例归属；
+    // 人工 REST 认领 agentId=用户 id，getState 落空 → 只写角色别名，不伪造实例归属。
+    const claimantState = await (await workUnitPort('agentStates')).get(agentId);
+    const assignment = claimAssignmentForClaimant({
+      claimantId: agentId,
+      isInstance: claimantState !== null,
+      instanceRoleId: claimantState?.roleId ?? null,
+    });
 
-    // B6 指名预检：mention 指名单只许被指名角色（其实例 roleId 命中）或同 id 认领方认领——
-    // 此前可见性只靠 AgentLoop.observe 过滤，REST 人工认领能抢走指名单
-    if (wuToClaim.assigneeId && wuToClaim.assigneeId !== agentId && wuToClaim.assigneeId !== assigneeRoleId) {
-      throw new Error(`Claim failed: already assigned to ${wuToClaim.assigneeId}`);
+    // B6 指名预检统一走 assignment-identity：只看角色归属，不因实例字段拒绝
+    if (!allowsClaimBy(wuToClaim, { claimantId: agentId, roleId: assignment.assigneeRoleId })) {
+      throw new Error(`Claim failed: already assigned to ${assignedRoleId(wuToClaim) ?? wuToClaim.assigneeId}`);
     }
 
     // Use flock-based claim
@@ -993,7 +1172,7 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
     const claimed = await this.commands.execute({
       type: 'claim', runId: id,
       commit: store => store.claimWorkUnit(id, agentId, {
-        assigneeRoleId,
+        assignment,
         timeoutAt: timeoutAt.toISOString(),
         guard: assertExecutionMandate,
       }),
@@ -1022,8 +1201,7 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
     const updated: WorkUnitSnapshot = {
       ...existing,
       ...cancelUnresolvedAssignments(existing, now.toISOString()),
-      assigneeId: null,
-      assigneeRoleId: null,  // 释放连带清认领快照（事件 data 是全量快照，rebuild 自动一致）
+      ...clearedAssignment(),
       status: 'unassigned',
       claimedAt: null,
       updatedAt: now.toISOString(),

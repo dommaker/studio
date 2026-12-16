@@ -79,8 +79,9 @@ describe('FileWorkUnitEventLogReader（M6 起 v12-only）', () => {
     const readSpy = vi.spyOn(fs.promises, 'readFile');
     try {
       const delta = await codecReader.readCommitted(null);
-      expect(delta.head?.v12).toEqual({ 'wu-no-index': { revision: 1, updatedAt: ISO } });
+      expect(delta.head?.v12).toEqual({ 'wu-no-index': { revision: 1, updatedAt: ISO, activities: 0, createdAt: ISO } });
       expect(listSpy).not.toHaveBeenCalled();
+      // 无 activity 的 Run 零水位返回，不触碰 JSONL 文件
       const jsonlReads = readSpy.mock.calls.filter(call => String(call[0]).endsWith('.jsonl'));
       expect(jsonlReads).toEqual([]);
     } finally {
@@ -91,7 +92,7 @@ describe('FileWorkUnitEventLogReader（M6 起 v12-only）', () => {
 });
 
 describe('FileWorkUnitEventLogReader v12 outbox 活动读口', () => {
-  it('纯 v12 根按 revision 游标增量返回 created/claimed/blocked，重启与 ack 压缩后不重复不丢窗口', async () => {
+  it('纯 v12 根按 revision 游标增量返回 created/claimed/blocked，重启与 ack 搬移后不重复不丢窗口', async () => {
     const { WorkUnitStore } = await import('../../persistence.js');
     const { getWorkUnitStore, initStore, resetStoreForTesting } = await import('../../../../core/store.js');
     const v12Root = fs.mkdtempSync(path.join(os.tmpdir(), 'wu-v12-event-reader-'));
@@ -111,7 +112,7 @@ describe('FileWorkUnitEventLogReader v12 outbox 活动读口', () => {
         { type: 'created', wuId: base.id, timestamp: base.createdAt, data: base },
         base,
       );
-      await serviceStore.claimWorkUnit(base.id, 'inst-1');
+      await serviceStore.claimWorkUnit(base.id, 'inst-1', { assigneeRoleId: 'inst-1', assigneeInstanceId: null });
       const blockedAt = new Date(baseTime + 2000).toISOString();
       await serviceStore.commitSnapshot(
         { type: 'blocked', wuId: base.id, timestamp: blockedAt },
@@ -122,18 +123,22 @@ describe('FileWorkUnitEventLogReader v12 outbox 活动读口', () => {
         },
         { notify: 'status_changed' },
       );
+      // M1 ack 搬移：activity 追加进 activities.jsonl（第四类历史水位），条目移出 state outbox
+      const pending = (await serviceStore.runStates.read(base.id))!.outbox.filter(entry => !entry.processedAt);
+      await serviceStore.runStates.ackOutbox(base.id, pending.map(entry => entry.id));
       const state = JSON.parse(fs.readFileSync(serviceStore.runStates.statePath(base.id), 'utf8'));
-      state.outbox = state.outbox.map((entry: { id: string; payload: Record<string, unknown> }) => ({
-        ...entry, processedAt: blockedAt, payload: { activity: entry.payload.activity },
-      }));
-      fs.writeFileSync(serviceStore.runStates.statePath(base.id), JSON.stringify(state));
+      expect(state.outbox).toEqual([]);
+      expect(state.history.activities.count).toBe(3);
 
       const v12Reader = new FileWorkUnitEventLogReader(createFileStoreCore(v12Root), { runStates: serviceStore.runStates });
       const first = await v12Reader.readCommitted(null);
       expect(first.reset).toBe(false);
       expect(first.events.map(e => e.type)).toEqual(['created', 'claimed', 'blocked']);
       expect(first.events[1].data?.assigneeId).toBe('inst-1');
-      expect(first.head).toEqual({ dev: 0, ino: 0, offset: 0, v12: { 'wu-v12': { revision: state.revision, updatedAt: state.updatedAt } } });
+      expect(first.head).toEqual({
+        dev: 0, ino: 0, offset: 0,
+        v12: { 'wu-v12': { revision: state.revision, updatedAt: state.updatedAt, activities: 3, createdAt: base.createdAt } },
+      });
 
       const restartedStore = new WorkUnitStore(createFileStoreCore(v12Root));
       const restartedReader = new FileWorkUnitEventLogReader(createFileStoreCore(v12Root), { runStates: restartedStore.runStates });
@@ -169,6 +174,8 @@ describe('FileWorkUnitEventLogReader v12 outbox 活动读口', () => {
         { type: 'created', wuId: base.id, timestamp: base.createdAt, data: base },
         base,
       );
+      const pending = (await serviceStore.runStates.read(base.id))!.outbox.filter(entry => !entry.processedAt);
+      await serviceStore.runStates.ackOutbox(base.id, pending.map(entry => entry.id));
       const v12Reader = new FileWorkUnitEventLogReader(createFileStoreCore(v12Root), { runStates: serviceStore.runStates });
       const first = await v12Reader.readCommitted(null);
       expect(first.events.map(e => e.type)).toEqual(['created']);
@@ -184,6 +191,49 @@ describe('FileWorkUnitEventLogReader v12 outbox 活动读口', () => {
       const restartedStore = new WorkUnitStore(createFileStoreCore(v12Root));
       const restartedReader = new FileWorkUnitEventLogReader(createFileStoreCore(v12Root), { runStates: restartedStore.runStates });
       await expect(restartedReader.readCommitted(second.head)).resolves.toMatchObject({ events: [], reset: false });
+    } finally {
+      resetStoreForTesting();
+      fs.rmSync(v12Root, { recursive: true, force: true });
+    }
+  });
+
+  it('state 已读、activity 尚未 ack 落日志：下轮按 activities 水位补投不丢，ack 后重复读零事件', async () => {
+    const { getWorkUnitStore, initStore, resetStoreForTesting } = await import('../../../../core/store.js');
+    const v12Root = fs.mkdtempSync(path.join(os.tmpdir(), 'wu-v12-event-reader-'));
+    try {
+      resetStoreForTesting();
+      initStore(v12Root);
+      const serviceStore = getWorkUnitStore();
+      const base = {
+        id: 'wu-pending-ack', parentId: null, type: 'task', scope: 'v12', assigneeId: null,
+        status: 'unassigned', failureType: null, retryCount: 0, timeoutAt: null, channelId: null,
+        projectPath: null, metadata: null,
+        createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
+        claimedAt: null, completedAt: null,
+      };
+      await serviceStore.commitSnapshot(
+        { type: 'created', wuId: base.id, timestamp: base.createdAt, data: base },
+        base,
+      );
+      const reader = new FileWorkUnitEventLogReader(createFileStoreCore(v12Root), { runStates: serviceStore.runStates });
+
+      // 第一轮：entry 未 ack，activities 日志为空 → 零事件；游标 revision 已前进到 1、activities=0
+      const first = await reader.readCommitted(null);
+      expect(first.events).toEqual([]);
+      expect(first.head?.v12?.['wu-pending-ack']).toMatchObject({ revision: 1, activities: 0 });
+
+      // ack 后（revision 2）：activity(revision=1) 已落日志，按旧游标 1 > revision? 否——
+      // 靠「revision 前进重读日志 + activities 水位过滤」补投，不丢
+      const pending = (await serviceStore.runStates.read(base.id))!.outbox.filter(entry => !entry.processedAt);
+      await serviceStore.runStates.ackOutbox(base.id, pending.map(entry => entry.id));
+      const second = await reader.readCommitted(first.head);
+      expect(second.events.map(e => e.type)).toEqual(['created']);
+      expect(second.head?.v12?.['wu-pending-ack']).toMatchObject({ activities: 1 });
+
+      // 已投递的不重复
+      const third = await reader.readCommitted(second.head);
+      expect(third.events).toEqual([]);
+      expect(third.head).toEqual(second.head);
     } finally {
       resetStoreForTesting();
       fs.rmSync(v12Root, { recursive: true, force: true });
@@ -210,7 +260,12 @@ describe('FileWorkUnitEventLogReader v12 outbox 活动读口', () => {
         { type: 'created', wuId: base.id, timestamp: base.createdAt, data: base },
         base,
       );
-      await serviceStore.claimWorkUnit(base.id, 'inst-1');
+      await serviceStore.claimWorkUnit(base.id, 'inst-1', { assigneeRoleId: 'inst-1', assigneeInstanceId: null });
+      const ackAll = async () => {
+        const current = (await serviceStore.runStates.read(base.id))!.outbox.filter(entry => !entry.processedAt);
+        await serviceStore.runStates.ackOutbox(base.id, current.map(entry => entry.id));
+      };
+      await ackAll();
       const v12Reader = new FileWorkUnitEventLogReader(createFileStoreCore(v12Root), { runStates: serviceStore.runStates });
       const first = await v12Reader.readCommitted(null);
       expect(first.reset).toBe(false);
@@ -225,18 +280,20 @@ describe('FileWorkUnitEventLogReader v12 outbox 活动读口', () => {
         { type: 'created', wuId: base.id, timestamp: reborn.createdAt, data: reborn },
         reborn,
       );
-      await serviceStore.claimWorkUnit(base.id, 'inst-2');
+      await serviceStore.claimWorkUnit(base.id, 'inst-2', { assigneeRoleId: 'inst-2', assigneeInstanceId: null });
+      await ackAll();
 
       const rewound = await v12Reader.readCommitted(first.head);
       expect(rewound.reset).toBe(true);
-      // 全量重放：新代际的整条 outbox 都进入本 delta——按旧游标（revision ≤ 2）这些活动
-      // 会被静默跳过（created@1、claimed@2 均 ≤ 旧 cursor.revision=2），投影整窗重建不依赖旧水位
+      // 全量重放：新代际的整条 activities 历史都进入本 delta——按旧游标（activities ≤ 2）这些活动
+      // 会被静默跳过（created@1、claimed@2 均 ≤ 旧水位），投影整窗重建不依赖旧水位
       expect([...rewound.events.map(e => e.type)].sort()).toEqual(['claimed', 'created']);
       expect(rewound.events.find(e => e.type === 'created')?.timestamp).toBe(reborn.createdAt);
       const newCursor = rewound.head!.v12!['wu-rewind'];
-      // 重建两代后 revision 恰好与旧代际持平：同 revision 不同 updatedAt 仍被识别为回绕
+      // 新代际 revision 与旧代际持平且 createdAt/updatedAt 均不同：仍被识别为回绕
       expect(newCursor.revision).toBeLessThanOrEqual(oldCursor.revision);
       expect(newCursor.updatedAt).not.toBe(oldCursor.updatedAt);
+      expect(newCursor.createdAt).not.toBe(oldCursor.createdAt);
 
       // 一次性重建后回到正常增量：同一游标重复读零事件、不再 reset、不全量重放
       const steady = await v12Reader.readCommitted(rewound.head);

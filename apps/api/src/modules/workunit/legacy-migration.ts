@@ -22,6 +22,7 @@ import { WorkUnitService } from './workunit-review.js';
 import type { WorkUnitMetadata, WorkUnitMergeReceipt } from './workunit.types.js';
 import { applyMetadataToSnapshot, parseSnapshotMetadata } from './run-partitions.js';
 import { parseWuMetadata } from './wu-metadata.js';
+import { legacyProgressLogEntries } from './progress-projection.js';
 import { workUnitPort, type WorkUnitVerificationPort } from './workunit-ports.js';
 
 const CODE_TYPES = new Set(['task', 'bug', 'feature', 'refactor']);
@@ -49,12 +50,15 @@ function legacyAssignment(snapshot: WorkUnitSnapshot, metadata: WorkUnitMetadata
   const status = snapshot.status === 'active' ? 'running'
     : snapshot.status === 'in_review' ? 'succeeded' : 'waiting';
   const createdAt = validString(metadata.startedAt) ? metadata.startedAt : snapshot.claimedAt ?? snapshot.createdAt;
-  const progress = (metadata.progressLog ?? []).filter(entry =>
-    Number.isInteger(entry.step) && validString(entry.action) && validString(entry.at),
+  // M5-3：旧 progressLog 只经 progress-projection 的 legacy-only 读口；迁移不伪造 StepRecord。
+  const progress = legacyProgressLogEntries(snapshot).filter((entry): entry is typeof entry & {
+    step: number; action: string; at: string;
+  } => typeof entry.step === 'number' && Number.isInteger(entry.step)
+    && validString(entry.action) && validString(entry.at),
   ).map(entry => ({
     step: entry.step,
     action: entry.action,
-    summary: typeof entry.summary === 'string' ? entry.summary : '',
+    summary: entry.summary,
     at: entry.at,
   }));
   const attestations = parseAttestations(metadata);

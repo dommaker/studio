@@ -39,6 +39,8 @@ export class WaitingGate {
             waitingForInput: false, waitingReminded: false, blockReason: undefined, waitingReason: undefined,
             planRulings: undefined, planDirections: undefined,
             consecutiveStuck: 0, resumeCount: (wait.resumeCount ?? 0) + 1,
+            // M3：人工已介入，畸形输出重试预算清零（恢复后重新计数）
+            malformedOutputCount: undefined,
             pendingReplies, ...trace,
           };
           break;

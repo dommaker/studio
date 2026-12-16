@@ -90,7 +90,7 @@ describe('WorkUnit v13 有界 RunState 持久化', () => {
       bookkeeping: { stepCount: 1, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
     });
 
-    await store.claimWorkUnit('wu-1', 'inst-2');
+    await store.claimWorkUnit('wu-1', 'inst-2', { assigneeRoleId: 'inst-2', assigneeInstanceId: null });
     const begun2 = (await journal.beginStep({ wu: snapshotToData((await store.getIndex({ id: 'wu-1' }))[0]), provider: 'codex', sessionId: 's2' }))!;
     await journal.recordStepResult({
       wu: snapshotToData(begun2),
@@ -192,7 +192,7 @@ describe('WorkUnit v13 有界 RunState 持久化', () => {
     await store.upsertSnapshot(full);
     await store.mutateSnapshot('wu-hist', c => ({ ...c, status: 'unassigned' }));
 
-    expect(await store.claimWorkUnit('wu-hist', 'inst-1')).toBe(true);
+    expect(await store.claimWorkUnit('wu-hist', 'inst-1', { assigneeRoleId: 'inst-1', assigneeInstanceId: null })).toBe(true);
     const restarted = new WorkUnitStore(createFileStoreCore(root));
     const reloaded = (await restarted.getIndex({ id: 'wu-hist' }))[0];
     expect(reloaded.assignments?.filter(a => ['queued', 'running', 'waiting'].includes(a.status))).toHaveLength(1);

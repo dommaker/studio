@@ -15,6 +15,8 @@ import type { WorkUnitSnapshot, WorkUnitEvent, MandatePrincipal } from './persis
 import { mergeWorktreeBranchOnReviewPass, performMergeEffect, cleanupPrototypeWorktreeOnReviewPass } from './merge-on-review-pass.js';
 import { MandateService, type MandateExpansion } from './mandate.js';
 import { parseSnapshotMetadata, projectSnapshotMetadata } from './run-partitions.js';
+import { currentWorktree } from './current-attempt.js';
+import { clearedAssignment } from './assignment-identity.js';
 import { WorkUnitMetadataRepository } from './persistence/metadata-repository.js';
 import { isAcceptedMergeReceipt, type WorkUnitMetadata, type ReviewAttestationSource, type WorkUnitMergeIntent, type WorkUnitMergeReceipt } from './workunit.types.js';
 import { snapshotToData, WorkUnitCrudService, type WorkUnitData, type WorkUnitLifecycleRepository, type WorkUnitRepository } from './workunit-crud.js';
@@ -30,6 +32,7 @@ import {
 } from '../../core/wu-verification-policy.js';
 import { getStore, getWorkUnitStore } from '../../core/store.js';
 import { EffectService, mergeCleanupIdempotencyKey, newMergeEffect } from './effects.js';
+import { isMergeInFlight } from './merge-projection.js';
 
 /**
  * #228 测试可观测性（纯增量，不改变行为）：登记 reviewPassed 的 best-effort
@@ -139,8 +142,7 @@ export class WorkUnitReviewService implements WorkUnitReview {
 
     const existing = parseSnapshotMetadata(current);
     const failedReceipt = existing.mergeReceipt?.failure ? existing.mergeReceipt : null;
-    const mergeInFlight = !failedReceipt
-      && (existing.mergeIntent?.state === 'queued' || existing.mergeIntent?.state === 'running');
+    const mergeInFlight = !failedReceipt && isMergeInFlight(current);
     const awaitingUnavailableConfirmation = existing.mergeReceipt?.merged === true
       && existing.mergeReceipt.verification.status === 'unavailable'
       && attestation?.kind === 'human-confirm';
@@ -163,8 +165,9 @@ export class WorkUnitReviewService implements WorkUnitReview {
       }));
     }
 
+    const worktree = currentWorktree(current);
     const requiresMerge = ['task', 'bug', 'feature', 'refactor'].includes(current.type)
-      && Boolean(metadata.worktreeBranch && metadata.worktreeBaseRepo && metadata.worktreeBaseBranch);
+      && Boolean(worktree.worktreeBranch && worktree.worktreeBaseRepo && worktree.worktreeBaseBranch);
     if (requiresMerge && failedReceipt) {
       metadata.mergeReceiptHistory = [...(metadata.mergeReceiptHistory ?? []), failedReceipt];
       delete metadata.mergeReceipt;
@@ -178,10 +181,9 @@ export class WorkUnitReviewService implements WorkUnitReview {
       const now = new Date().toISOString();
       metadata.mergeIntent = {
         id: failedReceipt ? `merge:${id}:attempt:${metadata.mergeReceiptHistory!.length + 1}` : metadata.mergeIntent?.id ?? `merge:${id}`,
-        state: 'queued',
         requestedAt: failedReceipt ? now : metadata.mergeIntent?.requestedAt ?? now,
-        sourceBranch: metadata.worktreeBranch!,
-        targetBranch: metadata.pmoBranch ?? metadata.worktreeBaseBranch!,
+        sourceBranch: worktree.worktreeBranch!,
+        targetBranch: metadata.pmoBranch ?? worktree.worktreeBaseBranch!,
       };
     }
     const mergeEffect = requiresMerge && !metadata.mergeReceipt
@@ -263,15 +265,44 @@ export class WorkUnitReviewService implements WorkUnitReview {
     return snapshotToData(updated);
   }
 
+  /**
+   * M5-4：merge 生命周期正本是 Effect（kind='merge'，幂等键 = intent.id）。
+   * 本方法只更新意图元数据与对应 Effect 的状态/尝试计数，不写 mergeIntent.state。
+   */
   async recordMergeProgress(id: string, intent: WorkUnitMergeIntent): Promise<WorkUnitData> {
     for (let attempt = 0; attempt < 3; attempt++) {
       const current = (await this.workUnitStore.getIndex({ id }))[0];
       if (!current) throw new Error('WorkUnit not found');
       if (current.status === 'done' || current.status === 'closed') return snapshotToData(current);
       const metadata = parseSnapshotMetadata(current);
-      metadata.mergeIntent = intent;
+      const { state: _legacyState, startedAt: _legacyStartedAt, ...intentMeta } = intent as WorkUnitMergeIntent & { state?: unknown; startedAt?: unknown };
+      metadata.mergeIntent = intentMeta;
+      const now = new Date().toISOString();
+      const effects = [...(current.effects ?? [])];
+      const index = effects.findIndex(effect => effect.kind === 'merge' && effect.idempotencyKey === intent.id);
+      if (index >= 0) {
+        const effect = effects[index];
+        const terminal = effect.status === 'succeeded' || effect.status === 'failed' || effect.status === 'cancelled';
+        if (!terminal) {
+          effects[index] = {
+            ...effect,
+            status: 'running',
+            attempts: Math.max(effect.attempts, 1),
+            startedAt: effect.startedAt ?? now,
+            updatedAt: now,
+          };
+        }
+      } else {
+        const created = newMergeEffect(id, intent.id);
+        effects.push({ ...created, status: 'running', attempts: 1, startedAt: now, updatedAt: now });
+      }
       try {
-        const updated = await this.persistSnapshot(current, metadata, { commandType: 'delivery', eventType: 'updated', expectedUpdatedAt: current.updatedAt });
+        const updated = await this.persistSnapshot(current, metadata, {
+          commandType: 'delivery',
+          eventType: 'updated',
+          expectedUpdatedAt: current.updatedAt,
+          patch: { effects },
+        });
         return snapshotToData(updated);
       } catch (err) {
         const conflict = err instanceof WorkUnitSnapshotConflictError;
@@ -308,9 +339,6 @@ export class WorkUnitReviewService implements WorkUnitReview {
       if (outcome === 'done') {
         const requiredChecks = await resolveWuRequiredChecks(current, this.fileStore);
         if (!isAcceptedMergeReceipt(metadata, requiredChecks)) outcome = 'in_review';
-      }
-      if (metadata.mergeIntent && (outcome === 'blocked' || outcome === 'done')) {
-        metadata.mergeIntent = { ...metadata.mergeIntent, state: outcome === 'done' ? 'succeeded' : 'failed' };
       }
 
       if (outcome === 'done' && receipt.verification.status === 'passed') {
@@ -460,9 +488,7 @@ export class WorkUnitReviewService implements WorkUnitReview {
     if (!verification.isCodeWorktreeType(wu.type)) return { kind: 'not-code-type', wuType: wu.type };
 
     const metadata: WorkUnitMetadata = parseSnapshotMetadata(wu);
-    const worktreePath = typeof metadata.worktreePath === 'string' && metadata.worktreePath.length > 0
-      ? metadata.worktreePath
-      : null;
+    const worktreePath = currentWorktree(wu).worktreePath ?? null;
     if (!worktreePath) return { kind: 'no-worktree' };
 
     const requiredChecks = await resolveWuRequiredChecks(wu, this.fileStore);
@@ -502,7 +528,6 @@ export class WorkUnitReviewService implements WorkUnitReview {
     if (current.status === 'done' || current.status === 'closed') return snapshotToData(current);
 
     const metadata: WorkUnitMetadata = parseSnapshotMetadata(current);
-    if (metadata.mergeIntent) metadata.mergeIntent = { ...metadata.mergeIntent, state: 'failed' };
     if (opts?.mergeConflict === false) {
       delete metadata.mergeConflict;
       delete metadata.conflictFiles;
@@ -559,7 +584,7 @@ export class WorkUnitReviewService implements WorkUnitReview {
     const updated = await this.persistSnapshot(current, metadata, {
       eventType: 'blocked',
       status: 'blocked',
-      patch: { assigneeId: null, claimedAt: null },
+      patch: { ...clearedAssignment(), claimedAt: null },
     });
     return snapshotToData(updated);
   }
@@ -597,10 +622,10 @@ export class WorkUnitReviewService implements WorkUnitReview {
       throw new Error(`Cannot review: current status is ${current.status}, expected in_review`);
     }
 
-    const metadata: WorkUnitMetadata = parseSnapshotMetadata(current);
-    if (metadata.mergeIntent?.state === 'queued' || metadata.mergeIntent?.state === 'running') {
+    if (isMergeInFlight(current)) {
       throw new Error('Cannot reject while merge is queued or running');
     }
+    const metadata: WorkUnitMetadata = parseSnapshotMetadata(current);
     const rejections = (metadata._consecutiveReviewRejections ?? 0) + 1;
     metadata._consecutiveReviewRejections = rejections;
     if (reason) metadata._lastRejectionReason = reason;
@@ -690,6 +715,7 @@ export class WorkUnitService implements WorkUnitRepository, WorkUnitQuery, WorkU
   updateMetadata(...args: Parameters<WorkUnitRepository['updateMetadata']>) { return this.repository.updateMetadata(...args); }
   delete(...args: Parameters<WorkUnitRepository['delete']>) { return this.repository.delete(...args); }
   claim(...args: Parameters<WorkUnitRepository['claim']>) { return this.repository.claim(...args); }
+  claimForQueue(...args: Parameters<WorkUnitRepository['claimForQueue']>) { return this.repository.claimForQueue(...args); }
   unclaim(...args: Parameters<WorkUnitRepository['unclaim']>) { return this.repository.unclaim(...args); }
   aggregateParentStatus(...args: Parameters<WorkUnitRepository['aggregateParentStatus']>) { return this.repository.aggregateParentStatus(...args); }
 

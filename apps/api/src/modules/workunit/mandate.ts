@@ -4,6 +4,7 @@ import { WorkUnitMetadataRepository } from './persistence/metadata-repository.js
 import type { MandatePrincipal, MandateRecord, MandateSource, WorkUnitSnapshot } from './persistence-types.js';
 import type { WorkUnitMetadata } from './workunit.types.js';
 import { applyMetadataToSnapshot, parseSnapshotMetadata } from './run-partitions.js';
+import { currentWorktree } from './current-attempt.js';
 import { parseWuMetadata } from './wu-metadata.js';
 
 export interface MandateAuthorization {
@@ -33,7 +34,7 @@ export function issueMandate(input: {
   const repo = input.metadata.workspaceRoot;
   // 普通新 WU 认领时尚无执行腿，未来 baseBranch 只约束合并目标，不提前冒充当前腿。
   const leg = input.metadata.pmoBranch
-    ?? (input.parentMandate ? input.metadata.worktreeBaseBranch ?? null : null);
+    ?? (input.parentMandate ? currentWorktree(input.metadata).worktreeBaseBranch ?? null : null);
   const repositories = repo ? [{ repo, leg }] : [];
   const tokens = input.metadata.tokenBudget === undefined && input.parentMandate
     ? input.parentMandate.budget.tokens : finiteBudget(input.metadata.tokenBudget);
@@ -123,7 +124,7 @@ export function assertExecutionMandate(snapshot: WorkUnitSnapshot): MandateRecor
   if (metadata.workspaceRoot) {
     assertMandateScope(snapshot, {
       repo: metadata.workspaceRoot,
-      leg: metadata.pmoBranch ?? metadata.worktreeBaseBranch ?? null,
+      leg: metadata.pmoBranch ?? currentWorktree(snapshot).worktreeBaseBranch ?? null,
     });
   }
   return mandate;

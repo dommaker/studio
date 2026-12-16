@@ -113,6 +113,11 @@ describe('#178: claim 写固定 5min 租约（废除按 type 默认）', () => {
 
 describe('#178: refreshWorkUnitLease（锁内 fencing + 推前 timeoutAt）', () => {
   async function createClaimed() {
+    await getAgentStore().createState('inst-1', {
+      id: 'inst-1', roleId: 'role-1', sessionId: null, status: 'active',
+      currentWorkUnitId: null, startedAt: new Date().toISOString(),
+      terminatedAt: null, lastHeartbeat: null, metadata: null,
+    });
     const wu = await createClaimable('task');
     return wuService.claim(wu.id, 'inst-1');
   }
@@ -134,7 +139,9 @@ describe('#178: refreshWorkUnitLease（锁内 fencing + 推前 timeoutAt）', ()
     const after = (await wuService.getById(claimed.id))!;
     expect(after.timeoutAt!.toISOString()).toBe(next.toISOString());
     // 其余字段不动
-    expect(after.assigneeId).toBe('inst-1');
+    expect(after.assigneeId).toBe('role-1');
+    expect(after.assigneeRoleId).toBe('role-1');
+    expect(after.assigneeInstanceId).toBe('inst-1');
     expect(after.claimedAt!.toISOString()).toBe(claimed.claimedAt!.toISOString());
   });
 
@@ -180,10 +187,10 @@ describe('#178: timeout-release 释放即杀原 holder 进程组', () => {
     });
   }
 
-  async function createTimedOut(assigneeId: string) {
+  async function createTimedOut(instanceId: string) {
     return wuService.create({
       scope: '超时任务', type: 'task', channelId,
-      status: 'active', assigneeId,
+      status: 'active', assigneeRoleId: 'role-1', assigneeInstanceId: instanceId,
       timeoutAt: new Date(Date.now() - 60_000),
     });
   }
@@ -206,7 +213,7 @@ describe('#178: timeout-release 释放即杀原 holder 进程组', () => {
     await registerHolder('inst-holder', holder.pid!);
     const wu = await wuService.create({
       scope: '超时任务', type: 'task', channelId,
-      status: 'active', assigneeId: 'inst-holder',
+      status: 'active', assigneeRoleId: 'role-1', assigneeInstanceId: 'inst-holder',
       timeoutAt: new Date(Date.now() - 60_000),
       metadata: { timeoutReleaseCount: 2 },
     });

@@ -10,6 +10,7 @@ import { withDirectoryCapability } from '@dommaker/studio-shared/node';
 import { execTrustedAgentGitAsync } from '../../core/exec-async.js';
 import { verificationFromMetadata, type WorkUnitData } from './workunit-crud.js';
 import { parseSnapshotMetadata } from './run-partitions.js';
+import { currentWorktree } from './current-attempt.js';
 import { consumeTranscript, parseTranscriptStepRef, reconcileTranscriptAssignments, transcriptStepRef } from '../transcripts/index.js';
 
 export interface RecoveryRepositoryState {
@@ -33,6 +34,11 @@ export interface RecoveryPacket {
   openQuestions: string[];
   transcriptRefs: string[];
   steps: StepRecord[];
+  /** M3：转人工失败分类（wait.waitingReason；无结构化分类时为 null）。 */
+  failureKind: string | null;
+  /** M3：最近 StepRecord 检查点——StepRecord id + 步号 + 原始 transcript 引用，
+   *  与 transcriptRefs 同一 committed 过滤口径，转人工现场定位入口。 */
+  latestCheckpoint: { stepRecordId: string; step: number; transcriptRefs: string[] } | null;
 }
 
 /** 恢复时重新读取真实仓库；任何 Git 故障都保留 unknown/null。 */
@@ -60,6 +66,25 @@ export async function readRecoveryRepository(root: string): Promise<RecoveryRepo
   } catch {
     return { root, branch: null, commit: null, dirty: null, readAt };
   }
+}
+
+const BLOCK_REASON_KIND = /^([a-z][a-z0-9-]*)(?:\s+x\d+)?\s*:/i;
+
+/**
+ * M3：转人工失败分类（结构化）。优先 wait.waitingReason（挂起类失败，如 malformed-output），
+ * 否则取持久化 wait.blockReason 的类型前缀（stuck / verify-failed xN / merge-conflict 等，
+ * 剥离 xN 计数），再回退 execution.errorType / snapshot.failureType；均无则 null。
+ */
+function failureKindOf(snapshot: WorkUnitSnapshot, metadata: ReturnType<typeof parseSnapshotMetadata>): string | null {
+  if (metadata.waitingForInput && typeof metadata.waitingReason === 'string' && metadata.waitingReason.trim()) {
+    return metadata.waitingReason.trim();
+  }
+  const blockReason = typeof metadata.blockReason === 'string' ? metadata.blockReason.trim() : '';
+  const prefix = blockReason.match(BLOCK_REASON_KIND);
+  if (prefix) return prefix[1].toLowerCase();
+  if (typeof metadata.errorType === 'string' && metadata.errorType.trim()) return metadata.errorType.trim();
+  if (typeof snapshot.failureType === 'string' && snapshot.failureType.trim()) return snapshot.failureType.trim();
+  return null;
 }
 
 /** 只从 typed StepRecord 与当前快照派生，不消费 sessionSummary/progressLog。 */
@@ -91,6 +116,8 @@ export function createRecoveryPacket(
     ? [metadata.waitingQuestion.trim()]
     : [];
 
+  const latestStep = steps.length > 0 ? steps[steps.length - 1] : null;
+
   return {
     workUnitId: snapshot.id,
     assignmentId: snapshot.currentAssignmentId ?? null,
@@ -103,6 +130,10 @@ export function createRecoveryPacket(
     openQuestions,
     transcriptRefs: unique(steps.flatMap(step => step.transcriptRefs ?? [])),
     steps,
+    failureKind: failureKindOf(snapshot, metadata),
+    latestCheckpoint: latestStep
+      ? { stepRecordId: latestStep.id, step: latestStep.step, transcriptRefs: latestStep.transcriptRefs ?? [] }
+      : null,
   };
 }
 
@@ -114,9 +145,8 @@ export async function loadRecoveryPacket(
   const snapshot = (await reader.list({ id: wu.id }))[0];
   if (!snapshot) return null;
   const metadata = parseSnapshotMetadata(snapshot);
-  const assignment = (snapshot.assignments ?? []).find(item => item.id === snapshot.currentAssignmentId);
-  const root = assignment?.worktreePath
-    ?? metadata.worktreePath
+  const worktree = currentWorktree(snapshot);
+  const root = worktree.worktreePath
     ?? metadata.workspaceRoot
     ?? snapshot.projectPath;
   const repository = root ? await readRecoveryRepository(root) : null;
@@ -127,6 +157,13 @@ export async function loadRecoveryPacket(
     // 外部引用原样保留；本归档的引用必须能定位到 committed step/terminal。
     packet.transcriptRefs = packet.transcriptRefs.filter(ref =>
       parseTranscriptStepRef(snapshot.id, ref) === null || committedRefs.has(ref));
+    if (packet.latestCheckpoint) {
+      packet.latestCheckpoint = {
+        ...packet.latestCheckpoint,
+        transcriptRefs: packet.latestCheckpoint.transcriptRefs.filter(ref =>
+          parseTranscriptStepRef(snapshot.id, ref) === null || committedRefs.has(ref)),
+      };
+    }
     return packet;
   }, { replay: true });
   return result.value;

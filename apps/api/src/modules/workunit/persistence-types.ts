@@ -42,6 +42,8 @@ export interface AssignmentRecord {
   presentedContext?: PresentedContextCursor;
   worktreePath?: string;
   worktreeBranch?: string;
+  worktreeBaseBranch?: string;
+  worktreeBaseRepo?: string;
   lastError?: string;
   tokenCount: number;
   transcriptCount: number;
@@ -91,6 +93,8 @@ export interface StepRecord extends Required<Omit<StepRecordDetails, 'verificati
   at: string;
   verification: StepVerificationRecord | null;
   nextStep: string | null;
+  /** M5-3：context-overflow 等落盘的滚动摘要（旧 metadata.sessionSummary 的结构化落点，可选 additive）。 */
+  sessionSummary?: string;
 }
 
 export type MandatePrincipalType = 'Operator' | 'System';
@@ -191,7 +195,9 @@ export interface WorkUnitSnapshot {
   channelId: string | null;
   projectPath: string | null;
   reqId?: string | null;        // REQ 需求编号（可选 — 旧事件/快照无此字段仍可加载）
-  assigneeRoleId?: string | null;  // 认领时冗余的认领方 roleId 快照（可选 — 旧事件/快照无此字段仍可加载）
+  assigneeRoleId?: string | null;  // 角色归属正本（可选 — 旧事件/快照无此字段仍可加载）
+  /** M5-1 additive：执行实例归属；claim 后非空，unclaim/release/timeout/requeue 清空 */
+  assigneeInstanceId?: string | null;
   metadata: string | null;
   createdAt: string;
   updatedAt: string;

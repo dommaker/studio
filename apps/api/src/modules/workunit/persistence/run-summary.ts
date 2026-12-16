@@ -7,6 +7,8 @@ export interface WorkUnitRunActivity {
   type: WorkUnitEventType;
   timestamp: string;
   assigneeId?: string | null;
+  assigneeRoleId?: string | null;
+  assigneeInstanceId?: string | null;
   waitingForInput?: boolean;
   waitingReason?: string;
 }
@@ -22,7 +24,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function isActivity(value: unknown): value is WorkUnitRunActivity {
+export function isWorkUnitRunActivity(value: unknown): value is WorkUnitRunActivity {
   if (!isRecord(value)) return false;
   return typeof value.revision === 'number' && Number.isSafeInteger(value.revision) && value.revision >= 1
     && typeof value.type === 'string' && typeof value.timestamp === 'string'
@@ -44,6 +46,7 @@ export function toWorkUnitRunSummary(state: { revision: number; snapshot: WorkUn
       status: s.status,
       assigneeId: s.assigneeId,
       assigneeRoleId: s.assigneeRoleId,
+      assigneeInstanceId: s.assigneeInstanceId,
       channelId: s.channelId,
       projectPath: s.projectPath,
       failureType: s.failureType,
@@ -73,7 +76,7 @@ export function toWorkUnitRunSummary(state: { revision: number; snapshot: WorkUn
       ...(effects ? { effects } : {}),
       ...(mandate ? { mandate } : {}),
     },
-    activities: state.outbox.flatMap(entry => isActivity(entry.payload.activity) ? [entry.payload.activity] : []),
+    activities: state.outbox.flatMap(entry => isWorkUnitRunActivity(entry.payload.activity) ? [entry.payload.activity] : []),
     pendingOutbox: state.outbox.filter(entry => !entry.processedAt),
   };
 }

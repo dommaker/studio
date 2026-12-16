@@ -41,6 +41,33 @@ function git(args: string[]): string {
   return execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
 }
 
+describe('M3 失败分类（blocked-stuck 结构化 failureKind）', () => {
+  async function blockedPacket(reason: string, extra: Record<string, unknown> = {}) {
+    const created = await service.create({
+      scope: '失败分类', type: 'task', status: 'unassigned',
+      metadata: { worktreePath: repo, ...extra },
+    });
+    await service.blockForAllUnfit(created.id, reason);
+    return (await loadRecoveryPacket(reader, (await service.getById(created.id))!))!;
+  }
+
+  it('stuck / verify-failed xN / merge-conflict 等 blocked 前缀落盘为 failureKind（剥离 xN 计数）', async () => {
+    expect((await blockedPacket('stuck: 连续无进展')).failureKind).toBe('stuck');
+    expect((await blockedPacket('verify-failed x3: 自动验证失败')).failureKind).toBe('verify-failed');
+    expect((await blockedPacket('merge-conflict: 自动合并冲突（2 个文件）')).failureKind).toBe('merge-conflict');
+    expect((await blockedPacket('merge-verify-failed: 合并后验证失败')).failureKind).toBe('merge-verify-failed');
+  });
+
+  it('waitingReason 优先于 blockReason；blockReason 无类型前缀时回退 errorType', async () => {
+    const waiting = await blockedPacket('stuck: 阻塞', {
+      waitingForInput: true, waitingReason: 'malformed-output', errorType: 'malformed_output',
+    });
+    expect(waiting.failureKind).toBe('malformed-output');
+    const errored = await blockedPacket('无前缀原因', { errorType: 'worktree_creation_failed' });
+    expect(errored.failureKind).toBe('worktree_creation_failed');
+  });
+});
+
 describe('#711 StepRecord 与恢复包', () => {
   it('逐步持久化完整记录，并从结构化事实和实时 Git 构建恢复包', async () => {
     const created = await service.create({
@@ -173,6 +200,61 @@ describe('#711 StepRecord 与恢复包', () => {
       });
       const committed = await loadRecoveryPacket(reader, (await service.getById(created.id))!);
       expect(committed!.transcriptRefs).toEqual([ref]);
+    } finally {
+      fs.rmSync(transcriptPath(created.id), { force: true });
+    }
+  });
+
+  it('M3：转人工现场可定位——failureKind + 最近 StepRecord 检查点（stepRecordId/step/transcriptRefs）', async () => {
+    const created = await service.create({
+      scope: '畸形输出转人工', type: 'task', status: 'unassigned',
+      metadata: { worktreePath: repo },
+    });
+    const claimed = await service.claim(created.id, 'instance-1');
+    const assignmentId = claimed.execution!.current!.id;
+    const journal = new ExecutionJournal(new WorkUnitMetadataRepository(store));
+    await journal.beginStep({ wu: claimed, provider: 'claude' });
+
+    const ref = `${transcriptPath(created.id)}#step=1`;
+    try {
+      // 真实形态：执行步原文先归档（Assignment 仍 running），再记 need_input 结果——
+      // loadRecoveryPacket 对账补 waiting terminal，步骤进入 committed 前缀。
+      await appendTranscriptStep({
+        workUnitId: created.id, assignmentId, step: 1, action: 'need_input', rawOutput: '原始输出现场',
+      });
+      await journal.recordStepResult({
+        wu: claimed, metadata: parseWuMetadata(claimed.metadata), action: 'need_input',
+        result: {
+          action: 'need_input', assignmentId, summary: '连续 3 次输出无法解析',
+          transcriptRecorded: true,
+          stepRecord: { transcriptRefs: [ref] },
+          metadataUpdates: { waitingReason: 'malformed-output', errorType: 'malformed_output', malformedOutputCount: 3 },
+        },
+        guardUpdates: {}, freshnessUpdates: {},
+        bookkeeping: {
+          stepCount: 1, consecutiveStuck: 1,
+          waitingUpdates: {
+            waitingForInput: true, waitingQuestion: '连续 3 次输出无法解析',
+            waitingSince: '2026-12-15T00:00:00.000Z', waitingReminded: false,
+          },
+          blockReasonUpdates: {},
+        },
+      });
+      const committed = await loadRecoveryPacket(reader, (await service.getById(created.id))!);
+      const snapshot = (await store.getIndex({ id: created.id }))[0];
+      expect(committed!.failureKind).toBe('malformed-output');
+      expect(committed!.latestCheckpoint).toEqual({
+        stepRecordId: snapshot.stepRecords!.at(-1)!.id,
+        step: 1,
+        transcriptRefs: [ref],
+      });
+      // 非挂起 WU 无 failureKind（通用 need_input/普通 WU 同一读口）
+      const plain = await service.create({
+        scope: '普通任务', type: 'task', status: 'unassigned', metadata: { worktreePath: repo },
+      });
+      const plainPacket = await loadRecoveryPacket(reader, plain);
+      expect(plainPacket!.failureKind).toBeNull();
+      expect(plainPacket!.latestCheckpoint).toBeNull();
     } finally {
       fs.rmSync(transcriptPath(created.id), { force: true });
     }

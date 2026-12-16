@@ -45,6 +45,8 @@ import {
   fromMessageBodySchema,
   lastDoneQuerySchema,
   changedFilesQuerySchema,
+  workQueueDepthQuerySchema,
+  workQueueDepthResponseSchema,
   wuIdParamsSchema,
   opportunityParamsSchema,
   messageParamsSchema,
@@ -90,6 +92,7 @@ import {
 import { listDiscussionMessages, patchDiscussionMessage, postDiscussionMessage } from './workunit-discussion.js';
 import { resumeBlockedWorkUnitFromWeb, closeBlockedWorkUnitFromWeb } from './waiting-input.js';
 import { claimWorkUnitAndAnnounce } from './claim-announce.js';
+import { getWorkQueue, WorkQueueFullError } from './work-queue.js';
 import { listWorkUnitsChangedFiles } from './wu-changed-files.js';
 import { parsePagination } from '../../utils/pagination.js';
 import { type AuthRequest } from '../../middleware/auth.js';
@@ -116,6 +119,9 @@ async function mustGetWu(id: string): Promise<WorkUnitData> {
   return wu;
 }
 
+/** M6：逻辑 WorkQueue 满员（409 WORK_QUEUE_FULL）；各写端点映射表追加同一项。 */
+const WORK_QUEUE_FULL_ERROR = { match: WorkQueueFullError, status: 409, code: 'WORK_QUEUE_FULL' } as const;
+
 const APPLICATION_ERROR_STATUS: Record<WorkUnitApplicationErrorCode, 400 | 404 | 409> = {
   NOT_FOUND: 404,
   NOT_BLOCKED: 409,
@@ -129,6 +135,9 @@ const APPLICATION_ERROR_STATUS: Record<WorkUnitApplicationErrorCode, 400 | 404 |
 function rethrowApplicationError(error: unknown): never {
   if (error instanceof WorkUnitApplicationError) {
     throw new HttpError(APPLICATION_ERROR_STATUS[error.code], error.code, error.message);
+  }
+  if (error instanceof WorkQueueFullError) {
+    throw new HttpError(409, 'WORK_QUEUE_FULL', error.message);
   }
   throw error;
 }
@@ -162,13 +171,14 @@ function callerPrincipal(req: Request): { id: string; type: 'Operator' } {
 openRoutes.get('/', defineRoute(
   { query: listWorkUnitsQuerySchema, response: workUnitListResponseSchema },
   async (req, _res, input) => {
-    const { type, status, assigneeId, channelId, parentId, attributed, projectId, q } = input.query;
+    const { type, status, assigneeId, assigneeInstanceId, channelId, parentId, attributed, projectId, q } = input.query;
     const { page, limit } = parsePagination(req);
 
     const result = await listClaimableWorkUnits({
       type,
       status,
       assigneeId,
+      assigneeInstanceId,
       channelId,
       parentId,
       // #428：attributed=true/false 显式布尔；其他值（含缺省）= undefined 不过滤
@@ -190,7 +200,7 @@ openRoutes.get('/', defineRoute(
 /** POST / — create WorkUnit */
 writeRoutes.post('/', defineRoute(
   { body: createWorkUnitBodySchema, response: workUnitResponseSchema },
-  { status: 201 },
+  { status: 201, errors: [WORK_QUEUE_FULL_ERROR] },
   async (req, _res, input) =>
     // schema 已剥壳收字段（8 键，同原手工解构）；metadata 形状 = WorkUnitMetadata 的超集 Record
     toWorkUnitWire(await getService().create({
@@ -207,6 +217,7 @@ writeRoutes.post('/from-message', defineRoute(
     errors: [
       { match: 'not found', status: 404, code: 'NOT_FOUND' },
       { match: 'already linked', status: 409, code: 'ALREADY_CONVERTED' },
+      WORK_QUEUE_FULL_ERROR,
     ],
   },
   async (req, _res, input) => {
@@ -256,6 +267,19 @@ openRoutes.get('/changed-files', defineRoute(
   },
 ));
 
+/**
+ * GET /queue/depth?roleId=&channelId= — M6 逻辑 WorkQueue 只读深度（须在 /:id 之前）。
+ * runnable = status ∈ {unassigned, active} 且依赖满足；pending 人闸不计入；容量来自
+ * STUDIO_WORK_QUEUE_MAX_DEPTH（默认 10000）。只读，无写入。
+ */
+openRoutes.get('/queue/depth', defineRoute(
+  { query: workQueueDepthQuerySchema, response: workQueueDepthResponseSchema },
+  async (_req, _res, input) => getWorkQueue().queueDepth({
+    ...(input.query.roleId ? { roleId: input.query.roleId } : {}),
+    ...(input.query.channelId ? { channelId: input.query.channelId } : {}),
+  }),
+));
+
 /** GET /:id — get WorkUnit by id */
 openRoutes.get('/:id', defineRoute(
   { params: wuIdParamsSchema, response: workUnitResponseSchema },
@@ -265,7 +289,7 @@ openRoutes.get('/:id', defineRoute(
 /** PUT /:id — update WorkUnit */
 writeRoutes.put('/:id', defineRoute(
   { params: wuIdParamsSchema, body: updateWorkUnitBodySchema, response: workUnitResponseSchema },
-  { errors: [{ match: 'not found', status: 404, code: 'NOT_FOUND' }] },
+  { errors: [{ match: 'not found', status: 404, code: 'NOT_FOUND' }, WORK_QUEUE_FULL_ERROR] },
   // metadata/日期字段的 service 侧类型（WorkUnitMetadata/Date）与 wire 形状不同构，边界处一次性断言
   async (_req, _res, input) => toWorkUnitWire(await getService().update(input.params.id, input.body as unknown as UpdateWorkUnitInput)),
 ));
@@ -278,6 +302,7 @@ const OPPORTUNITY_ERRORS = [
   { match: 'not found', status: 404, code: 'NOT_FOUND' },
   { match: 'already resolved', status: 409, code: 'INVALID_STATE' },
   { match: 'not an inspection', status: 409, code: 'INVALID_STATE' },
+  WORK_QUEUE_FULL_ERROR,
 ] as const;
 
 writeRoutes.post('/:id/opportunities/:oppId/adopt', defineRoute(
@@ -356,6 +381,7 @@ writeRoutes.post('/:id/claim', defineRoute(
     { match: 'Claim failed', status: 409, code: 'CLAIM_FAILED' },
     { match: 'Mandate revoked', status: 409, code: 'MANDATE_REVOKED' },
     { match: 'Mandate authorization required', status: 409, code: 'MANDATE_REQUIRED' },
+    WORK_QUEUE_FULL_ERROR,
   ] },
   async (req, _res, input) => {
     // #445：agentId 可省略——缺省 = 当前登录用户（人工引导片认领，身份诚实归因会话用户）；
@@ -375,7 +401,7 @@ writeRoutes.post('/:id/claim', defineRoute(
 /** POST /:id/unclaim — unclaim WorkUnit */
 writeRoutes.post('/:id/unclaim', defineRoute(
   { params: wuIdParamsSchema, response: workUnitResponseSchema },
-  { errors: [{ match: 'not found', status: 404, code: 'NOT_FOUND' }] },
+  { errors: [{ match: 'not found', status: 404, code: 'NOT_FOUND' }, WORK_QUEUE_FULL_ERROR] },
   async (_req, _res, input) => toWorkUnitWire(await getService().unclaim(input.params.id)),
 ));
 
@@ -387,6 +413,7 @@ writeRoutes.post('/:id/review-passed', requireHuman(REVIEW_HUMAN_ONLY), defineRo
       { match: ConfirmPayloadError, status: 400, code: 'INVALID_CONFIRM' },
       { match: 'not found', status: 404, code: 'NOT_FOUND' },
       { match: 'Cannot review', status: 400, code: 'INVALID_TRANSITION' },
+      WORK_QUEUE_FULL_ERROR,
     ],
   },
   async (req, _res, input) => {
@@ -427,6 +454,7 @@ writeRoutes.post('/:id/review-rejected', requireHuman(REVIEW_HUMAN_ONLY), define
     errors: [
       { match: 'not found', status: 404, code: 'NOT_FOUND' },
       { match: 'Cannot review', status: 400, code: 'INVALID_TRANSITION' },
+      WORK_QUEUE_FULL_ERROR,
     ],
   },
   // F6（决策 1）：人工否决同样落台账 l3（rejected 留痕）
@@ -457,7 +485,7 @@ writeRoutes.post('/:id/verify', requireHuman('Verify actions require Operator au
       case 'not-code-type':
         throw new HttpError(400, 'INVALID_INPUT', `仅代码类 WU（task/bug/feature/refactor）支持 L1 验证（当前 type=${result.wuType}）`);
       case 'no-worktree':
-        throw new HttpError(409, 'NO_WORKTREE', 'WU 无 worktree 落档（metadata.worktreePath 为空），无法验证');
+        throw new HttpError(409, 'NO_WORKTREE', 'WU 无 worktree 落档（当前 Attempt 无 worktreePath），无法验证');
       case 'invalid-worktree':
         throw new HttpError(409, 'INVALID_WORKTREE', 'WU worktree 落档未通过受控根与归属校验，无法验证');
       case 'no-commands':
@@ -494,6 +522,7 @@ writeRoutes.post('/:id/dispatch-review', requireHuman(REVIEW_HUMAN_ONLY), define
       { match: 'Cannot dispatch', status: 400, code: 'INVALID_INPUT' },
       { match: 'not reviewable', status: 400, code: 'INVALID_INPUT' },
       { match: 'no channel', status: 400, code: 'INVALID_INPUT' },
+      WORK_QUEUE_FULL_ERROR,
     ],
   },
   async (_req, _res, input) => {
@@ -510,6 +539,7 @@ writeRoutes.post('/:id/dispatch-review', requireHuman(REVIEW_HUMAN_ONLY), define
  */
 writeRoutes.post('/:id/resume', defineRoute(
   { params: wuIdParamsSchema, response: workUnitResponseSchema },
+  { errors: [WORK_QUEUE_FULL_ERROR] },
   async (req, _res, input) => {
     const wu = await mustGetWu(input.params.id);
     if (wu.status !== 'blocked') {
@@ -530,6 +560,7 @@ writeRoutes.post('/:id/resume', defineRoute(
  */
 writeRoutes.post('/:id/close', defineRoute(
   { params: wuIdParamsSchema, response: workUnitResponseSchema },
+  { errors: [WORK_QUEUE_FULL_ERROR] },
   async (_req, _res, input) => {
     const wu = await mustGetWu(input.params.id);
     if (wu.status !== 'blocked') {
@@ -559,6 +590,7 @@ writeRoutes.post('/:id/status', requireHuman('Status transitions require Operato
     errors: [
       { match: 'Invalid status transition', status: 400, code: 'INVALID_TRANSITION' },
       { match: 'not found', status: 404, code: 'NOT_FOUND' },
+      WORK_QUEUE_FULL_ERROR,
     ],
   },
   async (req, _res, input) =>
@@ -582,7 +614,7 @@ openRoutes.get('/:id/messages', defineRoute(
 /** POST /:id/messages — send message in discussion space (auto-associate workUnitId) */
 writeRoutes.post('/:id/messages', defineRoute(
   { params: wuIdParamsSchema, body: postMessageBodySchema, response: discussionMessageResponseSchema },
-  { status: 201 },
+  { status: 201, errors: [WORK_QUEUE_FULL_ERROR] },
   async (_req, _res, input) => {
     try {
       return toDiscussionMessageWire(await postDiscussionMessage(input.params.id, input.body, {
@@ -597,7 +629,7 @@ writeRoutes.post('/:id/messages', defineRoute(
 /** PATCH /:id/messages/:messageId — edit message in discussion space */
 writeRoutes.patch('/:id/messages/:messageId', defineRoute(
   { params: messageParamsSchema, body: patchMessageBodySchema, response: discussionMessageResponseSchema },
-  { errors: [{ match: 'not found', status: 404, code: 'NOT_FOUND' }] },
+  { errors: [{ match: 'not found', status: 404, code: 'NOT_FOUND' }, WORK_QUEUE_FULL_ERROR] },
   async (_req, _res, input) => {
     try {
       return toDiscussionMessageWire(await patchDiscussionMessage(

@@ -58,10 +58,12 @@ import { withDeliveryLegLock } from '../../core/delivery-leg-lock.js';
 import { ensurePmoIntegrationWorktree, removePmoIntegrationWorktree } from '@dommaker/studio-agent';
 import type { WorkUnitReview } from './workunit-review.js';
 import type { WorkUnitQuery } from './workunit-query.js';
-import { hasUnsettledMergeEffect, isAcceptedMergeReceipt, type WorkUnitMetadata, type WorkUnitMergeIntent, type WorkUnitMergeReceipt } from './workunit.types.js';
+import { isAcceptedMergeReceipt, type WorkUnitMetadata, type WorkUnitMergeIntent, type WorkUnitMergeReceipt } from './workunit.types.js';
+import { hasUnsettledMergeEffect } from './merge-projection.js';
 import { snapshotToData, type WorkUnitData } from './workunit-crud.js';
 import { postWuSystemMessage } from './wu-messenger.js';
 import { parseSnapshotMetadata, projectSnapshotMetadata } from './run-partitions.js';
+import { currentWorktree } from './current-attempt.js';
 import { parseWuMetadata } from './wu-metadata.js';
 import { assertMandateAllows } from './mandate.js';
 import { workUnitPort, type WorkUnitPmoTarget } from './workunit-ports.js';
@@ -150,6 +152,7 @@ async function pmoIntegrationCleanupReady(
   for (const snapshot of snapshots) {
     if (snapshot.id === currentWuId || !['task', 'bug', 'feature', 'refactor'].includes(snapshot.type)) continue;
     const metadata = parseSnapshotMetadata(snapshot);
+    const worktree = currentWorktree(snapshot);
     const projectId = await projectRead.resolvePmoId(
       { reqId: snapshot.reqId ?? null, metadata: projectSnapshotMetadata(snapshot) }, fileStore,
     ).catch(() => null);
@@ -160,7 +163,7 @@ async function pmoIntegrationCleanupReady(
     const sameLeg = resolved?.projectId === target.projectId
       && resolved.branch === target.branch && resolved.repo === target.repo;
     if (!sameLeg) {
-      if (metadata.worktreeBaseRepo === target.repo && metadata.pmoBranch === target.branch) return false;
+      if (worktree.worktreeBaseRepo === target.repo && metadata.pmoBranch === target.branch) return false;
       continue;
     }
     if (!['done', 'closed'].includes(snapshot.status) || !metadata.mergeCleanedAt
@@ -354,14 +357,15 @@ async function loadLockedMergeState(
   const fresh = await wuService.getById(wuId);
   if (!fresh) return { outcome: { attempted: false, reason: 'already-merged' } };
   const freshMeta = parseWuMetadata(fresh.metadata);
+  const freshWorktree = currentWorktree(fresh);
   const freshTarget = {
-    repo: freshMeta.worktreeBaseRepo ?? '',
-    leg: freshMeta.pmoBranch ?? freshMeta.worktreeBaseBranch ?? null,
+    repo: freshWorktree.worktreeBaseRepo ?? '',
+    leg: freshMeta.pmoBranch ?? freshWorktree.worktreeBaseBranch ?? null,
   };
   try {
     // 锁身份、授权范围和实际目标必须来自同一 fresh 快照；变化需回到新腿重新授权/排队。
     if (freshTarget.repo !== configuredBaseRepo || freshTarget.leg !== targetBranch
-      || freshMeta.worktreeBranch !== branch) {
+      || freshWorktree.worktreeBranch !== branch) {
       throw new Error('Mandate target changed while acquiring delivery-leg lock');
     }
     if (pmoTarget) {
@@ -627,10 +631,11 @@ export async function mergeWorktreeBranchOnReviewPass(
   options: { recovery?: boolean } = {},
 ): Promise<MergeOnReviewPassOutcome> {
   const meta = parseWuMetadata(wu.metadata);
-  const branch = meta.worktreeBranch;
-  const configuredBaseRepo = meta.worktreeBaseRepo;
-  const baseBranch = meta.worktreeBaseBranch;
-  const worktreePath = meta.worktreePath;
+  const worktree = currentWorktree(wu);
+  const branch = worktree.worktreeBranch;
+  const configuredBaseRepo = worktree.worktreeBaseRepo;
+  const baseBranch = worktree.worktreeBaseBranch;
+  const worktreePath = worktree.worktreePath;
 
   // #157（T6）：analysis 按类型硬旁路（类型硬编码，不再只看 metadata 三字段）——
   // 原型单有 worktree 落档，但 prototype/<wuId> 分支永不合并；
@@ -692,9 +697,7 @@ export async function mergeWorktreeBranchOnReviewPass(
   const now = new Date().toISOString();
   let intent: WorkUnitMergeIntent = {
     id: meta.mergeIntent?.id ?? `merge:${wu.id}`,
-    state: 'running',
     requestedAt: meta.mergeIntent?.requestedAt ?? now,
-    startedAt: now,
     sourceBranch: branch,
     targetBranch,
     ...(meta.mergeIntent?.rebasedSourceHead ? { rebasedSourceHead: meta.mergeIntent.rebasedSourceHead } : {}),
@@ -1242,9 +1245,14 @@ export async function recoverWorktreeMerges(
   let failed = 0;
   for (const snapshot of snapshots) {
     const metadata = parseSnapshotMetadata(snapshot);
-    if (!metadata.worktreeBranch || !metadata.worktreeBaseRepo || !metadata.worktreeBaseBranch) continue;
-    const mergeNeeded = snapshot.status === 'in_review' && hasUnsettledMergeEffect(parseSnapshotMetadata(snapshot));
-    const cleanupNeeded = snapshot.status === 'done' && metadata.mergeReceipt?.merged === true && !metadata.mergeCleanedAt;
+    const worktree = currentWorktree(snapshot);
+    if (!worktree.worktreeBranch || !worktree.worktreeBaseRepo || !worktree.worktreeBaseBranch) continue;
+    const mergeNeeded = snapshot.status === 'in_review' && hasUnsettledMergeEffect(snapshot);
+    const verification = metadata.mergeReceipt?.verification.status;
+    const cleanupNeeded = snapshot.status === 'done'
+      && metadata.mergeReceipt?.merged === true
+      && (verification === 'not-run' || verification === 'passed')
+      && !metadata.mergeCleanedAt;
     if (!mergeNeeded && !cleanupNeeded) continue;
     const mergeKey = metadata.mergeIntent?.id ?? `merge:${snapshot.id}`;
     const mergeEffect = (snapshot.effects ?? []).find(effect => effect.idempotencyKey === mergeKey);
@@ -1283,9 +1291,9 @@ export async function cleanupPrototypeWorktreeOnReviewPass(
   wu: WorkUnitData,
 ): Promise<PrototypeWorktreeCleanupOutcome> {
   if (wu.type !== 'analysis') return { attempted: false, reason: 'not-analysis-prototype' };
-  const meta = parseWuMetadata(wu.metadata);
-  const worktreePath = meta.worktreePath;
-  const baseRepo = meta.worktreeBaseRepo;
+  const worktree = currentWorktree(wu);
+  const worktreePath = worktree.worktreePath;
+  const baseRepo = worktree.worktreeBaseRepo;
   if (!worktreePath || !baseRepo) return { attempted: false, reason: 'not-analysis-prototype' };
 
   try {
@@ -1293,7 +1301,7 @@ export async function cleanupPrototypeWorktreeOnReviewPass(
       const dirtyFiles = await listDirtyFiles(worktreePath, capabilityRepo);
       if (dirtyFiles === null || dirtyFiles.length > 0) {
         logger.warn('[MergeOnReviewPass] prototype worktree dirty at review-pass cleanup — kept for human', {
-          wuId: wu.id, worktreePath, branch: meta.worktreeBranch, dirtyCount: dirtyFiles?.length ?? -1,
+          wuId: wu.id, worktreePath, branch: worktree.worktreeBranch, dirtyCount: dirtyFiles?.length ?? -1,
         });
         return { attempted: true as const, removed: false };
       }
@@ -1301,7 +1309,7 @@ export async function cleanupPrototypeWorktreeOnReviewPass(
         cwd: capabilityRepo, timeout: GIT_OP_TIMEOUT_MS,
       });
       logger.info('[MergeOnReviewPass] prototype worktree removed (branch kept)', {
-        wuId: wu.id, worktreePath, branch: meta.worktreeBranch,
+        wuId: wu.id, worktreePath, branch: worktree.worktreeBranch,
       });
       return { attempted: true as const, removed: true };
     });

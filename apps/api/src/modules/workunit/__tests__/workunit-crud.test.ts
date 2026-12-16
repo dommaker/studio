@@ -294,13 +294,13 @@ describe('snapshotToData M2-B1 公开读模型投影', () => {
     const legacy = snapshotToData(makeSnapshot({
       metadata: JSON.stringify({ mergeIntent: intent, mergeReceipt: receipt }),
     }));
-    expect(legacy.delivery).toEqual({ mergeIntent: intent, mergeReceipt: receipt });
+    expect(legacy.delivery).toEqual({ mergeStage: 'succeeded', mergeIntent: { ...intent, state: 'succeeded' }, mergeReceipt: receipt });
 
     const typed = snapshotToData(makeSnapshot({
       metadata: JSON.stringify({ mergeIntent: { ...intent, id: 'old', state: 'failed' } }),
       delivery: { mergeIntent: intent },
     }));
-    expect(typed.delivery).toEqual({ mergeIntent: intent });
+    expect(typed.delivery).toEqual({ mergeStage: 'queued', mergeIntent: intent });
 
     const malformed = snapshotToData(makeSnapshot({
       metadata: JSON.stringify({ mergeIntent: { state: 'bogus' }, mergeReceipt: { merged: 'yes' } }),
@@ -308,7 +308,7 @@ describe('snapshotToData M2-B1 公开读模型投影', () => {
     expect(malformed.delivery).toBeUndefined();
     expect(snapshotToData(makeSnapshot()).delivery).toBeUndefined();
     expect(workUnitSchema.parse(toWorkUnitWire(legacy))).toMatchObject({
-      delivery: { mergeIntent: { state: 'queued' }, mergeReceipt: { merged: true } },
+      delivery: { mergeStage: 'succeeded', mergeIntent: { state: 'succeeded' }, mergeReceipt: { merged: true } },
     });
   });
 
@@ -448,10 +448,11 @@ describe('create', () => {
     try {
       const wu = await service.create({ scope: '事件验证', type: 'task', channelId: 'ch-1', status: 'unassigned' }); // #126：task 默认落 pending，本用例断言快照 unassigned，显式置 status
 
-      // v12 单文件 state.json（不再写 events.jsonl）
+      // v12 单文件 state.json（不再写 events.jsonl）；M1 起 ack 把已处理 activity 搬移出 outbox 进 activities.jsonl
       const state = readRunState(wu.id);
       expect(state?.snapshot.scope).toBe('事件验证');
-      expect(state?.outbox.some(entry => entry.kind === 'workunit.created' && entry.processedAt)).toBe(true);
+      expect(state?.outbox.some(entry => entry.kind === 'workunit.created' && !entry.processedAt)).toBe(false);
+      expect(state?.history?.activities?.count ?? 0).toBeGreaterThanOrEqual(1);
       expect(fs.existsSync(path.join(tmpDir, 'workunits', 'events.jsonl'))).toBe(false);
 
       // index 快照
@@ -881,8 +882,10 @@ describe('claim', () => {
     const claimed = await service.claim(wu.id, 'inst-x');
 
     expect(claimed.status).toBe('active');
-    expect(claimed.assigneeId).toBe('inst-x');
+    // M5-1：assigneeId 只写角色别名，实例归属写独立字段
+    expect(claimed.assigneeId).toBe('profile-x');
     expect(claimed.assigneeRoleId).toBe('profile-x');
+    expect(claimed.assigneeInstanceId).toBe('inst-x');
   });
 
   it('B6：认领方 id 与指名 id 相同 → 放行（REST 显式 agentId 旧契约）', async () => {
@@ -1096,7 +1099,9 @@ describe('unclaim', () => {
     const released = await service.unclaim(wu.id);
 
     expect(released.assigneeRoleId).toBeNull();
+    expect(released.assigneeInstanceId).toBeNull();
     expect((await findSnapshot(wu.id))!.assigneeRoleId).toBeNull();
+    expect((await findSnapshot(wu.id))!.assigneeInstanceId).toBeNull();
   });
 });
 

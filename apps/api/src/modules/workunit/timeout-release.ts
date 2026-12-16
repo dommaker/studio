@@ -20,6 +20,7 @@ import { parseSnapshotMetadata } from './run-partitions.js';
 import type { WorkUnitMetadata } from './workunit.types.js';
 import { postWuSystemMessage } from './wu-messenger.js';
 import { parseWuMetadata } from './wu-metadata.js';
+import { assignedInstanceId } from './assignment-identity.js';
 import { withBlockedCta } from './blocked-cta.js';
 import { workUnitPort } from './workunit-ports.js';
 import { getStore, getWorkUnitStore } from '../../core/store.js';
@@ -140,7 +141,7 @@ export async function scanTimedOutWorkUnits(fs?: FileStore, now: Date = new Date
         );
       }
       // #178（#63 决议 3）：释放即杀原 holder 进程组（best-effort，不影响释放计数）
-      await killOriginalHolder(wu.assigneeId, wu.id);
+      await killOriginalHolder(assignedInstanceId(wu), wu.id);
       handled++;
     } catch (err) {
       logger.warn('[WorkUnitTimeout] Failed to handle timed-out WorkUnit', {

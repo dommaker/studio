@@ -80,12 +80,17 @@ describe('WorkUnit M3 持久摘要索引与列表下推', () => {
     expect(new Set(reads).size).toBeLessThanOrEqual(5);
     expect(reads.every(p => /wu-(18|16|14|12|10)\//.test(p))).toBe(true);
 
-    // 热读 listBounded / event-log / pendingOutbox 零历史读
+    // 全量重建（cursor=null）：只有已 ack 的活动进入历史（wu-00 的 created），未处理条目尚未成为历史；
+    // 稳态增量（各 Run revision 未前进）零 JSONL 历史读。
     readSpy.mockClear();
     const reader = new FileWorkUnitEventLogReader(core, { runStates: restarted.runStates });
     const delta = await reader.readCommitted(null);
-    expect(delta.events.length).toBeGreaterThanOrEqual(20);
+    expect(delta.events.map(e => `${e.wuId}:${e.type}`)).toEqual(['wu-00:created']);
     expect((await restarted.listPendingOutbox()).every(p => p.runId !== 'wu-00')).toBe(true);
+    readSpy.mockClear();
+    const steady = await reader.readCommitted(delta.head);
+    expect(steady.events).toEqual([]);
+    expect(steady.reset).toBe(false);
     expect(historyReads(readSpy)).toEqual([]);
   });
 

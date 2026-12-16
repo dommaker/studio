@@ -69,7 +69,8 @@ async function main(): Promise<void> {
     const commitSnapshot = workUnitStore.commitSnapshot.bind(workUnitStore);
     workUnitStore.commitSnapshot = async (event, snapshot, options) => {
       const metadata = parseSnapshotMetadata(snapshot);
-      if (mode === 'crash-before-git' && metadata.mergeIntent?.state === 'running') process.exit(42);
+      const mergeEffect = (snapshot.effects ?? []).find(effect => effect.kind === 'merge' && effect.status === 'running');
+      if (mode === 'crash-before-git' && metadata.mergeIntent && mergeEffect) process.exit(42);
       if (mode === 'crash-before-cleanup' && snapshot.status === 'done' && metadata.mergeReceipt?.verification?.status === 'passed') {
         const committed = await commitSnapshot(event, snapshot, options);
         process.exit(42);

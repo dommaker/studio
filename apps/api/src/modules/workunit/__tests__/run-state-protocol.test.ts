@@ -227,7 +227,8 @@ describe('M3 v12 单文件运行态协议', () => {
       const redelivered = await dispatchAllPendingOutbox(restartedStore);
       expect(redelivered).toBe(1);
       expect(delivered.map(w => ({ id: w.id, status: w.status }))).toEqual([{ id: wu.id, status: 'active' }]);
-      expect(readState(wu.id).outbox.at(-1).processedAt).toEqual(expect.any(String));
+      // M1 ack 搬移：无 activity 的合成条目 ack 后直接移出 state outbox（不产生历史行）
+      expect(readState(wu.id).outbox.some(entry => entry.id === `outbox:${wu.id}:recovery-test`)).toBe(false);
 
       // 再次启动扫描不重复投递，已完成 Effect 经 Receipt 跳过
       delivered.length = 0;
@@ -279,7 +280,7 @@ describe('M3 v12 单文件运行态协议', () => {
       child.on('exit', code => code === 0 ? resolve(stdout) : reject(new Error(`exit ${code}: ${stderr}`)));
     });
     expect(output).toContain(`OUTBOX:${wu.id}`);
-    expect(readState(wu.id).outbox.at(-1).processedAt).toEqual(expect.any(String));
+    expect(readState(wu.id).outbox.some(entry => entry.id === `outbox:${wu.id}:child-test`)).toBe(false);
   }, 20_000);
 
   it('物理损坏 state.json：点查、列表、写入全部 fail-closed，绝不当作不存在覆盖', async () => {

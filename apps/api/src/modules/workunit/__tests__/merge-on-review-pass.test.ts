@@ -1301,7 +1301,10 @@ describe('B3b-ii: 评审通过后自动合并', () => {
     const passed = await wuService.reviewPassed(wu.id);
     expect(passed.status).toBe('in_review');
     expect(passed.completedAt).toBeNull();
-    expect(JSON.parse(passed.metadata!).mergeIntent).toEqual(expect.objectContaining({ state: 'queued' }));
+    expect(JSON.parse(passed.metadata!).mergeIntent).toEqual(expect.objectContaining({ id: `merge:${wu.id}` }));
+    expect(JSON.parse(passed.metadata!).mergeIntent.state).toBeUndefined();
+    expect(passed.delivery?.mergeStage).toBe('queued');
+    expect(passed.delivery?.mergeIntent?.state).toBe('queued');
     const mergeEffect = passed.effects?.find(effect => effect.idempotencyKey === `merge:${wu.id}`);
     expect(mergeEffect).toEqual(expect.objectContaining({ kind: 'merge', status: 'queued', attempts: 0 }));
 

@@ -6,7 +6,8 @@ import type { WorkUnitData } from './workunit-crud.js';
 import type { WorkUnitMetadata } from './workunit.types.js';
 import type { WorkUnitListOptions, WorkUnitQuery } from './workunit-query.js';
 import { ConfirmPayloadError } from './confirm-payload.js';
-import { buildStatusById, resolveClaimable } from './wu-dependencies.js';
+import { buildStatusById } from './wu-dependencies.js';
+import { isClaimableQueueSnapshot } from './work-queue-policy.js';
 import { parseWuMetadata } from './wu-metadata.js';
 import {
   workUnitPort,
@@ -68,7 +69,8 @@ export async function listClaimableWorkUnits(
     ? buildStatusById((await (deps.workUnitStore ?? getWorkUnitStore()).querySummaries()).items)
     : new Map<string, string>();
   return {
-    data: result.data.map(w => ({ ...w, claimable: resolveClaimable(w, statusById) })),
+    // M6：claimable 标记内部走统一 WorkQueue 口径（与 work-queue.claimableView 同源），响应形状不变。
+    data: result.data.map(w => ({ ...w, claimable: isClaimableQueueSnapshot(w, statusById) })),
     total: result.total,
   };
 }

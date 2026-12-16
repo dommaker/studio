@@ -14,6 +14,7 @@ import { getWorkUnitStore } from '../../core/store.js';
 import { parseWuMetadata } from './wu-metadata.js';
 import { isAcceptedMergeReceipt, resolveValidTransitions, WORKUNIT_CLOSED_EVENT_TYPE, type WorkUnitMetadata, type CloseWorkUnitOptions } from './workunit.types.js';
 import { parseSnapshotMetadata, replaceMetadataOnSnapshot, writeRunPartition } from './run-partitions.js';
+import { currentWorktree } from './current-attempt.js';
 import { cancelUnresolvedAssignments, snapshotToData, syncCurrentAssignmentEvidence, type WorkUnitData, type WorkUnitLifecycleRepository } from './workunit-crud.js';
 import { withPmoReviewResultIntent, withReviewDispatchIntent } from './effects.js';
 import { postWuSystemMessage } from './wu-messenger.js';
@@ -22,6 +23,7 @@ import { workUnitPort, type WorkUnitAuditActor } from './workunit-ports.js';
 import { resolveWuRequiredChecks } from './wu-required-checks.js';
 import { logger } from '@dommaker/studio-shared/node';
 import { getRunCommandHandler, type RunCommandHandler, type RunCommandType } from './run-command-handler.js';
+import { assignedInstanceId } from './assignment-identity.js';
 
 export interface WorkUnitLifecycle {
   transitionStatus(id: string, newStatus: string, actor?: WorkUnitAuditActor, opts?: { expectedAssignmentId?: string }): Promise<WorkUnitData>;
@@ -85,7 +87,8 @@ export class WorkUnitLifecycleService implements WorkUnitLifecycle, WorkUnitLife
 
     if (newStatus === 'done' && ['task', 'bug', 'feature', 'refactor'].includes(current.type)) {
       const metadata = parseSnapshotMetadata(current);
-      if (metadata.worktreeBranch && metadata.worktreeBaseRepo && metadata.worktreeBaseBranch) {
+      const worktree = currentWorktree(current);
+      if (worktree.worktreeBranch && worktree.worktreeBaseRepo && worktree.worktreeBaseBranch) {
         const requiredChecks = await resolveWuRequiredChecks(current, this.fileStore);
         if (!isAcceptedMergeReceipt(metadata, requiredChecks)) {
           throw new Error('Cannot complete code WorkUnit without an accepted merge receipt');
@@ -254,9 +257,10 @@ export class WorkUnitLifecycleService implements WorkUnitLifecycle, WorkUnitLife
     // traceId 取 WU metadata.traceId（与频道链路/audit requestId 同值口径）；fire-and-forget
     if (opts.status !== undefined && opts.status !== current.status) {
       let actor = opts.auditActor;
-      if (!actor && updated.assigneeId) {
-        const state = await (await workUnitPort('agentStates')).get(updated.assigneeId).catch(() => null);
-        if (state) actor = { id: updated.assigneeId, type: 'agent' };
+      const holderInstanceId = assignedInstanceId(updated);
+      if (!actor && holderInstanceId) {
+        const state = await (await workUnitPort('agentStates')).get(holderInstanceId).catch(() => null);
+        if (state) actor = { id: holderInstanceId, type: 'agent' };
       }
       (await workUnitPort('audit'))({
         action: 'transition',
