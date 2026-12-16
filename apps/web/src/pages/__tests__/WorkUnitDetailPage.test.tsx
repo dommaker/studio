@@ -1,6 +1,6 @@
 // Contract test: WorkUnitDetailPage — /workunits/:id（#396 重构：四站 stepper + 左右分栏 + ExecutionFlow + Token 图表化）
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import React from 'react';
 
 vi.mock('react', async () => {
@@ -79,13 +79,12 @@ vi.mock('../../api/sseHooks', () => ({
   useSseContext: () => ({ onEvent: () => () => {}, onReconnect: () => () => {} }),
 }));
 
-// #545：gateWriter 的 store 双写落点在模块级测试单点覆盖；本文件 stub 掉两个 store，
-// 防真实 markSuggestionsDirty 防抖定时器跨测悬挂（API 透传 + onUpdated 直替仍走真实 gateWriter）
+// #545：gateWriter 的 store 双写落点在模块级测试单点覆盖；本文件 stub 掉 channelWorkStore，
+// 防真实 markSuggestionsDirty 防抖定时器跨测悬挂（M4 起 workunitStore 用真实实例——整页详情
+// 与抽屉同消费 detailById，页面行为依赖真实 store 的 REST 打底 + SSE 快照语义）；
+// workunitStore 的 API 面经上方 workunitApi mock 收口
 vi.mock('../../stores/channelWorkStore', () => ({
   useChannelWorkStore: { getState: () => ({ applyWorkunitSnapshot: vi.fn(), markSuggestionsDirty: vi.fn() }) },
-}));
-vi.mock('../../stores/workunitStore', () => ({
-  useWorkUnitStore: { getState: () => ({ applyWorkunitEvent: vi.fn() }) },
 }));
 
 // #174: TranscriptViewer 桩（组件自身契约在 __tests__/TranscriptViewer.test.tsx 覆盖）
@@ -97,6 +96,7 @@ vi.mock('../../components/workunit/TranscriptViewer', () => ({
 import { WorkUnitDetailPage } from '../WorkUnitDetailPage';
 import { formatShortTime } from '../../utils/datetime';
 import { useRosterStore } from '../../stores/rosterStore';
+import { useWorkUnitStore } from '../../stores/workunitStore';
 
 // M2：fixtures 提供 typed 公开读模型分区（task/approval/delivery/analysis/waiting），
 // 与 REST/SSE snapshotToData 投影同形；metadata 字段不再承载展示数据。
@@ -141,6 +141,9 @@ const treeTokenReport = {
 describe('WorkUnitDetailPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    // M4：整页详情消费真实 workunitStore detailById（REST 打底 + SSE 快照同一份）——
+    // 每测重置 detail/fresh 切片与失效防抖簿记（模块级单例），防跨用例串味
+    useWorkUnitStore.getState().__resetForTests();
     // #346：AssigneeLabel 解析面读 rosterStore（模块级单例），每测重置避免 TTL 缓存跨测串味
     useRosterStore.setState({
       profiles: [], agents: [], channels: [],
@@ -184,6 +187,34 @@ describe('WorkUnitDetailPage', () => {
     render(<WorkUnitDetailPage />);
     expect(await screen.findByText(/加载失败: Not Found/)).toBeDefined();
     expect(screen.getByRole('button', { name: '重试' })).toBeDefined();
+  });
+
+  it('M4：整页详情直接应用全量 SSE detailById 快照——status_changed 就地 upsert，不重新 GET', async () => {
+    render(<WorkUnitDetailPage />);
+    await screen.findByText('登录功能开发');
+    expect(mockWuGet).toHaveBeenCalledTimes(1);
+
+    // SSE 全量快照落地 detailById（路由在 App 级 useWorkUnitStoreSync，此处直驱 store 模拟）
+    act(() => {
+      useWorkUnitStore.getState().applyWorkunitEvent(
+        { ...baseWu, status: 'blocked', completedAt: null, waiting: { waitingForInput: true, waitingQuestion: '用 OAuth 吗？' } },
+        { insertIfMissing: false },
+      );
+    });
+    // 快照直替：挂起 chip 即时出现，且不发新的 GET
+    expect(await screen.findByText('挂起等待输入')).toBeDefined();
+    expect(screen.getAllByText('阻塞').length).toBeGreaterThan(0);
+    expect(mockWuGet).toHaveBeenCalledTimes(1);
+  });
+
+  it('M4：workunit:removed 经 store 置 notFound——整页详情即时出清理友好态（不等 REST 404）', async () => {
+    render(<WorkUnitDetailPage />);
+    await screen.findByText('登录功能开发');
+    act(() => {
+      useWorkUnitStore.getState().removeWorkunit('wu-1');
+    });
+    expect(await screen.findByText(/该任务不存在或已被清理/)).toBeDefined();
+    expect(mockWuGet).toHaveBeenCalledTimes(1); // 无重拉
   });
 
   it('Header：标题取 task.title，含类型 chip / 状态 pill；头栏不再有「Token 开销」按钮（入口挪左栏事实行）', async () => {
@@ -544,6 +575,7 @@ describe('WorkUnitDetailPage', () => {
 describe('WorkUnitDetailPage — #440 meta strip', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    useWorkUnitStore.getState().__resetForTests();
     useRosterStore.setState({
       profiles: [], agents: [], channels: [],
       loading: false, error: null, forbidden: false,

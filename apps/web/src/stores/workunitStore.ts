@@ -11,6 +11,16 @@ export const WORKUNIT_DETAIL_CACHE_LIMIT = 64;
 export const WORKUNIT_DETAIL_INACTIVE_MS = 5 * 60 * 1000;
 
 /**
+ * M4（greenfield-opposition-remediation）：SSE 成员失效重拉的 trailing 防抖窗口——
+ * 一次状态转换常伴随多类事件连发（created / status_changed / requirement.* 涟漪），
+ * 合并为一次重拉防事件风暴（与 channelWorkStore suggestions 防抖同机制）。
+ */
+export const WU_LIST_INVALIDATE_DEBOUNCE_MS = 500;
+
+/** 列表接口单页 limit 上限（refreshCurrentQuery 整窗重拉按此分块，已加载行不静默丢失）。 */
+const WU_LIST_API_LIMIT_MAX = 100;
+
+/**
  * #405：未归属判定 —— 无 reqId 且归因戳（task.pmoId）为 null。
  * 与 #428 服务端 parseWuPmoId 同口径（applyWorkunitEvent 的 SSE 增量
  * 匹配用；服务端过滤才是权威，本地判定只防增量事件混入）。
@@ -40,6 +50,20 @@ interface WorkUnitState {
   searchQuery: string | null;
   loading: boolean;
   error: string | null;
+  /**
+   * M4：列表成员失效入口（SSE created/status_changed/removed 可能影响当前查询成员时调用）——
+   * 不在本地猜插入位置、不做 ±1 近似计数；trailing 防抖合并事件风暴，single-flight 收敛
+   * 在途重刷（期间新失效挂 pending 补一轮），total/allTotal/unattributedTotal 一律由
+   * refreshCurrentQuery/loadAllCount/loadUnattributedCount 的服务端响应校准。
+   * 列表页不在屏（store listOnScreen=false）时整体跳过：进页挂载 effect 会带全量首拉。
+   */
+  invalidateListPage: () => void;
+  /**
+   * M4：失效重拉的服务端校准本体——按当前过滤条件重拉「已加载窗口」（page 1 +
+   * limit×已翻页数，保住追加式分页已加载的行），total 取 pagination.total，
+   * 无过滤时顺带同步 allTotal，纯未归属过滤时顺带同步 unattributedTotal。
+   */
+  refreshCurrentQuery: () => Promise<void>;
   /** #549（B5 收口）：WU 详情快照区（drawer 唯一取数落点）——打开即 loadWorkUnitDetail
    *  REST 打底（不做 TTL 门禁）；status_changed 经 applyWorkunitEvent 就地 upsert；
    *  未打开过的 WU 事件 no-op（insertIfMissing:false 同口径，ADR 决策 2）。
@@ -62,16 +86,17 @@ interface WorkUnitState {
   loadMoreWorkUnits: () => Promise<void>;
   /**
    * #318：SSE 负载驱动行更新（对齐批 3 模式，替代 eventTick 整页重拉）。
-   * status_changed 直替已有行（insertIfMissing: false——未知行不插入，防跨页重复，
-   * 即使新进过滤集亦然：服务端过滤 + 分页下无法判定页内归属，取舍 c 见 apps/web/docs/CONTEXT.md 批 4）；
-   * created 插头部（insertIfMissing: true）。与当前 status/type 过滤不符的行就地移除/不插入。
-   * 取舍 a：total 本地 ±1 近似维护，页边界不追齐——本页无轮询兜底，自愈靠 SSE 重连 refetch
-   * 与操作触发的 loadWorkUnits（docs/plans/2026-08-24-wu-events-payload-consumers.md）。
+   * M4 修订：列表只做「存量行就地直替 / 移出过滤就移除」两种确定操作；created 与
+   * 未知行的 status_changed 可能改变当前查询成员（分页下无法判定页内归属），一律
+   * 不本地插入，交 invalidateListPage 失效重拉当前查询页，total/allTotal 由服务端
+   * 响应校准（±1 近似已移除）。detail slice 不受影响：全量 SSE 快照就地 upsert
+   * （整页详情与抽屉同一份 detailById，M4 验收）。
    */
   applyWorkunitEvent: (wu: WorkUnit, opts: { insertIfMissing: boolean }) => void;
-  /** #538（ADR 2026-09-15 决策 5）：workunit:removed 删行分支——按 id 移除，total/allTotal
-   *  各 -1 近似维护（同 applyWorkunitEvent 取舍 a：页边界不追齐，重连 refetch 自愈）；
-   *  未知行/空 id no-op */
+  /** #538（ADR 2026-09-15 决策 5）：workunit:removed 删行分支——按 id 即时移除（删除是
+   *  确定事实，不再本地维护 total/allTotal 计数；计数由 invalidateListPage 的服务端重拉
+   *  校准）；已打开的 detail slice 置 notFound 友好态（整页详情即时反映清理）；
+   *  未知行也触发失效重拉（被删 WU 可能在未加载页，total 需服务端校准）；空 id no-op */
   removeWorkunit: (id: string) => void;
   createWorkUnit: (data: { scope: string; type?: string }) => Promise<WorkUnit>;
   setStatusFilter: (status: string | null) => void;
@@ -122,6 +147,37 @@ const detailLifecycle = new KeyedCacheLifecycle({
 });
 
 export const WORKUNIT_DETAIL_CACHE_STATS = () => detailLifecycle.stats();
+
+// M4：列表失效簿记（模块级，store 私有）：单定时器 trailing 合并；single-flight 保证同一时刻
+// 至多一轮重刷在途，期间新失效挂 pending，在途结束后补一轮（事件风暴下请求数与轮数解耦）。
+let listInvalidateTimer: ReturnType<typeof setTimeout> | null = null;
+let listInvalidateInflight = false;
+let listInvalidatePending = false;
+
+function runListInvalidate(): void {
+  if (listInvalidateInflight) {
+    listInvalidatePending = true;
+    return;
+  }
+  listInvalidateInflight = true;
+  void (async () => {
+    try {
+      const store = useWorkUnitStore.getState();
+      if (!store.listOnScreen) return; // 不在屏整体跳过：进页挂载 effect 自带全量首拉
+      await Promise.all([
+        store.refreshCurrentQuery(),
+        store.loadAllCount(),
+        store.loadUnattributedCount(),
+      ]);
+    } finally {
+      listInvalidateInflight = false;
+      if (listInvalidatePending) {
+        listInvalidatePending = false;
+        runListInvalidate();
+      }
+    }
+  })();
+}
 
 export const useWorkUnitStore = create<WorkUnitState>((set, get) => ({
   workunits: [],
@@ -205,21 +261,23 @@ export const useWorkUnitStore = create<WorkUnitState>((set, get) => ({
   },
 
   applyWorkunitEvent: (wu, { insertIfMissing }) => {
-    const { workunits, total, statusFilter, typeFilter, unattributedOnly, searchQuery, detailById } = get();
+    const { workunits, statusFilter, typeFilter, unattributedOnly, searchQuery, detailById } = get();
     const matches = (statusFilter === null || wu.status === statusFilter)
       && (typeFilter === null || wu.type === typeFilter)
       // #405：未归属过滤态下 SSE 增量不把已归属行混入（服务端口径的本地镜像判定）
       && (!unattributedOnly || isUnattributedWu(wu))
       // 批次 D-2 项4：搜索态下 SSE 增量不匹配 q 就不插入（scope 子串，大小写不敏感，与服务端同口径）
       && (!searchQuery || wu.scope.toLowerCase().includes(searchQuery.toLowerCase()));
-    // #549：detail slice 就地 upsert——已打开（有快照条目）才直替；未打开过的 WU 事件 no-op
+    // #549：detail slice 就地 upsert——已打开（有快照条目）才直替；未打开过的 WU 事件 no-op。
+    // M4：整页详情与抽屉同消费这份全量 SSE 快照，此分支与列表失效解耦、不受其影响。
     const detail = detailById[wu.id];
     const nextDetailById = detail ? { ...detailById, [wu.id]: { ...detail, wu } } : detailById;
     const idx = workunits.findIndex(w => w.id === wu.id);
     if (idx >= 0) {
       if (!matches) {
-        // 过滤态下移出当前列表：过滤计数 -1；全局总数 allTotal 不受状态迁移影响
-        set({ workunits: workunits.filter(w => w.id !== wu.id), total: Math.max(0, total - 1), detailById: nextDetailById });
+        // 过滤态下移出当前列表：就地移除（即时反馈），计数不本地近似——失效重拉由服务端校准
+        set({ workunits: workunits.filter(w => w.id !== wu.id), detailById: nextDetailById });
+        get().invalidateListPage();
         return;
       }
       const next = [...workunits];
@@ -228,28 +286,90 @@ export const useWorkUnitStore = create<WorkUnitState>((set, get) => ({
       set({ workunits: next, detailById: nextDetailById });
       return;
     }
-    if (insertIfMissing) {
-      // created = 全局新增：allTotal 不论是否命中当前过滤都 +1（近似维护，重连 refetch 自愈）
-      const allTotal = get().allTotal;
-      set({
-        ...(matches ? { workunits: [wu, ...workunits], total: total + 1 } : {}),
-        ...(allTotal !== null ? { allTotal: allTotal + 1 } : {}),
-        detailById: nextDetailById,
-      });
-    } else if (detail) {
-      set({ detailById: nextDetailById });
-    }
+    // M4：未知行不本地插入（insertIfMissing 保留在签名内以兼容 gateWriter 冻结契约，语义不再使用）——
+    // created / 新进过滤集的 status_changed 都可能改变当前查询成员，分页下无法判定页内归属，
+    // 统一失效重拉当前查询页，由服务端查询校准成员与计数。
+    set({ detailById: nextDetailById });
+    get().invalidateListPage();
   },
 
   removeWorkunit: (id) => {
     if (!id) return;
-    const { workunits, total, allTotal } = get();
-    if (!workunits.some(w => w.id === id)) return;
-    set({
-      workunits: workunits.filter(w => w.id !== id),
-      total: Math.max(0, total - 1),
-      ...(allTotal !== null ? { allTotal: Math.max(0, allTotal - 1) } : {}),
-    });
+    const { workunits, detailById } = get();
+    const detail = detailById[id];
+    const known = workunits.some(w => w.id === id);
+    // 已打开的 detail 置 notFound：整页详情即时反映清理，不再等 REST 404
+    const nextDetail = detail ? { ...detailById, [id]: { wu: null, notFound: true, error: null } } : detailById;
+    if (known) {
+      set({ workunits: workunits.filter(w => w.id !== id), detailById: nextDetail });
+    } else if (detail) {
+      set({ detailById: nextDetail });
+    }
+    // 未知行也可能来自未加载页：删除同样改变 total/徽标，按失效重拉契约交服务端校准。
+    get().invalidateListPage();
+  },
+
+  invalidateListPage: () => {
+    if (listInvalidateTimer) clearTimeout(listInvalidateTimer);
+    listInvalidateTimer = setTimeout(() => {
+      listInvalidateTimer = null;
+      runListInvalidate();
+    }, WU_LIST_INVALIDATE_DEBOUNCE_MS);
+  },
+
+  refreshCurrentQuery: async () => {
+    const { page, limit, statusFilter, typeFilter, unattributedOnly, searchQuery } = get();
+    const coveredPages = Math.max(1, page);
+    const windowSize = coveredPages * limit;
+    set({ loading: true, error: null });
+    try {
+      const query = {
+        status: statusFilter ?? undefined,
+        type: typeFilter ?? undefined,
+        attributed: unattributedOnly ? false : undefined,
+        q: searchQuery ?? undefined,
+      };
+      let rows: WorkUnit[];
+      let total: number;
+      if (windowSize <= WU_LIST_API_LIMIT_MAX) {
+        const { data } = await workunitApi.list({ ...query, page: 1, limit: windowSize });
+        rows = data.data;
+        total = data.pagination.total;
+      } else {
+        // 服务端 limit 上限 100：已加载窗口超过上限时按 100 分块拉全再拼接，
+        // 不能把 limit 截到 100（否则后续已翻页行被静默丢弃、page 被错误折算）。
+        const chunkPages = Math.ceil(windowSize / WU_LIST_API_LIMIT_MAX);
+        const responses = await Promise.all(Array.from({ length: chunkPages }, (_, index) =>
+          workunitApi.list({ ...query, page: index + 1, limit: WU_LIST_API_LIMIT_MAX })));
+        const seen = new Set<string>();
+        rows = [];
+        total = 0;
+        for (const { data } of responses) {
+          total = data.pagination.total;
+          for (const wu of data.data) {
+            if (seen.has(wu.id)) continue;
+            seen.add(wu.id);
+            rows.push(wu);
+          }
+        }
+        rows = rows.slice(0, windowSize);
+      }
+      const loadedPages = Math.max(1, Math.ceil(rows.length / limit));
+      set({
+        workunits: rows,
+        total,
+        page: Math.min(coveredPages, loadedPages),
+        // 无 status/type/q 过滤时本次 total 即全量，顺带同步徽标（过滤态由 loadAllCount 校准）
+        ...(!unattributedOnly && !statusFilter && !typeFilter && !searchQuery
+          ? { allTotal: total } : {}),
+        // 纯未归属过滤时本次 total 即未归属总数，顺带同步徽标（组合过滤态由 loadUnattributedCount 校准）
+        ...(unattributedOnly && !statusFilter && !typeFilter && !searchQuery
+          ? { unattributedTotal: total } : {}),
+        loading: false,
+      });
+    } catch (e) {
+      set({ error: (e instanceof Error ? e.message : undefined) ?? 'Failed to load workunits', loading: false });
+    }
   },
 
   createWorkUnit: async (data) => {
@@ -336,6 +456,10 @@ export const useWorkUnitStore = create<WorkUnitState>((set, get) => ({
     detailLifecycle.dispose();
     detailGates.clear();
     freshTracker.dispose();
+    if (listInvalidateTimer) clearTimeout(listInvalidateTimer);
+    listInvalidateTimer = null;
+    listInvalidateInflight = false;
+    listInvalidatePending = false;
     set({ detailById: {}, freshWuIds: new Set() });
   },
 }));

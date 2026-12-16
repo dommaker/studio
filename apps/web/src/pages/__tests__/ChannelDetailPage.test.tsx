@@ -650,16 +650,22 @@ describe('ChannelDetailPage — #242 live 执行状态条', () => {
     expect(screen.getByText(/WU-1018 正在执行 · 第 4 步 · progress/)).toBeTruthy();
   });
 
-  it('status_changed → active 事件让状态条出现（页面已打开时新开始的执行）', async () => {
+  it('status_changed → active 事件让状态条出现（页面已打开时新开始的执行；M4：未知行不猜插入，防抖重拉校准后上榜）', async () => {
     renderPage();
     // store 语义：未打底频道 applyWorkunitSnapshot no-op——先等 wus slice 落库再发事件
     await waitFor(() => expect(useChannelWorkStore.getState().wus['ch-1']).toBeDefined());
     expect(screen.queryByText(/正在执行/)).toBeNull();
+    // M4：未知 WU（新开始的执行）不本地猜插入——经 invalidateWus 防抖 force 重拉，
+    // 由服务端频道全集校准后上榜（重拉数据带上了 WU-2020）
+    mockListWorkunits.mockResolvedValue({ data: { data: [
+      { id: 'WU-1018' },
+      { id: 'WU-2020', status: 'active', channelId: 'ch-1', execution: { stepCount: 1 } },
+    ] } });
     act(() => emitSse({
       event_type: 'workunit.status_changed',
       data: { workunit: { id: 'WU-2020', status: 'active', channelId: 'ch-1', execution: { stepCount: 1 } } },
     }));
-    expect(screen.getByText(/WU-2020 正在执行 · 第 1 步/)).toBeTruthy();
+    await waitFor(() => expect(screen.getByText(/WU-2020 正在执行 · 第 1 步/)).toBeTruthy(), { timeout: 2000 });
   });
 
   it('执行到达终态（status_changed → done）→ 状态条消失', async () => {

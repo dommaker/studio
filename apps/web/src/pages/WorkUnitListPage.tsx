@@ -94,8 +94,9 @@ export function WorkUnitListPage() {
     void loadAllCount();
   }, [loadWorkUnits, loadUnattributedCount, loadAllCount]);
 
-  // #549（B5 收口）：SSE 路由（status_changed 直替/移除、created 插头部 + fresh 标记、
-  // workunit:removed 删行）与重连兜底全在 App 级 useWorkUnitStoreSync——本页退回订阅者，
+  // #549（B5 收口）+ M4：SSE 路由（status_changed 存量行就地直替/移出过滤就移除、created 不猜插入、
+  // workunit:removed 删行）与重连兜底全在 App 级 useWorkUnitStoreSync——成员/计数变化经 store
+  // 失效重拉（500ms 防抖 + single-flight）由服务端查询校准；本页退回订阅者，
   // fresh 渐隐高亮集合直接读 store（机制 = utils/freshIds 共享件，per-id 2s 自清）
   const freshWuIds = useWorkUnitStore(s => s.freshWuIds);
 

@@ -2,9 +2,12 @@
 // 形状对标 useChannelWorkStoreSync（#528）：模块级 handleEvent 路由 + useDataPlaneSync 承接重连。
 // 此前同一事件三套独立接线（ListPage 内联 onEvent + 手写 upsert/fresh 高亮、WuDetail 内联直替、
 // channel 域 sync hook 除外）收敛为唯一一份路由：
-//   status_changed → applyWorkunitEvent(insertIfMissing:false)（存量行直替/过滤移除 + detail slice 就地 upsert）
-//   created        → applyWorkunitEvent(insertIfMissing:true) + markWuFresh（fresh 渐隐高亮集合）
-//   workunit:removed（#538）→ removeWorkunit
+//   status_changed → applyWorkunitEvent(insertIfMissing:false)（存量行就地直替/过滤移除 + detail slice
+//                    就地 upsert；未知行 → invalidateListPage 失效重拉，不猜插入）
+//   created        → applyWorkunitEvent(insertIfMissing:true) + markWuFresh（fresh 渐隐高亮集合）——
+//                    M4 起 created 也不本地插行，成员与 total/allTotal 由失效重拉的服务端响应校准
+//   workunit:removed（#538）→ removeWorkunit（即时删行 + detail 置 notFound + 失效重拉校准计数）
+// 失效重拉的 trailing 防抖 + single-flight 在 store 私有（WU_LIST_INVALIDATE_DEBOUNCE_MS）。
 // 与 B1 主动写（gateWriter 响应体双写）同口径——同一组 store action 是「单份 upsert」的完整含义
 // （ADR 2026-09-15-web-gate-write-module 决策 2）。
 // 挂载点：App 级单点（App.tsx SseProvider 内，同 useRequirementChainStoreSync 位置）。
@@ -30,6 +33,8 @@ function handleWorkUnitEvent(msg: SseMessage) {
   // 负载 = { workunit } 信封全量快照（同 workunitApi.get 形状）；缺 workunit 属畸形跳过
   const wu = msg.data?.workunit;
   if (!wu) return;
+  // M4：created 同样不本地插行——applyWorkunitEvent 对未知行统一走 invalidateListPage
+  // 失效重拉（防抖 + single-flight 在 store 私有），total/allTotal 由服务端响应校准
   store.applyWorkunitEvent(wu, { insertIfMissing: msg.event_type === 'workunit.created' });
   if (msg.event_type === 'workunit.created') store.markWuFresh(wu.id);
 }

@@ -7,8 +7,8 @@
 import { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { deriveDisplayState, WU_STATUS_COLORS, WU_STATUS_LABELS, WU_TYPE_LABELS, formatChannelName } from '@dommaker/studio-shared/web';
-import { workunitApi } from '../api/workunit';
 import { useRosterStore } from '../stores/rosterStore';
+import { useWorkUnitStore } from '../stores/workunitStore';
 import { useAsyncData } from '../hooks/useAsyncData';
 import { AssigneeLabel } from '../components/workunit/AssigneeLabel';
 import { ExecutionFlow } from '../components/workunit/ExecutionFlow';
@@ -30,7 +30,6 @@ import { MetaStrip } from '../components/ui/MetaStrip';
 import { buildLifecycle } from '../utils/wuLifecycle';
 import { formatShortTime } from '../utils/datetime';
 import { resolveWuPmo } from '../utils/wuPmo';
-import { errorMessage } from '../utils/errorMessage';
 import '../styles/wu-detail.css';
 
 // #630：归属条 PMO 解析收敛到共享正本 utils/wuPmo（删除确认框在途清单同路径复用）
@@ -47,19 +46,19 @@ function FactRow({ k, children }: { k: string; children: React.ReactNode }) {
 
 export function WorkUnitDetailPage() {
   const { id } = useParams<{ id: string }>();
-  // P3-b 拉取页收口：主拉取统一走 useAsyncData——deps=[id] 渲染期重置替代 prevId hack
-  // （切 id 当帧清空上一 WU 全部展示数据）；重拉入口（闸门处置/错误重试）= reload()
-  // （保留旧数据重拉、即清 error，语义与原 actionTick 重拉一致）；error 由 hook 承接
-  const wuQ = useAsyncData(async () => {
-    if (!id) return null;
-    try {
-      return (await workunitApi.get(id)).data.data;
-    } catch (e) {
-      throw new Error(errorMessage(e));
-    }
+  // M4（greenfield-opposition-remediation）：整页详情与抽屉同消费 workunitStore detail slice——
+  // REST 打底（loadWorkUnitDetail）与 SSE 全量快照（status_changed/created 经 applyWorkunitEvent
+  // 就地 upsert、removed 置 notFound）落同一份 detailById；订阅引用计数保活（与 drawer 同口径），
+  // 页面不再自打底本地 wu（旧 useAsyncData 直拉已删）
+  const detail = useWorkUnitStore(s => (id ? s.detailById[id] : undefined));
+  useEffect(() => {
+    if (!id) return;
+    const release = useWorkUnitStore.getState().subscribeDetail(id);
+    void useWorkUnitStore.getState().loadWorkUnitDetail(id);
+    return release;
   }, [id]);
-  const wu = wuQ.data;
-  const error = wuQ.error ?? '';
+  const wu = detail?.wu ?? null;
+  const error = detail?.error ?? '';
   // 归属解析：best-effort 子拉取（resolveWuPmo 内部全 catch 落 null），deps=[wu] 随主拉取级联
   const pmoQ = useAsyncData(async () => (wu ? resolveWuPmo(wu) : null), [wu]);
   const pmo = pmoQ.data;
@@ -85,22 +84,25 @@ export function WorkUnitDetailPage() {
   const opportunities = wu?.analysis?.opportunities && wu.analysis.opportunities.length > 0
     ? wu.analysis.opportunities
     : null;
-  // #163 T8-E2: 采纳/忽略机会后重拉 WU（走与首屏相同的 workunitApi.get 路径，只刷新 wu 本体；
-  // 直写 setData 不走 reload——失败静默保持旧态，不落 error 条整屏替换）
+  // #163 T8-E2: 采纳/忽略机会后重拉 WU（走与首屏相同的 detail slice REST 打底路径，只刷新 wu 本体）
   const reloadWu = () => {
     if (!id) return;
-    workunitApi.get(id)
-      .then(r => wuQ.setData(r.data.data))
-      .catch(() => { /* best-effort：失败时清单保持旧态，下轮手动刷新 */ });
+    void useWorkUnitStore.getState().loadWorkUnitDetail(id);
   };
   const title = wu ? (task?.title || wu.scope) : '';
 
   /** E2-4：闸门动作 = 共享 WuGateActions（与列表行/抽屉同一组件，文案视觉唯一）；
-   *  写路径 #545 起内建于组件（gateWriter 双写落点 + onUpdated 直写本地 wu，不再整页重拉）；
-   *  BlockedActions 状态处置仍走 reload 重拉 */
-  const reloadOnGate = wuQ.reload;
-  // 批次 E-2：错误条「重试」——reload 即清 error 重拉（保留旧数据）
-  const retryLoad = wuQ.reload;
+   *  写路径 #545 起内建于组件（gateWriter 双写落点 detail slice 就地更新，#549），
+   *  无需 onUpdated sink（与抽屉同口径）；BlockedActions 状态处置仍走 reload 重拉 */
+  const reloadOnGate = () => {
+    if (!id) return;
+    void useWorkUnitStore.getState().loadWorkUnitDetail(id);
+  };
+  // 批次 E-2：错误条「重试」——重拉 detail slice（保留旧数据语义，404/notFound 友好态由 store 承接）
+  const retryLoad = () => {
+    if (!id) return;
+    void useWorkUnitStore.getState().loadWorkUnitDetail(id);
+  };
   // F6 派生（铁律：徽章/证据判断一律过 deriveDisplayState，typed approval/delivery 读模型）
   const derived = wu ? deriveDisplayState({ status: wu.status, approval: wu.approval, delivery: wu.delivery }) : null;
   const attestations = wu ? wu.approval?.attestations : undefined;
@@ -161,6 +163,11 @@ export function WorkUnitDetailPage() {
             <span>加载失败: {error}</span>
             <button onClick={retryLoad} className="btn btn-secondary btn-sm">重试</button>
           </div>
+        </div>
+      ) : detail?.notFound ? (
+        // M4：removed 事件即时置位 notFound——整页详情与抽屉同款友好态（不整屏骨架等 REST 404）
+        <div className="wu-detail-body-single">
+          <div className="p-3 rounded u-surface-2 u-text-2 text-sm">该任务不存在或已被清理（id：{id}）</div>
         </div>
       ) : !wu || !derived || !life ? (
         // 批次 E-2：静态骨架占位（标题行 + 卡片块，贴近首屏布局）
@@ -259,7 +266,7 @@ export function WorkUnitDetailPage() {
               <section className="wu-detail-sec">
                 <h3 className="wu-detail-sec-title">闸门动作</h3>
                 <div className="wu-detail-card">
-                  <WuGateActions wu={wu} onUpdated={wuQ.setData} />
+                  <WuGateActions wu={wu} />
                   <BlockedActions wu={wu} onChanged={reloadOnGate} />
                 </div>
               </section>
