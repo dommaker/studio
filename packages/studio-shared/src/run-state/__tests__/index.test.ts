@@ -46,7 +46,7 @@ describe('run-state 公共出口 barrel', () => {
     expect(updated?.revision).toBe(2);
 
     await store.ackOutbox('run-1', ['ob-1']);
-    expect((await store.read('run-1'))?.outbox[0].processedAt).toEqual(expect.any(String));
+    expect((await store.read('run-1'))?.outbox).toEqual([]);
     expect(await store.remove('run-1', { expectedRevision: 3 })).toBe(true);
     expect(await store.list()).toEqual([]);
   });

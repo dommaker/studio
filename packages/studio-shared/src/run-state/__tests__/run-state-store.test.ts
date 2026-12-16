@@ -8,6 +8,7 @@ import {
   RUN_STATE_SCHEMA_VERSION,
   RunStateStore,
   RunStateValidationError,
+  emptyRunHistoryWatermarks,
   type RunSnapshotBase,
 } from '../index';
 import type { AtomicWriteHooks } from '../../file-io';
@@ -42,6 +43,10 @@ function makeSnapshot(id: string, overrides: Partial<TestSnapshot> = {}): TestSn
 
 function statePath(root: string, runId: string): string {
   return path.join(root, 'workunits', 'runs', runId, 'state.json');
+}
+
+function logPath(root: string, log: string): string {
+  return path.join(root, 'workunits', 'runs', 'run-1', `${log}.jsonl`);
 }
 
 function runDirEntries(root: string, runId: string): string[] {
@@ -345,7 +350,7 @@ store.update('run-1', c => ({ snapshot: { ...c.snapshot, title: 'after-crash' } 
 });
 
 describe('RunStateStore outbox 确认、压缩与跨进程新鲜度', () => {
-  it('ackOutbox 标记 processedAt 并递增 envelope revision，不改写业务快照或 updatedAt', async () => {
+  it('ackOutbox 把已处理条目移出 state outbox 并递增 envelope revision，不改写业务快照；重复 ack 为 no-op', async () => {
     const root = mkRoot();
     const store = makeStore(root);
     const created = await store.create(makeSnapshot('run-1'), {
@@ -355,14 +360,16 @@ describe('RunStateStore outbox 确认、压缩与跨进程新鲜度', () => {
     const acked = await store.ackOutbox('run-1', ['ob-1']);
     expect(acked?.revision).toBe(2);
     expect(acked?.snapshot).toEqual(created.snapshot);
-    expect(acked?.outbox[0]).toMatchObject({ id: 'ob-1', processedAt: expect.any(String) });
+    // M1（greenfield 反方改造）：已处理条目不再以压缩形态留在 state outbox。
+    expect(acked?.outbox).toHaveLength(0);
+    expect(acked?.history).toEqual(emptyRunHistoryWatermarks());
 
     const again = await store.ackOutbox('run-1', ['ob-1']);
     expect(again?.revision).toBe(2);
     expect(fs.existsSync(path.join(root, 'workunits', 'events.jsonl'))).toBe(false);
   });
 
-  it('超过保留期或数量上限的已处理 outbox 被压缩，未处理项始终保留', async () => {
+  it('ack 后已处理条目全部移出 state（不再按保留期/条数 cap 留存），未处理项始终保留', async () => {
     const root = mkRoot();
     let nowMs = Date.parse('2026-12-11T00:00:00.000Z');
     const store = new RunStateStore<TestSnapshot>({
@@ -383,7 +390,7 @@ describe('RunStateStore outbox 确认、压缩与跨进程新鲜度', () => {
       ],
     });
     await store.ackOutbox('run-1', oldProcessed.map(entry => entry.id));
-    expect((await store.read('run-1'))?.outbox).toHaveLength(51);
+    expect((await store.read('run-1'))?.outbox.map(entry => entry.id)).toEqual(['pending-1']);
 
     nowMs += 8 * 24 * 60 * 60 * 1000;
     const updated = await store.update('run-1', current => ({
@@ -583,15 +590,16 @@ store.remove('run-1', { expectedRevision: 1 })
     }
   }, 25_000);
 
-  it('30 天保留窗口内的 >200 条紧凑 activity 不被条数 cap 截断，窗口外条目与未处理项按规则处理', async () => {
+  it('M1 ack 搬移：activity 条目追加进 activities.jsonl 并推进第四类水位，普通已处理条目与未处理项按规则处理', async () => {
     const root = mkRoot();
     let nowMs = Date.parse('2026-12-11T01:00:00.000Z');
     const store = new RunStateStore<TestSnapshot>({
       dataDir: root,
       lockDir: false,
       now: () => new Date(nowMs).toISOString(),
-      outboxProcessedRetentionMs: 30 * 24 * 60 * 60 * 1000,
-      outboxProcessedMaxEntries: 200,
+      processedActivityFromEntry: entry => entry.payload.activity
+        ? { id: `activity:run-1:${(entry.payload.activity as { revision: number }).revision}`, ...(entry.payload.activity as object) }
+        : null,
     });
     const activities = Array.from({ length: 230 }, (_, i) => ({
       id: `act-${i}`,
@@ -605,15 +613,74 @@ store.remove('run-1', { expectedRevision: 1 })
       payload: {},
       createdAt: new Date(nowMs).toISOString(),
     }));
-    await store.create(makeSnapshot('run-1'), { outbox: [...activities, ...plain] });
+    const pending = { id: 'pending-1', kind: 'workunit.created', payload: {}, createdAt: new Date(nowMs).toISOString() };
+    await store.create(makeSnapshot('run-1'), { outbox: [...activities, ...plain, pending] });
     await store.ackOutbox('run-1', [...activities, ...plain].map(entry => entry.id));
 
     const kept = (await store.read('run-1'))!.outbox;
-    expect(kept.filter(entry => entry.id.startsWith('act-'))).toHaveLength(230);
-    expect(kept.filter(entry => entry.id.startsWith('plain-'))).toHaveLength(5);
+    // 已处理条目（含 activity 与普通条目）全部移出 state；未处理项保留且永不压缩。
+    expect(kept.map(entry => entry.id)).toEqual(['pending-1']);
+    // activity 历史不受 30 天/条数 cap 约束，长期追加供 Overview 90 天投影重建。
+    const committed = await store.readHistoryLog('run-1', 'activities');
+    expect(committed).toHaveLength(230);
+    expect(committed[0]).toMatchObject({ id: 'activity:run-1:1', revision: 1, type: 'updated' });
+    const state = await store.read('run-1');
+    expect(state?.history?.activities.count).toBe(230);
+    expect(state?.history?.activities.offset).toBe(fs.statSync(logPath(root, 'activities')).size);
 
-    nowMs += 31 * 24 * 60 * 60 * 1000;
-    const expired = await store.update('run-1', current => ({ snapshot: { ...current.snapshot, title: 'expired' } }), { expectedRevision: 2 });
-    expect(expired?.outbox).toEqual([]);
+    // 崩溃于「append 已 fsync、state 未提交」的重试语义：同 ID 重 ack 不重复追加。
+    const raw = JSON.parse(fs.readFileSync(statePath(root, 'run-1'), 'utf8'));
+    raw.outbox = [
+      ...raw.outbox,
+      { id: 'act-retry', kind: 'workunit.status_changed', payload: { activity: { revision: 999, type: 'updated', timestamp: new Date(nowMs).toISOString() } }, createdAt: new Date(nowMs).toISOString() },
+    ];
+    fs.writeFileSync(statePath(root, 'run-1'), JSON.stringify(raw));
+    await store.ackOutbox('run-1', ['act-retry']);
+    await store.ackOutbox('run-1', ['act-retry']);
+    expect(await store.readHistoryLog('run-1', 'activities', { ids: ['activity:run-1:999'] })).toHaveLength(1);
+  });
+
+  it('崩溃窗口：activities append+fsync 后 state 提交前失败，重试先截断未提交尾部再续写，不重复不丢', async () => {
+    const root = mkRoot();
+    let failAppend = true;
+    const activityHook = (entry: import('../index').RunOutboxEntry): import('../index').RunHistoryEntry | null => entry.payload.activity
+      ? { id: `activity:run-1:${(entry.payload.activity as { revision: number }).revision}`, ...(entry.payload.activity as object) }
+      : null;
+    const store = new RunStateStore<TestSnapshot>({
+      dataDir: root,
+      lockDir: false,
+      now: () => new Date().toISOString(),
+      hooks: {
+        afterAppend: () => {
+          if (failAppend) throw new Error('injected crash after activities append+fsync');
+        },
+      },
+      processedActivityFromEntry: activityHook,
+    });
+    await store.create(makeSnapshot('run-1'), {
+      outbox: [{
+        id: 'ob-crash', kind: 'workunit.status_changed',
+        payload: { activity: { revision: 1, type: 'updated', timestamp: new Date().toISOString() } },
+        createdAt: new Date().toISOString(),
+      }],
+    });
+
+    // 第一次 ack：JSONL 已 append+fsync，afterAppend 注入崩溃 → state 未提交，outbox 条目原样保留
+    await expect(store.ackOutbox('run-1', ['ob-crash'])).rejects.toThrow('injected crash');
+    const logFile = logPath(root, 'activities');
+    expect(fs.readFileSync(logFile, 'utf8').trim().split('\n')).toHaveLength(1);
+    const crashed = JSON.parse(fs.readFileSync(statePath(root, 'run-1'), 'utf8'));
+    expect(crashed.outbox.map((entry: { id: string }) => entry.id)).toEqual(['ob-crash']);
+    expect(crashed.history?.activities?.count ?? 0).toBe(0);
+
+    // 重启重试：同稳定 ID 先按旧水位截断未提交尾部再续写——日志无重复，state 一次提交成功
+    failAppend = false;
+    const restarted = new RunStateStore<TestSnapshot>({ dataDir: root, lockDir: false, processedActivityFromEntry: activityHook });
+    await restarted.ackOutbox('run-1', ['ob-crash']);
+    expect(fs.readFileSync(logFile, 'utf8').trim().split('\n')).toHaveLength(1);
+    const state = await restarted.read('run-1');
+    expect(state?.outbox).toEqual([]);
+    expect(state?.history?.activities).toMatchObject({ count: 1 });
+    expect(fs.statSync(logFile).size).toBe(state?.history?.activities.offset);
   });
 });

@@ -1,6 +1,6 @@
 export const RUN_STATE_SCHEMA_VERSION = 1;
 
-export const RUN_HISTORY_LOGS = ['attempts', 'steps', 'receipts'] as const;
+export const RUN_HISTORY_LOGS = ['attempts', 'steps', 'receipts', 'activities'] as const;
 export type RunHistoryLog = (typeof RUN_HISTORY_LOGS)[number];
 
 export interface RunHistoryEntry {
@@ -11,6 +11,8 @@ export interface RunHistoryMap {
   attempts: RunHistoryEntry;
   steps: RunHistoryEntry;
   receipts: RunHistoryEntry;
+  /** M1（greenfield 反方改造）：已处理 outbox 活动摘要历史行（ack 时追加，长期保留不按窗口删除）。 */
+  activities: RunHistoryEntry;
 }
 
 /** 单个历史 JSONL 的已提交字节水位与条数；[0, offset) 为已提交前缀。 */

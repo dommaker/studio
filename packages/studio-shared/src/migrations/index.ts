@@ -27,7 +27,15 @@ import type { AtomicWriteHooks } from '../file-io';
 import { createFileStoreCore } from '../file-io';
 import { applyV12RunStateMigration, type MigrationHooks } from './v12-run-state';
 import { applyV13BoundedRunStateMigration } from './v13-bounded-run-state';
+import { applyV14ActivityHistoryMigration } from './v14-activity-history';
+import { applyV15AssignmentIdentityMigration } from './v15-assignment-identity';
+import { applyV16AttemptHotDataMigration } from './v16-attempt-hot-data';
+import { applyV17MergeLifecycleMigration } from './v17-merge-lifecycle';
 export { applyV13BoundedRunStateMigration } from './v13-bounded-run-state';
+export { applyV14ActivityHistoryMigration } from './v14-activity-history';
+export { applyV15AssignmentIdentityMigration } from './v15-assignment-identity';
+export { applyV16AttemptHotDataMigration } from './v16-attempt-hot-data';
+export { applyV17MergeLifecycleMigration } from './v17-merge-lifecycle';
 
 export type { MigrationHooks } from './v12-run-state';
 
@@ -290,10 +298,42 @@ const v13BoundedRunState: Migration = {
   apply: async (rootDir, context) => applyV13BoundedRunStateMigration(rootDir, context?.hooks),
 };
 
-/** 迁移链（升序）。真实迁移随首次布局变更进，与契约修订同 commit（契约 §4）。 */
-export const MIGRATIONS: Migration[] = [v1EmptyManifest, v2WebhookReplayLedger, v3WorkUnitCurrentProjection, v4ReadModelProjections, v5DeliveryLegLocks, v6EffectReceipts, v7RoleMemoryMaintenance, v8PmoCandidateReview, v9KnowledgeOutcomes, v10RetrievalEvals, v11RetrievalEvalProposals, v12WorkUnitRunState, v13BoundedRunState];
+/** v14（greenfield M1）：已处理 outbox activity 搬入 activities.jsonl 第四类历史水位，逐项对账后抬版。 */
+const v14ActivityHistory: Migration = {
+  version: 14,
+  name: 'v14-activity-history',
+  isApplied: async (rootDir) => (await readSchemaVersion(rootDir)) >= 14,
+  apply: async (rootDir, context) => applyV14ActivityHistoryMigration(rootDir, context?.hooks),
+};
 
-export const CURRENT_SCHEMA_VERSION = 13;
+/** v15（greenfield M5-1）：归属字段去双语义显式迁移：按 agents 登记表把旧 assigneeId 映射为角色/实例三字段，冲突或无法判定拒绝抬版。 */
+const v15AssignmentIdentity: Migration = {
+  version: 15,
+  name: 'v15-assignment-identity',
+  isApplied: async (rootDir) => (await readSchemaVersion(rootDir)) >= 15,
+  apply: async (rootDir, context) => applyV15AssignmentIdentityMigration(rootDir, context?.hooks),
+};
+
+/** v16（greenfield M5-2）：当前 Attempt 热数据正本收敛：legacy execution/metadata 的 session/worktree 字段搬到当前 AssignmentRecord，归属不明保留旧键只读回退。 */
+const v16AttemptHotData: Migration = {
+  version: 16,
+  name: 'v16-attempt-hot-data',
+  isApplied: async (rootDir) => (await readSchemaVersion(rootDir)) >= 16,
+  apply: async (rootDir, context) => applyV16AttemptHotDataMigration(rootDir, context?.hooks),
+};
+
+/** v17（greenfield M5-4）：merge 生命周期正本收敛：旧 mergeIntent.state 转成 merge Effect/Receipt，intent 只留交付意图元数据。 */
+const v17MergeLifecycle: Migration = {
+  version: 17,
+  name: 'v17-merge-lifecycle',
+  isApplied: async (rootDir) => (await readSchemaVersion(rootDir)) >= 17,
+  apply: async (rootDir, context) => applyV17MergeLifecycleMigration(rootDir, context?.hooks),
+};
+
+/** 迁移链（升序）。真实迁移随首次布局变更进，与契约修订同 commit（契约 §4）。 */
+export const MIGRATIONS: Migration[] = [v1EmptyManifest, v2WebhookReplayLedger, v3WorkUnitCurrentProjection, v4ReadModelProjections, v5DeliveryLegLocks, v6EffectReceipts, v7RoleMemoryMaintenance, v8PmoCandidateReview, v9KnowledgeOutcomes, v10RetrievalEvals, v11RetrievalEvalProposals, v12WorkUnitRunState, v13BoundedRunState, v14ActivityHistory, v15AssignmentIdentity, v16AttemptHotData, v17MergeLifecycle];
+
+export const CURRENT_SCHEMA_VERSION = 17;
 
 /**
  * 最低支持数据区版本（M6）：正常运行（启动链）只接受本版本；v11 代数据区

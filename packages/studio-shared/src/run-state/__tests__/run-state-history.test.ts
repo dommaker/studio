@@ -108,6 +108,7 @@ describe('RunStateStore 同事务历史 append 与提交水位读取', () => {
       attempts: [{ id: 'att-1', attempt: 1, status: 'succeeded' }],
       steps: [{ id: 'step-1', attemptId: 'att-1', summary: '实现完成' }],
       receipts: [{ id: 'rcpt-1', effectId: 'eff-1', outcome: 'succeeded' }],
+      activities: [],
     });
     expect(await store.readHistoryLog('run-1', 'steps')).toEqual([
       { id: 'step-1', attemptId: 'att-1', summary: '实现完成' },
@@ -120,7 +121,7 @@ describe('RunStateStore 同事务历史 append 与提交水位读取', () => {
     await store.create(makeSnapshot('run-1'), {
       outbox: [{ id: 'ob-1', kind: 'workunit.created', payload: {}, createdAt: NOW }],
     });
-    expect(await store.readHistory('run-1')).toEqual({ attempts: [], steps: [], receipts: [] });
+    expect(await store.readHistory('run-1')).toEqual({ attempts: [], steps: [], receipts: [], activities: [] });
 
     const withHistory = await store.updateWithHistory('run-1', c => ({
       snapshot: { ...c.snapshot, title: 'v2' },
@@ -174,7 +175,7 @@ describe('RunStateStore 同事务历史 append 与提交水位读取', () => {
     })).rejects.toThrow('missing receipt');
 
     expect((await store.read('run-1'))?.revision).toBe(1);
-    expect(await store.readHistory('run-1')).toEqual({ attempts: [], steps: [], receipts: [] });
+    expect(await store.readHistory('run-1')).toEqual({ attempts: [], steps: [], receipts: [], activities: [] });
   });
 
   it('create 支持同事务初始历史；readHistoryLog 支持 ids/offset/limit 过滤；remove 清理历史文件且不污染同名重建', async () => {
@@ -192,13 +193,13 @@ describe('RunStateStore 同事务历史 append 与提交水位读取', () => {
 
     expect((await store.readHistoryLog('run-1', 'steps', { ids: ['s3', 's1'] })).map(e => e.id)).toEqual(['s1', 's3']);
     expect((await store.readHistoryLog('run-1', 'steps', { offset: 1, limit: 1 })).map(e => e.id)).toEqual(['s2']);
-    expect(await store.readHistory('missing-run')).toEqual({ attempts: [], steps: [], receipts: [] });
+    expect(await store.readHistory('missing-run')).toEqual({ attempts: [], steps: [], receipts: [], activities: [] });
     expect(await store.readHistoryLog('missing-run', 'attempts')).toEqual([]);
 
     expect(await store.remove('run-1', { expectedRevision: 1 })).toBe(true);
     expect(fs.existsSync(runDir(root))).toBe(false);
     await store.create(makeSnapshot('run-1'));
-    expect(await store.readHistory('run-1')).toEqual({ attempts: [], steps: [], receipts: [] });
+    expect(await store.readHistory('run-1')).toEqual({ attempts: [], steps: [], receipts: [], activities: [] });
   });
 
   it('create 同时收到 codec 与显式历史时合并两路增量', async () => {
@@ -246,7 +247,7 @@ describe('RunStateStore 未提交尾部隔离与稳定 ID 去重', () => {
 
     const restarted = makeStore(root);
     expect((await restarted.read('run-1'))?.revision).toBe(1);
-    expect(await restarted.readHistory('run-1')).toEqual({ attempts: [], steps: [], receipts: [] });
+    expect(await restarted.readHistory('run-1')).toEqual({ attempts: [], steps: [], receipts: [], activities: [] });
     expect((await restarted.scan()).map(s => s.revision)).toEqual([1]);
     expect(fs.readFileSync(logPath(root, 'attempts'), 'utf8')).toContain('att-1');
 
@@ -382,7 +383,7 @@ store.updateWithHistory('run-1', c => ({ snapshot: { ...c.snapshot, title: 'cras
     const restarted = makeStore(root);
     expect((await restarted.read('run-1'))?.revision).toBe(1);
     expect(fs.existsSync(logPath(root, 'attempts'))).toBe(true);
-    expect(await restarted.readHistory('run-1')).toEqual({ attempts: [], steps: [], receipts: [] });
+    expect(await restarted.readHistory('run-1')).toEqual({ attempts: [], steps: [], receipts: [], activities: [] });
     expect((await restarted.scan()).map(s => s.revision)).toEqual([1]);
 
     const committed = await restarted.updateWithHistory('run-1', c => ({

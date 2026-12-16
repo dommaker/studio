@@ -131,6 +131,8 @@ export interface WuApprovalReadModel {
 
 /** M2：typed 公开读模型输入（与 contract WorkUnit.delivery 同形；字段宽松收窄，坏形状按缺失处理）。 */
 export interface WuDeliveryReadModel {
+  /** M5-4 additive：merge 生命周期投影（Effect/Receipt 派生），优先于旧 mergeIntent.state。 */
+  mergeStage?: unknown;
   mergeIntent?: { state?: unknown } | undefined;
   mergeReceipt?: {
     merged?: unknown;
@@ -169,6 +171,7 @@ export function deriveDisplayState(input: DeriveDisplayStateInput): DerivedWuSta
   let attestations: WuAttestations | undefined;
   let intent: Record<string, unknown> | undefined;
   let receipt: Record<string, unknown> | undefined;
+  let mergeStage: unknown;
   if (input.approval !== undefined) {
     attestations = input.approval.attestations;
   } else {
@@ -177,6 +180,7 @@ export function deriveDisplayState(input: DeriveDisplayStateInput): DerivedWuSta
   if (input.delivery !== undefined) {
     intent = isRecord(input.delivery.mergeIntent) ? input.delivery.mergeIntent : undefined;
     receipt = isRecord(input.delivery.mergeReceipt) ? input.delivery.mergeReceipt : undefined;
+    mergeStage = input.delivery.mergeStage;
   } else {
     let rawMetadata = input.metadata;
     if (typeof rawMetadata === 'string') {
@@ -197,9 +201,9 @@ export function deriveDisplayState(input: DeriveDisplayStateInput): DerivedWuSta
     delivery = 'merged-with-failed-verification';
   } else if (input.status === 'in_review' && !l3 && receipt?.merged === true && verification?.status === 'unavailable') {
     delivery = 'verification-unavailable';
-  } else if (input.status === 'in_review' && intent?.state === 'queued') {
+  } else if (input.status === 'in_review' && (mergeStage === 'queued' || (mergeStage === undefined && intent?.state === 'queued'))) {
     delivery = 'merge-queued';
-  } else if (input.status === 'in_review' && intent?.state === 'running') {
+  } else if (input.status === 'in_review' && (mergeStage === 'running' || (mergeStage === undefined && intent?.state === 'running'))) {
     delivery = 'merge-running';
   }
 

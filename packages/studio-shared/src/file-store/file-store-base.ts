@@ -439,11 +439,13 @@ export class FileStoreBase {
         }
         // 获锁后写属主文件；写失败必须放锁，避免留下无属主裸锁（只能靠超龄判据兜底）
         try {
+          // owner.json 是存活/回收线索非提交点数据：崩溃后缺失按无属主锁回收，
+          // 不需要为每次抢锁付出 fsync；tmp+rename 仍保证读者不见撕裂内容。
           await this.writeJson(this.lockOwnerPath(lockDir), {
             pid: process.pid,
             hostname: os.hostname(),
             acquiredAt: Date.now(),
-          });
+          }, false);
           break acquire;
         } catch (err) {
           if (isErrnoError(err) && err.code === 'ENOENT') {
@@ -474,7 +476,7 @@ export class FileStoreBase {
                 pid: process.pid,
                 hostname: os.hostname(),
                 acquiredAt: nextAcquiredAt,
-              });
+              }, false);
               ownerAcquiredAt = nextAcquiredAt;
             })().catch(() => {}).finally(() => { heartbeatBusy = false; });
           }, options.heartbeatIntervalMs)

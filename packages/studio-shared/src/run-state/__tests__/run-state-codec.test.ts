@@ -67,6 +67,13 @@ describe('run-state-codec：有效 state 解析、损坏拒读与 outbox 压缩'
     ['wait 分区字段类型错误', (s: ReturnType<typeof validState>) => ({ ...s, snapshot: { ...s.snapshot, wait: { waitingForInput: 'yes' } } })],
     ['execution 分区负步数', (s: ReturnType<typeof validState>) => ({ ...s, snapshot: { ...s.snapshot, execution: { stepCount: -1 } } })],
     ['delivery 非法 mergeIntent 状态', (s: ReturnType<typeof validState>) => ({ ...s, snapshot: { ...s.snapshot, delivery: { mergeIntent: { id: 'm', state: 'unknown' } } } })],
+    ['assignment 热字段类型错误', (s: ReturnType<typeof validState>) => ({
+      ...s,
+      snapshot: {
+        ...s.snapshot,
+        assignments: [{ id: 'att-1', workUnitId: 'run-1', attempt: 1, status: 'running', worktreePath: 123 }],
+      },
+    })],
     ['outbox processedAt 非日期', (s: ReturnType<typeof validState>) => ({ ...s, outbox: [{ id: 'ob-1', kind: 'k', payload: {}, createdAt: NOW, processedAt: 'bad' }] })],
   ])('损坏 state 拒读：%s', (_label, mutate) => {
     expect(() => parseRunState(mutate(validState()), 'run-1', '/tmp/state.json')).toThrow(RunStateValidationError);
@@ -102,7 +109,7 @@ describe('run-state-codec：有效 state 解析、损坏拒读与 outbox 压缩'
 });
 
 describe('run-state-codec：M1 历史提交水位与稳定 ID 校验', () => {
-  it('旧 state 无 history 字段保持兼容；带完整 history 水位原样解析，空水位三日志齐全', () => {
+  it('旧 state 无 history 字段保持兼容；带完整 history 水位原样解析，空水位四日志齐全（M1 起含 activities）', () => {
     const legacy = parseRunState(validState(), 'run-1');
     expect(legacy.history).toBeUndefined();
 
@@ -112,30 +119,43 @@ describe('run-state-codec：M1 历史提交水位与稳定 ID 校验', () => {
         attempts: { offset: 256, count: 2 },
         steps: { offset: 0, count: 0 },
         receipts: { offset: 64, count: 1 },
+        activities: { offset: 0, count: 0 },
       },
     }, 'run-1');
     expect(withHistory.history).toEqual({
       attempts: { offset: 256, count: 2 },
       steps: { offset: 0, count: 0 },
       receipts: { offset: 64, count: 1 },
+      activities: { offset: 0, count: 0 },
     });
-    expect(RUN_HISTORY_LOGS).toEqual(['attempts', 'steps', 'receipts']);
+    expect(RUN_HISTORY_LOGS).toEqual(['attempts', 'steps', 'receipts', 'activities']);
     expect(emptyRunHistoryWatermarks()).toEqual({
       attempts: { offset: 0, count: 0 },
       steps: { offset: 0, count: 0 },
       receipts: { offset: 0, count: 0 },
+      activities: { offset: 0, count: 0 },
     });
+
+    // v13 三键水位（greenfield M1 前）不再被接受：正常路径 fail-closed，由 v13→v14 显式迁移升级。
+    expect(() => parseRunState({
+      ...validState(),
+      history: {
+        attempts: { offset: 256, count: 2 },
+        steps: { offset: 0, count: 0 },
+        receipts: { offset: 64, count: 1 },
+      },
+    }, 'run-1')).toThrow(RunStateValidationError);
   });
 
   it.each([
     ['非对象', null],
     ['数组', []],
-    ['缺日志', { attempts: { offset: 0, count: 0 }, steps: { offset: 0, count: 0 } }],
-    ['未知日志键', { attempts: { offset: 0, count: 0 }, steps: { offset: 0, count: 0 }, receipts: { offset: 0, count: 0 }, other: { offset: 0, count: 0 } }],
-    ['负 offset', { attempts: { offset: -1, count: 0 }, steps: { offset: 0, count: 0 }, receipts: { offset: 0, count: 0 } }],
-    ['小数 count', { attempts: { offset: 10, count: 1.5 }, steps: { offset: 0, count: 0 }, receipts: { offset: 0, count: 0 } }],
-    ['offset=0 但 count>0', { attempts: { offset: 0, count: 1 }, steps: { offset: 0, count: 0 }, receipts: { offset: 0, count: 0 } }],
-    ['count>offset', { attempts: { offset: 1, count: 2 }, steps: { offset: 0, count: 0 }, receipts: { offset: 0, count: 0 } }],
+    ['缺日志', { attempts: { offset: 0, count: 0 }, steps: { offset: 0, count: 0 }, receipts: { offset: 0, count: 0 } }],
+    ['未知日志键', { attempts: { offset: 0, count: 0 }, steps: { offset: 0, count: 0 }, receipts: { offset: 0, count: 0 }, activities: { offset: 0, count: 0 }, other: { offset: 0, count: 0 } }],
+    ['负 offset', { attempts: { offset: -1, count: 0 }, steps: { offset: 0, count: 0 }, receipts: { offset: 0, count: 0 }, activities: { offset: 0, count: 0 } }],
+    ['小数 count', { attempts: { offset: 10, count: 1.5 }, steps: { offset: 0, count: 0 }, receipts: { offset: 0, count: 0 }, activities: { offset: 0, count: 0 } }],
+    ['offset=0 但 count>0', { attempts: { offset: 0, count: 1 }, steps: { offset: 0, count: 0 }, receipts: { offset: 0, count: 0 }, activities: { offset: 0, count: 0 } }],
+    ['count>offset', { attempts: { offset: 1, count: 2 }, steps: { offset: 0, count: 0 }, receipts: { offset: 0, count: 0 }, activities: { offset: 0, count: 0 } }],
   ])('拒绝损坏 history 水位：%s', (_label, history) => {
     expect(() => parseRunHistoryWatermarks(history, '/tmp/state.json')).toThrow(RunStateValidationError);
     expect(() => parseRunState({ ...validState(), history }, 'run-1', '/tmp/state.json')).toThrow(RunStateValidationError);

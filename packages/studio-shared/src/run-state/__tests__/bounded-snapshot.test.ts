@@ -13,7 +13,7 @@ import { RunStateValidationError, type RunSnapshotBase } from '../types';
 const NOW = '2026-12-15T00:00:00.000Z';
 
 type Snapshot = RunSnapshotBase & {
-  stepRecords?: Array<{ id: string; summary: string }>;
+  stepRecords?: Array<{ id: string; summary: string; assignmentId?: string; action?: string }>;
   attemptSummary?: BoundedSnapshotExtras['attemptSummary'];
   effectSummary?: BoundedSnapshotExtras['effectSummary'];
   receiptSummary?: BoundedSnapshotExtras['receiptSummary'];
@@ -147,6 +147,100 @@ describe('bounded-snapshot 纯拆分/重组', () => {
 
     const replay = splitBoundedSnapshot(next, { mode: 'bounded-update', currentWatermarks: watermarks }, prev);
     expect(replay.snapshot).toEqual(split.snapshot);
+  });
+
+  it('full-snapshot progressCount 按 StepRecord 的 assignmentId 派生，无 StepRecord 的 Attempt 才回退旧字段', () => {
+    const snapshot = fullSnapshot({
+      currentAssignmentId: 'att-2',
+      assignments: [
+        attempt('att-1', 1, 'succeeded', { progress: [{ step: 1 }, { step: 2 }], progressTotal: 5 }),
+        attempt('att-2', 2, 'running', { progress: [{ step: 3 }], progressTotal: 4 }),
+        attempt('att-3', 3, 'superseded', { progress: [], progressTotal: 3 }),
+      ],
+      stepRecords: [
+        { id: 's1', summary: 'a1-progress', assignmentId: 'att-1', action: 'progress' },
+        { id: 's2', summary: 'a1-complete', assignmentId: 'att-1', action: 'complete' },
+        { id: 's3', summary: 'a1-failed', assignmentId: 'att-1', action: 'failed' },
+        { id: 's4', summary: 'a2-progress', assignmentId: 'att-2', action: 'progress' },
+        { id: 's5', summary: 'a2-progress', assignmentId: 'att-2', action: 'progress' },
+      ],
+    });
+    const split = splitBoundedSnapshot(snapshot, {
+      mode: 'full-snapshot', currentWatermarks: emptyRunHistoryWatermarks(),
+    });
+    // att-1：有 StepRecord（1 progress + 1 complete，忽略 failed 与旧 progressTotal 5）= 2
+    // att-2：有 StepRecord（2 progress，忽略旧 progressTotal 4）= 2
+    // att-3：无 StepRecord，回退旧 progressTotal = 3
+    expect(split.snapshot.attemptSummary?.totals.progressCount).toBe(7);
+  });
+
+  it('full-snapshot progressCount：旧 v12 StepRecord 全部不带 action 时回退 legacy progressTotal/progress', () => {
+    const snapshot = fullSnapshot({
+      currentAssignmentId: 'att-1',
+      assignments: [
+        attempt('att-1', 1, 'running', { progress: [{ step: 1 }, { step: 2 }], progressTotal: 7 }),
+      ],
+      stepRecords: [
+        { id: 's1', summary: 'r1', assignmentId: 'att-1' },
+        { id: 's2', summary: 'r2', assignmentId: 'att-1' },
+      ],
+    });
+    const split = splitBoundedSnapshot(snapshot, {
+      mode: 'full-snapshot', currentWatermarks: emptyRunHistoryWatermarks(),
+    });
+    expect(split.snapshot.attemptSummary?.totals.progressCount).toBe(7);
+  });
+
+  it('bounded-update progressCount：legacy 首次写入被 StepRecord 替换，多 Attempt 增量不串，退休轮次保留计数', () => {
+    const watermarks = { attempts: { offset: 0, count: 0 }, steps: { offset: 0, count: 0 }, receipts: { offset: 0, count: 0 } };
+    const initial = splitBoundedSnapshot(fullSnapshot({
+      currentAssignmentId: 'att-1',
+      assignments: [attempt('att-1', 1, 'running', { progress: [{ step: 1 }, { step: 2 }], progressTotal: 2 })],
+      stepRecords: [],
+    }), { mode: 'full-snapshot', currentWatermarks: emptyRunHistoryWatermarks() });
+    const prev0 = initial.snapshot as Snapshot;
+    expect(prev0.attemptSummary?.totals.progressCount).toBe(2);
+
+    // 第一次写 StepRecord：journal 同步清空该 Attempt 的 legacy progress/progressTotal，旧计数被 StepRecord 计数替换。
+    const next1: Snapshot = {
+      ...prev0,
+      assignments: [attempt('att-1', 1, 'running')],
+      stepRecords: [{ id: 's1', summary: 'one', assignmentId: 'att-1', action: 'progress' }],
+    };
+    const split1 = splitBoundedSnapshot(next1, { mode: 'bounded-update', currentWatermarks: watermarks }, prev0);
+    expect(split1.snapshot.attemptSummary?.totals.progressCount).toBe(1);
+
+    // 同一 Attempt 再追加一步：在上次累计上 +1，不重复计入旧值。
+    const prev1 = split1.snapshot as Snapshot;
+    const next2: Snapshot = {
+      ...prev1,
+      assignments: [attempt('att-1', 1, 'running')],
+      stepRecords: [{ id: 's2', summary: 'two', assignmentId: 'att-1', action: 'progress' }],
+    };
+    const split2 = splitBoundedSnapshot(next2, { mode: 'bounded-update', currentWatermarks: watermarks }, prev1);
+    expect(split2.snapshot.attemptSummary?.totals.progressCount).toBe(2);
+
+    // 换新 Attempt：退休 att-1 的既有计数保留，新 att-2 的 complete StepRecord +1。
+    const prev2 = split2.snapshot as Snapshot;
+    const next3: Snapshot = {
+      ...prev2,
+      currentAssignmentId: 'att-2',
+      assignments: [attempt('att-1', 1, 'succeeded'), attempt('att-2', 2, 'running')],
+      stepRecords: [{ id: 's3', summary: 'done', assignmentId: 'att-2', action: 'complete' }],
+    };
+    const split3 = splitBoundedSnapshot(next3, { mode: 'bounded-update', currentWatermarks: watermarks }, prev2);
+    expect(split3.snapshot.attemptSummary?.totals.progressCount).toBe(3);
+
+    // 再退休 att-2：att-2 已有 StepRecord，退休不丢失；新 att-3 的 progress +1。
+    const prev3 = split3.snapshot as Snapshot;
+    const next4: Snapshot = {
+      ...prev3,
+      currentAssignmentId: 'att-3',
+      assignments: [attempt('att-2', 2, 'succeeded'), attempt('att-3', 3, 'running')],
+      stepRecords: [{ id: 's4', summary: 'three', assignmentId: 'att-3', action: 'progress' }],
+    };
+    const split4 = splitBoundedSnapshot(next4, { mode: 'bounded-update', currentWatermarks: watermarks }, prev3);
+    expect(split4.snapshot.attemptSummary?.totals.progressCount).toBe(4);
   });
 
   it('foldVersionedEntries 同 ID 取末版且保留首现顺序；joinBoundedSnapshot 内联覆盖历史并剥离内部摘要', () => {

@@ -252,4 +252,146 @@ describe('RunStateStore 可重建持久摘要索引', () => {
     const checkpoints = fs.readdirSync(path.join(root, 'workunits', 'indexes')).filter(f => f.startsWith('snapshot-')).sort();
     expect(checkpoints).toEqual(['snapshot-6.json', 'snapshot-9.json']);
   });
+
+  it('M2 增量启动：零变化二次 scan 不读任何 state.json；崩溃窗口只读变化/新增 Run 的 state', async () => {
+    const root = mkRoot();
+    const first = makeStore(root, 100);
+    for (let i = 0; i < 4; i++) await first.create(snapshot(`run-${i}`, `v${i}`));
+    const runsDir = path.join(root, 'workunits', 'runs');
+    const stateFileOf = (id: string) => path.join(runsDir, id, 'state.json');
+    const stateReads = (spy: { mock: { calls: unknown[][] } }) => spy.mock.calls
+      .map(call => String(call[0]))
+      .filter(file => file.startsWith(runsDir + path.sep) && file.endsWith(`${path.sep}state.json`))
+      .map(file => path.basename(path.dirname(file)))
+      .sort();
+
+    const zeroChangeSpy = vi.spyOn(fs.promises, 'readFile');
+    const second = makeStore(root, 100);
+    expect(await second.scan()).toEqual([]);
+    expect(stateReads(zeroChangeSpy)).toEqual([]);
+    expect((await second.listIndexedSummaries<TitleSummary>()).map(s => s.runId))
+      .toEqual(['run-0', 'run-1', 'run-2', 'run-3']);
+    zeroChangeSpy.mockRestore();
+
+    // 崩溃窗口 1：state.json 已改但索引未追加（只动文件内容，目录 mtime 不变）
+    const updatedRaw = JSON.parse(fs.readFileSync(stateFileOf('run-1'), 'utf8'));
+    updatedRaw.revision = 2;
+    updatedRaw.snapshot.title = 'crashed-before-index';
+    fs.writeFileSync(stateFileOf('run-1'), JSON.stringify(updatedRaw));
+
+    // 崩溃窗口 2：外部新建 Run 目录 + state.json，索引完全没有记录
+    fs.mkdirSync(path.join(runsDir, 'run-external'));
+    const externalRaw = JSON.parse(fs.readFileSync(stateFileOf('run-2'), 'utf8'));
+    externalRaw.runId = 'run-external';
+    externalRaw.snapshot.id = 'run-external';
+    externalRaw.snapshot.title = 'external';
+    fs.writeFileSync(stateFileOf('run-external'), JSON.stringify(externalRaw));
+
+    const incrementalSpy = vi.spyOn(fs.promises, 'readFile');
+    const third = makeStore(root, 100);
+    const changed = await third.scan();
+    expect(changed.map(s => s.runId)).toEqual(['run-1', 'run-external']);
+    expect(stateReads(incrementalSpy)).toEqual(['run-1', 'run-external']);
+    expect((await third.listIndexedSummaries<TitleSummary>()).find(s => s.runId === 'run-1')?.summary.title)
+      .toBe('crashed-before-index');
+    incrementalSpy.mockRestore();
+
+    // 外部删除 Run 目录：下一次 scan 只移除索引条目，不读其他 Run 的 state.json
+    fs.rmSync(path.join(runsDir, 'run-0'), { recursive: true, force: true });
+    const deletedSpy = vi.spyOn(fs.promises, 'readFile');
+    const fourth = makeStore(root, 100);
+    await fourth.scan();
+    expect(stateReads(deletedSpy)).toEqual([]);
+    expect((await fourth.listIndexedSummaries<TitleSummary>()).map(s => s.runId))
+      .toEqual(['run-1', 'run-2', 'run-3', 'run-external']);
+  });
+
+  it('M2 损坏 state fail-closed：增量启动遇到无法解析的 state.json 仍抛 RunStateValidationError', async () => {
+    const root = mkRoot();
+    const first = makeStore(root, 100);
+    await first.create(snapshot('run-1', 'v1'));
+    await first.create(snapshot('run-2', 'v2'));
+    const stateFile = path.join(root, 'workunits', 'runs', 'run-1', 'state.json');
+    fs.writeFileSync(stateFile, '{not-json');
+
+    const { RunStateValidationError } = await import('../index');
+    await expect(makeStore(root, 100).scan()).rejects.toBeInstanceOf(RunStateValidationError);
+    await expect(makeStore(root, 100).read('run-1')).rejects.toBeInstanceOf(RunStateValidationError);
+  });
+
+  it('M2 排序感知查询 query()/iterate()：total 全量计数，分页结果与全量排序切片一致，limit 不物化全量', async () => {
+    const root = mkRoot();
+    const store = makeStore(root, 100);
+    for (let i = 0; i < 12; i++) await store.create(snapshot(`run-${String(i).padStart(2, '0')}`, `t${i}`));
+    await store.listIndexedSummaries<TitleSummary>();
+
+    const byTitle = (a: { summary: TitleSummary }, b: { summary: TitleSummary }) =>
+      b.summary.title.localeCompare(a.summary.title) || a.runId.localeCompare(b.runId);
+    const valueOf = (entry: { summary: TitleSummary }) => Number(entry.summary.title.slice(1));
+    const expected = Array.from({ length: 12 }, (_, i) => i)
+      .filter(i => i % 2 === 0)
+      .sort((a, b) => byTitle({ summary: { title: `t${a}` } } as never, { summary: { title: `t${b}` } } as never));
+
+    const seenTitles: string[] = [];
+    const paged = await store.queryIndexedSummaries<TitleSummary>({
+      filter: entry => {
+        seenTitles.push(entry.summary.title);
+        return valueOf(entry) % 2 === 0;
+      },
+      compare: byTitle,
+      offset: 1,
+      limit: 3,
+    });
+    expect(seenTitles).toHaveLength(12);
+    expect(paged.total).toBe(6);
+    expect(paged.items.map(entry => valueOf(entry))).toEqual(expected.slice(1, 4));
+
+    const countOnly = await store.queryIndexedSummaries<TitleSummary>({ filter: entry => valueOf(entry) >= 9, limit: 0 });
+    expect(countOnly).toEqual({ items: [], total: 3 });
+
+    const streamed: string[] = [];
+    for await (const entry of store.iterateIndexedSummaries<TitleSummary>()) streamed.push(entry.runId);
+    expect(streamed.sort()).toEqual(Array.from({ length: 12 }, (_, i) => `run-${String(i).padStart(2, '0')}`));
+  });
+
+  it('M2 guardSummaries：写锁内基于索引迭代校验，不读其他 Run 的 state.json；拒绝时零写入', async () => {
+    const root = mkRoot();
+    const store = makeStore(root, 100);
+    for (let i = 0; i < 3; i++) await store.create(snapshot(`run-${i}`, `v${i}`));
+    const runsDir = path.join(root, 'workunits', 'runs');
+    const stateReadPaths = (spy: { mock: { calls: unknown[][] } }) => spy.mock.calls
+      .map(call => String(call[0]))
+      .filter(file => file.startsWith(runsDir + path.sep) && file.endsWith(`${path.sep}state.json`));
+
+    const spy = vi.spyOn(fs.promises, 'readFile');
+    const seen: string[] = [];
+    await expect(store.create(snapshot('run-x', 'x'), {
+      guardSummaries: entries => {
+        for (const entry of entries) {
+          seen.push(entry.runId);
+          if (entry.runId === 'run-1') throw new Error('guard rejected');
+        }
+      },
+    })).rejects.toThrow('guard rejected');
+    expect(seen).toEqual(['run-0', 'run-1']);
+    expect(stateReadPaths(spy).every(file => file.includes(`${path.sep}run-x${path.sep}`))).toBe(true);
+    expect(fs.existsSync(path.join(runsDir, 'run-x', 'state.json'))).toBe(false);
+    spy.mockRestore();
+
+    seen.length = 0;
+    await store.create(snapshot('run-y', 'y'), {
+      guardSummaries: entries => {
+        for (const entry of entries) seen.push(entry.runId);
+      },
+    });
+    expect(seen).toEqual(['run-0', 'run-1', 'run-2']);
+    expect((await store.listIndexedSummaries<TitleSummary>()).map(s => s.runId))
+      .toEqual(['run-0', 'run-1', 'run-2', 'run-y']);
+
+    await expect(store.upsert(snapshot('run-1', 'bad'), {
+      guardSummaries: () => { throw new Error('upsert rejected'); },
+    })).rejects.toThrow('upsert rejected');
+    expect((await makeStore(root, 100).listIndexedSummaries<TitleSummary>()).find(s => s.runId === 'run-1')?.summary.title)
+      .toBe('v1');
+  });
 });

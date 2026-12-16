@@ -128,12 +128,16 @@ export const workUnitApprovalSchema = z.object({
   selfReview: z.boolean().optional(),
 });
 
-/** 持久合并意图（与 apps/api WorkUnitMergeIntent 同形；只读，写口在执行链）。
+/** 合并意图（交付意图元数据；M5-4 起生命周期由 merge Effect/Receipt 派生，不再持久化 state）。
+ *  公开读模型仍投影 `state` 给旧客户端（@deprecated，不落盘，仅由 mergeStage 派生）；
+ *  `startedAt` 同样仅为旧客户端兼容保留在公开形状，不再持久化。
  *  导出供服务端投影层 safeParse 复用（sanitize 正本，防手写校验漂移）。 */
 export const mergeIntentSchema = z.object({
   id: z.string(),
-  state: z.enum(['queued', 'running', 'failed', 'succeeded']),
+  /** @deprecated 由 delivery.mergeStage 派生并投影，不落盘。 */
+  state: z.enum(['queued', 'running', 'failed', 'succeeded']).optional(),
   requestedAt: z.string(),
+  /** @deprecated 生命周期由 merge Effect 的 status/startedAt 承载。 */
   startedAt: z.string().optional(),
   sourceBranch: z.string(),
   targetBranch: z.string(),
@@ -167,6 +171,8 @@ export const mergeReceiptSchema = z.object({
 
 /** M2-B1：additive 公开交付读模型——合并意图/回执；复用既有持久形状，不另造领域解释。 */
 export const workUnitDeliverySchema = z.object({
+  /** M5-4 additive：merge 生命周期投影（Effect/Receipt 派生）。 */
+  mergeStage: z.enum(['none', 'queued', 'running', 'succeeded', 'failed', 'conflict']).optional(),
   mergeIntent: mergeIntentSchema.optional(),
   mergeReceipt: mergeReceiptSchema.optional(),
 });
@@ -263,6 +269,8 @@ export const workUnitSchema = z.object({
   type: z.string(),
   scope: z.string(),
   assigneeId: z.string().nullable(),
+  /** M5-1 additive：执行实例归属；旧响应缺省 */
+  assigneeInstanceId: z.string().nullable().optional(),
   status: z.string(),
   failureType: z.string().nullable(),
   retryCount: z.number(),
@@ -335,6 +343,8 @@ export const listWorkUnitsQuerySchema = z.object({
   type: z.string().optional(),
   status: z.string().optional(),
   assigneeId: z.string().optional(),
+  /** M5-1 additive：按执行实例筛选 */
+  assigneeInstanceId: z.string().optional(),
   channelId: z.string().optional(),
   parentId: z.string().optional(),
   attributed: z.string().optional(),
@@ -350,6 +360,22 @@ export const lastDoneQuerySchema = z.object({
   assigneeIds: z.string().min(1),
 });
 export type LastDoneQuery = z.infer<typeof lastDoneQuerySchema>;
+
+/** M6：GET /workunits/queue/depth 只读查询（可选按角色/频道收窄）。 */
+export const workQueueDepthQuerySchema = z.object({
+  roleId: z.string().optional(),
+  channelId: z.string().optional(),
+});
+export type WorkQueueDepthQuery = z.infer<typeof workQueueDepthQuerySchema>;
+
+/** M6：GET /workunits/queue/depth 响应 `{ data: { runnable, byRole, capacity } }`。 */
+export const workQueueDepthSchema = z.object({
+  runnable: z.number().int().nonnegative(),
+  byRole: z.record(z.string(), z.number().int().nonnegative()),
+  capacity: z.number().int().positive(),
+});
+export type WorkQueueDepth = z.infer<typeof workQueueDepthSchema>;
+export const workQueueDepthResponseSchema = dataBodySchema(workQueueDepthSchema);
 
 export const changedFilesQuerySchema = z.object({
   /** 逗号分隔 WU id（≤100，超出静默截断）；缺省 = 空映射 */
@@ -408,6 +434,8 @@ export const createWorkUnitBodySchema = z.object({
   scope: z.string().min(1),
   type: z.string().optional(),
   assigneeId: z.string().optional(),
+  assigneeRoleId: z.string().nullable().optional(),
+  assigneeInstanceId: z.string().nullable().optional(),
   status: z.string().optional(),
   channelId: z.string().nullable().optional(),
   parentId: z.string().nullable().optional(),
@@ -424,6 +452,8 @@ export const updateWorkUnitBodySchema = z.object({
   type: z.string().optional(),
   scope: z.string().optional(),
   assigneeId: z.string().nullable().optional(),
+  assigneeRoleId: z.string().nullable().optional(),
+  assigneeInstanceId: z.string().nullable().optional(),
   channelId: z.string().nullable().optional(),
   parentId: z.string().nullable().optional(),
   projectPath: z.string().nullable().optional(),

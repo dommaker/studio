@@ -44,6 +44,8 @@ export const requirementChainWorkUnitSchema = z.object({
   assigneeId: z.string().nullable(),
   /** 认领时的 roleId 快照（旧快照无 → null） */
   assigneeRoleId: z.string().nullable().optional(),
+  /** M5-1 additive：执行实例归属；旧响应缺省 */
+  assigneeInstanceId: z.string().nullable().optional(),
   /** F6-b：链路节点徽章走 deriveDisplayState */
   metadata: z.string().nullable(),
   /** M2：additive 公开读模型分区（与 workunit 域同形投影；旧响应可缺省）。

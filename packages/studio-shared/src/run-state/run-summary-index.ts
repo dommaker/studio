@@ -9,7 +9,22 @@ export interface IndexedRunSummary<TSummary> {
   updatedAt: string;
   /** state.json 原子 rename 后所在 Run 目录的 mtimeNs（启动对账检测「state 已提交、索引未追加」窗口） */
   stateDirMtimeNs: string;
+  /** state.json 自身 mtimeNs（M2：增量启动判定 state 是否未变；缺省视为不确定，需读一次） */
+  stateFileMtimeNs?: string;
   summary: TSummary;
+}
+
+export interface IndexedRunObservation {
+  runId: string;
+  dirMtimeNs: string;
+  stateFileMtimeNs?: string;
+}
+
+export interface SummaryQueryOptions<T> {
+  filter?: (entry: IndexedRunSummary<T>) => boolean;
+  compare?: (a: IndexedRunSummary<T>, b: IndexedRunSummary<T>) => number;
+  offset?: number;
+  limit?: number;
 }
 
 export interface RunSummaryIndexCodec<TSnapshot extends RunSnapshotBase, TSummary> {
@@ -33,6 +48,15 @@ interface ChangeRecord {
   updatedAt: string;
   deleted?: boolean;
   summary?: unknown;
+}
+
+interface IndexedSummaryRecord {
+  runId: string;
+  revision: number;
+  updatedAt: string;
+  stateDirMtimeNs: string;
+  stateFileMtimeNs?: string;
+  summary: unknown;
 }
 
 interface CheckpointFile {
@@ -121,12 +145,14 @@ export class RunSummaryIndex<TSnapshot extends RunSnapshotBase, TSummary = unkno
       return;
     }
     if (!record.summary) throw new Error(`index change missing summary: ${record.runId}`);
+    const stored = record.summary as IndexedSummaryRecord;
     this.entries.set(record.runId, {
       runId: record.runId,
       revision: record.revision,
       updatedAt: record.updatedAt,
-      stateDirMtimeNs: (record.summary as IndexedRunSummary<TSummary>).stateDirMtimeNs,
-      summary: this.codec.parseSummary((record.summary as IndexedRunSummary<TSummary>).summary),
+      stateDirMtimeNs: stored.stateDirMtimeNs,
+      ...(typeof stored.stateFileMtimeNs === 'string' ? { stateFileMtimeNs: stored.stateFileMtimeNs } : {}),
+      summary: this.codec.parseSummary(stored.summary),
     });
   }
 
@@ -139,7 +165,8 @@ export class RunSummaryIndex<TSnapshot extends RunSnapshotBase, TSummary = unkno
         if (!isRecord(raw) || raw.version !== 1 || raw.seq !== seq || !isRecord(raw.runs)) continue;
         const next = new Map<string, IndexedRunSummary<TSummary>>();
         for (const [runId, entry] of Object.entries(raw.runs)) {
-          if (!isRecord(entry) || typeof entry.revision !== 'number' || typeof entry.stateDirMtimeNs !== 'string') {
+          if (!isRecord(entry) || typeof entry.revision !== 'number' || typeof entry.stateDirMtimeNs !== 'string'
+            || (entry.stateFileMtimeNs !== undefined && typeof entry.stateFileMtimeNs !== 'string')) {
             throw new Error('invalid checkpoint entry');
           }
           next.set(runId, {
@@ -147,6 +174,7 @@ export class RunSummaryIndex<TSnapshot extends RunSnapshotBase, TSummary = unkno
             revision: entry.revision,
             updatedAt: String(entry.updatedAt),
             stateDirMtimeNs: entry.stateDirMtimeNs,
+            ...(typeof entry.stateFileMtimeNs === 'string' ? { stateFileMtimeNs: entry.stateFileMtimeNs } : {}),
             summary: this.codec.parseSummary(entry.summary),
           });
         }
@@ -251,6 +279,66 @@ export class RunSummaryIndex<TSnapshot extends RunSnapshotBase, TSummary = unkno
     }
   }
 
+  /**
+   * M2 增量启动对账：只读取「新增 / state.json mtime 变化 / 目录 mtime 前进 / 基线缺失」的 Run 的 state。
+   * 零变化二次启动不读任何 state.json；崩溃窗口（state 已提交、索引未追加）由 mtime 差异补记。
+   * 索引缺失/损坏时读取全部 observations 的 state 并重建。返回本次实际读取的 state（按 runId 排序）。
+   */
+  async reconcileIncremental(
+    observations: ReadonlyArray<IndexedRunObservation>,
+    readPersisted: (runId: string) => Promise<RunState<TSnapshot> | null>,
+  ): Promise<RunState<TSnapshot>[]> {
+    this.needsReconcile = false;
+    const observedById = new Map(observations.map(obs => [obs.runId, obs]));
+    const readStates: RunState<TSnapshot>[] = [];
+    if (!this.loaded) {
+      const ok = await this.loadFromDisk().catch(() => false);
+      if (!ok) {
+        const all: Array<{ state: RunState<TSnapshot>; dirMtimeNs: string; stateFileMtimeNs?: string }> = [];
+        for (const obs of observations) {
+          const state = await readPersisted(obs.runId);
+          if (!state) continue;
+          readStates.push(state);
+          all.push({ state, dirMtimeNs: obs.dirMtimeNs, stateFileMtimeNs: obs.stateFileMtimeNs });
+        }
+        await this.rebuild(all);
+        readStates.sort((a, b) => a.runId.localeCompare(b.runId));
+        return readStates;
+      }
+    } else {
+      await this.readChangesTail().catch(async () => { await this.loadFromDisk(); });
+    }
+    const live = new Set<string>();
+    for (const obs of observations) {
+      const existing = this.entries.get(obs.runId);
+      const dirMoved = existing !== undefined && BigInt(obs.dirMtimeNs) > BigInt(existing.stateDirMtimeNs);
+      const stateMtimeUncertain = existing?.stateFileMtimeNs === undefined || obs.stateFileMtimeNs === undefined;
+      const stateMtimeChanged = !stateMtimeUncertain && existing!.stateFileMtimeNs !== obs.stateFileMtimeNs;
+      if (existing && !stateMtimeUncertain && !stateMtimeChanged && !dirMoved) {
+        live.add(obs.runId);
+        continue;
+      }
+      const state = await readPersisted(obs.runId);
+      if (!state) continue;
+      live.add(obs.runId);
+      readStates.push(state);
+      const summary = this.codec.summarize(state, obs.dirMtimeNs);
+      const changed = !existing
+        || existing.revision !== state.revision
+        || existing.updatedAt !== state.updatedAt
+        || dirMoved
+        || stateMtimeUncertain
+        || stateMtimeChanged
+        || JSON.stringify(existing.summary) !== JSON.stringify(summary);
+      if (changed) await this.recordCommitted(state, obs.dirMtimeNs, obs.stateFileMtimeNs);
+    }
+    for (const runId of [...this.entries.keys()]) {
+      if (!live.has(runId)) await this.recordDeleted(runId);
+    }
+    readStates.sort((a, b) => a.runId.localeCompare(b.runId));
+    return readStates;
+  }
+
   /** 稳态增量同步：只 stat changes.jsonl + readdir(indexes)；发现检查点轮换或文件重建时重新加载。 */
   async ensureFresh(
     readPersisted: (runId: string) => Promise<RunState<TSnapshot> | null>,
@@ -284,30 +372,38 @@ export class RunSummaryIndex<TSnapshot extends RunSnapshotBase, TSummary = unkno
     readPersisted: (runId: string) => Promise<RunState<TSnapshot> | null>,
     listRunIds: () => Promise<string[]>,
   ): Promise<void> {
-    const states: Array<{ state: RunState<TSnapshot>; dirMtimeNs: string }> = [];
+    const states: Array<{ state: RunState<TSnapshot>; dirMtimeNs: string; stateFileMtimeNs?: string }> = [];
     for (const runId of await listRunIds()) {
       const state = await readPersisted(runId);
       if (!state) continue;
       const dirStat = await fs.promises.stat(path.join(this.runsDir, runId), { bigint: true }).catch(() => null);
-      states.push({ state, dirMtimeNs: dirStat ? String(dirStat.mtimeNs) : '0' });
+      const fileStat = await fs.promises.stat(path.join(this.runsDir, runId, 'state.json'), { bigint: true }).catch(() => null);
+      states.push({
+        state,
+        dirMtimeNs: dirStat ? String(dirStat.mtimeNs) : '0',
+        ...(fileStat ? { stateFileMtimeNs: String(fileStat.mtimeNs) } : {}),
+      });
     }
     await this.rebuild(states);
   }
 
-  private async rebuild(states: ReadonlyArray<{ state: RunState<TSnapshot>; dirMtimeNs: string }>): Promise<void> {
+  private async rebuild(
+    states: ReadonlyArray<{ state: RunState<TSnapshot>; dirMtimeNs: string; stateFileMtimeNs?: string }>,
+  ): Promise<void> {
     // 代际单调递增：先取磁盘现存最大 checkpoint seq，避免旧高 seq 检查点残留导致新检查点被跳过或误删
     const existingSeqs = await this.listCheckpoints();
     const baseSeq = Math.max(this.lastSeq, 0, ...existingSeqs);
     this.entries = new Map();
     this.lastSeq = baseSeq;
     this.dirtySinceCheckpoint = 0;
-    for (const { state, dirMtimeNs } of states) {
+    for (const { state, dirMtimeNs, stateFileMtimeNs } of states) {
       this.lastSeq += 1;
       this.entries.set(state.runId, {
         runId: state.runId,
         revision: state.revision,
         updatedAt: state.updatedAt,
         stateDirMtimeNs: dirMtimeNs,
+        ...(stateFileMtimeNs !== undefined ? { stateFileMtimeNs } : {}),
         summary: this.codec.summarize(state, dirMtimeNs),
       });
     }
@@ -348,8 +444,12 @@ export class RunSummaryIndex<TSnapshot extends RunSnapshotBase, TSummary = unkno
     }
   }
 
-  /** 写锁内调用：state.json 已提交（或已删除）后追加变化并 fsync。 */
-  async recordCommitted(state: RunState<TSnapshot> | null, deletedRunId?: string): Promise<void> {
+  /** 写锁内调用：state.json 已提交（或已删除）后追加变化（派生索引，崩溃丢失由启动对账补记）。 */
+  async recordCommitted(
+    state: RunState<TSnapshot> | null,
+    deletedRunId?: string,
+    knownStateFileMtimeNs?: string,
+  ): Promise<void> {
     const runId = state?.runId ?? deletedRunId!;
     if (!this.loaded) {
       const ok = await this.loadFromDisk().catch(() => false);
@@ -364,20 +464,34 @@ export class RunSummaryIndex<TSnapshot extends RunSnapshotBase, TSummary = unkno
     }
     const seq = this.lastSeq + 1;
     let dirMtimeNs = '0';
+    let stateFileMtimeNs: string | undefined;
     let summary: TSummary | undefined;
     if (state) {
       const dirStat = await fs.promises.stat(path.join(this.runsDir, runId), { bigint: true });
       dirMtimeNs = String(dirStat.mtimeNs);
+      stateFileMtimeNs = knownStateFileMtimeNs
+        ?? await fs.promises.stat(path.join(this.runsDir, runId, 'state.json'), { bigint: true })
+          .then(stat => String(stat.mtimeNs))
+          .catch(() => undefined);
       summary = this.codec.summarize(state, dirMtimeNs);
     }
-    const record: ChangeRecord & { summary?: IndexedRunSummary<TSummary> } = {
+    const record: ChangeRecord & { summary?: IndexedSummaryRecord } = {
       seq,
       runId,
       revision: state?.revision ?? 0,
       updatedAt: state?.updatedAt ?? '',
       ...(state ? {} : { deleted: true }),
       ...(state && summary !== undefined
-        ? { summary: { runId, revision: state.revision, updatedAt: state.updatedAt, stateDirMtimeNs: dirMtimeNs, summary } }
+        ? {
+          summary: {
+            runId,
+            revision: state.revision,
+            updatedAt: state.updatedAt,
+            stateDirMtimeNs: dirMtimeNs,
+            ...(stateFileMtimeNs !== undefined ? { stateFileMtimeNs } : {}),
+            summary,
+          },
+        }
         : {}),
     };
     await this.core.base.ensureDir(this.dir);
@@ -388,7 +502,6 @@ export class RunSummaryIndex<TSnapshot extends RunSnapshotBase, TSummary = unkno
       await fh.chmod(0o600);
       if (this.tornTail && this.cursor) await fh.truncate(this.cursor.offset);
       await fh.write(line, this.tornTail && this.cursor ? this.cursor.offset : null, 'utf8');
-      await fh.sync();
       const stat = await fh.stat({ bigint: true });
       this.cursor = { dev: String(stat.dev), ino: String(stat.ino), offset: Number(stat.size) };
     } finally {
@@ -421,7 +534,96 @@ export class RunSummaryIndex<TSnapshot extends RunSnapshotBase, TSummary = unkno
     await this.recordCommitted(null, runId);
   }
 
-  values(): ReadonlyArray<IndexedRunSummary<TSummary>> {
-    return Array.from(this.entries.values());
+  get size(): number {
+    return this.entries.size;
+  }
+
+  /** 不物化数组的迭代器：调用方可流式过滤/聚合，避免全量 Map → Array 拷贝。 */
+  iterate(): IterableIterator<IndexedRunSummary<TSummary>> {
+    return this.entries.values();
+  }
+
+  /**
+   * 排序感知查询：total 单遍谓词计数；带 limit 时额外内存只与 page window（offset+limit）相关，
+   * 不随 Run 总数增长（有 compare 用大小为 window 的最大堆保留最优前 window 条，无 compare 流式跳过 offset）。
+   */
+  query<T = TSummary>(options: SummaryQueryOptions<T> = {}): { items: IndexedRunSummary<T>[]; total: number } {
+    // 索引 Codec 的 TSummary 与调用方查询类型一致（如 WorkUnitRunSummary）；泛型仅是让调用方免二次断言
+    const entries = this.entries.values() as unknown as IterableIterator<IndexedRunSummary<T>>;
+    const filter = options.filter;
+    const compare = options.compare;
+    const offset = Math.max(0, Math.floor(options.offset ?? 0));
+    const limit = options.limit === undefined ? undefined : Math.max(0, Math.floor(options.limit));
+    if (limit === 0) {
+      let total = 0;
+      if (!filter) {
+        total = this.entries.size;
+      } else {
+        for (const entry of entries) if (filter(entry)) total++;
+      }
+      return { items: [], total };
+    }
+    if (compare && limit !== undefined) {
+      const window = offset + limit;
+      const heap: IndexedRunSummary<T>[] = [];
+      const worse = (a: IndexedRunSummary<T>, b: IndexedRunSummary<T>) => compare(a, b) > 0;
+      const siftUp = (index: number) => {
+        let i = index;
+        while (i > 0) {
+          const parent = (i - 1) >> 1;
+          if (!worse(heap[i], heap[parent])) break;
+          [heap[i], heap[parent]] = [heap[parent], heap[i]];
+          i = parent;
+        }
+      };
+      const siftDown = (index: number) => {
+        let i = index;
+        for (;;) {
+          const left = i * 2 + 1;
+          const right = left + 1;
+          let worst = i;
+          if (left < heap.length && worse(heap[left], heap[worst])) worst = left;
+          if (right < heap.length && worse(heap[right], heap[worst])) worst = right;
+          if (worst === i) break;
+          [heap[i], heap[worst]] = [heap[worst], heap[i]];
+          i = worst;
+        }
+      };
+      let total = 0;
+      for (const entry of entries) {
+        if (filter && !filter(entry)) continue;
+        total++;
+        if (window === 0) continue;
+        if (heap.length < window) {
+          heap.push(entry);
+          siftUp(heap.length - 1);
+        } else if (worse(heap[0], entry)) {
+          heap[0] = entry;
+          siftDown(0);
+        }
+      }
+      heap.sort(compare);
+      return { items: heap.slice(offset, offset + limit), total };
+    }
+    if (limit !== undefined) {
+      const items: IndexedRunSummary<T>[] = [];
+      let total = 0;
+      for (const entry of entries) {
+        if (filter && !filter(entry)) continue;
+        if (total >= offset && total < offset + limit) items.push(entry);
+        total++;
+      }
+      return { items, total };
+    }
+    const items: IndexedRunSummary<T>[] = [];
+    if (filter) {
+      for (const entry of entries) if (filter(entry)) items.push(entry);
+    } else {
+      for (const entry of entries) items.push(entry);
+    }
+    if (compare) items.sort(compare);
+    const total = items.length;
+    const sliced = offset > 0 ? items.slice(offset) : items;
+    return { items: sliced, total };
   }
 }

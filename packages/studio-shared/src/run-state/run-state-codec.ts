@@ -60,6 +60,13 @@ export function validateRunSnapshot<TSnapshot extends RunSnapshotBase>(
       if (item.workUnitId !== undefined && item.workUnitId !== runId) {
         throw new RunStateValidationError(sourcePath, `assignment.workUnitId (${String(item.workUnitId)}) !== runId`);
       }
+      for (const key of [
+        'provider', 'sessionId', 'cliSessionId', 'worktreePath', 'worktreeBranch', 'worktreeBaseBranch', 'worktreeBaseRepo',
+      ] as const) {
+        if (item[key] !== undefined && typeof item[key] !== 'string') {
+          throw new RunStateValidationError(sourcePath, `assignment.${key} must be a string`);
+        }
+      }
     }
     if (typeof value.currentAssignmentId === 'string' && value.assignments.length > 0
       && !value.assignments.some(item => isRecord(item) && item.id === value.currentAssignmentId)) {
@@ -134,7 +141,8 @@ export function validateRunSnapshot<TSnapshot extends RunSnapshotBase>(
     const receipt = delivery && isRecord(delivery) ? delivery.mergeReceipt : undefined;
     if (!isRecord(delivery)
       || (intent !== undefined && (!isRecord(intent) || typeof intent.id !== 'string'
-        || !['queued', 'running', 'failed', 'succeeded'].includes(String(intent.state))))
+        || (intent.state !== undefined && !['queued', 'running', 'failed', 'succeeded'].includes(String(intent.state)))))
+      || (delivery.mergeStage !== undefined && !['none', 'queued', 'running', 'succeeded', 'failed', 'conflict'].includes(String(delivery.mergeStage)))
       || (receipt !== undefined && (!isRecord(receipt) || typeof receipt.merged !== 'boolean' || !isRecord(receipt.verification)))) {
       throw new RunStateValidationError(sourcePath, 'invalid delivery partition');
     }
@@ -180,6 +188,7 @@ export function emptyRunHistoryWatermarks(): RunHistoryWatermarks {
     attempts: { offset: 0, count: 0 },
     steps: { offset: 0, count: 0 },
     receipts: { offset: 0, count: 0 },
+    activities: { offset: 0, count: 0 },
   };
 }
 

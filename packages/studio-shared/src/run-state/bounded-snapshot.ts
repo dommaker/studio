@@ -51,6 +51,27 @@ type AttemptRow = {
   evidence?: unknown[];
 };
 
+type StepRow = {
+  id: string;
+  assignmentId?: string;
+  action?: string;
+};
+
+const PROGRESS_ACTIONS = new Set(['progress', 'complete']);
+
+/**
+ * M5-3：步骤进展唯一正本是 StepRecord。某 Attempt 只要已有带 action 的 StepRecord，就只按该
+ * Attempt 的 progress/complete StepRecord 计数；没有任何 StepRecord，或旧 v12 记录全部不带
+ * action 时，才回退旧 Assignment 字段。
+ */
+function countAttemptProgress(assignment: AttemptRow | undefined, stepRecords: readonly StepRow[] | undefined): number {
+  if (!assignment) return 0;
+  const own = (stepRecords ?? []).filter(record => record.assignmentId === assignment.id);
+  const withAction = own.filter(record => record.action !== undefined);
+  if (withAction.length === 0) return assignment.progressTotal ?? assignment.progress?.length ?? 0;
+  return withAction.filter(record => record.action !== undefined && PROGRESS_ACTIONS.has(record.action)).length;
+}
+
 type EffectRow = { id: string; status: string };
 
 type ReceiptRow = {
@@ -70,21 +91,21 @@ function boundInlineAttempt<T extends { id: string; attempt: number; status: str
   };
 }
 
-function attemptCounts(assignment: AttemptRow | undefined) {
+function attemptCounts(assignment: AttemptRow | undefined, stepRecords: readonly StepRow[] | undefined) {
   return {
     tokenCount: assignment?.tokenCount ?? 0,
     transcriptCount: assignment?.transcriptCount ?? 0,
-    progressCount: assignment?.progressTotal ?? assignment?.progress?.length ?? 0,
+    progressCount: countAttemptProgress(assignment, stepRecords),
     evidenceCount: assignment?.evidence?.length ?? 0,
   };
 }
 
-function summarizeAttempts(assignments: readonly AttemptRow[]): BoundedAttemptSummary {
+function summarizeAttempts(assignments: readonly AttemptRow[], stepRecords: readonly StepRow[]): BoundedAttemptSummary {
   const totals = { tokenCount: 0, transcriptCount: 0, progressCount: 0, evidenceCount: 0 };
   let maxAttempt = 0;
   for (const assignment of assignments) {
     if (assignment.attempt > maxAttempt) maxAttempt = assignment.attempt;
-    const counts = attemptCounts(assignment);
+    const counts = attemptCounts(assignment, stepRecords);
     totals.tokenCount += counts.tokenCount;
     totals.transcriptCount += counts.transcriptCount;
     totals.progressCount += counts.progressCount;
@@ -109,10 +130,11 @@ function foldAttemptSummary(
   nextAssignments: AttemptRow[],
   nextCurrent: AttemptRow | undefined,
   watermarks: RunHistoryWatermarks,
+  stepRecords: readonly StepRow[],
 ): BoundedAttemptSummary {
   const prevSummary = previous?.attemptSummary;
   if (!previous || !prevSummary) {
-    const full = summarizeAttempts(nextAssignments);
+    const full = summarizeAttempts(nextAssignments, stepRecords);
     return {
       ...full,
       count: Math.max(full.count, watermarks.attempts.count + (nextCurrent ? 1 : 0)),
@@ -122,14 +144,18 @@ function foldAttemptSummary(
   const prevInline = previous.currentAssignmentId
     ? (previous.assignments ?? []).find(a => a.id === previous.currentAssignmentId)
     : undefined;
-  const prevCounts = attemptCounts(prevInline);
-  const nextCounts = attemptCounts(nextCurrent);
+  // bounded-update 的 stepRecords 是本批增量；上一份有界快照不保留历史 StepRecord，因此旧内联的
+  // StepRecord 贡献已在 prevSummary 里，只扣它可能残留的 legacy 字段贡献。
+  const previousRecords = previous.stepRecords ?? [];
+  const nextRecords = [...previousRecords, ...stepRecords];
+  const prevCounts = attemptCounts(prevInline, previousRecords);
+  const nextCounts = attemptCounts(nextCurrent, nextRecords);
   const isNewCurrent = Boolean(nextCurrent && nextCurrent.id !== previous.currentAssignmentId);
   // 换新/清空当前轮次时，退休轮次的最终值已离开内联槽位：累计 = 旧摘要 - 旧内联 + 退休最终值 + 新当前值
   const retiredInline = isNewCurrent || (!nextCurrent && previous.currentAssignmentId)
     ? (nextAssignments.find(a => a.id === previous.currentAssignmentId) ?? prevInline)
     : undefined;
-  const retiredCounts = attemptCounts(retiredInline);
+  const retiredCounts = attemptCounts(retiredInline, nextRecords);
   return {
     count: prevSummary.count + (isNewCurrent ? 1 : 0),
     maxAttempt: Math.max(prevSummary.maxAttempt, nextCurrent?.attempt ?? 0),
@@ -146,6 +172,7 @@ function foldAttemptSummary(
 type TSnapshotLike = {
   currentAssignmentId?: string | null;
   assignments?: readonly AttemptRow[];
+  stepRecords?: readonly StepRow[];
   effects?: readonly EffectRow[];
   attemptSummary?: BoundedAttemptSummary;
   effectSummary?: BoundedEffectSummary;
@@ -225,7 +252,7 @@ export interface BoundedHistoryDelta {
  *   steps/receipts 按已提交 count 截取前缀增量；摘要从完整输入重算。
  */
 export function splitBoundedSnapshot<
-  TSnapshot extends RunSnapshotBase & { stepRecords?: Array<{ id: string }> },
+  TSnapshot extends RunSnapshotBase & { stepRecords?: StepRow[] },
 >(
   snapshot: TSnapshot,
   context: RunSnapshotSplitContext,
@@ -278,8 +305,8 @@ export function splitBoundedSnapshot<
       ...(receipts.length === 0 && snapshot.effectReceipts ? { effectReceipts: [] } : {}),
       ...(snapshot.assignments ? { assignments: current ? [boundInlineAttempt(current)] : [] } : {}),
       attemptSummary: mode === 'full-snapshot'
-        ? summarizeAttempts(assignments)
-        : foldAttemptSummary(prev, assignments, current, watermarks),
+        ? summarizeAttempts(assignments, stepRecords)
+        : foldAttemptSummary(prev, assignments, current, watermarks, stepRecords),
       ...(snapshot.effects ? { effects: boundTerminalEffects(effects) } : {}),
       effectSummary: mode === 'full-snapshot'
         ? summarizeEffects(effects)
@@ -308,10 +335,11 @@ export function foldVersionedEntries<T extends { id: string }>(entries: readonly
   return order.map(id => byId.get(id)!);
 }
 
-export function joinBoundedSnapshot<TSnapshot extends RunSnapshotBase & { stepRecords?: Array<{ id: string }> }>(
+export function joinBoundedSnapshot<TSnapshot extends RunSnapshotBase & { stepRecords?: StepRow[] }>(
   persisted: TSnapshot & BoundedSnapshotExtras,
-  history: { attempts: ReadonlyArray<{ id: string }>; steps: ReadonlyArray<{ id: string }>; receipts: ReadonlyArray<{ id: string }> },
+  history: { attempts: ReadonlyArray<{ id: string }>; steps: ReadonlyArray<{ id: string }>; receipts: ReadonlyArray<{ id: string }>; activities?: ReadonlyArray<{ id: string }> },
 ): TSnapshot {
+  // activities 历史只服务活动读口（event-log/Overview），不参与业务快照重组，此处显式忽略。
   const { attemptSummary: _attempts, effectSummary: _effects, receiptSummary: _receipts, ...rest } = persisted;
   const inline = persisted.assignments ?? [];
   const foldedAttempts = foldVersionedEntries(history.attempts);

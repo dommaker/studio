@@ -85,14 +85,17 @@ afterEach(() => {
 });
 
 describe('v13 有界 RunState 显式迁移与最低版本闸门', () => {
-  it('全新数据区正常路径自动建链到 v13，CURRENT/MIN 均为 13', async () => {
+  it('全新数据区正常路径自动建链到当前版本（v16），CURRENT/MIN 均为 16', async () => {
     const root = mkRoot();
     const result = await runMigrations(root);
-    expect(CURRENT_SCHEMA_VERSION).toBe(13);
-    expect(MIN_SUPPORTED_SCHEMA_VERSION).toBe(13);
-    expect(result.toVersion).toBe(13);
+    expect(CURRENT_SCHEMA_VERSION).toBe(17);
+    expect(MIN_SUPPORTED_SCHEMA_VERSION).toBe(17);
+    expect(result.toVersion).toBe(17);
     expect(result.applied).toContain('v13-bounded-run-state');
-    expect(await readSchemaVersion(root)).toBe(13);
+    expect(result.applied).toContain('v14-activity-history');
+    expect(result.applied).toContain('v15-assignment-identity');
+    expect(result.applied).toContain('v16-attempt-hot-data');
+    expect(await readSchemaVersion(root)).toBe(17);
   });
 
   it('v12 存量区正常启动 fail-closed 指向 studio migrate；显式迁移拆分历史、保留 revision/updatedAt 且重组等价', async () => {
@@ -106,9 +109,9 @@ describe('v13 有界 RunState 显式迁移与最低版本闸门', () => {
     expect(err.backupPaths).toEqual([]);
 
     const migrated = await runMigrationsExplicitly(root);
-    expect(migrated.applied).toEqual(['v13-bounded-run-state']);
+    expect(migrated.applied).toEqual(['v13-bounded-run-state', 'v14-activity-history', 'v15-assignment-identity', 'v16-attempt-hot-data', 'v17-merge-lifecycle']);
     expect(migrated.backupPaths.some(p => p.includes('data.bak-'))).toBe(true);
-    expect(await readSchemaVersion(root)).toBe(13);
+    expect(await readSchemaVersion(root)).toBe(17);
 
     const raw = JSON.parse(fs.readFileSync(stateFile(root), 'utf8'));
     expect(raw.revision).toBe(1);
@@ -159,7 +162,7 @@ describe('v13 有界 RunState 显式迁移与最低版本闸门', () => {
     fs.writeFileSync(path.join(root, 'data', 'manifest.json'), JSON.stringify({ schemaVersion: 12, updatedAt: NOW }));
     await seedV12Run(root, 'run-2');
     const resumed = await runMigrationsExplicitly(root);
-    expect(resumed.applied).toEqual(['v13-bounded-run-state']);
+    expect(resumed.applied).toEqual(['v13-bounded-run-state', 'v14-activity-history', 'v15-assignment-identity', 'v16-attempt-hot-data', 'v17-merge-lifecycle']);
     expect(fs.readFileSync(stateFile(root), 'utf8')).toBe(migratedBytes);
     expect(fs.readFileSync(path.join(path.dirname(stateFile(root)), 'steps.jsonl'), 'utf8')).toBe(stepsBytes);
 
@@ -184,8 +187,8 @@ describe('v13 有界 RunState 显式迁移与最低版本闸门', () => {
     fs.writeFileSync(path.join(root, 'data', 'manifest.json'), JSON.stringify({ schemaVersion: 12, updatedAt: NOW }));
 
     const result = await runMigrationsExplicitly(root);
-    expect(result.applied).toEqual(['v13-bounded-run-state']);
-    expect(await readSchemaVersion(root)).toBe(13);
+    expect(result.applied).toEqual(['v13-bounded-run-state', 'v14-activity-history', 'v15-assignment-identity', 'v16-attempt-hot-data', 'v17-merge-lifecycle']);
+    expect(await readSchemaVersion(root)).toBe(17);
     const raw = JSON.parse(fs.readFileSync(stateFile(root, 'run-progress'), 'utf8'));
     expect(raw.snapshot.assignments[0].progress).toHaveLength(5);
     expect(raw.snapshot.assignments[0].progressTotal).toBe(7);

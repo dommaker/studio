@@ -6,8 +6,10 @@ import { createFileStoreCore } from '../file-io';
 import { foldVersionedEntries } from './bounded-snapshot';
 import {
   RunSummaryIndex,
+  type IndexedRunObservation,
   type IndexedRunSummary,
   type PersistentIndexOptions,
+  type SummaryQueryOptions,
 } from './run-summary-index';
 import {
   assertSafeRunId,
@@ -48,8 +50,11 @@ export interface RunStateStoreOptions<
   hooks?: AtomicWriteHooks;
   /** M3 可注入领域不变式校验（默认已做结构校验） */
   validateSnapshot?: (snapshot: unknown, runId: string) => asserts snapshot is TSnapshot;
-  /** ack 标记 processedAt 时压缩条目负载（如剥离大快照、保留派生消费游标所需摘要） */
-  compactProcessedOutbox?: (entry: RunOutboxEntry) => RunOutboxEntry;
+  /**
+   * M1（greenfield 反方改造）：ack 时把已处理条目提取为 activities 历史行（返回 null 表示该条目
+   * 不产生历史）。缺省 ack 仅把已处理条目移出 outbox，不追加历史。
+   */
+  processedActivityFromEntry?: (entry: RunOutboxEntry) => RunHistoryEntry | null;
   outboxProcessedRetentionMs?: number;
   outboxProcessedMaxEntries?: number;
   /** M2 可选：完整业务快照 ↔ 有界落盘快照 + JSONL 历史的集中拆分/重组 */
@@ -67,21 +72,40 @@ export interface CreateRunStateOptions<
   history?: RunHistoryBatch<THistory>;
   /** 在写锁内基于最新内存索引执行守卫；抛错则零写盘。 */
   guard?: (states: readonly RunState<TSnapshot>[]) => void;
+  /**
+   * M2：写锁内基于持久摘要索引流式执行守卫（不读/不克隆全部 state.json；需配置 persistentIndex）。
+   * 抛错零写盘；与 guard 同时提供时先执行本守卫。
+   */
+  guardSummaries?: (entries: Iterable<IndexedRunSummary<unknown>>) => void;
+  /**
+   * M6：写锁内、目标当前态已读且 CAS/fencing 已校验后执行的迁移守卫。
+   * 回调先按 current/next 做廉价判断，只有需要全量计数时才调用 listAll()
+   * （返回全部已提交 state，含目标旧态）；抛错零写盘。
+   */
+  guardTransition?: RunStateTransitionGuard<TSnapshot>;
 }
 
-export interface UpdateRunStateOptions {
+export type RunStateTransitionGuard<TSnapshot extends RunSnapshotBase = RunSnapshotBase> = (
+  current: TSnapshot | null,
+  next: TSnapshot,
+  listAll: () => Promise<readonly RunState<TSnapshot>[]>,
+) => void | Promise<void>;
+
+export interface UpdateRunStateOptions<TSnapshot extends RunSnapshotBase = RunSnapshotBase> {
   /** 缺省使用锁内读到的最新 revision；传入则严格校验 revision CAS。 */
   expectedRevision?: number;
   expectedAssignmentId?: string | null;
   /** true 时保留 draft.snapshot.updatedAt（如 touchUpdatedAt:false 的簿记写），仅 envelope 前进。 */
   preserveSnapshotUpdatedAt?: boolean;
   validate?: (next: RunState, current: RunState) => void;
+  /** M6：写锁内、mutator 已算出 next 后（历史追加/写盘前）执行的迁移守卫。 */
+  guardTransition?: RunStateTransitionGuard<TSnapshot>;
 }
 
 export interface UpdateWithHistoryOptions<
   TSnapshot extends RunSnapshotBase = RunSnapshotBase,
   THistory extends RunHistoryMap = RunHistoryMap,
-> extends UpdateRunStateOptions {
+> extends UpdateRunStateOptions<TSnapshot> {
   /** 同事务追加的历史批次；函数形式在写锁内基于最新已提交 state 计算 */
   history?: RunHistoryBatch<THistory> | ((current: Readonly<RunState<TSnapshot>>) => RunHistoryBatch<THistory> | null | undefined | Promise<RunHistoryBatch<THistory> | null | undefined>);
 }
@@ -96,6 +120,10 @@ export interface UpsertRunStateOptions<TSnapshot extends RunSnapshotBase = RunSn
   preserveSnapshotUpdatedAt?: boolean;
   buildOutbox?: (current: RunState<TSnapshot> | null, nextRevision: number) => readonly RunOutboxEntry[];
   guard?: (states: readonly RunState<TSnapshot>[]) => void;
+  /** M2：见 CreateRunStateOptions.guardSummaries。 */
+  guardSummaries?: (entries: Iterable<IndexedRunSummary<unknown>>) => void;
+  /** M6：见 CreateRunStateOptions.guardTransition。 */
+  guardTransition?: RunStateTransitionGuard<TSnapshot>;
 }
 
 async function isOrphanTempFile(filePath: string, fileName: string): Promise<boolean> {
@@ -131,7 +159,7 @@ export class RunStateStore<
   private readonly now: () => string;
   private readonly hooks?: AtomicWriteHooks;
   private readonly validateSnapshot?: (snapshot: unknown, runId: string) => asserts snapshot is TSnapshot;
-  private readonly compactProcessedOutbox?: (entry: RunOutboxEntry) => RunOutboxEntry;
+  private readonly processedActivityFromEntry?: (entry: RunOutboxEntry) => RunHistoryEntry | null;
   private readonly outboxProcessedRetentionMs?: number;
   private readonly outboxProcessedMaxEntries?: number;
   private readonly snapshotCodec?: RunStateSnapshotCodec<TSnapshot, THistory>;
@@ -152,7 +180,7 @@ export class RunStateStore<
     this.now = options.now ?? (() => new Date().toISOString());
     this.hooks = options.hooks;
     this.validateSnapshot = options.validateSnapshot;
-    this.compactProcessedOutbox = options.compactProcessedOutbox;
+    this.processedActivityFromEntry = options.processedActivityFromEntry;
     this.outboxProcessedRetentionMs = options.outboxProcessedRetentionMs;
     this.outboxProcessedMaxEntries = options.outboxProcessedMaxEntries;
     this.snapshotCodec = options.snapshotCodec;
@@ -408,13 +436,13 @@ export class RunStateStore<
   private async withWriteLock<T>(fn: () => Promise<T>): Promise<T> {
     if (this.lockDir === false) {
       const result = await fn();
-      this.cacheStamp = await this.directoryStamp();
+      // 未建立读缓存时（迁移/批处理写场景）不必每写一次就全量采样目录代际：下次读取会整体重建。
+      if (this.cacheReady) this.cacheStamp = await this.directoryStamp();
+      else this.cacheStamp = null;
       return result;
     }
     return this.ctx.base.withLock(this.lockDir, async () => {
-      if (this.summaryIndex?.requiresReconcile) {
-        await this.summaryIndex.reconcile(await this.collectPersistedWithStamps());
-      }
+      if (this.summaryIndex?.requiresReconcile) await this.reconcileSummaryIndexLocked();
       const result = await fn();
       // 仍在跨进程锁内取样代际：放锁后他进程写入不会被误标为本缓存已见
       this.cacheStamp = await this.directoryStamp();
@@ -424,22 +452,114 @@ export class RunStateStore<
     });
   }
 
-  private async collectPersistedWithStamps(): Promise<Array<{ state: RunState<TSnapshot>; dirMtimeNs: string }>> {
+  private async listRunIds(): Promise<string[]> {
     let entries: fs.Dirent[] = [];
     try {
       entries = await fs.promises.readdir(this.runsDir, { withFileTypes: true });
     } catch (error) {
       if (!(error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT')) throw error;
     }
-    const result: Array<{ state: RunState<TSnapshot>; dirMtimeNs: string }> = [];
+    return entries.filter(e => e.isDirectory() && !e.name.startsWith('.')).map(e => e.name);
+  }
+
+  /**
+   * 只列 runs/ 与各 Run 目录/state.json 的 mtime（不读 state 内容），供增量启动与崩溃窗口对账定位变化 Run。
+   * 同时清理孤儿 state.json.tmp-*（保留活进程临时文件）。
+   */
+  private async observeRunsForIndex(): Promise<{ stamp: string; observations: IndexedRunObservation[] }> {
+    let entries: fs.Dirent[] = [];
+    try {
+      entries = await fs.promises.readdir(this.runsDir, { withFileTypes: true });
+    } catch (error) {
+      if (!(error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT')) throw error;
+    }
+    const observations: IndexedRunObservation[] = [];
     for (const entry of entries) {
       if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
-      const state = await this.readPersisted(entry.name);
-      if (!state) continue;
-      const dirStat = await fs.promises.stat(path.join(this.runsDir, entry.name), { bigint: true });
-      result.push({ state, dirMtimeNs: String(dirStat.mtimeNs) });
+      const dir = path.join(this.runsDir, entry.name);
+      let files: string[];
+      try {
+        files = await fs.promises.readdir(dir);
+      } catch (error) {
+        if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') continue;
+        throw error;
+      }
+      for (const file of files) {
+        if (file.startsWith('state.json.tmp-') && await isOrphanTempFile(path.join(dir, file), file)) {
+          await fs.promises.unlink(path.join(dir, file)).catch(() => {});
+        }
+      }
+      let stateStat: fs.BigIntStats;
+      try {
+        stateStat = await fs.promises.stat(path.join(dir, 'state.json'), { bigint: true });
+      } catch (error) {
+        if (error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT') continue;
+        throw error;
+      }
+      const dirStat = await fs.promises.stat(dir, { bigint: true });
+      observations.push({
+        runId: entry.name,
+        dirMtimeNs: String(dirStat.mtimeNs),
+        stateFileMtimeNs: String(stateStat.mtimeNs),
+      });
     }
-    return result;
+    return { stamp: await this.directoryStamp(), observations };
+  }
+
+  private async reconcileSummaryIndexLocked(): Promise<void> {
+    if (!this.summaryIndex) return;
+    const { observations } = await this.observeRunsForIndex();
+    await this.summaryIndex.reconcileIncremental(observations, runId => this.readPersisted(runId));
+  }
+
+  private async ensureSummaryIndexFresh(): Promise<void> {
+    if (!this.summaryIndex) throw new Error('persistentIndex is not configured');
+    const readPersisted = (runId: string) => this.readPersisted(runId);
+    const sync = async () => {
+      if (this.summaryIndex!.requiresReconcile) {
+        await this.reconcileSummaryIndexLocked();
+      } else {
+        await this.summaryIndex!.ensureFresh(readPersisted, () => this.listRunIds());
+      }
+    };
+    if (!this.summaryIndex.isLoaded || this.summaryIndex.requiresReconcile) {
+      // 索引重建或死锁回收后的对账属于写操作，统一在跨进程写锁内执行，杜绝读侧竞争写
+      if (this.lockDir === false) await sync();
+      else await this.ctx.base.withLock(this.lockDir, sync);
+    } else {
+      await this.summaryIndex.ensureFresh(readPersisted, () => this.listRunIds());
+    }
+  }
+
+  /**
+   * 写锁内 guardTransition 专用：同步摘要索引后返回条目，避免每次迁移校验全量裸读 state.json。
+   * 只能在 RunStateStore 写锁内调用（guardTransition 回调的调用时序即满足）。
+   */
+  async listGuardSummaryEntries<T = unknown>(): Promise<ReadonlyArray<IndexedRunSummary<T>>> {
+    if (!this.summaryIndex) throw new Error('persistentIndex is not configured');
+    await this.syncSummaryIndexForGuard();
+    return Array.from(this.summaryIndex.iterate()) as ReadonlyArray<IndexedRunSummary<T>>;
+  }
+
+  /** 写锁内：把跨进程写入与崩溃窗口同步进摘要索引，供 guardSummaries 看到最新全集（健康路径仅 stat changes.jsonl）。 */
+  private async syncSummaryIndexForGuard(): Promise<void> {
+    if (!this.summaryIndex) throw new Error('persistentIndex is not configured');
+    if (this.summaryIndex.requiresReconcile) {
+      await this.reconcileSummaryIndexLocked();
+      return;
+    }
+    await this.summaryIndex.ensureFresh(runId => this.readPersisted(runId), () => this.listRunIds());
+  }
+
+  /** guard 兼容路径：逐个裸读 state（不深克隆、不填缓存），供未配置索引或过渡调用方保持原有全量守卫语义。 */
+  private async readAllPersistedForGuard(): Promise<readonly RunState<TSnapshot>[]> {
+    const states: RunState<TSnapshot>[] = [];
+    for (const runId of await this.listRunIds()) {
+      if (!fs.existsSync(path.join(this.runsDir, runId, 'state.json'))) continue;
+      const state = await this.readPersisted(runId);
+      if (state) states.push(state);
+    }
+    return states;
   }
 
   private parse<T = RunState<TSnapshot>>(value: unknown, expectedRunId?: string, sourcePath?: string): T {
@@ -486,7 +606,7 @@ export class RunStateStore<
   private remember(joined: RunState<TSnapshot>, persisted: RunState<TSnapshot> = joined): void {
     this.cache.set(joined.runId, structuredClone(joined));
     this.persistedCache.set(persisted.runId, structuredClone(persisted));
-    this.cacheReady = true;
+    // 单条写不把部分缓存标记为全量就绪；全量读取（list/listBounded/scan）才置 cacheReady
     this.version += 1;
   }
 
@@ -525,14 +645,18 @@ export class RunStateStore<
     });
   }
 
-  /** 启动扫描 runs 下各 state.json 并重建内存索引（含已提交历史重组）；任一损坏即 fail-closed。 */
+  /**
+   * 启动扫描：非索引 store 全量读取并重建内存缓存（迁移对账/诊断）；配置持久索引时只增量对账，
+   * 仅读取新增/state.json mtime 变化/目录 mtime 前进/基线缺失或索引损坏需重建的 Run state，
+   * 返回本次实际读取的 state（零变化重启返回空数组）。
+   */
   async scan(): Promise<RunState<TSnapshot>[]> {
+    if (this.summaryIndex) return this.scanIncremental();
     for (let attempt = 0; attempt < 3; attempt++) {
       const before = await this.directoryStamp();
       const next = new Map<string, RunState<TSnapshot>>();
       const nextPersisted = new Map<string, RunState<TSnapshot>>();
       const states: RunState<TSnapshot>[] = [];
-      const persistedWithStamp: Array<{ state: RunState<TSnapshot>; dirMtimeNs: string }> = [];
       let entries: fs.Dirent[];
       try {
         entries = await fs.promises.readdir(this.runsDir, { withFileTypes: true });
@@ -551,11 +675,7 @@ export class RunStateStore<
         if (!fs.existsSync(path.join(dir, 'state.json'))) continue;
         const persisted = await this.readPersisted(entry.name);
         if (!persisted) continue;
-        const state = this.summaryIndex ? persisted : await this.joinPersisted(persisted, true);
-        if (this.summaryIndex) {
-          const dirStat = await fs.promises.stat(dir, { bigint: true });
-          persistedWithStamp.push({ state: persisted, dirMtimeNs: String(dirStat.mtimeNs) });
-        }
+        const state = await this.joinPersisted(persisted, true);
         nextPersisted.set(persisted.runId, structuredClone(persisted));
         next.set(state.runId, structuredClone(state));
         states.push(state);
@@ -564,13 +684,6 @@ export class RunStateStore<
       if (before !== after) {
         if (attempt < 2) continue;
         throw new RunStateValidationError(this.runsDir, 'scan could not obtain a consistent snapshot after 3 attempts');
-      }
-      if (this.summaryIndex) {
-        if (this.lockDir === false) {
-          await this.summaryIndex.reconcile(persistedWithStamp);
-        } else {
-          await this.ctx.base.withLock(this.lockDir, () => this.summaryIndex!.reconcile(persistedWithStamp));
-        }
       }
       this.cache = next;
       this.persistedCache = nextPersisted;
@@ -582,41 +695,66 @@ export class RunStateStore<
     throw new RunStateValidationError(this.runsDir, 'scan failed to complete');
   }
 
+  private async scanIncremental(): Promise<RunState<TSnapshot>[]> {
+    const attempt = async (): Promise<RunState<TSnapshot>[]> => {
+      for (let round = 0; round < 3; round++) {
+        const before = await this.directoryStamp();
+        const { stamp, observations } = await this.observeRunsForIndex();
+        if (before !== stamp) {
+          if (round < 2) continue;
+          throw new RunStateValidationError(this.runsDir, 'scan could not obtain a consistent snapshot after 3 attempts');
+        }
+        const states = await this.summaryIndex!.reconcileIncremental(
+          observations,
+          runId => this.readPersisted(runId),
+        );
+        this.cacheReady = false;
+        this.cacheStamp = null;
+        this.version += 1;
+        return states;
+      }
+      throw new RunStateValidationError(this.runsDir, 'scan failed to complete');
+    };
+    if (this.lockDir === false) return attempt();
+    return this.ctx.base.withLock(this.lockDir, attempt, undefined, {
+      onStaleReclaimed: () => this.summaryIndex?.markNeedsReconcile(),
+    });
+  }
+
   /**
    * 全量历史重组列表：逐 Run 读取并 join 全部三类 JSONL，成本随历史总量增长。
    * 仅限迁移对账、冷启动诊断等低频冷调用；热路径列表/观测请用 listBounded() 或 listIndexedSummaries()。
    */
   async list(filter?: (state: RunState<TSnapshot>) => boolean): Promise<RunState<TSnapshot>[]> {
     const stamp = await this.directoryStamp();
-    if (!this.cacheReady || stamp !== this.cacheStamp) await this.scan();
+    if (!this.cacheReady || stamp !== this.cacheStamp) {
+      if (this.summaryIndex) await this.loadAllPersisted();
+      else await this.scan();
+    }
     const persisted = Array.from(this.persistedCache.values());
     const all = this.snapshotCodec ? await Promise.all(persisted.map(state => this.joinPersisted(state))) : persisted;
     const matched = filter ? all.filter(filter) : all;
     return structuredClone(matched);
   }
 
+  /** 全量裸读所有 Run 的有界 state 并刷新缓存（只用于显式全量列表/守卫兼容路径，不在热路径逐 Run 调用）。 */
+  private async loadAllPersisted(): Promise<void> {
+    const persisted = new Map<string, RunState<TSnapshot>>();
+    for (const runId of await this.listRunIds()) {
+      if (!fs.existsSync(path.join(this.runsDir, runId, 'state.json'))) continue;
+      const state = await this.readPersisted(runId);
+      if (state) persisted.set(state.runId, structuredClone(state));
+    }
+    this.persistedCache = persisted;
+    this.cache = new Map(persisted);
+    this.cacheReady = true;
+    this.cacheStamp = await this.directoryStamp();
+  }
+
   /** 只读有界落盘快照的列表（不读 JSONL 历史）；跨进程代际变化同步刷新缓存，不污染后续 list() 新鲜度。 */
   async listBounded(filter?: (state: RunState<TSnapshot>) => boolean): Promise<RunState<TSnapshot>[]> {
     const stamp = await this.directoryStamp();
-    if (!this.cacheReady || stamp !== this.cacheStamp) {
-      const persisted = new Map<string, RunState<TSnapshot>>();
-      let entries: fs.Dirent[] = [];
-      try {
-        entries = await fs.promises.readdir(this.runsDir, { withFileTypes: true });
-      } catch (error) {
-        if (!(error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT')) throw error;
-      }
-      for (const entry of entries) {
-        if (!entry.isDirectory() || entry.name.startsWith('.')) continue;
-        if (!fs.existsSync(path.join(this.runsDir, entry.name, 'state.json'))) continue;
-        const state = await this.readPersisted(entry.name);
-        if (state) persisted.set(state.runId, structuredClone(state));
-      }
-      this.persistedCache = persisted;
-      this.cache = new Map(persisted);
-      this.cacheReady = true;
-      this.cacheStamp = await this.directoryStamp();
-    }
+    if (!this.cacheReady || stamp !== this.cacheStamp) await this.loadAllPersisted();
     const all = Array.from(this.persistedCache.values());
     return structuredClone(filter ? all.filter(filter) : all);
   }
@@ -625,33 +763,27 @@ export class RunStateStore<
   async listIndexedSummaries<T = unknown>(
     filter?: (entry: IndexedRunSummary<T>) => boolean,
   ): Promise<ReadonlyArray<IndexedRunSummary<T>>> {
-    if (!this.summaryIndex) throw new Error('persistentIndex is not configured');
-    const readPersisted = (runId: string) => this.readPersisted(runId);
-    const listRunIds = async () => {
-      let entries: fs.Dirent[] = [];
-      try {
-        entries = await fs.promises.readdir(this.runsDir, { withFileTypes: true });
-      } catch (error) {
-        if (!(error && typeof error === 'object' && 'code' in error && error.code === 'ENOENT')) throw error;
-      }
-      return entries.filter(e => e.isDirectory() && !e.name.startsWith('.')).map(e => e.name);
-    };
-    if (!this.summaryIndex.isLoaded || this.summaryIndex.requiresReconcile) {
-      // 索引重建或死锁回收后的对账属于写操作，统一在跨进程写锁内执行，杜绝读侧竞争写
-      const run = async () => {
-        if (this.summaryIndex!.requiresReconcile) {
-          await this.summaryIndex!.reconcile(await this.collectPersistedWithStamps());
-        } else {
-          await this.summaryIndex!.ensureFresh(readPersisted, listRunIds);
-        }
-      };
-      if (this.lockDir === false) await run();
-      else await this.ctx.base.withLock(this.lockDir, run);
-    } else {
-      await this.summaryIndex.ensureFresh(readPersisted, listRunIds);
-    }
-    const all = this.summaryIndex.values() as ReadonlyArray<IndexedRunSummary<T>>;
-    return filter ? all.filter(filter) : all;
+    await this.ensureSummaryIndexFresh();
+    return this.summaryIndex!.query<T>({ ...(filter ? { filter } : {}) }).items;
+  }
+
+  /** 流式迭代摘要索引（不物化全量数组；调用方自行聚合/过滤）。 */
+  async *iterateIndexedSummaries<T = unknown>(): AsyncGenerator<IndexedRunSummary<T>, void, void> {
+    await this.ensureSummaryIndexFresh();
+    yield* this.summaryIndex!.iterate() as IterableIterator<IndexedRunSummary<T>>;
+  }
+
+  /** 排序感知分页查询：total 线性谓词计数，带 limit 时额外内存与页窗口相关、不随 Run 总数增长。 */
+  async queryIndexedSummaries<T = unknown>(
+    options: SummaryQueryOptions<T> = {},
+  ): Promise<{ items: IndexedRunSummary<T>[]; total: number }> {
+    await this.ensureSummaryIndexFresh();
+    return this.summaryIndex!.query<T>(options);
+  }
+
+  async countIndexedSummaries(): Promise<number> {
+    await this.ensureSummaryIndexFresh();
+    return this.summaryIndex!.size;
   }
 
   async create(snapshot: TSnapshot, options: CreateRunStateOptions<TSnapshot, THistory> = {}): Promise<RunState<TSnapshot>> {
@@ -660,7 +792,11 @@ export class RunStateStore<
       const filePath = this.statePath(snapshot.id);
       const existing = await this.readPersisted(snapshot.id);
       if (existing) throw new RunStateConflictError(snapshot.id, 'already-exists');
-      if (options.guard) options.guard(await this.listBounded());
+      if (options.guardSummaries) {
+        await this.syncSummaryIndexForGuard();
+        options.guardSummaries(this.summaryIndex!.iterate());
+      }
+      if (options.guard) options.guard(await this.readAllPersistedForGuard());
       const timestamp = this.now();
       const snapshotUpdatedAt = snapshot.updatedAt || timestamp;
       const baseWatermarks = emptyRunHistoryWatermarks();
@@ -675,6 +811,7 @@ export class RunStateStore<
         snapshot: validateRunSnapshot({ ...split.snapshot, updatedAt: snapshotUpdatedAt }, snapshot.id, filePath),
         outbox: structuredClone(Array.from(options.outbox ?? [])),
       };
+      await options.guardTransition?.(null, state.snapshot, () => this.readAllPersistedForGuard());
       const { watermarks, appended } = await this.appendHistoryBatch(
         snapshot.id,
         this.mergeHistoryBatches(split.history, options.history),
@@ -695,7 +832,7 @@ export class RunStateStore<
   async update(
     runId: string,
     mutator: (current: Readonly<RunState<TSnapshot>>) => RunStateDraft<TSnapshot> | null,
-    options: UpdateRunStateOptions = {},
+    options: UpdateRunStateOptions<TSnapshot> = {},
   ): Promise<RunState<TSnapshot> | null> {
     return this.updateWithHistory(runId, mutator, options);
   }
@@ -728,6 +865,7 @@ export class RunStateStore<
         ? this.snapshotCodec.split(current.snapshot, draft.snapshot, { mode: 'bounded-update', currentWatermarks: baseWatermarks })
         : { snapshot: draft.snapshot, history: undefined };
       const next = this.buildNextState(persisted, { ...draft, snapshot: split.snapshot }, options.preserveSnapshotUpdatedAt);
+      await options.guardTransition?.(persisted.snapshot, split.snapshot, () => this.readAllPersistedForGuard());
       const explicitBatch = typeof options.history === 'function' ? await options.history(current) : options.history;
       const mergedBatch = this.mergeHistoryBatches(split.history, explicitBatch);
       const { watermarks, appended } = await this.appendHistoryBatch(runId, mergedBatch, baseWatermarks, Boolean(explicitBatch));
@@ -788,6 +926,11 @@ export class RunStateStore<
     return this.readCommittedHistory(runId, capped);
   }
 
+  /**
+   * ack 已处理 outbox：锁内先把被 ack 条目提取的 activity 追加进 activities.jsonl 并 fsync，
+   * 再原子提交「移除已处理条目、推进 history.activities 水位」的新 state；未处理条目永远留在
+   * state outbox。崩溃于「append 已 fsync、state 未提交」窗口时，重试先按旧水位截断续写，不重复。
+   */
   async ackOutbox(runId: string, ids: readonly string[], options: { expectedRevision?: number } = {}): Promise<RunState<TSnapshot> | null> {
     assertSafeRunId(runId);
     const idSet = new Set(ids);
@@ -798,13 +941,18 @@ export class RunStateStore<
         throw new RunStateConflictError(runId, 'revision',
           { revision: options.expectedRevision }, { revision: persisted.revision });
       }
-      if (!persisted.outbox.some(entry => idSet.has(entry.id) && !entry.processedAt)) return this.joinPersisted(persisted);
+      const acked = persisted.outbox.filter(entry => idSet.has(entry.id) && !entry.processedAt);
+      if (acked.length === 0) return this.joinPersisted(persisted);
       const timestamp = this.now();
-      const outbox = this.pruneOutbox(persisted.outbox.map(entry =>
-        idSet.has(entry.id) && !entry.processedAt
-          ? this.compactProcessedOutbox?.({ ...entry, processedAt: timestamp }) ?? { ...entry, processedAt: timestamp }
-          : entry
-      ), Date.parse(timestamp));
+      const baseWatermarks = persisted.history ?? emptyRunHistoryWatermarks();
+      let activityBatch: RunHistoryBatch<THistory> | undefined;
+      if (this.processedActivityFromEntry) {
+        const activities = acked
+          .map(entry => this.processedActivityFromEntry!({ ...entry, processedAt: timestamp }))
+          .filter((row): row is RunHistoryEntry => row !== null);
+        if (activities.length > 0) activityBatch = { activities } as RunHistoryBatch<THistory>;
+      }
+      const { watermarks, appended } = await this.appendHistoryBatch(runId, activityBatch, baseWatermarks);
       const filePath = this.statePath(runId);
       const next: RunState<TSnapshot> = {
         schemaVersion: RUN_STATE_SCHEMA_VERSION,
@@ -812,8 +960,8 @@ export class RunStateStore<
         revision: persisted.revision + 1,
         updatedAt: timestamp,
         snapshot: persisted.snapshot,
-        outbox,
-        ...(persisted.history ? { history: structuredClone(persisted.history) } : {}),
+        outbox: persisted.outbox.filter(entry => !(idSet.has(entry.id) && !entry.processedAt)),
+        history: appended ? watermarks : structuredClone(baseWatermarks),
       };
       const validated = this.parse(next, runId, filePath);
       await this.ctx.base.writeJsonAtomic(filePath, validated, { hooks: this.hooks });
@@ -839,7 +987,11 @@ export class RunStateStore<
         throw new RunStateConflictError(snapshot.id, 'fencing',
           { assignmentId: options.expectedAssignmentId }, { assignmentId: persisted?.snapshot.currentAssignmentId });
       }
-      if (options.guard) options.guard(await this.listBounded());
+      if (options.guardSummaries) {
+        await this.syncSummaryIndexForGuard();
+        options.guardSummaries(this.summaryIndex!.iterate());
+      }
+      if (options.guard) options.guard(await this.readAllPersistedForGuard());
       const current = persisted;
       const timestamp = this.now();
       const snapshotUpdatedAt = (options.preserveSnapshotUpdatedAt ? snapshot.updatedAt : timestamp) || timestamp;
@@ -860,6 +1012,7 @@ export class RunStateStore<
         ),
         ...(persisted?.history ? { history: structuredClone(persisted.history) } : {}),
       };
+      await options.guardTransition?.(persisted?.snapshot ?? null, next.snapshot, () => this.readAllPersistedForGuard());
       const upsertHistory = await this.resolveAssumedCommitted(snapshot.id, split.assumedCommitted, baseWatermarks, split.history);
       const { watermarks, appended } = await this.appendHistoryBatch(snapshot.id, upsertHistory, baseWatermarks);
       if (appended) next.history = watermarks;

@@ -78,7 +78,7 @@ describe('v12 RunState 迁移', () => {
     expect(result.fromVersion).toBe(0);
     expect(result.toVersion).toBe(12);
     expect(result.applied).toContain('v12-workunit-run-state');
-    expect(CURRENT_SCHEMA_VERSION).toBe(13);
+    expect(CURRENT_SCHEMA_VERSION).toBe(17);
     expect(await readSchemaVersion(root)).toBe(12);
     expect(fs.statSync(path.join(root, 'data', 'workunits', 'runs')).mode & 0o777).toBe(0o700);
   });
@@ -329,6 +329,17 @@ runMigrationsExplicitly(root, {
   });
 });
 
+function seedAgentRegistry(root: string): void {
+  // v15 归属迁移按登记表把旧实例 id 映射回角色；固定语料里的旧 claim 用 instance-active
+  const dir = path.join(root, 'data', 'agents');
+  for (const id of ['instance-active', 'instance-done', 'instance-review', 'instance-waiting']) {
+    fs.mkdirSync(path.join(dir, id), { recursive: true });
+    fs.writeFileSync(path.join(dir, id, 'state.json'), JSON.stringify({ id, roleId: 'role-developer' }));
+  }
+  fs.mkdirSync(path.join(dir, 'role-developer'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'role-developer', 'profile.json'), JSON.stringify({ id: 'role-developer' }));
+}
+
 describe('M6 最低版本闸门（MIN_SUPPORTED_SCHEMA_VERSION）', () => {
   it('含 v11 代数据的数据区：正常路径 fail-closed 拒启并指向显式迁移，不备份、不动 manifest', async () => {
     const { root } = loadFixture('event-sourced');
@@ -382,13 +393,14 @@ describe('M6 最低版本闸门（MIN_SUPPORTED_SCHEMA_VERSION）', () => {
     expect(fs.existsSync(path.join(root, 'data', 'channels', 'c1.json'))).toBe(true);
   });
 
-  it('已迁移到当前版本（v13）的根不被闸门误伤：正常路径 no-op', async () => {
+  it('已迁移到当前版本（v17）的根不被闸门误伤：正常路径 no-op', async () => {
     const { root } = loadFixture('event-sourced');
+    seedAgentRegistry(root);
     await runMigrationsExplicitly(root);
 
     const result = await runMigrations(root);
-    expect(result.fromVersion).toBe(13);
-    expect(result.toVersion).toBe(13);
+    expect(result.fromVersion).toBe(17);
+    expect(result.toVersion).toBe(17);
     expect(result.applied).toEqual([]);
   });
 
@@ -399,13 +411,14 @@ describe('M6 最低版本闸门（MIN_SUPPORTED_SCHEMA_VERSION）', () => {
     expect(await readSchemaVersion(root)).toBe(MIN_SUPPORTED_SCHEMA_VERSION);
   });
 
-  it('显式迁移入口（studio migrate 语义）放行 v11 代数据并完整迁移至 v13', async () => {
+  it('显式迁移入口（studio migrate 语义）放行 v11 代数据并完整迁移至 v17', async () => {
     const { root, expected } = loadFixture('event-sourced');
+    seedAgentRegistry(root);
 
     const result = await runMigrationsExplicitly(root);
     expect(result.fromVersion).toBe(11);
-    expect(result.toVersion).toBe(13);
-    expect(result.applied).toEqual(['v12-workunit-run-state', 'v13-bounded-run-state']);
+    expect(result.toVersion).toBe(17);
+    expect(result.applied).toEqual(['v12-workunit-run-state', 'v13-bounded-run-state', 'v14-activity-history', 'v15-assignment-identity', 'v16-attempt-hot-data', 'v17-merge-lifecycle']);
     expect(result.backupPaths.length).toBeGreaterThan(0);
 
     const store = new RunStateStore({ dataDir: path.join(root, 'data'), lockDir: false });
