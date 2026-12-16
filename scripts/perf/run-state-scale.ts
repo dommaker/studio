@@ -58,18 +58,24 @@ export interface RunStateScaleReport {
   };
   /** 全部诊断指标：只记录观察值，不判红。 */
   phases: {
-    coldScan: { wallMs: number; rssBeforeMb: number; rssAfterMb: number; runCount: number };
+    coldScan: { wallMs: number; rssBeforeMb: number; rssAfterMb: number; runCount: number; stateReads: number; stateReadBytes: number };
     list: { coldMs: number; warm: Distribution; rssPeakMb: number };
     directoryStampProbe: Distribution & { note: string };
     serialUpdates: {
       ops: Distribution; lockWaitMs: Distribution;
       stateBytesWritten: number; logicalDeltaBytes: number; writeAmplification: number;
+      indexBytesWritten: number;
     };
     concurrentReadWrite: {
       reads: Distribution; writes: Distribution; lockWaitMs: Distribution;
       readCount: number; writeCount: number;
     };
-    restartRecovery: { scanMs: number; firstListMs: number; runCount: number; rssAfterMb: number };
+    restartRecovery: {
+      scanMs: number; firstListMs: number; runCount: number;
+      rssBeforeMb: number; rssAfterMb: number;
+      stateReads: number; stateReadBytes: number;
+    };
+    zeroChangeScan: { scanMs: number; stateReads: number; stateReadBytes: number; rssAfterMb: number };
     m3Index: {
       indexesBytes: number;
       warmSummaryList: Distribution;
@@ -145,13 +151,14 @@ async function directoryStampProbe(runsDir: string): Promise<number> {
 interface Spies {
   lockWaitMs: number[];
   runStateBytesWritten: number;
+  indexBytesWritten: number;
   install(core: { base: { withLock: Function; writeJsonAtomic: Function } }): void;
 }
 
-/** 包装 core.base 的 withLock / writeJsonAtomic，采集锁等待与 runs/ 目录写入字节（诊断用 spy）。 */
-export function createSpies(runsDirMarker: string): Spies {
+/** 包装 core.base 的 withLock / writeJsonAtomic，采集锁等待与 runs/ 目录、indexes/ 目录写入字节（诊断用 spy）。 */
+export function createSpies(runsDirMarker: string, indexDirMarker = `${path.sep}indexes${path.sep}`): Spies {
   const lockWaitMs: number[] = [];
-  const spies: Spies = { lockWaitMs, runStateBytesWritten: 0, install: () => {} };
+  const spies: Spies = { lockWaitMs, runStateBytesWritten: 0, indexBytesWritten: 0, install: () => {} };
   spies.install = (core: any) => {
     const withLock = core.base.withLock.bind(core.base);
     core.base.withLock = (lockDir: string, fn: () => Promise<unknown>, timeoutMs?: number, options?: unknown) => {
@@ -161,10 +168,9 @@ export function createSpies(runsDirMarker: string): Spies {
     const writeJsonAtomic = core.base.writeJsonAtomic.bind(core.base);
     core.base.writeJsonAtomic = (filePath: string, value: unknown, opts?: unknown) => {
       // 与 writeJsonAtomic 落盘序列化同口径（JSON.stringify(value, null, 2)），否则写入字节被低估。
-      if (String(filePath).includes(runsDirMarker)) {
-        spies.runStateBytesWritten += Buffer.byteLength(
-          typeof value === 'string' ? value : JSON.stringify(value, null, 2));
-      }
+      const bytes = Buffer.byteLength(typeof value === 'string' ? value : JSON.stringify(value, null, 2));
+      if (String(filePath).includes(runsDirMarker)) spies.runStateBytesWritten += bytes;
+      if (String(filePath).includes(indexDirMarker)) spies.indexBytesWritten += bytes;
       return writeJsonAtomic(filePath, value, opts);
     };
   };
@@ -175,6 +181,28 @@ async function timed(samples: number[], fn: () => Promise<unknown>): Promise<voi
   const start = performance.now();
   await fn();
   samples.push(performance.now() - start);
+}
+
+/** 包装 fs.promises.readFile，统计 runs/<runId>/state.json 的读取个数与字节数（M2 增量启动读量诊断）。 */
+async function spyStateReads<T>(runsDir: string, fn: () => Promise<T>): Promise<{ result: T; stateReads: number; stateReadBytes: number }> {
+  const realRead = fs.promises.readFile.bind(fs.promises);
+  let stateReads = 0;
+  let stateReadBytes = 0;
+  fs.promises.readFile = (async (target: fs.PathLike, options?: unknown) => {
+    const p = String(target);
+    const isState = path.dirname(path.dirname(p)) === runsDir && path.basename(p) === 'state.json';
+    const result = await realRead(target, options as never);
+    if (isState) {
+      stateReads++;
+      stateReadBytes += typeof result === 'string' ? Buffer.byteLength(result) : result.byteLength;
+    }
+    return result;
+  }) as typeof fs.promises.readFile;
+  try {
+    return { result: await fn(), stateReads, stateReadBytes };
+  } finally {
+    fs.promises.readFile = realRead;
+  }
 }
 
 async function httpJson(baseUrl: string, route: string, init?: RequestInit): Promise<any> {
@@ -256,15 +284,19 @@ export async function runRunStateScale(opts: RunStateScaleOptions): Promise<RunS
       loadAvg: os.loadavg().map(v => Math.round(v * 100) / 100),
     },
     phases: {
-      coldScan: { wallMs: 0, rssBeforeMb: 0, rssAfterMb: 0, runCount: 0 },
+      coldScan: { wallMs: 0, rssBeforeMb: 0, rssAfterMb: 0, runCount: 0, stateReads: 0, stateReadBytes: 0 },
       list: { coldMs: 0, warm: { p50: 0, p95: 0, max: 0 }, rssPeakMb: 0 },
       directoryStampProbe: { p50: 0, p95: 0, max: 0, note: '同形状手写探针（readdir+stat 每 Run 目录），仅诊断参考' },
-      serialUpdates: { ops: { p50: 0, p95: 0, max: 0 }, lockWaitMs: { p50: 0, p95: 0, max: 0 }, stateBytesWritten: 0, logicalDeltaBytes: 0, writeAmplification: 0 },
+      serialUpdates: { ops: { p50: 0, p95: 0, max: 0 }, lockWaitMs: { p50: 0, p95: 0, max: 0 }, stateBytesWritten: 0, logicalDeltaBytes: 0, writeAmplification: 0, indexBytesWritten: 0 },
       concurrentReadWrite: {
         reads: { p50: 0, p95: 0, max: 0 }, writes: { p50: 0, p95: 0, max: 0 },
         lockWaitMs: { p50: 0, p95: 0, max: 0 }, readCount: 0, writeCount: 0,
       },
-      restartRecovery: { scanMs: 0, firstListMs: 0, runCount: 0, rssAfterMb: 0 },
+      restartRecovery: {
+        scanMs: 0, firstListMs: 0, runCount: 0,
+        rssBeforeMb: 0, rssAfterMb: 0, stateReads: 0, stateReadBytes: 0,
+      },
+      zeroChangeScan: { scanMs: 0, stateReads: 0, stateReadBytes: 0, rssAfterMb: 0 },
       m3Index: {
         indexesBytes: 0,
         warmSummaryList: { p50: 0, p95: 0, max: 0 },
@@ -317,12 +349,15 @@ export async function runRunStateScale(opts: RunStateScaleOptions): Promise<RunS
     spies.install(core);
     report.phases.coldScan.rssBeforeMb = rssMb();
     const scanStart = performance.now();
-    const scanned = await store.runStates.scan();
+    const coldScan = await spyStateReads(store.runStates.runsDir, () => store.runStates.scan());
+    const scanned = coldScan.result;
     report.phases.coldScan = {
       wallMs: Math.round(performance.now() - scanStart),
       rssBeforeMb: report.phases.coldScan.rssBeforeMb,
       rssAfterMb: rssMb(),
       runCount: scanned.length,
+      stateReads: coldScan.stateReads,
+      stateReadBytes: coldScan.stateReadBytes,
     };
     report.correctness.push({ name: 'cold scan count', ok: scanned.length === opts.runs, detail: `${scanned.length}/${opts.runs}` });
 
@@ -349,6 +384,9 @@ export async function runRunStateScale(opts: RunStateScaleOptions): Promise<RunS
     const hotIds = fixtures.slice(0, Math.min(opts.hotRuns, fixtures.length)).map(f => f.runId);
     const serialSamples: number[] = [];
     const lockStart = spies.lockWaitMs.length;
+    const indexWriteStart = spies.indexBytesWritten;
+    const changesPath = path.join(dataDir, 'workunits', 'indexes', 'changes.jsonl');
+    const changesSizeStart = fs.existsSync(changesPath) ? fs.statSync(changesPath).size : 0;
     const logicalDelta = Buffer.byteLength(JSON.stringify({ count: 1 }));
     let op = 0;
     for (const id of hotIds) {
@@ -358,12 +396,15 @@ export async function runRunStateScale(opts: RunStateScaleOptions): Promise<RunS
     }
     const serialLock = spies.lockWaitMs.slice(lockStart);
     const written = spies.runStateBytesWritten;
+    const changesSizeEnd = fs.existsSync(changesPath) ? fs.statSync(changesPath).size : 0;
+    const indexBytesWritten = spies.indexBytesWritten - indexWriteStart + Math.max(0, changesSizeEnd - changesSizeStart);
     report.phases.serialUpdates = {
       ops: dist(serialSamples),
       lockWaitMs: dist(serialLock),
       stateBytesWritten: written,
       logicalDeltaBytes: logicalDelta * serialSamples.length,
       writeAmplification: Math.round((written / (logicalDelta * serialSamples.length)) * 100) / 100,
+      indexBytesWritten,
     };
     const verify = (await store.getIndex({ id: hotIds[0] }))[0];
     report.correctness.push({ name: 'serial updates persisted', ok: JSON.parse(verify.metadata ?? '{}').countTick !== undefined });
@@ -461,20 +502,45 @@ export async function runRunStateScale(opts: RunStateScaleOptions): Promise<RunS
       report.observations.push(`并发读遇目录代际不稳触发重扫 ${stampInstabilityEvents} 次（RunStateStore fail-closed 口径，读侧重试后成功）。`);
     }
 
-    // ── 重启恢复：再建全新 store 实例（同进程，模拟进程重启后的 scan/首读）──
+    // ── 重启恢复：再建全新 store 实例（同进程，模拟进程重启后的增量 scan/首读）──
     const restartStore = new WorkUnitStore(createFileStoreCore(dataDir), { leaseFlushIntervalMs: 0 });
+    const restartRssBefore = rssMb();
     const restartScanStart = performance.now();
-    const restartScanned = await restartStore.runStates.scan();
+    const restartScan = await spyStateReads(restartStore.runStates.runsDir, () => restartStore.runStates.scan());
     const restartScanMs = performance.now() - restartScanStart;
     const restartListStart = performance.now();
     await restartStore.getIndex();
+    const restartTotal = (await restartStore.runStates.listIndexedSummaries()).length;
     report.phases.restartRecovery = {
       scanMs: Math.round(restartScanMs),
       firstListMs: Math.round((performance.now() - restartListStart) * 10) / 10,
-      runCount: restartScanned.length,
+      runCount: restartTotal,
+      rssBeforeMb: restartRssBefore,
+      rssAfterMb: rssMb(),
+      stateReads: restartScan.stateReads,
+      stateReadBytes: restartScan.stateReadBytes,
+    };
+    report.correctness.push({
+      name: 'restart incremental scan reads no state files',
+      ok: restartScan.stateReads === 0 && restartTotal === opts.runs,
+      detail: `stateReads=${restartScan.stateReads} runs=${restartTotal}/${opts.runs}`,
+    });
+    // ── 零变化二次启动：又一个全新 store 实例，只读索引 checkpoint + 增量尾 ──
+    const zeroStore = new WorkUnitStore(createFileStoreCore(dataDir), { leaseFlushIntervalMs: 0 });
+    const zeroScanStart = performance.now();
+    const zeroScan = await spyStateReads(zeroStore.runStates.runsDir, () => zeroStore.runStates.scan());
+    report.phases.zeroChangeScan = {
+      scanMs: Math.round(performance.now() - zeroScanStart),
+      stateReads: zeroScan.stateReads,
+      stateReadBytes: zeroScan.stateReadBytes,
       rssAfterMb: rssMb(),
     };
-    report.observations.push('重启恢复为同进程全新 store 实例；真实进程冷启动见 server 段。');
+    report.correctness.push({
+      name: 'zero-change startup reads no state files',
+      ok: zeroScan.stateReads === 0 && (await zeroStore.runStates.listIndexedSummaries()).length === opts.runs,
+      detail: `stateReads=${zeroScan.stateReads}`,
+    });
+    report.observations.push('重启恢复与零变化启动为同进程全新 store 实例；真实进程冷启动见 server 段。');
 
     // ── 真实 API 进程：冷启动（含 reconcile 扫描/续投）+ SSE ──
     if (!opts.skipServer) {
@@ -535,15 +601,16 @@ export function renderRunStateScaleMarkdown(report: RunStateScaleReport): string
     '',
     '| 测量项 | p50 | p95 | max | 参照预算 |',
     '|---|---:|---:|---:|---|',
-    `| 冷启动 scan（${report.phases.coldScan.runCount} runs） | ${report.phases.coldScan.wallMs} ms | — | — | 冷启动 ${b.coldStartBudgetMs} ms（API 进程口径） |`,
+    `| 冷启动 scan（${report.phases.coldScan.runCount} runs，读 state.json ${report.phases.coldScan.stateReads} 个 / ${(report.phases.coldScan.stateReadBytes / 1024 / 1024).toFixed(1)} MiB） | ${report.phases.coldScan.wallMs} ms | — | — | 冷启动 ${b.coldStartBudgetMs} ms（API 进程口径） |`,
     `| list 冷（scan 后首读） | ${report.phases.list.coldMs} ms | — | — | 读 ${b.readP50Ms}/${b.readP95Ms} ms |`,
     `| list 热（含 directoryStamp+全量克隆） | ${report.phases.list.warm.p50.toFixed(1)} ms | ${report.phases.list.warm.p95.toFixed(1)} ms | ${report.phases.list.warm.max.toFixed(1)} ms | 读 ${b.readP50Ms}/${b.readP95Ms} ms |`,
     `| directoryStamp 探针（参考） | ${report.phases.directoryStampProbe.p50.toFixed(1)} ms | ${report.phases.directoryStampProbe.p95.toFixed(1)} ms | ${report.phases.directoryStampProbe.max.toFixed(1)} ms | — |`,
     `| 连续更新（串行） | ${report.phases.serialUpdates.ops.p50.toFixed(1)} ms | ${report.phases.serialUpdates.ops.p95.toFixed(1)} ms | ${report.phases.serialUpdates.ops.max.toFixed(1)} ms | 写 ${b.writeP50Ms}/${b.writeP95Ms} ms |`,
     `| 并发读（${report.phases.concurrentReadWrite.readCount} 样本） | ${report.phases.concurrentReadWrite.reads.p50.toFixed(1)} ms | ${report.phases.concurrentReadWrite.reads.p95.toFixed(1)} ms | ${report.phases.concurrentReadWrite.reads.max.toFixed(1)} ms | 读 ${b.readP50Ms}/${b.readP95Ms} ms |`,
     `| 并发写（${report.phases.concurrentReadWrite.writeCount} 样本） | ${report.phases.concurrentReadWrite.writes.p50.toFixed(1)} ms | ${report.phases.concurrentReadWrite.writes.p95.toFixed(1)} ms | ${report.phases.concurrentReadWrite.writes.max.toFixed(1)} ms | 写 ${b.writeP50Ms}/${b.writeP95Ms} ms |`,
-    `| 重启恢复 scan（新实例） | ${report.phases.restartRecovery.scanMs} ms | — | — | — |`,
-    `| 重启恢复首读 list | ${report.phases.restartRecovery.firstListMs} ms | — | — | 读 ${b.readP50Ms}/${b.readP95Ms} ms |`,
+    `| 重启恢复 scan（新实例，增量读 state.json ${report.phases.restartRecovery.stateReads} 个 / ${(report.phases.restartRecovery.stateReadBytes / 1024).toFixed(1)} KiB） | ${report.phases.restartRecovery.scanMs} ms | — | — | — |`,
+    `| 重启恢复首读 list（${report.phases.restartRecovery.runCount} runs） | ${report.phases.restartRecovery.firstListMs} ms | — | — | 读 ${b.readP50Ms}/${b.readP95Ms} ms |`,
+    `| 零变化二次启动 scan（读 state.json ${report.phases.zeroChangeScan.stateReads} 个 / ${report.phases.zeroChangeScan.stateReadBytes} B） | ${report.phases.zeroChangeScan.scanMs} ms | — | — | — |`,
     `| M3 摘要索引查询（页 20，热） | ${report.phases.m3Index.warmSummaryList.p50.toFixed(1)} ms | ${report.phases.m3Index.warmSummaryList.p95.toFixed(1)} ms | ${report.phases.m3Index.warmSummaryList.max.toFixed(1)} ms | 逐 Run stat=${report.phases.m3Index.warmRunDirStats} |`,
     `| M3 分页列表重组（limit=${report.phases.m3Index.pagedList.limit}） | 重组 Run 数 ${report.phases.m3Index.pagedList.hydratedRuns} | — | — | 索引体积 ${(report.phases.m3Index.indexesBytes / 1024).toFixed(1)} KiB |`,
   ];
@@ -560,9 +627,10 @@ export function renderRunStateScaleMarkdown(report: RunStateScaleReport): string
     '',
     `- 整份快照写入：${(report.phases.serialUpdates.stateBytesWritten / 1024).toFixed(1)} KiB / ` +
       `逻辑增量 ${report.phases.serialUpdates.logicalDeltaBytes} B → 写放大 ×${report.phases.serialUpdates.writeAmplification}`,
+    `- 摘要索引写入：${(report.phases.serialUpdates.indexBytesWritten / 1024).toFixed(1)} KiB（checkpoint + changes.jsonl 增量）`,
     `- 串行更新 lockWait：p50 ${report.phases.serialUpdates.lockWaitMs.p50.toFixed(1)} / p95 ${report.phases.serialUpdates.lockWaitMs.p95.toFixed(1)} / max ${report.phases.serialUpdates.lockWaitMs.max.toFixed(1)} ms`,
     `- 并发段 lockWait：p50 ${report.phases.concurrentReadWrite.lockWaitMs.p50.toFixed(1)} / p95 ${report.phases.concurrentReadWrite.lockWaitMs.p95.toFixed(1)} / max ${report.phases.concurrentReadWrite.lockWaitMs.max.toFixed(1)} ms`,
-    `- RSS：scan 前 ${report.phases.coldScan.rssBeforeMb} → scan 后 ${report.phases.coldScan.rssAfterMb} → list 峰值 ${report.phases.list.rssPeakMb} → 重启恢复后 ${report.phases.restartRecovery.rssAfterMb} MiB`,
+    `- RSS：scan 前 ${report.phases.coldScan.rssBeforeMb} → scan 后 ${report.phases.coldScan.rssAfterMb} → list 峰值 ${report.phases.list.rssPeakMb} → 重启恢复前 ${report.phases.restartRecovery.rssBeforeMb} → 重启恢复后 ${report.phases.restartRecovery.rssAfterMb} → 零变化启动后 ${report.phases.zeroChangeScan.rssAfterMb} MiB`,
   );
   if (report.phases.server) {
     const t = report.phases.server.telemetry;

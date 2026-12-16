@@ -426,11 +426,14 @@ async function runScale(opts: ScaleOptions): Promise<ScaleReport> {
     const claimSamples: number[] = [];
     for (const target of writeIds) {
       const start = performance.now();
-      const results = await Promise.all(Array.from({ length: opts.scale.roles }, (_, i) => workUnitStore.claimWorkUnit(target.id, `inst-${i}`)));
+      const results = await Promise.all(Array.from({ length: opts.scale.roles }, (_, i) => workUnitStore.claimWorkUnit(target.id, `inst-${i}`, {
+        assigneeRoleId: 'role-perf',
+        assigneeInstanceId: `inst-${i}`,
+      })));
       claimSamples.push(performance.now() - start);
       const winners = results.filter(Boolean);
       const claimed = (await workUnitStore.getIndex({ id: target.id }))[0];
-      report.correctness.push({ name: 'claim single winner', ok: winners.length === 1 && claimed.status === 'active' && claimed.assigneeId === `inst-${results.findIndex(Boolean)}` });
+      report.correctness.push({ name: 'claim single winner', ok: winners.length === 1 && claimed.status === 'active' && claimed.assigneeId === 'role-perf' && claimed.assigneeInstanceId === `inst-${results.findIndex(Boolean)}` });
     }
     // 汇总同名 correctness：任一失败即失败，避免重复项被 Map 掩盖。
     const claimOk = report.correctness.filter(row => row.name === 'claim single winner').every(row => row.ok);
@@ -442,7 +445,7 @@ async function runScale(opts: ScaleOptions): Promise<ScaleReport> {
     const finalLease = new Date(Date.now() + 600_000);
     const leaseRefreshes: string[] = [];
     for (let i = 0; i < expectedDirectSamples; i++) {
-      leaseRefreshes.push(await workUnitStore.refreshWorkUnitLease(leaseTarget.id, leaseTarget.assigneeId, leaseTarget.claimedAt, finalLease));
+      leaseRefreshes.push(await workUnitStore.refreshWorkUnitLease(leaseTarget.id, leaseTarget.assigneeInstanceId ?? leaseTarget.assigneeId, leaseTarget.claimedAt, finalLease));
       await timed(leaseSamples, () => workUnitStore.flushWorkUnitLeases());
     }
     const leaseAfter = (await workUnitStore.getIndex({ id: leaseTarget.id }))[0];
@@ -673,7 +676,8 @@ async function measureSse(baseUrl: string, clientCount: number, rounds: number, 
       const started = performance.now();
       const body = await httpJson(baseUrl, '/api/v1/workunits', {
         method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ scope: `perf-sse-${Date.now()}-${i}`, type: 'task', channelId }),
+        // status 显式 unassigned：pending 会触发频道人闸里程碑通知（约 70ms fsync），不属于 SSE 扇出门的测量对象
+        body: JSON.stringify({ scope: `perf-sse-${Date.now()}-${i}`, type: 'task', status: 'unassigned', channelId }),
       });
       const id = body.data.id;
       const deadline = Date.now() + 15_000;

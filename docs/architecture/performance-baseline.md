@@ -382,3 +382,42 @@ full 历史上曾完成 scale/browser：重锚前 `/tmp/studio-perf07-statuses-g
 | 小字段更新写盘字节与历史长度解耦 | 2 步 vs 60 步：6766 B vs 9461 B（常数差 < 4 KiB，60 步 `steps.jsonl` > 10 KiB） | 当前内联 Attempt 的 `progress` 截断为最近 5 条并以 `progressTotal` 计数，写盘量不再随历史步数线性增长 |
 
 注：表中「list 冷/热」旧行仍测量兼容读口 `WorkUnitStore.getIndex()`（无 id 时重组全量历史）；生产 `WorkUnitQueryService.list()` 已切换至 `querySummaries` 下推 + 页内 hydrate，对应「M3 摘要索引查询」与「M3 分页列表重组」两行。
+
+### 12.6 有界列表读取与增量启动 M2 观察值（2026-12-16，同机 1k / 10k 档 `--skip-server`）
+
+在 §12.2/§12.3 同一合成种子（v13 有界形态，Node v24.14.0 / 4 vCPU / 3723 MiB RAM，1k 运行 loadAvg 0.46/1.15/1.10，JSON `/tmp/m2-perf-1000.json`、`/tmp/m2-perf-10000.json`，两档 correctness 均 7/7）上实测 `scripts/perf/run-state-scale.ts`。`stateReads`/`stateReadBytes` 由 perf 包装 `readFile` 只统计 `runs/<id>/state.json`；`indexBytesWritten` 统计 checkpoint（`indexes/` 下写盘）与 `changes.jsonl` 增量；启动恢复与零变化二次启动均为同进程全新 `RunStateStore` 实例（真实进程冷启动见 server 段，本档 `--skip-server`）：
+
+| 测量项 | 1k 档 | 10k 档 | 说明 |
+|---|---:|---:|---|
+| 冷 scan（全量建立索引） | 406 ms；读 1000 个 state.json / 5,322,409 B | 3896 ms；读 10000 个 / 53,573,806 B | 首次索引构建；RSS 311.9→329.5 / 898.7→1051.9 MiB |
+| 重启恢复 scan（checkpoint + 增量尾） | 198 ms；**state 读取 0 个 / 0 B** | 1857 ms；**0 个 / 0 B** | 全新 store 实例；只读索引 + stat 变化检测，不读全量 state.json |
+| 零变化二次启动 scan | 178 ms；**0 个 / 0 B** | 2201 ms；**0 个 / 0 B** | 无新增/变化/不确定 Run 时零 state 读取 |
+| 重启后首读 list（兼容全量口） | 568.2 ms | 6200.9 ms | 仅首读 hydrate；RSS 463.2→463.3 / 1737.1→1741.3 MiB |
+| 零变化启动后 RSS | 475.9 MiB | 1852.1 MiB | 10k 档 RSS 峰值仍为兼容 list() 重组（list 峰值 1458.7 MiB），受 3.7 GiB 内存天花板约束 |
+| 串行更新索引写盘（64 ops） | 141,566 B | 141,630 B | checkpoint + changes.jsonl 增量；同窗口 state 写 427,494 B |
+| 持久摘要索引体积（checkpoint + changes.jsonl） | 3,382,203 B | 32,652,092 B | 10k 档 31.1 MiB；列表只读摘要，不复制历史正文 |
+| `querySummaries` 热查询 | p50 4.9 / p95 6.0 / max 6.2 ms | p50 42.5 / p95 44.7 / max 44.7 ms | 逐 Run 目录 stat = 0；分页 `limit=10` 仅 hydrate 页内 9 / 10 个 Run |
+
+实现侧同窗口变化：`RunStateStore.withWriteLock(lockDir=false)` 在未建立读缓存（迁移/批处理写）时不再每次写盘全量采样 `directoryStamp`（避免 10k 迁移 O(N²) 目录 stat；下次读取仍整体重建），使 10k 档 v13 迁移与测量可重复跑完。M2 新增的摘要迭代/分页查询（`RunSummaryIndex.iterate/query`、`RunStateStore.iterateIndexedSummaries/queryIndexedSummaries/countIndexedSummaries/guardSummaries`）不计入旧 `list()` 兼容行；生产 `querySummaries` 与 `createSnapshotGuarded` 已改走无深克隆路径。
+
+## 13. M1–M6 持久化架构重锚（2026-12-17，计划 2026-12-greenfield-opposition-remediation.md M7）
+
+新 baseline 来自完整默认 `pnpm perf:gate` 同次 legacy 报告 `/tmp/studio-perf-gate-legacy-1797441893039-349523.json`（日志 `/tmp/studio-gate-full3.log`，scale/browser 同次报告同前缀），不是更快单次或 cherry-pick。基础 HEAD=`2c3e8ad4` 加 M1–M6 工作树；环境为 Ubuntu 24.04 Linux x86_64、4 vCPU、3.7 GiB RAM、8 GiB swap、Node v24.14.0，本机回环隔离空区，测量开始时 MemAvailable 约 1.9 GiB、loadAvg 约 1.5。每端点 60 样本（20×3），SSE 10 轮，coldStart 3 轮；相对门仍为 20%+5ms，绝对预算、端点集合、max/SSE/cold-start 诊断均保留。
+
+旧值来自 commit `25255f53`（§11.6 PERF-07 重锚）。新值包含已处理 activity 追加历史与同锁 state 提交、outbox 至少一次投递/ack、Assignment/Attempt 热数据、merge Effect/Receipt 与派生摘要索引的崩溃恢复成本；故 legacy 写路径相对旧值上升，而锁 owner 改为不 fsync（存活线索非提交点）后仍远低于写预算 150/300ms。下表完整保留旧值与重锚值，格式为 p50/p95/max（ms）：
+
+| 场景 | 旧 baseline | M1–M6 baseline |
+|---|---:|---:|
+| health | 7.0 / 10.5 / 19.7 | 3.6 / 5.0 / 13.0 |
+| channels 列表 | 1.1 / 2.5 / 3.7 | 0.7 / 0.8 / 1.0 |
+| workunits 列表 | 1.4 / 3.5 / 6.7 | 0.7 / 0.9 / 1.0 |
+| pmo 项目列表 | 1.8 / 3.7 / 4.3 | 1.0 / 1.4 / 2.1 |
+| skills 列表 | 1.5 / 3.9 / 9.4 | 0.8 / 1.2 / 1.6 |
+| monitoring 汇总 | 2.5 / 10.5 / 12.1 | 1.2 / 1.5 / 1.9 |
+| notifications | 8.1 / 12.9 / 18.0 | 1.8 / 2.4 / 2.9 |
+| workunits create | 15.7 / 31.0 / 139.3 | 25.1 / 34.6 / 47.2 |
+| workunits update | 16.1 / 21.9 / 39.9 | 11.5 / 14.7 / 18.2 |
+
+SSE postToSse p50/p95：0.4/0.6 → 0.5/0.5ms；endToEnd：21.4/36.5 → 25.3/30.7ms。coldStart 三轮：3890/1639/2154 → 3448/1465/1465ms。max 仍只诊断，不因重锚改判红。
+
+同次 gate 在重锚前唯一相对红为 `workunits create p50: 15.7 → 25.1 ms`（+59.9%），属于上述协议成本；重锚后 `pnpm perf:gate` 预期全绿。同次 scale 与 browser 已全绿，均未放宽预算：scale `claim concurrent roles` p50/p95 95/106.7ms（预算 150/300，锁 owner 去掉非必要 fsync 前为 176.8/209.7，红）、`action-center concurrent` 16.1/25.7（50/100）、`SSE sustained` 34.9/47.1（50/100）、correctness 0 失败；browser correctness 6/6，LCP 582/792.8（1000/2000）、INP 16/16.8（100/200）、heap start 7.9 / afterGc 10.7 / peak 12.7 MiB、完成频道访问 100 / 详情访问 1000。
