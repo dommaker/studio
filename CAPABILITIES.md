@@ -1,6 +1,6 @@
 # CAPABILITIES.md
 
-> 最后更新: 2026-12-14
+> 最后更新: 2026-12-18
 
 ---
 
@@ -26,6 +26,7 @@
 | pmo | apps/api/src/modules/pmo/ | 🆕 AS-016: 获取当前季度 |
 | skills | apps/api/src/modules/skills/ | SkillHub API — CRUD + 生命周期 + Agent 可发现性 + 使用统计 |
 | routes | apps/api/src/modules/specs/routes.ts | POST /api/v1/specs/:id/analyze-change |
+| fairness | apps/api/src/modules/agent-loop/loop/fairness.ts | M6-2 角色公平游标（进程内、仅内存、不落盘）。 |
 | knowledge-store-port | apps/api/src/modules/agent-knowledge/knowledge-store-port.ts | agent-knowledge→knowledge 出口缝（M4 T3，docs/plans/2026-12-public-contract-and-module-dependency-refactor.md）： |
 | auditor-source-port | apps/api/src/modules/audit-logs/auditor-source-port.ts | audit-logs→agent-auditor 出口缝（M4 T8，docs/plans/2026-12-public-contract-and-module-dependency-refactor.md）： |
 | token-budget-port | apps/api/src/modules/role-memory/token-budget-port.ts | role-memory→agent-loop 出口缝（M4 T4，docs/plans/2026-12-public-contract-and-module-dependency-refactor.md）： |
