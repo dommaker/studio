@@ -449,7 +449,7 @@ describe('Linux Agent runner boundary', () => {
     })).rejects.toThrow(/conflict-resolution/);
   });
 
-  it('rejects write-scope paths escaping the worktree', async () => {
+  it.skipIf(!hasLinuxSandbox)('rejects write-scope paths escaping the worktree', async () => {
     await expect(prepareAgentSandbox({
       command: 'true', worktree, provider: 'claude', executionId: 'exec-doc-scope-escape', env: {}, egress: [],
       writeScope: { files: ['../outside.md'], directories: [] },
