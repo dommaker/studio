@@ -65,7 +65,8 @@ function runWorker(worker: number, operation: string): Promise<Record<string, un
 }
 
 describe('projectRepository 跨进程并发（#702）', () => {
-  it('并发创建分配唯一 PMO 编号和 REQ 别名', { timeout: 30_000 }, async () => {
+  // timeout 验证的是唯一性不是性能；本机全量套件负载下 6 个 tsx worker 冷启动 + import 链可超 30s（2026-12-18 pre-push 实测）。
+  it('并发创建分配唯一 PMO 编号和 REQ 别名', { timeout: 120_000 }, async () => {
     const created = await Promise.all(Array.from({ length: 6 }, (_, worker) =>
       runWorker(worker, `create({ title: '并发项目 ${worker}' })`)));
 
@@ -74,7 +75,7 @@ describe('projectRepository 跨进程并发（#702）', () => {
     expect(await projectRepository.list({ limit: 20 })).toHaveLength(created.length);
   });
 
-  it('并发更新同一项目的不同字段不互相覆盖', { timeout: 30_000 }, async () => {
+  it('并发更新同一项目的不同字段不互相覆盖', { timeout: 120_000 }, async () => {
     const project = await projectRepository.create({ title: '待并发更新' });
     const updates = [
       `title: '新标题'`,
