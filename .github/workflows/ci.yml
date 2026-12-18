@@ -45,7 +45,14 @@ jobs:
       # 确定性断言（同 lockfile 同代码 size 稳定），进日常 CI 不拖慢（毫秒级）；超预算即红。
       - name: Bundle budget gate
         run: pnpm perf:bundle
-      - run: pnpm test
+      # retrieval-eval 测试直连真实 rg（recordRgCalls 用 which rg 断言），runner 镜像不带 ripgrep → 环境性失败。
+      - name: Install ripgrep (retrieval-eval real-rg tests)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ripgrep
+      # 验证沙箱要求 root（agent-sandbox assertSupported uid==0）；开发/生产均为 root 环境。
+      # runner 用户非 root → Delivery 合并后验证 unavailable → WU 按设计停 in_review，M5 全组环境性失败。
+      # sudo 对齐生产；保留 runner 的 PATH/HOME（node、pnpm、corepack 缓存可复用）。
+      - name: Test (root; verification sandbox requires uid 0)
+        run: sudo --preserve-env=PATH,HOME,SKIP_E2E_SERVER,CI,GITHUB_TOKEN pnpm test
       # 顺序约束：本步骤必须在 pnpm test 之后串行执行（不可提前或并行）。
       # 历史原因：旧版 sync-docs 在 AGENTS.md 写入知识库条数（harness ≤0.16.5），测试写知识库导致计数抖动误报；
       # 0.16.6 起条数已移除、测试也已隔离，但保留串行作为防御（2026-07-27 治理共识，见 docs/plans/2026-07-27-agents-md-skill-governance.md）。
