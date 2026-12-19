@@ -26,11 +26,11 @@ jobs:
         run: corepack enable
       # runner 镜像的 AppArmor 强制 bwrap//&unpriv_bwrap profile，拒绝 capability setuid/setgid →
       # 沙箱内 setpriv 降权 setresuid/setgroups EPERM（attr/current 实测 enforce；本机旧版 apparmor 无此 profile）。
-      # 本仓沙箱自持安全语义（root 起、mounts/egress 自管），按名卸载 runner 的 bwrap profile。
+      # 本仓沙箱自持安全语义（root 起、mounts/egress 自管）。-R 裸名被按文件名解析（实测 File not found），
+      # 用空 profile 定义按名移除（parser 从 stdin 提取 profile 名执行删除）。
       - name: Unload runner bwrap AppArmor profile
         run: |
-          sudo apparmor_parser -R bwrap || true
-          sudo apparmor_parser -R unpriv_bwrap || true
+          printf 'profile bwrap { }\nprofile unpriv_bwrap { }\n' | sudo apparmor_parser -R || true
           sudo aa-status 2>&1 | grep -i bwrap || true
       - run: pnpm install --frozen-lockfile
       # 生产依赖 high/critical 漏洞门；使用带公告数据的官方 registry，fail fast。
