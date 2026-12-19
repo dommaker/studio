@@ -13,8 +13,9 @@ checkpoints:
       - id: test-command
         type: command_success
         config:
-          command: npm test
-          # 本机 3.7GB 内存全量 vitest run 约 11-13 分钟，远超 harness 缺省 300s
-          # 命令超时；显式放宽到 20 分钟（判定口径不变：退出码 0 才通过）。
+          # 收尾最小验证口径（AGENTS.md no_completion_without_verification）：
+          # 只跑相对 origin/master 改动涉及的测试；全量测试由 CI / 发布流程兜底。
+          # 全量 npm test 在低内存开发机上 11-13 分钟且易 OOM/flake，2026-12-19 治理人闸改回本口径。
+          command: npx vitest run --changed origin/master
           timeout: 1200000
         message: 测试命令必须成功执行
