@@ -161,7 +161,17 @@ afterEach(async () => {
   else process.env.STUDIO_DAILY_TOKEN_BUDGET = prevBudgetEnv;
   if (prevEventsJsonl === undefined) delete process.env.STUDIO_EVENTS_FILE;
   else process.env.STUDIO_EVENTS_FILE = prevEventsJsonl;
-  fs.rmSync(tmpDir, { recursive: true, force: true });
+  // 后台 runLoop 放行后可能仍在写 tmpDir，递归删除与写入竞态可报 ENOTEMPTY（CI 全量实测）；
+  // 失败短间隔重试等后台写沉降——正常路径零开销，flake 时多等至多 ~1s。
+  for (let attempt = 0; ; attempt++) {
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+      break;
+    } catch (error) {
+      if (attempt >= 5) throw error;
+      await new Promise(resolve => setTimeout(resolve, 200));
+    }
+  }
 }, 5000);
 
 // ── 开关与预算解析 ──
