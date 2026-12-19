@@ -241,7 +241,8 @@ describe('AC-5: PMO 驾驶舱', { testTimeout: 15000 }, () => {
     renderDetail();
     await waitFor(() => expect(screen.getByText(/项目动态/)).toBeTruthy());
     // E3：动态默认折叠，先展开（#474：进展卡也有「展开」，按项目动态卡作用域）
-    const activityCard2 = screen.getByText(/项目动态 · 最近 \d+ 条/).closest('.card') as HTMLElement;
+    // 计数文本在动态数据异步到达后才渲染，getByText 直取会在负载下 flake（pre-push 全量实测两次）
+    const activityCard2 = (await screen.findByText(/项目动态 · 最近 \d+ 条/)).closest('.card') as HTMLElement;
     fireEvent.click(within(activityCard2).getByRole('button', { name: '展开' }));
 
     // 「dev 领取了「设计管道 UI」」（文本跨节点，按 li textContent 断言）
