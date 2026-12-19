@@ -109,7 +109,8 @@ describe('Linux Agent runner boundary', () => {
     }).catch(error => { throw new Error(`${String(error.stdout ?? '')}\n${String(error.stderr ?? error)}`); });
     expect(stdout).toContain('"uid":65534');
     expect(stdout).toContain('gid=65534');
-    expect(stdout).toMatch(/groups=65534\n/);
+    // 名字回显随宿主 NSS 而异（本机 /etc 空输出裸数字，runner 上带 (65534)）；断言语义是数值
+    expect(stdout).toMatch(/groups=65534(?:\([^)]*\))?\n/);
     expect(stdout).not.toContain('0(root)');
     expect(stdout).toContain('"leaked":false');
     expect(stdout).toContain('"escaped":false');
@@ -150,7 +151,8 @@ describe('Linux Agent runner boundary', () => {
     const { stdout } = await execSh(handle.command, {
       cwd: worktree, env: handle.env, inheritProcessEnv: false, timeoutMs: 10_000,
     });
-    expect(stdout).toMatch(/uid=65534 gid=65534 groups=65534\n/);
+    // 名字回显随宿主 NSS 而异；断言语义是数值
+    expect(stdout).toMatch(/uid=65534(?:\([^)]*\))? gid=65534(?:\([^)]*\))? groups=65534(?:\([^)]*\))?\n/);
     expect(fs.readFileSync(gitConfig, 'utf8')).toBe('[core]\n');
     expect(fs.readFileSync(gitHook, 'utf8')).toBe('# original hook\n');
     expect(fs.statSync(gitConfig).gid).not.toBe(65534);
