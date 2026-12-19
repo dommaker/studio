@@ -24,6 +24,19 @@ jobs:
           node-version: '22'
       - name: Enable the packageManager-pinned pnpm
         run: corepack enable
+      # 诊断探针（沙箱降权在 runner 上 EPERM 的定位；输出仅供日志，不阻断）：
+      - name: Probe sandbox privilege drop
+        run: |
+          echo "== sudo CapBnd/NoNewPrivs/Seccomp =="
+          sudo grep -E 'CapBnd|NoNewPrivs|Seccomp' /proc/self/status || true
+          echo "== sudo setpriv direct (with NNP) =="
+          sudo setpriv --reuid=65534 --regid=65534 --groups=65534 --no-new-privs id -u || true
+          echo "== sudo setpriv without NNP =="
+          sudo setpriv --reuid=65534 --regid=65534 --groups=65534 id -u || true
+          echo "== inside bwrap =="
+          sudo bwrap --unshare-pid --ro-bind /usr /usr --proc /proc --dev /dev --chdir /tmp -- /bin/sh -c 'grep -E "CapBnd|NoNewPrivs|Seccomp" /proc/self/status; id -u; setpriv --reuid=65534 --regid=65534 --groups=65534 --no-new-privs id -u; echo inside_rc=$?' || true
+          echo "== setpriv file caps =="
+          getcap /usr/bin/setpriv || true
       - run: pnpm install --frozen-lockfile
       # 生产依赖 high/critical 漏洞门；使用带公告数据的官方 registry，fail fast。
       - name: Security (dependency audit)
