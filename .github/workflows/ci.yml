@@ -27,14 +27,12 @@ jobs:
       # 诊断探针（沙箱降权在 runner 上 EPERM 的定位；输出仅供日志，不阻断）：
       - name: Probe sandbox privilege drop
         run: |
-          echo "== sudo CapBnd/NoNewPrivs/Seccomp =="
-          sudo grep -E 'CapBnd|NoNewPrivs|Seccomp' /proc/self/status || true
+          echo "== bwrap version =="
+          bwrap --version || true
           echo "== sudo setpriv direct (with NNP) =="
           sudo setpriv --reuid=65534 --regid=65534 --groups=65534 --no-new-privs id -u || true
-          echo "== sudo setpriv without NNP =="
-          sudo setpriv --reuid=65534 --regid=65534 --groups=65534 id -u || true
-          echo "== inside bwrap =="
-          sudo bwrap --unshare-pid --ro-bind /usr /usr --proc /proc --dev /dev --chdir /tmp -- /bin/sh -c 'grep -E "CapBnd|NoNewPrivs|Seccomp" /proc/self/status; id -u; setpriv --reuid=65534 --regid=65534 --groups=65534 --no-new-privs id -u; echo inside_rc=$?' || true
+          echo "== inside bwrap (full launcher flags) =="
+          sudo bwrap --unshare-net --unshare-pid --unshare-ipc --unshare-uts --unshare-cgroup-try --die-with-parent --new-session --ro-bind /usr /usr --ro-bind /bin /bin --dir /etc --chmod 755 /etc --ro-bind-try /etc/ssl /etc/ssl --ro-bind-try /lib /lib --ro-bind-try /lib64 /lib64 --proc /proc --dev /dev --tmpfs /tmp --chmod 1777 /tmp -- /bin/sh -c 'grep CapBnd /proc/self/status; id -u; setpriv --reuid=65534 --regid=65534 --groups=65534 --no-new-privs id -u; echo inside_rc=$?' || true
           echo "== setpriv file caps =="
           getcap /usr/bin/setpriv || true
       - run: pnpm install --frozen-lockfile
