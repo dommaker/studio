@@ -77,6 +77,7 @@ function renderCard(
     case 'retract_confirm':
       return <KnowledgeConfirmCard message={message} meta={meta} onAction={onAction} />;
     case 'knowledge_proposal': // 2026-07 知识审核闭环
+    case 'knowledge_retrieval_eval_proposal': // #775 检索考卷候选人审
     case 'memory_proposal': // #101 角色记忆人审闸口
     case 'distill_proposal': // #143 蒸馏提案人审闸口
     case 'gc_proposal': // #144 知识库 GC 候选清单人审闸口

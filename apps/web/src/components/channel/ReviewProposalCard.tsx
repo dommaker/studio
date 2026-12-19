@@ -41,6 +41,16 @@ function ConfiguredProposalCard({ config, message, meta, onAction }: Props & { c
     );
   }
 
+  const invalidReason = config.validateCardData?.(cardData);
+  if (invalidReason) {
+    return (
+      <div className="mc-card" data-card-type={config.cardType}>
+        <div className="mc-card-label">{config.pendingTitle}</div>
+        <div className="mc-card-dim" style={{ marginTop: 4 }}>{invalidReason}</div>
+      </div>
+    );
+  }
+
   return (
     <div className="mc-card" data-card-type={config.cardType} style={{ borderColor: 'var(--accent-border)' }}>
       <div className="mc-card-head">

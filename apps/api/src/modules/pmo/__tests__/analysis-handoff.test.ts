@@ -14,19 +14,39 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { FileStore, eventBus } from '@dommaker/studio-shared';
+import { logger } from '@dommaker/studio-shared/node';
+import { workUnitSnapshotReader } from '../../workunit/index.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
 import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
 import type { WorkUnitData } from '../../workunit/workunit-crud.js';
 import { AnalysisHandoff } from '../analysis-handoff.js';
+import { registerMonitorAlertSink } from '../monitor-alert-sink.js';
 import { projectRepository } from '../project-repository.js';
 import type { DeliveryLeg } from '../model.js';
+import { registerAgentReadPorts } from '../../agents/agent-read-ports.js';
+import { getChannelConfigStore, getChannelMessageStore, initStore } from '../../../core/store.js';
 
-// #186（#167 决议 2）：无频道确认提示改投 Web「需要处理」收件箱 —— 告警出口 mock
-const mockDispatch = vi.fn();
-vi.mock('../../ops/monitor-alerts.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('../../ops/monitor-alerts.js')>();
-  return { ...actual, dispatchMonitorAlerts: (...args: unknown[]) => mockDispatch(...args) };
+const { mockDispatch, mockGetChannel, mockGetProfile } = vi.hoisted(() => ({
+  mockDispatch: vi.fn(),
+  mockGetChannel: vi.fn(),
+  mockGetProfile: vi.fn(),
+}));
+vi.mock('../../../core/store.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../core/store.js')>();
+  return {
+    ...actual,
+    getChannelConfigStore: () => {
+      const store = actual.getChannelConfigStore();
+      return {
+        create: store.create.bind(store),
+        get: mockGetChannel,
+        list: store.list.bind(store),
+      };
+    },
+  };
 });
+// #186（#167 决议 2）：无频道确认提示投 Web「需要处理」收件箱 —— 告警出口 mock
+// M4 T11 起出口改经 caller-owned MonitorAlertSink 装配注入（原 ops/monitor-alerts 动态 import 退役）
 
 let tmpDir: string;
 let fileStore: FileStore;
@@ -38,7 +58,7 @@ function metaOf(raw: string | null): WorkUnitMetadata {
 }
 
 async function channelMessages() {
-  return fileStore.queryMessages('ch-test', {});
+  return getChannelMessageStore().queryMessages('ch-test', {});
 }
 
 async function createAnalysisWu(metadata: WorkUnitMetadata): Promise<WorkUnitData> {
@@ -78,18 +98,21 @@ function emitStatus(wu: WorkUnitData, status: string) {
 
 beforeEach(async () => {
   mockDispatch.mockClear();
+  mockGetChannel.mockResolvedValue(null);
+  mockGetProfile.mockResolvedValue(null);
+  registerMonitorAlertSink((alerts) => mockDispatch(alerts));
+  registerAgentReadPorts({ profile: { get: mockGetProfile, list: vi.fn() } });
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'analysis-handoff-'));
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   wuService = new WorkUnitService(fileStore);
   eventBus.unsubscribeAll?.('workunit.status_changed');
   handoff = new AnalysisHandoff(fileStore, wuService);
   handoff.subscribeToEvents();
 
-  await fileStore.createChannel({
+  await getChannelConfigStore().create({
     id: 'ch-test',
     name: '#test',
     type: 'rnd',
-    defaultWorkspaceId: null,
     defaultPath: null,
     discordChannelId: null,
     discordWebhookUrl: null,
@@ -100,6 +123,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  registerMonitorAlertSink(null);
   eventBus.unsubscribeAll?.('workunit.status_changed');
   // 等在途事件链落定再删目录：否则 fire-and-forget 处理器写回会重建已删目录（/tmp 复活竞态）
   await handoff.waitForSettled();
@@ -120,6 +144,32 @@ describe('AnalysisHandoff（PMO 分析接力）', () => {
     expect(meta.cardType).toBe('analysis_confirm');
     expect(msgs[0].content).toContain('分析结论待确认');
     expect(msgs[0].content).toContain('自动派工');
+  });
+
+  it('#767：文档语义审查的 DOC_ISSUE 统一生成 pending 申请，不直接派工', async () => {
+    const wu = await createAnalysisWu({
+      triggerId: 'doc-semantic-review',
+      docIssues: [{
+        repository: '/repo/studio', directory: 'docs', problem: '文档命令与代码不一致', mode: 'update',
+        documents: [{ path: 'docs/deploy.md', currentClaim: '旧命令', codeActual: '新命令', evidence: ['bin/studio.mjs'] }],
+        exclusions: ['不修改部署配置'],
+      }],
+    });
+    emitStatus(wu, 'in_review');
+
+    const ok = await waitFor(async () => {
+      const requested = (await (await workUnitSnapshotReader()).list())
+        .find(s => metaOf(s.metadata).docUpdateRequest?.sourceWorkUnitId === wu.id);
+      return !!requested && (await channelMessages())
+        .some(m => m.workUnitId === requested.id && m.content.includes('文档更新申请'));
+    });
+    expect(ok).toBe(true);
+    const child = (await (await workUnitSnapshotReader()).list()).find(s => metaOf(s.metadata).docUpdateRequest?.sourceWorkUnitId === wu.id)!;
+    expect(child.status).toBe('pending');
+    expect(metaOf(child.metadata).docUpdateRequest?.documents[0].path).toBe('docs/deploy.md');
+    await expect(wuService.claim(child.id, 'instance-1')).rejects.toThrow();
+    const messages = await channelMessages();
+    expect(messages.some(m => m.workUnitId === child.id && m.content.includes('文档更新申请'))).toBe(true);
   });
 
   it('analysis → in_review（无 TASK）：接力卡同样发卡，文案提示确认后可手动转任务', async () => {
@@ -158,14 +208,15 @@ describe('AnalysisHandoff（PMO 分析接力）', () => {
     emitStatus(wu, 'done');
 
     const ok = await waitFor(async () =>
-      (await fileStore.getIndex()).filter(s => s.parentId === wu.id).length === 2);
+      (await (await workUnitSnapshotReader()).list()).filter(s => s.parentId === wu.id).length === 2);
     expect(ok).toBe(true);
-    const snapshots = await fileStore.getIndex();
+    const snapshots = await (await workUnitSnapshotReader()).list();
     const children = snapshots.filter(s => s.parentId === wu.id);
     expect(children.length).toBe(2);
     expect(children.every(c => c.type === 'task')).toBe(true);
     expect(children.every(c => c.status === 'unassigned')).toBe(true);
     expect(children.every(c => c.channelId === 'ch-test')).toBe(true);
+    expect(children.every(c => !('workspaceId' in c))).toBe(true);
     const scopes = children.map(c => c.scope).sort();
     expect(scopes).toEqual(['实现登录接口', '补登录单测'].sort());
     // PMO 溯源元数据继承
@@ -185,14 +236,14 @@ describe('AnalysisHandoff（PMO 分析接力）', () => {
     const wu = await createAnalysisWu({ analysisTasks: ['任务一'] });
     emitStatus(wu, 'done');
     const ok = await waitFor(async () =>
-      (await fileStore.getIndex()).filter(s => s.parentId === wu.id).length === 1);
+      (await (await workUnitSnapshotReader()).list()).filter(s => s.parentId === wu.id).length === 1);
     expect(ok).toBe(true);
 
     emitStatus(wu, 'done');
     // 负向断言（不重复派生）无轮询条件，给二次事件一个处理窗口（同姊妹测试先例）
     await new Promise(r => setTimeout(r, 150));
 
-    const snapshots = await fileStore.getIndex();
+    const snapshots = await (await workUnitSnapshotReader()).list();
     expect(snapshots.filter(s => s.parentId === wu.id).length).toBe(1);
   });
 
@@ -204,9 +255,9 @@ describe('AnalysisHandoff（PMO 分析接力）', () => {
     emitStatus(wu, 'done');
 
     const ok = await waitFor(async () =>
-      (await fileStore.getIndex()).filter(s => s.parentId === wu.id).length === 1);
+      (await (await workUnitSnapshotReader()).list()).filter(s => s.parentId === wu.id).length === 1);
     expect(ok).toBe(true);
-    const snapshots = await fileStore.getIndex();
+    const snapshots = await (await workUnitSnapshotReader()).list();
     const children = snapshots.filter(s => s.parentId === wu.id);
     expect(children.length).toBe(1);
     expect(metaOf(children[0].metadata).workspaceRoot).toBe('/repo/root/demo');
@@ -215,9 +266,9 @@ describe('AnalysisHandoff（PMO 分析接力）', () => {
     const wu2 = await createAnalysisWu({ analysisTasks: ['任务二'] });
     emitStatus(wu2, 'done');
     const ok2 = await waitFor(async () =>
-      (await fileStore.getIndex()).filter(s => s.parentId === wu2.id).length === 1);
+      (await (await workUnitSnapshotReader()).list()).filter(s => s.parentId === wu2.id).length === 1);
     expect(ok2).toBe(true);
-    const children2 = (await fileStore.getIndex()).filter(s => s.parentId === wu2.id);
+    const children2 = (await (await workUnitSnapshotReader()).list()).filter(s => s.parentId === wu2.id);
     expect(children2.length).toBe(1);
     expect(metaOf(children2[0].metadata).workspaceRoot).toBeUndefined();
   });
@@ -230,18 +281,18 @@ describe('AnalysisHandoff（PMO 分析接力）', () => {
     emitStatus(wu, 'done');
 
     const ok = await waitFor(async () =>
-      (await fileStore.getIndex()).filter(s => s.parentId === wu.id).length === 2);
+      (await (await workUnitSnapshotReader()).list()).filter(s => s.parentId === wu.id).length === 2);
     expect(ok).toBe(true);
-    const children = (await fileStore.getIndex()).filter(s => s.parentId === wu.id);
+    const children = (await (await workUnitSnapshotReader()).list()).filter(s => s.parentId === wu.id);
     expect(children.every(c => c.assigneeId === 'profile-7')).toBe(true);
 
     // 未指定：子 WU 不带 assigneeId（回池涌现）
     const wu2 = await createAnalysisWu({ analysisTasks: ['另一个任务'] });
     emitStatus(wu2, 'done');
     const ok2 = await waitFor(async () =>
-      (await fileStore.getIndex()).filter(s => s.parentId === wu2.id).length === 1);
+      (await (await workUnitSnapshotReader()).list()).filter(s => s.parentId === wu2.id).length === 1);
     expect(ok2).toBe(true);
-    const children2 = (await fileStore.getIndex()).filter(s => s.parentId === wu2.id);
+    const children2 = (await (await workUnitSnapshotReader()).list()).filter(s => s.parentId === wu2.id);
     expect(children2[0].assigneeId).toBeFalsy();
   });
 
@@ -252,7 +303,7 @@ describe('AnalysisHandoff（PMO 分析接力）', () => {
     const msgOk = await waitFor(async () =>
       (await channelMessages()).some(m => m.content.includes('未输出 TASK')));
     expect(msgOk).toBe(true);
-    const snapshots = await fileStore.getIndex();
+    const snapshots = await (await workUnitSnapshotReader()).list();
     expect(snapshots.filter(s => s.parentId === wu.id).length).toBe(0);
   });
 
@@ -272,13 +323,14 @@ describe('AnalysisHandoff（PMO 分析接力）', () => {
 describe('#466 TASK 派工 × routing.implement', () => {
   const ROUTER_ID = 'p-router-exec';
 
-  async function seedRouter(opts: { status?: string; member?: boolean } = {}) {
-    await fileStore.createProfile({
+  function seedRouter(opts: { status?: string; member?: boolean } = {}) {
+    mockGetProfile.mockResolvedValue({
       id: ROUTER_ID, name: 'router-exec', description: null,
       channels: '[]', status: opts.status ?? 'active',
       createdAt: '2026-09-09T00:00:00.000Z', updatedAt: '2026-09-09T00:00:00.000Z',
     });
-    await fileStore.updateChannel('ch-test', {
+    mockGetChannel.mockResolvedValue({
+      id: 'ch-test',
       members: JSON.stringify(opts.member === false ? [] : [ROUTER_ID]),
       routing: { implement: ROUTER_ID },
     });
@@ -290,9 +342,9 @@ describe('#466 TASK 派工 × routing.implement', () => {
     emitStatus(wu, 'done');
 
     const ok = await waitFor(async () =>
-      (await fileStore.getIndex()).filter(s => s.parentId === wu.id).length === 2);
+      (await (await workUnitSnapshotReader()).list()).filter(s => s.parentId === wu.id).length === 2);
     expect(ok).toBe(true);
-    const children = (await fileStore.getIndex()).filter(s => s.parentId === wu.id);
+    const children = (await (await workUnitSnapshotReader()).list()).filter(s => s.parentId === wu.id);
     expect(children.every(c => c.assigneeId === ROUTER_ID)).toBe(true);
   });
 
@@ -305,9 +357,9 @@ describe('#466 TASK 派工 × routing.implement', () => {
     emitStatus(wu, 'done');
 
     const ok = await waitFor(async () =>
-      (await fileStore.getIndex()).filter(s => s.parentId === wu.id).length === 1);
+      (await (await workUnitSnapshotReader()).list()).filter(s => s.parentId === wu.id).length === 1);
     expect(ok).toBe(true);
-    const children = (await fileStore.getIndex()).filter(s => s.parentId === wu.id);
+    const children = (await (await workUnitSnapshotReader()).list()).filter(s => s.parentId === wu.id);
     expect(children[0].assigneeId).toBe('profile-7');
   });
 
@@ -317,9 +369,9 @@ describe('#466 TASK 派工 × routing.implement', () => {
     emitStatus(wu, 'done');
 
     const ok = await waitFor(async () =>
-      (await fileStore.getIndex()).filter(s => s.parentId === wu.id).length === 1);
+      (await (await workUnitSnapshotReader()).list()).filter(s => s.parentId === wu.id).length === 1);
     expect(ok).toBe(true);
-    const children = (await fileStore.getIndex()).filter(s => s.parentId === wu.id);
+    const children = (await (await workUnitSnapshotReader()).list()).filter(s => s.parentId === wu.id);
     expect(children[0].assigneeId).toBeFalsy();
 
     const msgOk = await waitFor(async () =>
@@ -382,9 +434,9 @@ describe('#471 plan WU 接力（确认闸 + TASK 派工）', () => {
     emitStatus(wu, 'done');
 
     const ok = await waitFor(async () =>
-      (await fileStore.getIndex()).filter(s => s.parentId === wu.id).length === 2);
+      (await (await workUnitSnapshotReader()).list()).filter(s => s.parentId === wu.id).length === 2);
     expect(ok).toBe(true);
-    const children = (await fileStore.getIndex()).filter(s => s.parentId === wu.id);
+    const children = (await (await workUnitSnapshotReader()).list()).filter(s => s.parentId === wu.id);
     expect(children.every(c => c.type === 'task')).toBe(true);
     expect(children.every(c => c.status === 'unassigned')).toBe(true);
     expect(children.every(c => c.reqId === 'REQ-0042')).toBe(true);
@@ -424,9 +476,11 @@ describe('#471 plan WU 接力（确认闸 + TASK 派工）', () => {
     emitStatus(wu, 'done');
 
     const ok = await waitFor(async () =>
-      (await fileStore.getIndex()).filter(s => s.parentId === wu.id).length === 2);
+      (await (await workUnitSnapshotReader()).list()).filter(s => s.parentId === wu.id).length === 2);
     expect(ok).toBe(true);
-    const children = (await fileStore.getIndex()).filter(s => s.parentId === wu.id);
+    const children = (await (await workUnitSnapshotReader()).list())
+      .filter(s => s.parentId === wu.id)
+      .sort((a, b) => (metaOf(a.metadata).analysisTaskIndex ?? 0) - (metaOf(b.metadata).analysisTaskIndex ?? 0));
     expect(children.map(child => metaOf(child.metadata).ac)).toEqual([['第一条验收'], ['第二条验收']]);
 
     // 对账补建也不能把第二个同名 TASK 错认成第一条子 WU。
@@ -470,7 +524,7 @@ describe('#471 plan WU 接力（确认闸 + TASK 派工）', () => {
       const clarified = await waitFor(async () =>
         (await channelMessages()).some(m => m.workUnitId === wu.id && m.content.includes('规划任务未派生')));
       expect(clarified).toBe(true);
-      expect((await fileStore.getIndex()).filter(s => s.parentId === wu.id)).toEqual([]);
+      expect((await (await workUnitSnapshotReader()).list()).filter(s => s.parentId === wu.id)).toEqual([]);
       const after = await wuService.getById(wu.id);
       expect(metaOf(after!.metadata).analysisTasksSpawnedAt).toBeUndefined();
     }
@@ -483,7 +537,7 @@ describe('#471 plan WU 接力（确认闸 + TASK 派工）', () => {
     const msgOk = await waitFor(async () =>
       (await channelMessages()).some(m => m.content.includes('未输出 TASK')));
     expect(msgOk).toBe(true);
-    const snapshots = await fileStore.getIndex();
+    const snapshots = await (await workUnitSnapshotReader()).list();
     expect(snapshots.filter(s => s.parentId === wu.id).length).toBe(0);
   });
 });
@@ -504,7 +558,7 @@ describe('#186 trigger 巡检单收口（#167 决议 1/2）', () => {
   }
 
   async function freshStatus(id: string): Promise<string | undefined> {
-    return (await fileStore.getIndex()).find(s => s.id === id)?.status;
+    return (await (await workUnitSnapshotReader()).list()).find(s => s.id === id)?.status;
   }
 
   it('决议 1：trigger + 无频道 + 无 TASK → 免确认直转 done（不过人闸、不留痕收件箱）', async () => {
@@ -527,7 +581,7 @@ describe('#186 trigger 巡检单收口（#167 决议 1/2）', () => {
     expect(metaOf(after!.metadata).autoConfirmedAt).toBeTruthy();
     // 不投收件箱、不派生子 WU
     expect(mockDispatch).not.toHaveBeenCalled();
-    expect((await fileStore.getIndex()).filter(s => s.parentId === wu.id).length).toBe(0);
+    expect((await (await workUnitSnapshotReader()).list()).filter(s => s.parentId === wu.id).length).toBe(0);
   });
 
   it('决议 1 边界：analysisTasks 为空数组/空白行 = 无 TASK → 同样直转 done', async () => {
@@ -559,7 +613,7 @@ describe('#186 trigger 巡检单收口（#167 决议 1/2）', () => {
     // 人闸保留：不自动 done、不派生
     await new Promise(r => setTimeout(r, 150));
     expect(await freshStatus(wu.id)).toBe('in_review');
-    expect((await fileStore.getIndex()).filter(s => s.parentId === wu.id).length).toBe(0);
+    expect((await (await workUnitSnapshotReader()).list()).filter(s => s.parentId === wu.id).length).toBe(0);
   });
 
   it('决议 2 边界：非 trigger 的无频道 analysis → 不直转，提示同样投收件箱（修 channelId=null 吞提示）', async () => {
@@ -575,6 +629,26 @@ describe('#186 trigger 巡检单收口（#167 决议 1/2）', () => {
     const ok = await waitFor(() => Promise.resolve(mockDispatch.mock.calls.length === 1));
     expect(ok).toBe(true);
     expect(await freshStatus(wu.id)).toBe('in_review');
+  });
+
+  it('M4 T11：告警 sink 未注册 → warn 一次 + 静默丢弃，人闸行为不受影响', async () => {
+    registerMonitorAlertSink(null);
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    const wu = await wuService.create({
+      type: 'analysis',
+      scope: '未装配告警出口的无频道分析',
+      channelId: null,
+      status: 'active',
+      metadata: {},
+    });
+    await wuService.transitionStatus(wu.id, 'in_review');
+    await new Promise(r => setTimeout(r, 150));
+
+    expect(mockDispatch).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('MonitorAlertSink 未注册'));
+    expect(await freshStatus(wu.id)).toBe('in_review');
+    warn.mockRestore();
   });
 
   it('频道发起的 analysis（有 channelId）维持确认闸不变：频道提示、不直转、不投收件箱', async () => {

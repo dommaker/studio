@@ -2,18 +2,12 @@
 import { recordAgentDecision } from '../modules/audit-logs/index.js';
 import { ChannelMessageService, getExternalReplyService, resolveOrNotice } from '../modules/channels/index.js';
 import { registerWorkUnitPorts } from '../modules/workunit/index.js';
-import { RequirementService, resolvePmoProjectIdForWU } from '../modules/requirements/index.js';
+import { RequirementService, resolvePmoBranchForWU, resolvePmoProjectIdForWU } from '../modules/requirements/index.js';
 import {
-  applyPlanDirection,
-  applyPlanRuling,
-  PlanDirectionError,
-  PlanRulingError,
   PlanTaskLegError,
   projectService,
   selectProjectSnapshots,
-  validateDirectionPick,
   validatePlanConfirm,
-  validateRulingItems,
 } from '../modules/pmo/index.js';
 import { getReviewDispatcher } from '../modules/agent-loop/index.js';
 import { aggregateTreeTokens, getSystemExecutor } from '../modules/agents/index.js';
@@ -21,6 +15,8 @@ import { dispatchMonitorAlerts } from '../modules/ops/index.js';
 import { CODE_WORKTREE_TYPES, resolveVerifyCommands, runWuVerification } from '../core/wu-verification.js';
 import type { FileStore } from '@dommaker/studio-shared';
 import { logger } from '@dommaker/studio-shared/node';
+import { channelMessageReadPort } from '../core/channel-message-read-port.js';
+import { getChannelMessageStore } from '../core/store.js';
 
 function channelMessages(fileStore: FileStore): ChannelMessageService {
   return new ChannelMessageService(fileStore);
@@ -77,16 +73,33 @@ export function registerWorkUnitSinks(): void {
         input.workUnitId,
         { channelId: input.channelId, before: input.before, limit: input.limit },
       ),
+      getMessageById: async input => (await channelMessageReadPort()).getMessageById(input.messageId, input.channelId),
+      findAnchorMessage: async input => {
+        const reader = await channelMessageReadPort();
+        let messages = await reader.queryMessages(input.channelId, { workUnitId: input.workUnitId });
+        if (messages.length === 0) messages = await reader.queryAllMessages({ workUnitId: input.workUnitId });
+        return messages
+          .filter(message => !message.replyToId)
+          .sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime())[0] ?? null;
+      },
       linkWorkUnit: input => channelMessages(input.fileStore).linkWorkUnit(
         input.messageId, input.workUnitId, input.channelId,
       ),
       resolveRouting: input => resolveOrNotice(input.fileStore, input.channelId, input.stage, {
         notConfiguredText: input.notConfiguredText,
       }),
+      thawWorkUnitMessages: input => getChannelMessageStore().thawWorkUnitMessages(input.workUnitId),
     },
     audit: recordAgentDecision,
     projectRead: {
       resolvePmoId: resolvePmoProjectIdForWU,
+      resolvePmoBranch: resolvePmoBranchForWU,
+      resolveVerificationPolicy: async (wu, fileStore) => {
+        const projectId = await resolvePmoProjectIdForWU(wu, fileStore);
+        if (!projectId) return undefined;
+        const project = await projectService.get(projectId);
+        return project?.verificationPolicy;
+      },
       selectProjectSnapshots: async (projectId, fileStore, snapshots) => {
         const requirements = await new RequirementService(fileStore).list();
         return selectProjectSnapshots(projectId, requirements, snapshots);
@@ -102,12 +115,6 @@ export function registerWorkUnitSinks(): void {
       dispatchReviewNow: id => getReviewDispatcher().dispatchReviewNow(id),
       validatePlanConfirm,
       isPlanTaskLegError: error => error instanceof PlanTaskLegError,
-      validateRulingItems,
-      applyPlanRuling,
-      isPlanRulingError: error => error instanceof PlanRulingError,
-      validateDirectionPick,
-      applyPlanDirection,
-      isPlanDirectionError: error => error instanceof PlanDirectionError,
     },
     execution: {
       run: (prompt, options) => getSystemExecutor().run(prompt, options),

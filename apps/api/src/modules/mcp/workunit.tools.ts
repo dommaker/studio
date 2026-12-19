@@ -5,7 +5,7 @@
  * P2（#566）：补只读查询 getWorkUnit/listWorkUnits，均 exposure='external' 外放。
  */
 
-import { WorkUnitService } from '../workunit/index.js';
+import { WorkUnitService, requestDocUpdate as submitDocUpdate } from '../workunit/index.js';
 import type { RegisteredTool } from './tool-registry.js';
 import { fileStore } from './tool-store.js';
 
@@ -98,8 +98,41 @@ const listWorkUnits: RegisteredTool = {
   },
 };
 
+const requestDocUpdate: RegisteredTool = {
+  name: 'requestDocUpdate',
+  description: '申请复核或更新文档。必须给出逐文档当前说法、代码实际和证据；只创建 pending 人审单，不直接派工或修改文档。',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      repository: { type: 'string', description: '仓库根路径' },
+      directory: { type: 'string', description: '问题所属目录' },
+      problem: { type: 'string', description: '具体文档问题' },
+      channelId: { type: 'string', description: '申请消息发往的对应频道' },
+      sourceWorkUnitId: { type: 'string', description: '发现问题的当前 WorkUnit ID（可选）' },
+      mode: { type: 'string', enum: ['update', 'review'], description: 'update=证据明确的更新；review=弱信号复核' },
+      documents: {
+        type: 'array',
+        items: {
+          type: 'object',
+          properties: {
+            path: { type: 'string' },
+            currentClaim: { type: 'string', description: '文档当前说法' },
+            codeActual: { type: 'string', description: '代码实际情况' },
+            evidence: { type: 'array', items: { type: 'string' }, description: '文件、工单、提交或检查输出证据' },
+          },
+          required: ['path', 'currentClaim', 'codeActual', 'evidence'],
+        },
+      },
+      exclusions: { type: 'array', items: { type: 'string' }, description: '本次明确不包含的范围' },
+    },
+    required: ['repository', 'directory', 'problem', 'channelId', 'documents', 'exclusions'],
+  },
+  handler: async input => submitDocUpdate(input as any, fileStore),
+};
+
 export const workunitTools: RegisteredTool[] = [
   createWorkUnit,
   getWorkUnit,
   listWorkUnits,
+  requestDocUpdate,
 ];

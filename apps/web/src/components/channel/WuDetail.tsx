@@ -22,20 +22,10 @@ import { EvidenceLedger } from '../workunit/EvidenceLedger';
 import { ReviewHint } from '../workunit/ReviewHint';
 import { WuGateActions } from '../workunit/WuGateActions';
 import { TranscriptViewer } from '../workunit/TranscriptViewer';
-import { deriveDisplayState, WU_STATUS_LABELS, formatChannelName, parseAttestations } from '@dommaker/studio-shared/web';
+import { deriveDisplayState, WU_STATUS_LABELS, formatChannelName } from '@dommaker/studio-shared/web';
 import { AssigneeLabel } from '../workunit/AssigneeLabel';
 import { formatShortTime } from '../../utils/datetime';
-import { parseWuMeta } from '../../utils/wuMeta';
 import { wuStatusClass, deriveWuColumn } from './wuStatus';
-
-/** WU metadata JSON 解析产物（只声明本抽屉消费字段，其余透传） */
-interface WuMeta {
-  title?: string;
-  stepCount?: number;
-  waitingForInput?: boolean;
-  waitingQuestion?: string;
-  [key: string]: unknown;
-}
 
 function formatTokens(n: number): string {
   return n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);
@@ -121,10 +111,12 @@ export function WuDetail({ id, autoApprove = false, autoRuling = false, autoDire
   if (!detail?.wu) return <SkeletonText lines={6} className="space-y-3" />;
   const wu = detail.wu;
 
-  const meta = parseWuMeta<WuMeta>(wu.metadata);
-  const title = meta.title || wu.scope;
-  const derived = deriveDisplayState({ status: wu.status, metadata: wu.metadata });
-  const attestations = parseAttestations(wu.metadata);
+  // M2：标题/步数/挂起等待输入一律读 typed 公开读模型（task/execution/waiting 分区，
+  // REST/SSE snapshotToData 统一投影），不再解析原始 metadata
+  const title = wu.task?.title || wu.scope;
+  const derived = deriveDisplayState({ status: wu.status, approval: wu.approval, delivery: wu.delivery });
+  const stepCount = wu.execution?.stepCount;
+  const waiting = wu.waiting;
   const injectedSum = (tokens ?? []).reduce((s, t) => s + t.injectedTokens, 0);
   const execKnown = (tokens ?? []).filter(t => t.executionTokens !== null);
   const execSum = execKnown.reduce((s, t) => s + (t.executionTokens ?? 0), 0);
@@ -188,8 +180,8 @@ export function WuDetail({ id, autoApprove = false, autoRuling = false, autoDire
         </div>
       )}
       <div className="mc-kv"><span className="mc-kv-k">类型</span><span className="mc-kv-v">{wu.type}</span></div>
-      {typeof meta.stepCount === 'number' && (
-        <div className="mc-kv"><span className="mc-kv-k">已执行步数</span><span className="mc-kv-v">{meta.stepCount}</span></div>
+      {typeof stepCount === 'number' && (
+        <div className="mc-kv"><span className="mc-kv-k">已执行步数</span><span className="mc-kv-v">{stepCount}</span></div>
       )}
       <div className="mc-kv"><span className="mc-kv-k">重试次数</span><span className="mc-kv-v">{wu.retryCount}</span></div>
       <div className="mc-kv"><span className="mc-kv-k">创建</span><span className="mc-kv-v">{formatShortTime(wu.createdAt)}</span></div>
@@ -198,7 +190,7 @@ export function WuDetail({ id, autoApprove = false, autoRuling = false, autoDire
 
       {/* F6 证据台账：L1/L2/L3 三层留痕 + 可选 merge receipt（共享 EvidenceLedger，卡片变体见详情页）。
           语义：L2 是流程硬门（过了即推进）；L3 是人工背书台账，不阻断流程（done 缺 l3 时展示回审查列）。 */}
-      <EvidenceLedger attestations={attestations} metadata={wu.metadata} variant="drawer" />
+      <EvidenceLedger approval={wu.approval} delivery={wu.delivery} variant="drawer" />
       {/* E2-1：ReviewHint（in_review 且频道无 reviewer 提醒）自列表展开区挪入闸门动作区上方；
           onSetupClick 按 E8-3 改链 /agents；成员未拉到（null）不渲染防误报 */}
       {channelMembers !== null && (
@@ -228,10 +220,10 @@ export function WuDetail({ id, autoApprove = false, autoRuling = false, autoDire
           处置 blocked/待验收时不再必须跳详情页看原文 */}
       <TranscriptViewer workUnitId={id} />
 
-      {wu.status === 'blocked' && meta.waitingForInput && meta.waitingQuestion && (
+      {wu.status === 'blocked' && waiting?.waitingForInput === true && waiting.waitingQuestion && (
         <>
           <div className="mc-block-label">等待人类回复</div>
-          <div className="mc-need-q">{meta.waitingQuestion}</div>
+          <div className="mc-need-q">{waiting.waitingQuestion}</div>
         </>
       )}
 

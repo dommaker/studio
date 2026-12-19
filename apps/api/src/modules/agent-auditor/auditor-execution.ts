@@ -96,7 +96,7 @@ export async function pushConfirmationCards(fileStore: FileStore, suggestions: S
     if (!posted) return;
 
     // Push bell notifications to all users
-    const channel = (await fileStore.listChannels({ name: SYSTEM_CHANNEL_NAME }))[0] ?? null;
+    const channel = (await (await (await import('../../core/channel-config-read-port.js')).channelConfigReadPort()).list({ name: SYSTEM_CHANNEL_NAME }))[0] ?? null;
     // #439：反查刚投放的卡消息 id 作 ?highlight 锚点；查不到（删除/归档竞态）降级频道粒度，不阻断通知
     const cardMessageId = channel ? await findAuditorCardMessageId(fileStore, channel.id, proposalId) : null;
     const link = buildAuditorNotificationLink(channel?.id ?? '', cardMessageId);

@@ -14,6 +14,7 @@ import os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
 import { createRequirementRoutes } from '../requirement.routes.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { initStore, resetStoreForTesting } from '../../../core/store.js';
 
 let tmpDir: string;
 let fileStore: FileStore;
@@ -32,7 +33,7 @@ async function api(method: string, p: string, body?: unknown): Promise<{ status:
 
 beforeAll(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'req-routes-test-'));
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
 
   const app = express();
   app.use(express.json());
@@ -54,6 +55,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   await new Promise<void>(resolve => server.close(() => resolve()));
+  resetStoreForTesting();
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 

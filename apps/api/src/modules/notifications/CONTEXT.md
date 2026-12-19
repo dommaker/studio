@@ -24,12 +24,12 @@
 上游依赖：
 - `@dommaker/studio-shared`（FileStore, logger, foldJsonlById）
 - `../../utils/services.js`（createLazyService）、`../../core/store.js`（getStore）
-- `../channels/index.js`——**无**（Phase 5 SCC 第一刀 #2，2026-10-16）：alert-notifier 频道 sink 改走装配期注入的 `AlertChannelPoster`（注册口在本模块，bootstrap/module-sinks.ts 注 channels 的 createAgentMessage 实现），notifications→channels 模块边消除。**未注册语义：warn 一次 + 跳过该 sink**（与「无可用告警频道」同级口径）
+- `../channels/index.js`——**无**（Phase 5 SCC 第一刀 #2，2026-10-16）：alert-notifier 频道 sink 改走装配期注入的 `AlertChannelPoster`（注册口在本模块，bootstrap/module-sinks.ts 注 channels 的 createAgentMessage 实现），notifications→channels 模块边消除。#770 起频道查找走 `core/channel-config-read-port`，由 bootstrap 接 ChannelConfigStore。**未注册语义：warn 一次 + 跳过该 sink**（与「无可用告警频道」同级口径）
 
 下游依赖：
 - `apps/api/src/route-registry.ts`（深路径挂载三套路由：notifications / notify/send / notify-channels）
 - `apps/api/src/bootstrap/tunnel.ts`（discordNotifier 隧道 URL 通知）
-- 跨模块消费方（经本模块 index.ts 公共面）：action-center、workunit（wu-messenger/gate-escalation）、agent-auditor、agent-loop（daily-token-budget）、ops（monitor-alerts/monitor-reports，#683 起 monitor 并入 ops）、agent-knowledge（knowledge-cold-start）、skills（skill-extraction）、pmo/delivery-notify、triage/incident-notification
+- 跨模块消费方（经本模块 index.ts 公共面）：action-center、workunit（wu-messenger/gate-escalation）、agent-auditor、agent-loop（daily-token-budget）、ops（monitor-alerts/monitor-reports，#683 起 monitor 并入 ops）、agent-knowledge（knowledge-cold-start）、pmo/delivery-notify、triage/incident-notification
 
 ### 注意事项
 

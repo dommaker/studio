@@ -5,7 +5,6 @@
  * - v1 单选：点选即发送 option.value（缺省 label）
  * - 「自定义…」展开文本输入收路径直填（文本 fallback 保留）
  * - 「交给 agent 判断」固定选项
- * - multiSelect 预留钩子（aria-multiselectable 透传，v1 恒单选）
  */
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/react';
@@ -91,21 +90,6 @@ describe('NeedInputOptions — 自定义输入 IME 守卫（#270）', () => {
     fireEvent.change(input, { target: { value: '/data/my-repo' } });
     fireEvent.keyDown(input, { key: 'Enter', repeat: true });
     expect(onReply).not.toHaveBeenCalled();
-  });
-});
-
-describe('NeedInputOptions — multiSelect 预留钩子（#250 D3）', () => {
-  it('multiSelect prop 透传 aria-multiselectable；v1 仍单选即发送', () => {
-    const onReply = vi.fn();
-    const { container } = render(<NeedInputOptions options={OPTIONS} multiSelect onReply={onReply} />);
-    expect(container.querySelector('[aria-multiselectable="true"]')).toBeTruthy();
-    fireEvent.click(screen.getByText('studio'));
-    expect(onReply).toHaveBeenCalledTimes(1);
-  });
-
-  it('缺省不标 multiSelect', () => {
-    const { container } = render(<NeedInputOptions options={OPTIONS} onReply={vi.fn()} />);
-    expect(container.querySelector('[aria-multiselectable]')).toBeNull();
   });
 });
 

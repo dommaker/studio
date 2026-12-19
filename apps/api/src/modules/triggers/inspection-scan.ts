@@ -6,7 +6,7 @@
  *      （trigger 的 matchFilter 是顶层浅匹配，吃不了 { workunit: {...} } 嵌套形态，故闸内自判）；
  *   2. 阈值：最近一张巡检单创建之后关闭的 bug 数 >= N（INSPECTION_SCAN_THRESHOLD 覆盖，
  *      默认 3，<=0 = 关闭事件触发；无历史巡检单 = 对照全部 closed bug）——
- *      无独立计数器状态，从 FileStore 现算，巡检单一建即自然归零；
+ *      无独立计数器状态，从 workUnitSnapshotReader().list 现算，巡检单一建即自然归零；
  *   3. 冷却：最近一张巡检单（metadata.inspection===true）的 opportunities 存在 pending
  *      条目 → 跳过，调用方落 studio-events 事件留痕，频道不打扰；无历史单放行。
  *
@@ -14,7 +14,8 @@
  * 不经过本闸（T9/#131 决策 2：人点按钮是显式意图；pending 人闸照过）。
  * SCHEDULE 留位（inspection-scan-schedule，默认关闭）启用后由 tick 路径过 checkInspectionCooldown。
  */
-import type { FileStore, WorkUnitSnapshot } from '@dommaker/studio-shared';
+import type { FileStore } from '@dommaker/studio-shared';
+import { workUnitSnapshotReader, type WorkUnitSnapshot } from '../workunit/index.js';
 import { getTriggerActionFileStore } from './trigger-action.js';
 
 export const INSPECTION_SCAN_TRIGGER_ID = 'inspection-scan';
@@ -42,8 +43,8 @@ interface LatestInspection {
 }
 
 /** 找最近一张巡检单（metadata.inspection===true）及其 pending 机会条数；无历史单 → null */
-async function findLatestInspection(fs: FileStore): Promise<LatestInspection | null> {
-  const snapshots = await fs.getIndex();
+async function findLatestInspection(_fs: FileStore): Promise<LatestInspection | null> {
+  const snapshots = await (await workUnitSnapshotReader()).list();
   let latest: WorkUnitSnapshot | null = null;
   let latestPending = 0;
   for (const s of snapshots) {
@@ -93,7 +94,7 @@ export async function evaluateInspectionEvent(
   const latest = await findLatestInspection(fs);
 
   // 计数：最近巡检单创建之后关闭的 bug 数（无历史单 = 全部 closed bug）
-  const snapshots = await fs.getIndex();
+  const snapshots = await (await workUnitSnapshotReader()).list();
   let closedBugs = 0;
   for (const s of snapshots) {
     if (s.type !== 'bug' || s.status !== 'closed') continue;

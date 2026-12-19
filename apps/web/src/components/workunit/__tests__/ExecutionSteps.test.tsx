@@ -220,6 +220,16 @@ describe('ExecutionSteps — #240 折叠工具行与执行级状态条', () => {
 
 // #182（决策 #61 速览档）：传 wu 时置顶「当前状态速览」节——状态 / 第 N 步·上限 M / 最近进展 / 失败原因 / 累计 token
 describe('ExecutionSteps · 当前状态速览（#182）', () => {
+  const glanceExecution = (stepCount = 7): NonNullable<WorkUnit['execution']> => ({
+    current: null,
+    assignments: [],
+    stepCount,
+    progressLog: stepCount === 7
+      ? [{ step: 7, action: 'progress', summary: '修好登录校验', at: '2026-08-16T00:00:00Z' }]
+      : [],
+    hasWorktree: false,
+    totals: { tokenCount: 0, transcriptCount: 0, progressCount: stepCount === 7 ? 1 : 0, evidenceCount: 0 },
+  });
   const glanceWu = (overrides: Record<string, unknown> = {}): WorkUnit => ({
     id: 'WU-1',
     parentId: null,
@@ -232,7 +242,8 @@ describe('ExecutionSteps · 当前状态速览（#182）', () => {
     retryCount: 0,
     timeoutAt: null,
     channelId: null,
-    metadata: JSON.stringify({ stepCount: 7, progressLog: [{ step: 7, action: 'progress', summary: '修好登录校验', at: '2026-08-16T00:00:00Z' }] }),
+    metadata: null,
+    execution: glanceExecution(),
     createdAt: '2026-08-16T00:00:00Z',
     updatedAt: '2026-08-16T00:00:00Z',
     claimedAt: null,
@@ -281,7 +292,7 @@ describe('ExecutionSteps · 当前状态速览（#182）', () => {
 
   it('步数 ≥80% 上限 -> 平实提示；未达 -> 不提示', async () => {
     const { unmount } = render(
-      <ExecutionSteps workUnitId="WU-1" wu={glanceWu({ metadata: JSON.stringify({ stepCount: 12 }) })} />,
+      <ExecutionSteps workUnitId="WU-1" wu={glanceWu({ execution: glanceExecution(12) })} />,
     );
     await waitFor(() => expect(screen.getByText(/接近步数上限/)).toBeTruthy());
     unmount();
@@ -305,7 +316,7 @@ describe('ExecutionSteps · 当前状态速览（#182）', () => {
         total: 2,
       },
     });
-    render(<ExecutionSteps workUnitId="WU-1" wu={glanceWu({ status: 'blocked', metadata: JSON.stringify({ stepCount: 2 }) })} />);
+    render(<ExecutionSteps workUnitId="WU-1" wu={glanceWu({ status: 'blocked', execution: glanceExecution(2) })} />);
     await waitFor(() => expect(screen.getByText('失败原因')).toBeTruthy());
     expect(screen.getByText('Verify FAILED: tsc')).toBeTruthy();
     // 失败步卡片头部标失败图标（批次 I-5a ✗ → IconX；文本被内联图标 span 打断，按 textContent 归一空白匹配）
@@ -315,7 +326,7 @@ describe('ExecutionSteps · 当前状态速览（#182）', () => {
 
   it('无失败步事件 -> 不渲染失败原因行', async () => {
     mockListExecSteps.mockResolvedValue({ data: { events: [stepEvent(1)], total: 1 } });
-    render(<ExecutionSteps workUnitId="WU-1" wu={glanceWu({ metadata: JSON.stringify({ stepCount: 1 }) })} />);
+    render(<ExecutionSteps workUnitId="WU-1" wu={glanceWu({ execution: glanceExecution(1) })} />);
     await waitFor(() => expect(screen.getByText('当前状态')).toBeTruthy());
     expect(screen.queryByText('失败原因')).toBeNull();
   });

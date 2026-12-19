@@ -6,10 +6,10 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import { FileStore } from '@dommaker/studio-shared';
 import { WorkUnitService } from '../workunit-review.js';
 import { RequirementService } from '../../requirements/requirement.service.js';
 import { projectService, type ProjectData } from '../../pmo/project.service.js';
+import { initStore, resetStoreForTesting } from '../../../core/store.js';
 
 describe('WorkUnitService.list projectId 过滤（#456）', () => {
   let tmpDir: string;
@@ -25,7 +25,7 @@ describe('WorkUnitService.list projectId 过滤（#456）', () => {
 
   beforeAll(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wu-project-filter-test-'));
-    const fileStore = new FileStore(tmpDir);
+    const fileStore = initStore(tmpDir);
     service = new WorkUnitService(fileStore);
     const reqService = new RequirementService(fileStore);
 
@@ -42,6 +42,7 @@ describe('WorkUnitService.list projectId 过滤（#456）', () => {
   });
 
   afterAll(async () => {
+    resetStoreForTesting();
     fs.rmSync(tmpDir, { recursive: true, force: true });
     for (const p of [projectA, projectB]) {
       await projectService.update(p.id, { status: 'pending' }).catch(() => {});

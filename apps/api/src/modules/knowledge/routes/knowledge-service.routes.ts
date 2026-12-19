@@ -75,7 +75,7 @@ export function initKnowledgeEventBridge() {
   if (bridgeInitialized) return;
   bridgeInitialized = true;
 
-  const emitter = (knowledgeService as any).deps?.eventEmitter;
+  const emitter = knowledgeService.eventEmitter;
   if (!emitter) {
     logger.warn('[KnowledgeService] EventEmitter not available, bridge not started');
     return;

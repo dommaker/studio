@@ -174,9 +174,6 @@ export async function buildRouteTable(): Promise<RouteEntry[]> {
   // Harness monitoring routes (T-015)
   const { default: harnessRoutes } = await import('./modules/harness/routes.js') as { default: Router };
 
-  // CSO 验证子路由（2026-07 收紧：/api/v1/cso 只挂 validate，不再整挂 harness router——否则 /harness 的 Admin 收紧可被 /cso/* 双挂载绕过）
-  const { csoRoutes } = await import('./modules/harness/cso.routes.js') as { csoRoutes: Router };
-
   // Channel routes (B1-001)——P2-e 拆 attachment/read/write 三 router；
   // 附件流式票据在 app/Lurk Wall 前消费，路由内只做 Session 认证。
   const { channelReadRoutes, channelWriteRoutes, channelAttachmentRoutes } = await import('./modules/channels/channel.routes.js');
@@ -214,6 +211,7 @@ export async function buildRouteTable(): Promise<RouteEntry[]> {
 
   // WorkUnit routes (AS-025 §3.28c-1)
   const { workunitOpenRoutes, workunitWriteRoutes } = await import('./modules/workunit/workunit.routes.js');
+  const { pmoPlanDecisionWriteRoutes } = await import('./modules/pmo/plan-decision.routes.js');
 
   // Requirement routes (REQ 需求编号体系, vision §5.3)
   const { requirementOpenRoutes, requirementWriteRoutes } = await import('./modules/requirements/requirement.routes.js');
@@ -261,6 +259,7 @@ export async function buildRouteTable(): Promise<RouteEntry[]> {
     { path: '/api/v1/pmo', router: pmoRouters.pmoAdminRoutes, middleware: admin },
     { path: '/api/v1/companies', router: companyRoutes, middleware: auth, comment: '公司 CRUD（FileStore 存储；008912d 误删后恢复）' },
     { path: '/api/v1/workunits', router: workunitOpenRoutes, comment: 'AS-025 §3.28c-1: WorkUnit CRUD + Claim + State machine（读开放）' },
+    { path: '/api/v1/workunits', router: pmoPlanDecisionWriteRoutes, middleware: authNotGuest, comment: 'M4: PMO 裁决轮/方向锁定用例（/workunits/:id/ruling|direction）' },
     { path: '/api/v1/workunits', router: workunitWriteRoutes, middleware: authNotGuest },
     { path: '/api/v1/requirements', router: requirementOpenRoutes, comment: 'REQ 需求编号体系 (vision §5.3；读开放)' },
     { path: '/api/v1/requirements', router: requirementWriteRoutes, middleware: authNotGuest },
@@ -284,7 +283,6 @@ export async function buildRouteTable(): Promise<RouteEntry[]> {
     { path: '/api/v1/transcripts', router: transcriptRoutes, middleware: auth, comment: '#174: WU transcript 只读查看（#60 C5）' },
     { path: '/api/v1/mcp', router: mcpRoutes, comment: '§12.9: MCP Server（localhost/admin/permission service 三态混合粒度，鉴权留路由内；rate limit via tool-registry；消息面为协议面例外，固化于 PROTOCOL_SURFACE_EXCEPTIONS）' },
     { path: '/api/v1/harness', router: harnessRoutes, middleware: admin, comment: 'T-015: Harness 监控集成' },
-    { path: '/api/v1/cso', router: csoRoutes, comment: 'Decision #5: CSO 验证（无需认证；仅 csoRoutes，不再整挂 harness router）' },
 
     // 文档与审查
     { path: '/api/v1/specs', router: specsRoutes.specsOpenRoutes, middleware: auth, comment: 'SP-002（读 + analyze-change：登录即可）' },

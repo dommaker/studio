@@ -10,8 +10,10 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { FileStore, type ChannelMessageData } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
+import type { ChannelMessageData } from '../../channels/persistence-types.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { getChannelConfigStore, getChannelMessageStore, initStore } from '../../../core/store.js';
 import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
 
 const { mockExecuteLightweight } = vi.hoisted(() => ({
@@ -61,13 +63,13 @@ describe('#175: 认领/步失败频道发声（#55 决议）', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-loop-175-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
     wuService = new WorkUnitService(fileStore);
     channelId = `ch-175-${Date.now()}`;
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: channelId, name: '#175-test', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
-      discordChannelId: null, discordWebhookUrl: null, members: '[]',
+       defaultPath: null,
+      discordChannelId: null, discordWebhookUrl: null, members: '["role-175"]',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     });
     agentLoop = new AgentLoop(mockRole, fileStore, {
@@ -87,7 +89,7 @@ describe('#175: 认领/步失败频道发声（#55 决议）', () => {
   const loop = () => agentLoop;
 
   async function channelMessages(wuId: string): Promise<ChannelMessageData[]> {
-    return fileStore.queryMessages(channelId, { workUnitId: wuId });
+    return getChannelMessageStore().queryMessages(channelId, { workUnitId: wuId });
   }
 
   function metaOf(msg: ChannelMessageData): Record<string, unknown> {
@@ -117,7 +119,10 @@ describe('#175: 认领/步失败频道发声（#55 决议）', () => {
     expect(ok).toBe(true);
     const after = (await wuService.getById(wu.id))!;
     expect(after.status).toBe('active');
-    expect(after.assigneeId).toBe('instance-175');
+    // M5-1 归属三元组：assigneeId 写角色别名，实例落 assigneeInstanceId。
+    expect(after.assigneeId).toBe(mockRole.id);
+    expect(after.assigneeRoleId).toBe(mockRole.id);
+    expect(after.assigneeInstanceId).toBe('instance-175');
 
     const msgs = await channelMessages(wu.id);
     expect(msgs).toHaveLength(1);
@@ -220,7 +225,7 @@ describe('#175: 认领/步失败频道发声（#55 决议）', () => {
       content: '人类插话', replyToId: null, workUnitId: wu.id,
       meta: '{}', createdAt: new Date().toISOString(),
     };
-    await fileStore.appendMessage(channelId, humanMsg);
+    await getChannelMessageStore().appendMessage(channelId, humanMsg);
 
     await loop().recordResult({ workUnit: wu }, { action: 'failed', summary: 'CLI 执行失败: boom' });
 

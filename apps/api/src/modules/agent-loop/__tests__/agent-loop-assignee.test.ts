@@ -31,6 +31,7 @@ vi.mock('../../knowledge/knowledge-service', () => ({
 
 import { AgentLoop } from '../agent-loop';
 import { resolveTarget } from '../agent-loop-parsers';
+import { getAgentStore, getChannelConfigStore, initStore } from '../../../core/store.js';
 
 const SELF_ROLE_ID = 'role-self';
 const OTHER_ROLE_ID = 'role-other';
@@ -65,15 +66,15 @@ describe('Assignee-aware claiming（observe 过滤）', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-loop-assignee-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
     wuService = new WorkUnitService(fileStore);
     // §9.5（#696 严格口径）：频道作用域只看 channel.members——种子两个频道配置，
     // MY_CHANNEL 成员 = 本 profile；OTHER_CHANNEL 成员 = 其他 profile
     const ts = new Date().toISOString();
     for (const [id, members] of [[MY_CHANNEL, [SELF_ROLE_ID]], [OTHER_CHANNEL, [OTHER_ROLE_ID]]] as const) {
-      await fileStore.createChannel({
+      await getChannelConfigStore().create({
         id, name: `#${id}`, type: 'rnd',
-        defaultWorkspaceId: null, defaultPath: null,
+         defaultPath: null,
         discordChannelId: null, discordWebhookUrl: null,
         members: JSON.stringify(members), createdAt: ts, updatedAt: ts,
       });
@@ -128,14 +129,16 @@ describe('Assignee-aware claiming（observe 过滤）', () => {
 
     // 认领（与 runLoop 相同的路径）：flock claim → active + assigneeId=instanceId
     // B6：claim 锁内校验指名人——认领方 roleId 须命中指名，生产 loop 实例必有 state，此处补种
-    await fileStore.createState(SELF_INSTANCE_ID, {
+    await getAgentStore().createState(SELF_INSTANCE_ID, {
       id: SELF_INSTANCE_ID, roleId: SELF_ROLE_ID, sessionId: null, status: 'active',
       currentWorkUnitId: null, startedAt: new Date().toISOString(), terminatedAt: null,
       lastHeartbeat: null, metadata: null,
     });
     const claimed = await wuService.claim(target!.workUnit.id, SELF_INSTANCE_ID);
     expect(claimed.status).toBe('active');
-    expect(claimed.assigneeId).toBe(SELF_INSTANCE_ID);
+    expect(claimed.assigneeId).toBe(SELF_ROLE_ID);
+    expect(claimed.assigneeRoleId).toBe(SELF_ROLE_ID);
+    expect(claimed.assigneeInstanceId).toBe(SELF_INSTANCE_ID);
 
     // 认领后进入 myActive（同一 loop 继续执行；F5 resume 亦经此路径拾取）
     const obs2 = await observe();
@@ -232,14 +235,14 @@ describe('Assignee-aware claiming（observe 过滤）', () => {
     expect(ids).toContain(independent.id);
   });
 
-  it('(e) myActive 作用域：仅拾取 assigneeId === 本实例 id 的 active/blocked WorkUnit', async () => {
+  it('(e) myActive 作用域：仅拾取 assigneeInstanceId === 本实例 id 的 active/blocked WorkUnit', async () => {
     const mine = await wuService.create({
       scope: '我的进行中任务', channelId: MY_CHANNEL, type: 'task',
-      status: 'active', assigneeId: SELF_INSTANCE_ID,
+      status: 'active', assigneeRoleId: SELF_ROLE_ID, assigneeInstanceId: SELF_INSTANCE_ID,
     });
     const others = await wuService.create({
       scope: '其他实例的进行中任务', channelId: MY_CHANNEL, type: 'task',
-      status: 'active', assigneeId: 'instance-other',
+      status: 'active', assigneeRoleId: OTHER_ROLE_ID, assigneeInstanceId: 'instance-other',
     });
 
     const obs = await observe();

@@ -1,12 +1,10 @@
-import {
-  FileStore,
-  WorkUnitMetadataRepository,
-  type MandatePrincipal,
-  type MandateRecord,
-  type MandateSource,
-  type WorkUnitSnapshot,
-} from '@dommaker/studio-shared';
+import { getWorkUnitStore } from '../../core/store.js';
+import type { WorkUnitStore } from './persistence.js';
+import { WorkUnitMetadataRepository } from './persistence/metadata-repository.js';
+import type { MandatePrincipal, MandateRecord, MandateSource, WorkUnitSnapshot } from './persistence-types.js';
 import type { WorkUnitMetadata } from './workunit.types.js';
+import { applyMetadataToSnapshot, parseSnapshotMetadata } from './run-partitions.js';
+import { currentWorktree } from './current-attempt.js';
 import { parseWuMetadata } from './wu-metadata.js';
 
 export interface MandateAuthorization {
@@ -36,7 +34,7 @@ export function issueMandate(input: {
   const repo = input.metadata.workspaceRoot;
   // 普通新 WU 认领时尚无执行腿，未来 baseBranch 只约束合并目标，不提前冒充当前腿。
   const leg = input.metadata.pmoBranch
-    ?? (input.parentMandate ? input.metadata.worktreeBaseBranch ?? null : null);
+    ?? (input.parentMandate ? currentWorktree(input.metadata).worktreeBaseBranch ?? null : null);
   const repositories = repo ? [{ repo, leg }] : [];
   const tokens = input.metadata.tokenBudget === undefined && input.parentMandate
     ? input.parentMandate.budget.tokens : finiteBudget(input.metadata.tokenBudget);
@@ -122,11 +120,11 @@ export function assertMandateScope(
 /** claim、会话替换与回复恢复共用：撤销、策略版本和当前执行根均须有效。 */
 export function assertExecutionMandate(snapshot: WorkUnitSnapshot): MandateRecord {
   const mandate = assertMandateActive(snapshot);
-  const metadata = parseWuMetadata(snapshot.metadata);
+  const metadata = parseSnapshotMetadata(snapshot);
   if (metadata.workspaceRoot) {
     assertMandateScope(snapshot, {
       repo: metadata.workspaceRoot,
-      leg: metadata.pmoBranch ?? metadata.worktreeBaseBranch ?? null,
+      leg: metadata.pmoBranch ?? currentWorktree(snapshot).worktreeBaseBranch ?? null,
     });
   }
   return mandate;
@@ -146,12 +144,12 @@ export function assertMandateAllows(
 export class MandateService {
   private readonly repository: WorkUnitMetadataRepository;
 
-  constructor(private readonly fileStore: FileStore) {
-    this.repository = new WorkUnitMetadataRepository(fileStore);
+  constructor(private readonly workUnitStore: WorkUnitStore = getWorkUnitStore()) {
+    this.repository = new WorkUnitMetadataRepository(workUnitStore, 'mandate');
   }
 
   async authorize(id: string, actor: MandatePrincipal, patch: MandateExpansion): Promise<WorkUnitSnapshot> {
-    const existing = (await this.fileStore.getIndex({ id }))[0];
+    const existing = (await this.workUnitStore.getIndex({ id }))[0];
     if (!existing) throw new Error('WorkUnit not found');
     // 旧单没有可证明的请求人；Operator 的显式重新授权才会创建 Mandate。
     if (!existing.mandate && actor.type !== 'Operator') throw new Error('Mandate authorization required');
@@ -187,14 +185,14 @@ export class MandateService {
           ...(patch.reason ? { reason: patch.reason } : {}),
         }],
       };
-      const metadata = parseWuMetadata(current.metadata);
+      const metadataPatch: Record<string, unknown> = {};
       if (patch.repositories?.length) {
-        metadata.workspaceRoot = patch.repositories[0].repo;
-        metadata.pmoBranch = patch.repositories[0].leg ?? undefined;
+        metadataPatch.workspaceRoot = patch.repositories[0].repo;
+        metadataPatch.pmoBranch = patch.repositories[0].leg ?? undefined;
       }
-      if (patch.budget && 'tokens' in patch.budget) metadata.tokenBudget = next.budget.tokens ?? undefined;
-      if (patch.budget && 'planSteps' in patch.budget) metadata.planStepAllowance = next.budget.planSteps ?? undefined;
-      return { ...current, metadata: JSON.stringify(metadata), mandate: next };
+      if (patch.budget && 'tokens' in patch.budget) metadataPatch.tokenBudget = next.budget.tokens ?? undefined;
+      if (patch.budget && 'planSteps' in patch.budget) metadataPatch.planStepAllowance = next.budget.planSteps ?? undefined;
+      return { ...applyMetadataToSnapshot(current, metadataPatch), mandate: next };
     });
     if (!updated) throw new Error('WorkUnit not found');
     return updated;

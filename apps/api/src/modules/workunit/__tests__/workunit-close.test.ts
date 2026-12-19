@@ -7,8 +7,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { v4 as uuidv4 } from 'uuid';
-import { FileStore, eventBus, type ChannelMessageData } from '@dommaker/studio-shared';
+import { FileStore, eventBus } from '@dommaker/studio-shared';
+import type { ChannelMessageData } from '../../channels/persistence-types.js';
+import { getChannelConfigStore, getChannelMessageStore, getWorkUnitStore, initStore } from '../../../core/store.js';
 import { WorkUnitService } from '../workunit-review.js';
+import { ExecutionJournal } from '../execution-journal.js';
 import type { WorkUnitData } from '../workunit-crud.js';
 import { buildDeadLetterNotice } from '../blocked-cta.js';
 
@@ -24,12 +27,12 @@ beforeEach(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wu-close-test-'));
   studioEventsFile = path.join(tmpDir, 'studio-events.jsonl');
   process.env.STUDIO_EVENTS_FILE = studioEventsFile;
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   wuService = new WorkUnitService(fileStore);
   channelId = `ch-close-${Date.now()}`;
-  await fileStore.createChannel({
+  await getChannelConfigStore().create({
     id: channelId, name: '#close-test', type: 'rnd',
-    defaultWorkspaceId: null, defaultPath: null,
+     defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null, members: '[]',
     createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
   });
@@ -50,15 +53,18 @@ async function createBlockedWu() {
     metadata: { title: '死信任务' },
   });
   await wuService.transitionStatus(wu.id, 'blocked');
-  await wuService.update(wu.id, {
-    metadata: { title: '死信任务', blockReason: 'stuck: 连续 3 步无进展', blockedAt: new Date().toISOString() },
+  await new ExecutionJournal().recordStepResult({
+    wu, metadata: {}, action: 'need_input',
+    result: { action: 'need_input', summary: '卡住', metadataUpdates: { blockReason: 'stuck: 连续 3 步无进展', blockedAt: new Date().toISOString() } },
+    guardUpdates: {}, freshnessUpdates: {},
+    bookkeeping: { stepCount: 1, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
   });
   const anchor: ChannelMessageData = {
     id: uuidv4(), channelId, authorType: 'human', agentName: null,
     content: '@agent 死信任务', replyToId: null, meta: '{}',
     workUnitId: wu.id, createdAt: new Date().toISOString(),
   };
-  await fileStore.appendMessage(channelId, anchor);
+  await getChannelMessageStore().appendMessage(channelId, anchor);
   return { wu, anchor };
 }
 
@@ -85,7 +91,7 @@ describe('WorkUnitService.close（#550 系统侧关闭唯一入口）', () => {
 
     expect(closed.status).toBe('closed');
     // 1) 快照：status=closed + completedAt/closedAt 同刻落锚
-    const after = (await fileStore.getIndex()).find(s => s.id === wu.id)!;
+    const after = (await getWorkUnitStore().getIndex()).find(s => s.id === wu.id)!;
     expect(after.status).toBe('closed');
     expect(after.completedAt).toBeTruthy();
     expect(after.closedAt).toBe(after.completedAt);
@@ -102,7 +108,7 @@ describe('WorkUnitService.close（#550 系统侧关闭唯一入口）', () => {
     });
     expect(typeof events[0].payload.blockedAt).toBe('string');
     // 3) 频道出声：死信模板（已关闭 + 后续出路），挂在 anchor 线程
-    const messages = await fileStore.queryMessages(channelId, { workUnitId: wu.id });
+    const messages = await getChannelMessageStore().queryMessages(channelId, { workUnitId: wu.id });
     const notice = messages.find(m => m.content.includes('已自动关闭'));
     expect(notice).toBeDefined();
     expect(notice!.content).toContain('如需继续请重新派发');
@@ -123,7 +129,7 @@ describe('WorkUnitService.close（#550 系统侧关闭唯一入口）', () => {
     });
 
     expect(closed.status).toBe('closed');
-    expect((await fileStore.getIndex()).find(s => s.id === wu.id)!.status).toBe('closed');
+    expect((await getWorkUnitStore().getIndex()).find(s => s.id === wu.id)!.status).toBe('closed');
     const events = readStudioEvents()
       .filter(e => e.type === 'workunit:closed')
       .map(e => ({ ...e, payload: JSON.parse(e.payload) }));
@@ -141,7 +147,7 @@ describe('WorkUnitService.close（#550 系统侧关闭唯一入口）', () => {
     await expect(wuService.close(wu.id, { reason: '人类关闭指令', closedBy: 'human-command' }))
       .rejects.toThrow('Invalid status transition: blocked → closed');
 
-    const after = (await fileStore.getIndex()).find(s => s.id === wu.id)!;
+    const after = (await getWorkUnitStore().getIndex()).find(s => s.id === wu.id)!;
     expect(after.status).toBe('blocked');
     expect(readStudioEvents().filter(e => e.type === 'workunit:closed')).toHaveLength(0);
     expect(statusEvents.find(e => e.id === wu.id)).toBeUndefined();
@@ -151,14 +157,14 @@ describe('WorkUnitService.close（#550 系统侧关闭唯一入口）', () => {
     const { wu } = await createBlockedWu();
     await wuService.close(wu.id, { reason: '首次关闭', closedBy: 'auto-abandon-stale-blocked' });
     statusEvents.length = 0;
-    const messagesBefore = (await fileStore.queryMessages(channelId, { workUnitId: wu.id })).length;
+    const messagesBefore = (await getChannelMessageStore().queryMessages(channelId, { workUnitId: wu.id })).length;
 
     const again = await wuService.close(wu.id, { reason: '重复关闭', closedBy: 'auto-abandon-stale-blocked' });
 
     expect(again.status).toBe('closed');
     expect(readStudioEvents().filter(e => e.type === 'workunit:closed')).toHaveLength(1);
     expect(statusEvents.find(e => e.id === wu.id)).toBeUndefined();
-    expect((await fileStore.queryMessages(channelId, { workUnitId: wu.id })).length).toBe(messagesBefore);
+    expect((await getChannelMessageStore().queryMessages(channelId, { workUnitId: wu.id })).length).toBe(messagesBefore);
   });
 
   it('不存在的 WU → 抛 WorkUnit not found', async () => {
@@ -173,7 +179,7 @@ describe('WorkUnitService.close（#550 系统侧关闭唯一入口）', () => {
     await wuService.close(child.id, { reason: '系统关闭', closedBy: 'total-time-kill' });
     await flushAsync(); // aggregateParentStatus 是 fire-and-forget（同 transitionStatus 先例）
 
-    const parentAfter = (await fileStore.getIndex()).find(s => s.id === parent.id)!;
+    const parentAfter = (await getWorkUnitStore().getIndex()).find(s => s.id === parent.id)!;
     expect(parentAfter.status).toBe('closed');
   });
 });

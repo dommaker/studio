@@ -1,7 +1,7 @@
-import { createSettledTracker, type EffectRecord, type FileStore } from '@dommaker/studio-shared';
+import { createSettledTracker, type FileStore } from '@dommaker/studio-shared';
 import type { KnowledgeStore } from '@dommaker/harness';
 import { logger } from '@dommaker/studio-shared/node';
-import { EffectService } from '../workunit/index.js';
+import { EffectService, workUnitSnapshotReader, type EffectRecord } from '../workunit/index.js';
 import { sharedStore } from './knowledge-singletons.js';
 import { applyTerminalLearningOutcome, type TerminalLearningOutcomeInput } from './learning-outcomes.js';
 
@@ -29,7 +29,7 @@ export class KnowledgeOutcomeEffects {
     private readonly knowledgeStore: KnowledgeStore = sharedStore,
     opts: { retryDelayMs?: number } = {},
   ) {
-    this.effects = new EffectService(fileStore, opts);
+    this.effects = new EffectService(undefined, opts);
   }
 
   async trigger(anchorWorkUnitId: string, input: TerminalLearningOutcomeInput): Promise<EffectRecord> {
@@ -75,7 +75,7 @@ export class KnowledgeOutcomeEffects {
 
   /** 成功 Effect 是终局事件台账；迟到提取后重放可补标新条目，条目 eventId 保证幂等。 */
   async reconcileCompleted(): Promise<void> {
-    for (const snapshot of await this.fileStore.getIndex()) {
+    for (const snapshot of await (await workUnitSnapshotReader()).list()) {
       for (const effect of snapshot.effects ?? []) {
         if (effect.kind === 'knowledge-outcome' && effect.status === 'succeeded') await this.perform(effect);
       }
@@ -86,7 +86,7 @@ export class KnowledgeOutcomeEffects {
     await this.effects.recover(({ effect }) => this.perform(effect), {
       include: (_snapshot, effect) => effect.kind === 'knowledge-outcome',
     });
-    for (const snapshot of await this.fileStore.getIndex()) {
+    for (const snapshot of await (await workUnitSnapshotReader()).list()) {
       for (const effect of snapshot.effects ?? []) {
         if (effect.kind === 'knowledge-outcome' && effect.status === 'queued') {
           this.scheduleRetry(snapshot.id, effect.id, effect.nextAttemptAt);

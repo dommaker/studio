@@ -74,12 +74,15 @@ describe('loopback skip（2026-08-25 收口）', () => {
     expect(refreshConfig.skip).toBeUndefined();
   });
 
-  it('skipLoopback 判定：回环三种写法 skip，公网 IP 不 skip', () => {
-    const skip = apiConfig.skip;
-    expect(skip({ ip: '127.0.0.1' })).toBe(true);
-    expect(skip({ ip: '::1' })).toBe(true);
-    expect(skip({ ip: '::ffff:127.0.0.1' })).toBe(true);
-    expect(skip({ ip: '203.0.113.9' })).toBe(false);
+  it.each([
+    ['127.0.0.1', '127.0.0.1', true],
+    ['::1', '::1', true],
+    ['::ffff:127.0.0.1', '::ffff:127.0.0.1', true],
+    ['127.0.0.1', '203.0.113.9', false],
+    ['203.0.113.9', '127.0.0.1', false],
+    ['203.0.113.9', '203.0.113.9', false],
+  ])('skipLoopback 要求 socket 与客户端 IP 同为回环：socket=%s client=%s', (remoteAddress, ip, expected) => {
+    expect(apiConfig.skip({ ip, socket: { remoteAddress } })).toBe(expected);
   });
 });
 
@@ -98,6 +101,10 @@ describe('consistency with express-rate-limit style', () => {
 
   it('all rate limiters use default IP-based keyGenerator', () => {
     allConfigs.forEach((c) => expect(c.keyGenerator).toBeUndefined());
+  });
+
+  it('untrusted XFF is intentionally ignored without a misconfiguration warning', () => {
+    allConfigs.forEach((c) => expect(c.validate?.xForwardedForHeader).toBe(false));
   });
 
   it('all rate limiters have message.error defined', () => {

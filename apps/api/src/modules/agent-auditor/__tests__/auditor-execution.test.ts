@@ -41,6 +41,9 @@ vi.mock('../../knowledge/producers/eval-case-generator.js', () => ({
 }));
 
 import { skillStore } from '../../skills/skill-store.js';
+import { registerChannelConfigReadPort } from '../../../core/channel-config-read-port.js';
+import { getChannelMessageStore } from '../../../core/store.js';
+import type { ChannelMessageData } from '../../channels/persistence-types.js';
 import {
   applyLowRiskSuggestions,
   pushConfirmationCards,
@@ -123,10 +126,10 @@ vi.mock('../review-adapter.js', async (importOriginal) => {
 });
 
 describe('pushConfirmationCards()', () => {
-  it('returns immediately for empty suggestions without touching fileStore', async () => {
-    const listChannels = vi.fn();
-    await pushConfirmationCards({ listChannels } as any, []);
-    expect(listChannels).not.toHaveBeenCalled();
+  it('returns immediately for empty suggestions without submitting proposals', async () => {
+    mockSubmitProposal.mockClear();
+    await pushConfirmationCards({} as any, []);
+    expect(mockSubmitProposal).not.toHaveBeenCalled();
   });
 
   // #439：通知 link 携带消息粒度（?highlight=<卡消息 id>），点通知可直达卡消息
@@ -137,11 +140,10 @@ describe('pushConfirmationCards()', () => {
     let savedStudioHome: string | undefined;
     const mkFileStore = (messages: Array<{ id: string; meta?: string }>) => {
       const appendJsonl = vi.fn(async () => {});
+      vi.spyOn(getChannelMessageStore(), 'queryMessages').mockResolvedValue(messages as ChannelMessageData[]);
       return {
         appendJsonl,
         fileStore: {
-          listChannels: vi.fn(async () => [{ id: 'ch-sys', name: '#系统' }]),
-          queryMessages: vi.fn(async () => messages),
           appendJsonl,
           // NotificationService.create 经 withLock 串行写铃铛通知；通知投影同步面保留真实实现
           withLock: async (_lockPath: string, fn: () => Promise<unknown>) => fn(),
@@ -156,6 +158,10 @@ describe('pushConfirmationCards()', () => {
 
     beforeEach(() => {
       mockSubmitProposal.mockClear();
+      registerChannelConfigReadPort({
+        get: vi.fn(),
+        list: vi.fn(async () => [{ id: 'ch-sys', name: '#系统' }]),
+      } as any);
       savedStudioHome = process.env.STUDIO_HOME;
       process.env.STUDIO_HOME = studioHome;
       fs.mkdirSync(usersDir, { recursive: true });

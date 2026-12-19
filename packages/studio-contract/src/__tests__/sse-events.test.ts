@@ -55,7 +55,6 @@ const workunit = {
   timeoutAt: null,
   channelId: 'ch-1',
   projectPath: null,
-  workspaceId: null,
   reqId: null,
   assigneeRoleId: null,
   metadata: null,
@@ -109,12 +108,13 @@ describe('channel 事件负载', () => {
     expect(() => channelMessageSentPayloadSchema.parse({ channelId: 'ch-1' })).toThrow();
   });
 
-  it('channel.message_updated：messageId + 全量 message 必有；content/meta/workUnitId 为 additive 增量可缺省', () => {
-    const full = { channelId: 'ch-1', messageId: 'msg-1', meta: { a: 1 }, message };
-    expect(channelMessageUpdatedPayloadSchema.parse(full)).toEqual(full);
-    expect(channelMessageUpdatedPayloadSchema.parse({ channelId: 'ch-1', messageId: 'msg-1', content: 'x', message })).toBeTruthy();
-    expect(channelMessageUpdatedPayloadSchema.parse({ channelId: 'ch-1', messageId: 'msg-1', workUnitId: 'wu-1', message })).toBeTruthy();
+  it('channel.message_updated：只保留 channelId/messageId/全量 message，三者均必填（#742）', () => {
+    const minimal = { channelId: 'ch-1', messageId: 'msg-1', message };
+    const legacy = { ...minimal, content: 'x', meta: { a: 1 }, workUnitId: 'wu-1' };
+    expect(channelMessageUpdatedPayloadSchema.parse(legacy)).toEqual(minimal);
     expect(() => channelMessageUpdatedPayloadSchema.parse({ channelId: 'ch-1', messageId: 'msg-1' })).toThrow();
+    expect(() => channelMessageUpdatedPayloadSchema.parse({ channelId: 'ch-1', message })).toThrow();
+    expect(() => channelMessageUpdatedPayloadSchema.parse({ messageId: 'msg-1', message })).toThrow();
   });
 });
 
@@ -122,6 +122,11 @@ describe('workunit / requirement 桥事件负载', () => {
   it('workunit.created / status_changed：{ workunit } 全量快照（snapshotToData wire 形态 + claimable）', () => {
     expect(workunitEventPayloadSchema.parse({ workunit })).toEqual({ workunit });
     expect(() => workunitEventPayloadSchema.parse({ workunit: { id: 'wu-1' } })).toThrow();
+  });
+
+  it('workunit 事件剥离 legacy workspaceId，不再公开该字段', () => {
+    const parsed = workunitEventPayloadSchema.parse({ workunit: { ...workunit, workspaceId: 'ws-legacy' } });
+    expect(parsed.workunit).not.toHaveProperty('workspaceId');
   });
 
   it('workunit:removed：{ id, channelId }（#538 删除出声，channelId 可 null）', () => {

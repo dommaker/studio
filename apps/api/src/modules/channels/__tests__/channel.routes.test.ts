@@ -14,7 +14,7 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import express from 'express';
 import type { Server } from 'node:http';
-import { FileStore } from '@dommaker/studio-shared';
+import { getChannelConfigStore, initStore } from '../../../core/store.js';
 
 let tmpDir: string;
 let server: Server;
@@ -26,11 +26,11 @@ beforeAll(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-auth-'));
   process.env.STUDIO_DATA_DIR = tmpDir;
   process.env.STUDIO_AUTH = 'on';
-  const fileStore = new FileStore(tmpDir);
+  initStore(tmpDir);
   const now = new Date().toISOString();
-  await fileStore.createChannel({
+  await getChannelConfigStore().create({
     id: CH, name: '#鉴权回归', type: 'rnd',
-    defaultWorkspaceId: null, defaultPath: null,
+     defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null,
     members: '[]', createdAt: now, updatedAt: now,
   });

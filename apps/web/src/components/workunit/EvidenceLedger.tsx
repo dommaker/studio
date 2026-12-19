@@ -1,12 +1,12 @@
 // EvidenceLedger — F6 证据台账三级共享组件（WorkUnitDrawer 抽屉变体 / WorkUnitDetailPage 卡片变体）
 // 共享口径：层标签（正本 utils/evidence.EVIDENCE_LAYER_LABELS，白话不上 L1/L2/L3 编号，#385 词表）、
 // 证据行格式 `{kind} · {by 前 8 位} · {时间}`、存量空态文案、l2.summary 评审结论行；
-// 可选 metadata.mergeReceipt 追加 merge commit/目标分支/目标验证事实（#703）；
+// 可选 delivery.mergeReceipt 追加 merge commit/目标分支/目标验证事实（#703）；
 // variant 只承载真实差异：外层标记（mc-kv vs card）与 verdict 呈现（图标前缀 vs 通过/拒绝徽章）
-import type { AttestationEntry, WuAttestations } from '@dommaker/studio-shared/web';
+// M2：改吃 typed 公开读模型 approval/delivery 分区（contract WorkUnit 同形），不再解析原始 metadata。
+import type { WuApprovalReadModel, WuDeliveryReadModel, AttestationEntry, WuAttestations } from '@dommaker/studio-shared/web';
 import { formatShortTime } from '../../utils/datetime';
 import { EVIDENCE_LAYER_LABELS } from '../../utils/evidence';
-import { parseWuMeta } from '../../utils/wuMeta';
 import { IconCheck, IconX } from '../ui/icons';
 
 const LEVELS = ['l1', 'l2', 'l3'] as const;
@@ -15,10 +15,10 @@ const LEVELS = ['l1', 'l2', 'l3'] as const;
 const LEGACY_EMPTY_COPY = '存量任务，证据模型未介入（按存储状态展示）';
 
 interface Props {
-  /** parseAttestations(wu.metadata) 的结果；undefined = 存量 legacy WU */
-  attestations: WuAttestations | undefined;
-  /** 可选 WU metadata；存在 mergeReceipt 时追加真实合并与目标验证事实 */
-  metadata?: string | null;
+  /** approval.attestations（typed 公开读模型）；undefined = 存量 legacy WU */
+  approval?: WuApprovalReadModel;
+  /** 可选交付读模型；存在 mergeReceipt 时追加真实合并与目标验证事实 */
+  delivery?: WuDeliveryReadModel;
   variant: 'drawer' | 'card';
 }
 
@@ -27,14 +27,8 @@ function formatEntryLine(entry: AttestationEntry): string {
   return `${entry.kind} · ${entry.by.slice(0, 8)} · ${formatShortTime(entry.at)}`;
 }
 
-function MergeReceiptFacts({ metadata, variant }: Pick<Props, 'metadata' | 'variant'>) {
-  const receipt = parseWuMeta<{
-    mergeReceipt?: {
-      mergeCommit?: unknown;
-      targetBranch?: unknown;
-      verification?: { status?: unknown };
-    };
-  }>(metadata).mergeReceipt;
+function MergeReceiptFacts({ delivery, variant }: Pick<Props, 'delivery' | 'variant'>) {
+  const receipt = delivery?.mergeReceipt;
   const status = receipt?.verification?.status;
   const facts = [
     typeof receipt?.mergeCommit === 'string' ? { key: 'commit', label: 'Merge commit', value: receipt.mergeCommit } : null,
@@ -53,7 +47,8 @@ function MergeReceiptFacts({ metadata, variant }: Pick<Props, 'metadata' | 'vari
   ));
 }
 
-export function EvidenceLedger({ attestations, metadata, variant }: Props) {
+export function EvidenceLedger({ approval, delivery, variant }: Props) {
+  const attestations: WuAttestations | undefined = approval?.attestations;
   if (variant === 'drawer') {
     return (
       <>
@@ -77,7 +72,7 @@ export function EvidenceLedger({ attestations, metadata, variant }: Props) {
             </div>
           );
         })}
-        <MergeReceiptFacts metadata={metadata} variant={variant} />
+        <MergeReceiptFacts delivery={delivery} variant={variant} />
         {attestations?.l2?.summary && (
           <div className="mc-drawer-note">评审结论：{attestations.l2.summary}</div>
         )}
@@ -115,7 +110,7 @@ export function EvidenceLedger({ attestations, metadata, variant }: Props) {
           )}
         </div>
       )}
-      <MergeReceiptFacts metadata={metadata} variant={variant} />
+      <MergeReceiptFacts delivery={delivery} variant={variant} />
     </div>
   );
 }

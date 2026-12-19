@@ -42,6 +42,7 @@ vi.mock('../notification-service.js', () => ({
 }));
 
 import { notifyAlert, registerAlertChannelPoster } from '../alert-notifier.js';
+import { registerChannelConfigReadPort } from '../../../core/channel-config-read-port.js';
 import { saveNotifyChannelsConfig } from '../channels/config-store.js';
 
 const ENV_KEYS = ['STUDIO_ALERT_CHANNEL_ID', 'WECOM_WEBHOOK_URL', 'STUDIO_HOME'] as const;
@@ -55,6 +56,7 @@ describe('notifier (P0 修复 4)', () => {
     vi.stubGlobal('fetch', mockFetch);
     mockCreateAgentMessage.mockResolvedValue(undefined);
     mockListChannels.mockResolvedValue([]);
+    registerChannelConfigReadPort({ get: vi.fn(), list: mockListChannels } as any);
     mockFetch.mockResolvedValue({ ok: true });
     mockCreateForAllUsers.mockResolvedValue(1);
     for (const k of ENV_KEYS) {

@@ -5,8 +5,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { v4 as uuidv4 } from 'uuid';
-import { FileStore, type ChannelMessageData } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
+import type { ChannelMessageData } from '../../channels/persistence-types.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { workUnitSnapshotReader } from '../../workunit/index.js';
+import { getChannelConfigStore, getChannelMessageStore, initStore } from '../../../core/store.js';
 import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
 
 const { mockExecuteLightweight } = vi.hoisted(() => ({
@@ -27,7 +30,6 @@ vi.mock('../../knowledge/knowledge-service', () => {
   };
   return {
     knowledgeService,
-    knowledgePorts: { consume: knowledgeService, produce: knowledgeService, track: knowledgeService },
   };
 });
 
@@ -60,12 +62,12 @@ describe('F5: NEED_INPUT 挂起与恢复', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-loop-f5-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
     wuService = new WorkUnitService(fileStore);
     channelId = `ch-f5-${Date.now()}`;
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: channelId, name: '#f5-test', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     });
@@ -88,7 +90,7 @@ describe('F5: NEED_INPUT 挂起与恢复', () => {
       content: '@f5-agent 实现登录功能', replyToId: null, meta: '{}',
       workUnitId: wu.id, createdAt: new Date().toISOString(),
     };
-    await fileStore.appendMessage(channelId, anchor);
+    await getChannelMessageStore().appendMessage(channelId, anchor);
     return { wu, anchor };
   }
 
@@ -110,7 +112,7 @@ describe('F5: NEED_INPUT 挂起与恢复', () => {
     expect(meta.waitingReminded).toBe(false);
 
     // 问题作为 agent 消息发进频道（挂在同一线程，带 workUnitId 供回复继承）
-    const messages = await fileStore.queryMessages(channelId, { workUnitId: wu.id });
+    const messages = await getChannelMessageStore().queryMessages(channelId, { workUnitId: wu.id });
     const question = messages.find(m => m.authorType === 'agent' && m.content.includes('需要输入'));
     expect(question).toBeDefined();
     expect(question!.content).toContain('使用 OAuth 还是账号密码？');
@@ -142,11 +144,52 @@ describe('F5: NEED_INPUT 挂起与恢复', () => {
       { action: 'need_input', summary: '选哪个方案？', options: [{ label: 'A', value: 'a' }, { label: 'B' }] },
     );
 
-    const messages = await fileStore.queryMessages(channelId, { workUnitId: wu.id });
+    const messages = await getChannelMessageStore().queryMessages(channelId, { workUnitId: wu.id });
     const question = messages.find(m => m.authorType === 'agent' && m.content.includes('需要输入'));
     expect(question).toBeDefined();
     const meta = JSON.parse(question!.meta as string);
     expect(meta.options).toEqual([{ label: 'A', value: 'a' }, { label: 'B' }]);
+  });
+
+  it('#767 文档单越界修改 → 原单 NEED_INPUT，扩范围另建 pending 子单且不改原授权', async () => {
+    const wu = await wuService.create({
+      scope: '只修改 docs/a.md', channelId, type: 'task', status: 'active', assigneeId: 'instance-1',
+      metadata: {
+        workspaceRoot: testDir,
+        docUpdateRequest: {
+          key: 'key', fingerprint: 'fp', repository: testDir, directory: 'docs',
+          problem: 'a 文档漂移', mode: 'update',
+          documents: [{ path: 'docs/a.md', currentClaim: '旧', codeActual: '新', evidence: ['src/a.ts'] }],
+          exclusions: ['不修改其他文档'],
+        },
+      },
+      authorization: {
+        requestedBy: { id: 'system', type: 'System' }, source: { kind: 'system' },
+        repositories: [{ repo: testDir, leg: null }],
+      },
+    });
+
+    await agentLoop.recordResult({ workUnit: wu }, {
+      action: 'progress', summary: '修改了额外文档',
+      stepRecord: { modifiedFiles: ['docs/a.md', 'docs/b.md'] },
+    });
+
+    const parked = (await wuService.getById(wu.id))!;
+    expect(parked.status).toBe('blocked');
+    const originalMeta = JSON.parse(parked.metadata!) as WorkUnitMetadata;
+    expect(originalMeta.waitingReason).toBe('doc-scope-approval');
+    expect(originalMeta.docUpdateRequest?.documents.map(doc => doc.path)).toEqual(['docs/a.md']);
+
+    const children = (await (await workUnitSnapshotReader()).list()).filter(s => s.parentId === wu.id);
+    expect(children).toHaveLength(1);
+    expect(children[0].status).toBe('pending');
+    expect(children[0].type).toBe('analysis');
+    const childMeta = JSON.parse(children[0].metadata!) as WorkUnitMetadata;
+    expect(childMeta.docUpdateRequest?.mode).toBe('review');
+    expect(childMeta.docUpdateRequest?.documents[0].currentClaim).toContain('尚未核对');
+    expect(childMeta.docUpdateRequest?.documents.map(doc => doc.path)).toEqual(['docs/b.md']);
+    expect(childMeta.docUpdateRequest?.exclusions).toContain('不修改其他文档');
+    await expect(wuService.claim(children[0].id, 'other-instance')).rejects.toThrow();
   });
 
   it('(b) 人类回复 → 恢复 active，回复文本注入下一轮 agent prompt', async () => {

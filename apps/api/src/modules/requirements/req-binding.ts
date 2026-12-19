@@ -7,8 +7,10 @@
  * 本函数不做 best-effort 兜底 —— 调用方负责 try/catch（log + 不带 reqId 继续），
  * 保证 WorkUnit 创建不被 REQ 绑定失败阻断。
  */
-import { formatRequirementId, type FileStore } from '@dommaker/studio-shared';
+import type { FileStore } from '@dommaker/studio-shared';
 import { RequirementService, type RequirementServiceDeps } from './requirement.service.js';
+import { formatRequirementId } from './persistence-types.js';
+import type { RequirementStore } from './persistence.js';
 import { logger } from '@dommaker/studio-shared/node';
 
 /** 消息文本中的 #REQ-XXXX token（大小写不敏感，序号至少 1 位） */
@@ -48,6 +50,8 @@ export interface ResolveReqIdInput {
   /** 自动新建时落档的 createdBy（mention | convert） */
   createdBy: string;
   fileStore?: FileStore;
+  /** 测试注入：与 fileStore 同 root/core 的 Requirements persistence。 */
+  requirementStore?: RequirementStore;
   /** 测试注入：RequirementService 依赖桩（别名/杂务/PMO token 解析） */
   deps?: RequirementServiceDeps;
 }
@@ -60,7 +64,7 @@ export interface ResolveReqIdInput {
  * @throws 存储层失败时抛错（调用方 best-effort 兜底）
  */
 export async function resolveReqIdForDispatch(input: ResolveReqIdInput): Promise<string | null> {
-  const service = new RequirementService(input.fileStore, input.deps);
+  const service = new RequirementService(input.fileStore, input.deps, input.requirementStore);
 
   // 1. 显式 reqId（存在性校验；不存在则降级到下一优先级）
   if (input.explicitReqId) {

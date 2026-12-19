@@ -13,14 +13,17 @@
  * 频道系统消息走 wu-messenger 统一出口（eventBus + SSE，挂 anchor 线程）。
  */
 import fs from 'node:fs';
-import { FileStore, WorkUnitMetadataRepository } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
 import { WorkUnitService } from './workunit-review.js';
 import { ExecutionJournal } from './execution-journal.js';
+import { parseSnapshotMetadata } from './run-partitions.js';
 import type { WorkUnitMetadata } from './workunit.types.js';
 import { postWuSystemMessage } from './wu-messenger.js';
 import { parseWuMetadata } from './wu-metadata.js';
+import { assignedInstanceId } from './assignment-identity.js';
 import { withBlockedCta } from './blocked-cta.js';
-import { getStore } from '../../core/store.js';
+import { workUnitPort } from './workunit-ports.js';
+import { getStore, getWorkUnitStore } from '../../core/store.js';
 import { logger } from '@dommaker/studio-shared/node';
 
 /** 同一 WU 的超时释放上限：达到后转 blocked，等待人工介入 */
@@ -55,11 +58,11 @@ export async function pidStartMatchesInstance(pid: number, startedAt: string | n
  * holder 就是本进程（同进程扫描器）时跳过——在进程内的僵尸 holder 由其自身 fencing
  * （心跳易主自杀）收口，扫描器自杀会误杀全部健康 loop。
  */
-async function killOriginalHolder(fileStore: FileStore, assigneeId: string | null, wuId: string): Promise<void> {
+async function killOriginalHolder(assigneeId: string | null, wuId: string): Promise<void> {
   if (!assigneeId) return;
   let state;
   try {
-    state = await fileStore.getState(assigneeId);
+    state = await (await workUnitPort('agentStates')).get(assigneeId);
   } catch {
     return; // 实例记录读取失败 → best-effort 跳过
   }
@@ -92,7 +95,8 @@ async function killOriginalHolder(fileStore: FileStore, assigneeId: string | nul
  */
 export async function scanTimedOutWorkUnits(fs?: FileStore, now: Date = new Date()): Promise<number> {
   const fileStore = fs ?? getStore();
-  const wuService = new WorkUnitService(fileStore);
+  const workUnitStore = getWorkUnitStore();
+  const wuService = new WorkUnitService(fileStore, undefined, workUnitStore);
 
   const timedOut = await wuService.list({ status: 'active', timedOutBefore: now, limit: 1000 });
   let handled = 0;
@@ -105,22 +109,16 @@ export async function scanTimedOutWorkUnits(fs?: FileStore, now: Date = new Date
     try {
       const metadata = parseWuMetadata(wu.metadata);
       const releases = (metadata.timeoutReleaseCount ?? 0) + 1;
-      const isoNow = now.toISOString();
       const title = (metadata.title ?? wu.scope).slice(0, 50);
-      const nextMetadata: WorkUnitMetadata = {
-        ...metadata,
-        timeoutReleasedAt: isoNow,
-        timeoutReleaseCount: releases,
-        // B4: blocked 原因落盘（2026-08-03 token-burn issue P0-2）
-        ...(releases >= MAX_TIMEOUT_RELEASES
-          ? { blockReason: `timeout: ${releases} 次执行超时释放，不再回池` }
-          : {}),
-      };
+      const blockReason = releases >= MAX_TIMEOUT_RELEASES
+        ? `timeout: ${releases} 次执行超时释放，不再回池`
+        : undefined;
+      const released = await new ExecutionJournal().recordTimeoutRelease(wu.id, { blockReason });
+      const nextMetadata = released ? parseSnapshotMetadata(released) : metadata;
 
       if (releases >= MAX_TIMEOUT_RELEASES) {
         // 释放次数用尽 → blocked，不再自动回池（清 timeoutAt 避免重复命中）
-        await new ExecutionJournal(new WorkUnitMetadataRepository(fileStore)).cancelUnresolved(wu.id);
-        await wuService.update(wu.id, { timeoutAt: null, metadata: nextMetadata });
+        await new ExecutionJournal().cancelUnresolved(wu.id);
         await wuService.transitionStatus(wu.id, 'blocked');
         // 2026-07 PMO-flow UX（§6-3）：blocked 转人工里程碑 —— meta 带 pmoId（可解析时）+ atHuman
         // wu 参数带 nextMetadata 视图（pmoId 解析以最新落档为准）
@@ -134,9 +132,8 @@ export async function scanTimedOutWorkUnits(fs?: FileStore, now: Date = new Date
           { milestone: true, fileStore },
         );
       } else {
-        // 释放回 unassigned（unclaim 清 assigneeId/claimedAt），清 timeoutAt 等待重新认领后重写
+        // 释放回 unassigned（unclaim 清 assigneeId/claimedAt），timeoutAt 已由 recordTimeoutRelease 清除
         await wuService.unclaim(wu.id);
-        await wuService.update(wu.id, { timeoutAt: null, metadata: nextMetadata });
         await postWuSystemMessage(
           wu,
           `任务「${title}」执行超时（第 ${releases} 次），已释放回任务池等待重新认领`,
@@ -144,7 +141,7 @@ export async function scanTimedOutWorkUnits(fs?: FileStore, now: Date = new Date
         );
       }
       // #178（#63 决议 3）：释放即杀原 holder 进程组（best-effort，不影响释放计数）
-      await killOriginalHolder(fileStore, wu.assigneeId, wu.id);
+      await killOriginalHolder(assignedInstanceId(wu), wu.id);
       handled++;
     } catch (err) {
       logger.warn('[WorkUnitTimeout] Failed to handle timed-out WorkUnit', {

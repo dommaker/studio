@@ -18,7 +18,7 @@
  */
 
 import { FileStore } from '@dommaker/studio-shared';
-import type { WorkUnitSnapshot } from '@dommaker/studio-shared';
+import { workUnitSnapshotReader, type WorkUnitSnapshot } from '../workunit/index.js';
 import type { MonitorAlert } from './types.js';
 import * as probes from './monitor-probes.js';
 import * as systemProbes from './monitor-system-probes.js';
@@ -75,9 +75,9 @@ export class MonitorService {
     const alerts: MonitorAlert[] = [];
 
     // 候选 3（scan-sharing）：一轮一快照——6 个 WU 探针共享周期开头的一致性视图，
-    // 各自按 status 内存过滤，不再各自 getIndex 分区扫描；动作前的新鲜度复核
-    // （getIndex({id}) 点读）不受影响。caller-private（缓存 seam 决策树第 4 问），随轮次销毁
-    const snapshots = await this.fileStore.getIndex();
+    // 各自按 status 内存过滤，不再各自 list 分区扫描；动作前的新鲜度复核
+    // （list({id}) 点读）不受影响。caller-private（缓存 seam 决策树第 4 问），随轮次销毁
+    const snapshots = await (await workUnitSnapshotReader()).list();
 
     alerts.push(...await this.checkFailureTrend());
     alerts.push(...await this.checkProgressStagnation(snapshots));

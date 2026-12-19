@@ -6,6 +6,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { FileStore, eventBus } from '@dommaker/studio-shared';
+import { initStore } from '../../../core/store.js';
 import { WorkUnitService } from '../workunit-review.js';
 import type { WorkUnitMetadata } from '../workunit.types.js';
 import { parseSpecTasks } from '../../pmo/spec-materialization.js';
@@ -122,7 +123,7 @@ describe('#463 reviewPassed options.analysisTasks（人审编辑后的 TASK 清�
 
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wu-confirm-'));
-    fileStore = new FileStore(tmpDir);
+    fileStore = initStore(tmpDir);
     wuService = new WorkUnitService(fileStore);
     eventBus.unsubscribeAll?.('workunit.status_changed');
   });

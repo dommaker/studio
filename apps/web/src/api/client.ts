@@ -124,6 +124,15 @@ api.interceptors.response.use(
     try {
       const { accessToken, refreshToken: newRefresh } = await refreshToken(storedRefresh);
 
+      // logout/重新登录可能已在 refresh 在飞时替换会话；旧响应不得覆盖新会话。
+      // 另一标签页完成同次轮换时，存储已等于 newRefresh，仍允许复用。
+      const latest = getStoredAuth();
+      if (latest.refreshToken !== storedRefresh && latest.refreshToken !== newRefresh) {
+        const staleRefreshError = new Error('Authentication changed during token refresh');
+        flushQueue(staleRefreshError, null);
+        return Promise.reject(staleRefreshError);
+      }
+
       // Update localStorage
       const raw = localStorage.getItem('auth-storage');
       if (raw) {

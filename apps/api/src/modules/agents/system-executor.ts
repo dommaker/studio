@@ -13,12 +13,12 @@
 import * as crypto from 'crypto';
 import * as os from 'os';
 import * as path from 'path';
-import { FileStore } from '@dommaker/studio-shared';
+import type { AgentStore } from './persistence.js';
 import { logger, execSh, resolveProviderDefinition, buildArgsFromTemplate, buildProviderSpawnEnv, prepareAgentSandbox } from '@dommaker/studio-shared/node';
 import { isSystemRole } from '../../core/system-role.js';
 import { resolveStudioEventsFile } from '@dommaker/studio-shared';
 import { getErrorMessage } from '../../utils/errors.js';
-import { getStore } from '../../core/store.js';
+import { getAgentStore, getStore } from '../../core/store.js';
 
 export interface SystemExecutorOptions {
   /** 系统提示词（注入 CLI prompt 的 system 部分，通过 stdin prefix） */
@@ -33,6 +33,8 @@ export interface SystemExecutorOptions {
   timeoutMs?: number;
   /** 输出缓冲（默认 5MB） */
   maxBuffer?: number;
+  /** 冲突解决专用沙箱 profile：一次性 linked worktree 可提交提案，但共享 refs 只读。 */
+  sandboxProfile?: 'conflict-resolution';
   /** system:tokens 事件的 source 标记（默认 'system-executor'；调用方传入可按任务聚合成本，如 'knowledge-maintenance'）。
    *  同时作为按源默认超时注册表（DEFAULT_TIMEOUT_BY_EVENT_SOURCE）的键。 */
   eventSource?: string;
@@ -84,7 +86,7 @@ const DEFAULT_EVENT_SOURCE = 'system-executor';
 
 export class SystemExecutor {
   constructor(
-    private fileStore: FileStore,
+    private agentStore: AgentStore,
     // #654：构造时惰性解析（认 STUDIO_EVENTS_FILE），不做模块加载期钉死常量
     private eventsFile: string = resolveStudioEventsFile(),
   ) {}
@@ -101,7 +103,7 @@ export class SystemExecutor {
     const startMs = Date.now();
 
     // 1. 读 studio 角色 provider
-    const profiles = await this.fileStore.listProfiles();
+    const profiles = await this.agentStore.listProfiles();
     const studioProfile = profiles.find(p => isSystemRole(p));
     if (!studioProfile || !studioProfile.provider) {
       throw new StudioRoleNotConfiguredError();
@@ -136,6 +138,7 @@ export class SystemExecutor {
         IS_SANDBOX: process.env.IS_SANDBOX ?? '1',
         ...(opts.allowedTools ? { CLAUDE_ALLOWED_TOOLS: opts.allowedTools } : {}),
       },
+      ...(opts.sandboxProfile ? { profile: opts.sandboxProfile } : {}),
     });
     let stdout: string;
     try {
@@ -190,9 +193,18 @@ export class SystemExecutor {
   }
 
   async runJson<T>(prompt: string, options?: SystemExecutorOptions): Promise<T> {
+    return (await this.runJsonDetailed<T>(prompt, options)).value;
+  }
+
+  /** 与 runJson 同一 envelope 解析，同时保留真实 usage 供调用方执行 token 预算。 */
+  async runJsonDetailed<T>(
+    prompt: string,
+    options?: SystemExecutorOptions,
+  ): Promise<SystemExecutorResult & { value: T }> {
     const result = await this.run(prompt, options);
     try {
       const parsed: unknown = JSON.parse(result.output);
+      let value: T;
       // claude --output-format json --verbose：stdout 是 stream-json 事件数组，
       // 模型产出在末位 type=result 事件的 .result 字符串里（#364）
       if (Array.isArray(parsed)) {
@@ -200,14 +212,15 @@ export class SystemExecutor {
         if (typeof envelope?.result !== 'string') {
           throw new Error('no result event in stream-json array output');
         }
-        return JSON.parse(envelope.result) as T;
-      }
-      // claude 无 --verbose / 其他 envelope 形态：{type:"result", result:"<json>"} 同样解包
-      if (parsed && typeof parsed === 'object' && (parsed as { type?: unknown }).type === 'result'
+        value = JSON.parse(envelope.result) as T;
+      } else if (parsed && typeof parsed === 'object' && (parsed as { type?: unknown }).type === 'result'
         && typeof (parsed as { result?: unknown }).result === 'string') {
-        return JSON.parse((parsed as { result: string }).result) as T;
+        // claude 无 --verbose / 其他 envelope 形态：{type:"result", result:"<json>"} 同样解包
+        value = JSON.parse((parsed as { result: string }).result) as T;
+      } else {
+        value = parsed as T;
       }
-      return parsed as T;
+      return { ...result, value };
     } catch (err) {
       throw new SystemExecutorJsonParseError(result.output, err);
     }
@@ -269,10 +282,10 @@ function hashPrompt(prompt: string): string {
   return crypto.createHash('sha256').update(prompt).digest('hex').slice(0, 8);
 }
 
-// 单例（懒初始化，首次调用时读 FileStore）
+// 单例（懒初始化，首次调用时读 AgentStore）
 let _systemExecutor: SystemExecutor | null = null;
 export function getSystemExecutor(): SystemExecutor {
-  if (!_systemExecutor) _systemExecutor = new SystemExecutor(getStore());
+  if (!_systemExecutor) _systemExecutor = new SystemExecutor(getAgentStore());
   return _systemExecutor;
 }
 

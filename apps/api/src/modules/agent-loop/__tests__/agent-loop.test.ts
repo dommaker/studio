@@ -23,6 +23,10 @@ const { mockExec, mockExecSync, mockProcessKill, execSuccess } = vi.hoisted(() =
 
 vi.mock('child_process', () => ({ exec: mockExec,
   execSync: mockExecSync,
+  execFile: vi.fn((_cmd: any, _args: any, opts: any, cb: any) => {
+    const callback = typeof opts === 'function' ? opts : cb;
+    if (typeof callback === 'function') callback(null, '', '');
+  }),
 }));
 
 // vi.hoisted() ensures these are available when vi.mock factories run
@@ -94,7 +98,6 @@ vi.mock('../../knowledge/knowledge-service', () => {
   };
   return {
     knowledgeService,
-    knowledgePorts: { consume: knowledgeService, produce: knowledgeService, track: knowledgeService },
   };
 });
 
@@ -102,6 +105,7 @@ import { AgentLoop } from '../agent-loop';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
 import { isProcessAlive } from '../agent-loop-parsers';
 import { writeToolCallEvents, resolveToolTraceFile } from '../agent-loop-events';
+import { getAgentStore, initStore } from '../../../core/store.js';
 
 describe('AgentLoop', () => {
   let agentLoop: AgentLoop;
@@ -125,7 +129,7 @@ describe('AgentLoop', () => {
     mockExecSync.mockReturnValue('Claude Code CLI version 1.0.0');
     mockExec.mockImplementation(execSuccess);
     testDir = path.join(os.tmpdir(), `agent-loop-test-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
     wuService = new WorkUnitService(fileStore);
   });
 
@@ -158,7 +162,7 @@ describe('AgentLoop', () => {
       await agentLoop.start();
 
       // Verify agent state was created via FileStore
-      const agentStates = await fileStore.listStates();
+      const agentStates = await getAgentStore().listStates();
       const match = agentStates.find(s => s.roleId === 'role-1');
       expect(match).toBeDefined();
       expect(match!.status).toBe('idle');
@@ -169,7 +173,7 @@ describe('AgentLoop', () => {
         agentLoop = new AgentLoop(mockRole, fileStore);
         await agentLoop.start();
 
-        const agentStates = await fileStore.listStates();
+        const agentStates = await getAgentStore().listStates();
         const match = agentStates.find(s => s.roleId === 'role-1');
         expect(match).toBeDefined();
         expect(match!.pid).toBe(process.pid);
@@ -510,7 +514,7 @@ describe('AgentLoop', () => {
       agentLoop = new AgentLoop(mockRole, fileStore);
       await agentLoop.start();
 
-      const agentStates = await fileStore.listStates();
+      const agentStates = await getAgentStore().listStates();
       const match = agentStates.find(s => s.roleId === 'role-1');
       expect(match).toBeDefined();
       expect(mockExec).toHaveBeenCalledWith('claude --version', expect.objectContaining({ timeout: 5000 }), expect.any(Function));
@@ -528,7 +532,7 @@ describe('AgentLoop', () => {
       expect(mockTriggerScheduler.registerTrigger).not.toHaveBeenCalled();
 
       // F2: failure IS recorded in runtime state for UI/monitoring visibility
-      const agentStates = await fileStore.listStates();
+      const agentStates = await getAgentStore().listStates();
       const match = agentStates.find(s => s.roleId === 'role-1');
       expect(match).toBeDefined();
       expect(match!.status).toBe('error');
@@ -540,7 +544,7 @@ describe('AgentLoop', () => {
   describe('AC-4.6: Dead instance cleanup', () => {
     it('cleans up dead previous instance with non-existent PID on start', async () => {
       // Create a "dead" instance state manually with non-existent PID
-      await fileStore.createState('dead-instance', {
+      await getAgentStore().createState('dead-instance', {
         id: 'dead-instance',
         roleId: 'role-1',
         sessionId: null,
@@ -556,7 +560,7 @@ describe('AgentLoop', () => {
       agentLoop = new AgentLoop(mockRole, fileStore);
       await agentLoop.start();
 
-      const deadState = await fileStore.getState('dead-instance');
+      const deadState = await getAgentStore().getState('dead-instance');
       expect(deadState).not.toBeNull();
       expect(deadState!.status).toBe('terminated');
     });
@@ -568,7 +572,7 @@ describe('AgentLoop', () => {
 
   describe('#363: start() 不再承担 terminated 回收', () => {
     it('同角色 terminated 历史实例经 start() 后原样保留（由 scan 统一回收）', async () => {
-      await fileStore.createState('old-term-1', {
+      await getAgentStore().createState('old-term-1', {
         id: 'old-term-1', roleId: 'role-1', sessionId: null,
         status: 'terminated', currentWorkUnitId: null,
         startedAt: '2026-07-01T00:00:00Z', terminatedAt: '2026-07-01T00:05:00Z',
@@ -578,7 +582,7 @@ describe('AgentLoop', () => {
       agentLoop = new AgentLoop(mockRole, fileStore);
       await agentLoop.start();
 
-      const oldTerm = await fileStore.getState('old-term-1');
+      const oldTerm = await getAgentStore().getState('old-term-1');
       expect(oldTerm).not.toBeNull();
       expect(oldTerm!.status).toBe('terminated');
     });
@@ -600,17 +604,17 @@ describe('AgentLoop', () => {
     });
 
     it('活实例（异 pid 存活 + 心跳新鲜）持有者存在 → start() standby 返回 false 并记 error 状态', async () => {
-      await fileStore.createState('holder-instance', holderState({}));
+      await getAgentStore().createState('holder-instance', holderState({}));
 
       agentLoop = new AgentLoop(mockRole, fileStore);
       const started = await agentLoop.start();
 
       expect(started).toBe(false);
       // 持有者状态不被打扰
-      const holder = await fileStore.getState('holder-instance');
+      const holder = await getAgentStore().getState('holder-instance');
       expect(holder!.status).toBe('idle');
       // 本实例不再建 idle 状态，而是留下带 standby 原因的 error 状态
-      const states = await fileStore.listStates();
+      const states = await getAgentStore().listStates();
       const mine = states.filter(s => s.roleId === 'role-1' && s.id !== 'holder-instance');
       expect(mine.some(s => s.status === 'idle')).toBe(false);
       const errState = mine.find(s => s.status === 'error');
@@ -619,7 +623,7 @@ describe('AgentLoop', () => {
     });
 
     it('持有者 pid 存活但心跳停摆（>120s）→ 视为不活，正常挂载', async () => {
-      await fileStore.createState('holder-instance', holderState({
+      await getAgentStore().createState('holder-instance', holderState({
         lastHeartbeat: new Date(Date.now() - 10 * 60_000).toISOString(),
         startedAt: new Date(Date.now() - 30 * 60_000).toISOString(),
       }));
@@ -628,12 +632,12 @@ describe('AgentLoop', () => {
       const started = await agentLoop.start();
 
       expect(started).toBe(true);
-      const states = await fileStore.listStates();
+      const states = await getAgentStore().listStates();
       expect(states.some(s => s.roleId === 'role-1' && s.status === 'idle' && s.id !== 'holder-instance')).toBe(true);
     });
 
     it('持有者 pid 已死 → 走 stale 清理后正常挂载（守卫不误伤）', async () => {
-      await fileStore.createState('holder-instance', holderState({
+      await getAgentStore().createState('holder-instance', holderState({
         pid: 999_999_999,
       }));
 
@@ -641,7 +645,7 @@ describe('AgentLoop', () => {
       const started = await agentLoop.start();
 
       expect(started).toBe(true);
-      const holder = await fileStore.getState('holder-instance');
+      const holder = await getAgentStore().getState('holder-instance');
       expect(holder!.status).toBe('terminated');
     });
   });

@@ -19,7 +19,6 @@ export interface ChannelListItem {
   type: string;
   createdAt?: string;
   members?: string;
-  defaultWorkspaceId?: string | null;
 }
 
 export interface CreateChannelInput {

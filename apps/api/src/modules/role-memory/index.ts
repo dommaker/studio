@@ -9,4 +9,6 @@ export { registerMemoryReviewAdapter, submitMemoryProposal, repostMemoryProposal
 export { roleMemoryStore } from './role-memory.js';
 export { roleMemoryMaintenance } from './maintenance.js';
 export { initRoleMemoryUsageScan } from './usage-scan.js';
+export { registerRoleMemoryTokenBudgetPort } from './token-budget-port.js';
+export type { RoleMemoryTokenBudgetPort } from './token-budget-port.js';
 export type { MemoryKind } from './role-memory.js';

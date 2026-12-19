@@ -1,7 +1,7 @@
 // #278（决策 #250 D2）：POST /api/v1/skills/:id/retract/decide 路由测试
 // confirm → deprecated、reject → 恢复 published；messageId 提供时同步回写卡片 meta.status。
 // 风格对齐 evolution.routes.test.ts：真 express app + 真 FileStore 系单例（隔离数据根）。
-import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import express from 'express';
 import type { Server } from 'node:http';
 
@@ -9,14 +9,11 @@ const { mockUpdateMessageMeta } = vi.hoisted(() => ({
   mockUpdateMessageMeta: vi.fn(),
 }));
 
-vi.mock('../../channels/channel-message.service.js', () => ({
-  getChannelMessageService: () => ({ updateMessageMeta: mockUpdateMessageMeta }),
-  ChannelMessageService: vi.fn(),
-}));
-
 import { skillsOpenRoutes, skillsWriteRoutes } from '../routes.js';
+import { registerSkillCardMetaSink } from '../card-meta-sink.js';
 import { requireAuth, requireNotGuest } from '../../../middleware/auth.js';
 import { skillStore } from '../skill-store.js';
+import { logger } from '@dommaker/studio-shared/node';
 
 let server: Server;
 let baseUrl: string;
@@ -34,7 +31,13 @@ beforeAll(async () => {
 });
 
 afterAll(async () => {
+  registerSkillCardMetaSink(null);
   await new Promise<void>(resolve => server.close(() => resolve()));
+});
+
+beforeEach(() => {
+  mockUpdateMessageMeta.mockReset();
+  registerSkillCardMetaSink((post) => mockUpdateMessageMeta(post.messageId, post.meta, post.channelId));
 });
 
 async function decide(id: string, body: Record<string, unknown>) {
@@ -97,6 +100,21 @@ describe('POST /api/v1/skills/:id/retract/decide (#278)', () => {
     expect(status).toBe(200);
     expect(skillStore.get(id)!.status).toBe('deprecated');
     expect(mockUpdateMessageMeta).not.toHaveBeenCalled();
+  });
+
+  it('M4 T5：卡片 meta sink 未注册 → warn 一次 + 静默跳过，状态迁移照常', async () => {
+    registerSkillCardMetaSink(null);
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    const id = makeSkill(`retract-nosink-${Date.now()}`, 'under_review');
+
+    const { status } = await decide(id, { decision: 'confirm', messageId: 'msg-rc-x' });
+
+    expect(status).toBe(200);
+    expect(skillStore.get(id)!.status).toBe('deprecated');
+    expect(mockUpdateMessageMeta).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('SkillCardMetaSink 未注册'));
+    warn.mockRestore();
   });
 
   it('decision 非法 → 400', async () => {

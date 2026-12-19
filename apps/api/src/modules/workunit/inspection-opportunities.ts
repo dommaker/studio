@@ -11,6 +11,7 @@
  * 合并（#115 实测两哨兵互覆教训）。
  */
 import type { WorkUnitData } from './workunit-crud.js';
+import { DerivationLedger } from './derivation-ledger.js';
 import { WorkUnitService } from './workunit-review.js';
 import type { InspectionOpportunity } from './workunit.types.js';
 import { parseWuMetadata } from './wu-metadata.js';
@@ -35,21 +36,17 @@ async function resolvePendingOpportunity(
   return { wu, opportunities, index };
 }
 
-/** 写回更新后的 opportunities（重读合并防丢并发更新） */
+/** 写回更新后的 opportunities（DerivationLedger 锁内原子更新，防并发覆盖） */
 async function writeBackOpportunities(
-  service: WorkUnitService,
+  _service: WorkUnitService,
   wuId: string,
   oppId: string,
   patch: Partial<InspectionOpportunity>,
 ): Promise<InspectionOpportunity[]> {
-  const fresh = await service.getById(wuId);
-  if (!fresh) throw new Error(`WorkUnit ${wuId} not found`);
-  const meta = parseWuMetadata(fresh.metadata);
-  const opportunities = (Array.isArray(meta.opportunities) ? meta.opportunities : []).map(o =>
-    o.id === oppId ? { ...o, ...patch } : o,
-  );
-  await service.update(wuId, { metadata: { ...meta, opportunities } });
-  return opportunities;
+  const updated = await new DerivationLedger().resolveOpportunity(wuId, oppId, patch);
+  if (!updated) throw new Error(`WorkUnit ${wuId} not found`);
+  const meta = parseWuMetadata(updated.metadata);
+  return Array.isArray(meta.opportunities) ? meta.opportunities : [];
 }
 
 /** 采纳：建 feature 子单（显式 unassigned 进 frontier）+ 源条目记 wuId */

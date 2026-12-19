@@ -1,7 +1,9 @@
 // useChannelWorkStoreSync 单测 — #528 频道工作面接线的契约钉子：
 // 挂载设活跃频道并打底三 slice（wus/reqs TTL 门禁 + suggestions 即时）；SSE 事件只路由活跃频道——
-// status_changed 全量快照直替 + 标脏建议防抖 / requirement.* envelope 解包 upsert + 标脏 /
-// message_sent 标脏；重连 → ensureChannelWork({maxAgeMs:0}) 全 slice 强刷。
+// status_changed 全量快照直替（未知行不猜插入，M4 走 invalidateWus 防抖 force 重拉校准）+ 标脏建议防抖 /
+// workunit.created（M4 起接入路由，此前缺失）同成员失效规则 + 标脏 /
+// requirement.* envelope 解包 upsert + 标脏 / message_sent 标脏；
+// 重连 → ensureChannelWork({maxAgeMs:0}) 全 slice 强刷。
 // 引用计数单例 / 门禁轮询契约由 useDataPlaneSync 套件锁定，此处不重复。
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
@@ -29,7 +31,7 @@ vi.mock('../../api/channel', () => ({
 }));
 
 import { useChannelWorkStoreSync } from '../useChannelWorkStoreSync';
-import { useChannelWorkStore, SUGGESTIONS_RELOAD_DEBOUNCE_MS } from '../../stores/channelWorkStore';
+import { useChannelWorkStore, SUGGESTIONS_RELOAD_DEBOUNCE_MS, WUS_INVALIDATE_DEBOUNCE_MS } from '../../stores/channelWorkStore';
 import type { WorkUnit } from '../../api/workunit';
 
 let handler: ((msg: { event_type: string; data?: unknown }) => void) | null = null;
@@ -116,8 +118,48 @@ describe('useChannelWorkStoreSync — SSE 路由（只处理活跃频道）', ()
     }
   });
 
-  it('workunit:removed 本频道 → 删行；非本频道 / 坏负载 → no-op（#538）', async () => {
+  it('workunit.created 本频道 → 未知行不猜插入 + wus 防抖 force 重拉校准 + 标脏建议防抖（M4）', async () => {
     await mount('ch-1');
+    vi.useFakeTimers();
+    try {
+      act(() => handler!({
+        event_type: 'workunit.created',
+        data: { workunit: wuFixture('wu-2', { channelId: 'ch-1' }) },
+      }));
+      expect(useChannelWorkStore.getState().wus['ch-1']).toHaveLength(1); // 不本地插行
+      expect(mockWuList).toHaveBeenCalledTimes(1); // 仅挂载打底
+      expect(mockGetSuggestions).toHaveBeenCalledTimes(1); // 建议防抖窗口内未重拉
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(WUS_INVALIDATE_DEBOUNCE_MS); });
+      expect(mockWuList).toHaveBeenCalledTimes(2); // 防抖到点 force 重拉，服务端校准全集
+      expect(mockWuList).toHaveBeenLastCalledWith({ channelId: 'ch-1', limit: 100 });
+      // 建议面与 wus 失效共享同一 500ms 防抖窗口：随本次推进一并到期重拉
+      expect(mockGetSuggestions).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('workunit.created 非本频道 / 坏负载（缺 workunit、缺 channelId）→ no-op（M4）', async () => {
+    await mount('ch-1');
+    vi.useFakeTimers();
+    try {
+      act(() => handler!({
+        event_type: 'workunit.created',
+        data: { workunit: wuFixture('wu-2', { channelId: 'ch-2' }) },
+      }));
+      act(() => handler!({ event_type: 'workunit.created', data: {} }));
+      act(() => handler!({ event_type: 'workunit.created', data: { workunit: { id: 'wu-2' } } }));
+      await act(async () => { await vi.advanceTimersByTimeAsync(WUS_INVALIDATE_DEBOUNCE_MS); });
+      expect(mockWuList).toHaveBeenCalledTimes(1); // 无额外重拉
+      expect(useChannelWorkStore.getState().wus['ch-1']).toHaveLength(1);
+      expect(useChannelWorkStore.getState().wus['ch-2']).toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('workunit:removed 本频道 → 删行；非本频道 / 坏负载 → no-op（#538）', async () => {    await mount('ch-1');
     expect(useChannelWorkStore.getState().wus['ch-1']).toHaveLength(1);
 
     // 非本频道：不删本频道行

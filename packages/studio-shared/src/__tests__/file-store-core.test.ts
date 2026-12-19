@@ -5,13 +5,14 @@
  * （各域 store 构造注入同一上下文，缓存读写经 io、裸原语经 base）。
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { createFileStoreCore } from '../file-store/file-store-core';
 import { FileStoreBase } from '../file-store/file-store-base';
 import { CachedFileIo } from '../file-store/file-store-cached';
+import { FileStore } from '../file-store';
 
 function createTempDir(): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'filestore-core-test-'));
@@ -46,5 +47,15 @@ describe('createFileStoreCore', () => {
     await ctx.io.writeJson(file, { ok: 1 });
     expect(await ctx.io.readJson(file)).toEqual({ ok: 1 });
     expect(await ctx.base.readJson(file)).toEqual({ ok: 1 });
+  });
+
+  it('FileStore 可注入既有 core，通用读取复用同一 CachedFileIo', async () => {
+    const ctx = createFileStoreCore(tmpDir);
+    const readSpy = vi.spyOn(ctx.io, 'readJson');
+    const store = new FileStore(tmpDir, ctx);
+
+    await store.readJson(path.join(tmpDir, 'probe.json'));
+
+    expect(readSpy).toHaveBeenCalledWith(path.join(tmpDir, 'probe.json'));
   });
 });

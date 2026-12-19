@@ -6,6 +6,7 @@
 // 仅靠 Monitor pool_stagnation 小时级告警事后发现。本自检把发现时点提前到启动。
 import type { FileStore } from '@dommaker/studio-shared';
 import type { TriggerConfig } from './trigger.types.js';
+import { triggerAgentProfileReadPort } from './trigger-agent-profile-port.js';
 
 /** loop 运行状态查询的最小切面（AgentLoopRegistry.get 兼容） */
 export type LoopEntryLookup = (profileId: string) => { status: 'running' | 'failed' | 'skipped' } | undefined;
@@ -31,7 +32,7 @@ export async function checkTriggerAssignees(
   );
   if (named.length === 0) return problems;
 
-  const profiles = await deps.fileStore.listProfiles();
+  const profiles = await (await triggerAgentProfileReadPort()).list();
   for (const t of named) {
     const roleName = (t.action as Extract<TriggerConfig['action'], { type: 'CREATE' }>).payload.assigneeRole!;
     const profile = profiles.find(p => p.name === roleName);

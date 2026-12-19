@@ -14,6 +14,7 @@ const mockList = vi.fn();
 const mockFreshness = vi.fn();
 
 vi.mock('../../knowledge/knowledge-singletons.js', () => ({ sharedIngest: vi.fn(), sharedLifecycle: vi.fn(),
+  UNIFIED_KNOWLEDGE_DIR: '/tmp/knowledge',
   sharedStore: { list: mockList },
 }));
 vi.mock('../../knowledge/knowledge-design-doc.js', () => ({

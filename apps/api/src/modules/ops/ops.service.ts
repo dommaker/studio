@@ -18,6 +18,8 @@ import { hashPassword } from '../auth/index.js';
 import { resolveStudioEventsFile } from '@dommaker/studio-shared';
 import { ensureFrontendDist } from '../../utils/frontend-dist.js';
 import { logger } from '@dommaker/studio-shared/node';
+import { defaultChannelWritePort } from './default-channel-write-port.js';
+import { workUnitSnapshotReader } from '../workunit/index.js';
 
 const execAsync = promisify(exec);
 
@@ -222,7 +224,7 @@ export class OpsService {
         // Also check executor sessions (agentRunner bypasses daemon)
         if (!daemonBusy) {
           try {
-            const snapshots = await this.fileStore.getIndex({ status: 'active' });
+            const snapshots = await (await workUnitSnapshotReader()).list({ status: 'active' });
             const runningExecs = snapshots.filter(s => s.parentId !== null).length;
             if (runningExecs > 0) {
               daemonBusy = true;
@@ -242,7 +244,7 @@ export class OpsService {
         // Push alert to #系统 Channel
         try {
           const { getChannelMessageService } = await import('../channels/index.js');
-          const sysChannel = (await this.fileStore.listChannels({ name: '#系统' }))[0] ?? null;
+          const sysChannel = (await (await (await import('../../core/channel-config-read-port.js')).channelConfigReadPort()).list({ name: '#系统' }))[0] ?? null;
           if (sysChannel) {
             await getChannelMessageService().createAgentMessage(sysChannel.id, 'OpsAgent',
               `## 🚨 API 不可达告警\n\n- **端口**: ${this.port}\n- **时间**: ${new Date().toISOString()}\n- **动作**: 已触发 systemd 重启`,
@@ -460,13 +462,13 @@ export class OpsService {
     ];
     let channelCount = 0;
     for (const d of defaults) {
-      const existing = await this.fileStore.listChannels({ name: d.name });
+      const existing = await (await (await import('../../core/channel-config-read-port.js')).channelConfigReadPort()).list({ name: d.name });
       if (existing.length === 0) {
         const { randomUUID } = await import('crypto');
         const now = new Date().toISOString();
-        await this.fileStore.createChannel({
+        await (await defaultChannelWritePort()).createChannel({
           id: randomUUID(), name: d.name, type: d.type,
-          defaultWorkspaceId: null, defaultPath: null,
+           defaultPath: null,
           discordChannelId: null, discordWebhookUrl: null,
           members: '[]', createdAt: now, updatedAt: now,
         });
@@ -474,7 +476,7 @@ export class OpsService {
         logger.info(`[Ops] Created channel: ${d.name}`);
       }
     }
-    const allCh = await this.fileStore.listChannels();
+    const allCh = await (await (await import('../../core/channel-config-read-port.js')).channelConfigReadPort()).list();
     channelCount = channelCount || allCh.length;
 
     // Ensure admin exists (FileStore)

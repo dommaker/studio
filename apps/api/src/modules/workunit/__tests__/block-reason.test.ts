@@ -6,7 +6,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
+import { initStore } from '../../../core/store.js';
 import { WorkUnitService } from '../workunit-review.js';
+import { ExecutionJournal } from '../execution-journal.js';
 import type { WorkUnitMetadata } from '../workunit.types.js';
 import { scanTimedOutWorkUnits, MAX_TIMEOUT_RELEASES } from '../timeout-release.js';
 import { resumeWaitingWorkUnit } from '../waiting-input.js';
@@ -17,7 +19,7 @@ let wuService: WorkUnitService;
 
 beforeEach(() => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'block-reason-test-'));
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   wuService = new WorkUnitService(fileStore);
 });
 
@@ -148,8 +150,11 @@ describe('#176（决策 #57 D4）：blockedAt 死信计时基准落档', () => {
   it('复活后再次 blocked → blockedAt 刷新为新时刻', async () => {
     const wu = await wuService.create({ scope: '任务', type: 'task', status: 'active', assigneeId: 'inst-1' });
     await wuService.transitionStatus(wu.id, 'blocked');
-    await wuService.update(wu.id, {
-      metadata: { waitingForInput: true, blockedAt: new Date(Date.now() - 3600_000).toISOString() },
+    await new ExecutionJournal().recordStepResult({
+      wu, metadata: {}, action: 'need_input',
+      result: { action: 'need_input', summary: '继续吗', metadataUpdates: { blockedAt: new Date(Date.now() - 3600_000).toISOString() } },
+      guardUpdates: {}, freshnessUpdates: {},
+      bookkeeping: { stepCount: 1, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
     });
     await resumeWaitingWorkUnit(wu.id, '继续', fileStore);
 
@@ -164,15 +169,11 @@ describe('B4+#94: 人工恢复时的清理', () => {
   it('resumeWaitingWorkUnit 清除 blockReason、保留 sessionCount（复活优先续用旧会话，不再清零预算）', async () => {
     const wu = await wuService.create({ scope: '挂起任务', type: 'task', status: 'active', assigneeId: 'inst-1' });
     await wuService.transitionStatus(wu.id, 'blocked');
-    await wuService.update(wu.id, {
-      metadata: {
-        waitingForInput: true,
-        waitingQuestion: '会话超限，是否继续？',
-        waitingSince: new Date().toISOString(),
-        waitingReminded: false,
-        blockReason: 'need-input: 会话超限，是否继续？',
-        sessionCount: 2,
-      },
+    await new ExecutionJournal().recordStepResult({
+      wu, metadata: {}, action: 'need_input',
+      result: { action: 'need_input', summary: '会话超限，是否继续？', metadataUpdates: { sessionCount: 2 } },
+      guardUpdates: {}, freshnessUpdates: {},
+      bookkeeping: { stepCount: 1, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
     });
 
     const resumed = await resumeWaitingWorkUnit(wu.id, '继续执行', fileStore);

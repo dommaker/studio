@@ -20,7 +20,6 @@ const wu = (over: Partial<PipelineWorkUnit> & { id: string }): PipelineWorkUnit 
   title: '任务',
   status: 'unassigned',
   assigneeId: null,
-  metadata: '{}',
   ...over,
 });
 
@@ -167,12 +166,12 @@ describe('ProjectPipeline', () => {
       <ProjectPipeline
         workunits={[wu({
           id: 'a', title: '任务', status: 'blocked',
-          metadata: JSON.stringify({
+          delivery: {
             mergeReceipt: {
               id: 'merge-1', merged: true, mergeCommit: 'abc123', targetBranch: 'main',
               verification: { status: 'failed', ran: [] },
             },
-          }),
+          },
         })]}
         agents={[]}
       />,

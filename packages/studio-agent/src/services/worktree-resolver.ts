@@ -14,8 +14,9 @@ import * as fs from 'fs/promises';
 import * as fsSync from 'fs';
 import * as crypto from 'crypto';
 import * as os from 'os';
+import { propagateConfig } from '@dommaker/harness';
 import { getErrorMessage } from '@dommaker/studio-shared';
-import { logger, execSh } from '@dommaker/studio-shared/node';
+import { logger, execSh, assertTrustedAgentGitConfig, trustedAgentGitArgs, trustedAgentGitEnv } from '@dommaker/studio-shared/node';
 import { studioPath } from '@dommaker/studio-shared/studio-dir';
 
 import type { AgentTask } from './types.js';
@@ -24,10 +25,13 @@ import { buildClaudeDenyRules, writeProviderEnforcementConfigs } from './provide
 
 interface GitOptions { cwd: string; timeoutMs: number }
 
-/** 所有 Git 调用只走 execFile 参数数组，不经过 shell。 */
-function runGit(args: string[], opts: GitOptions): Promise<{ stdout: string; stderr: string }> {
+/** Agent 仓库 Git 调用使用可信配置覆盖，且只走 execFile 参数数组，不经过 shell。 */
+async function runGit(args: string[], opts: GitOptions): Promise<{ stdout: string; stderr: string }> {
+  await assertTrustedAgentGitConfig(args, opts.cwd);
   return new Promise((resolve, reject) => {
-    execFile('git', args, { cwd: opts.cwd, timeout: opts.timeoutMs, encoding: 'utf-8' }, (error, stdout, stderr) => {
+    execFile('git', trustedAgentGitArgs(args), {
+      cwd: opts.cwd, timeout: opts.timeoutMs, encoding: 'utf-8', env: trustedAgentGitEnv(),
+    }, (error, stdout, stderr) => {
       if (error) {
         const diagnostic = String(stderr).trim();
         if (diagnostic && !error.message.includes(diagnostic)) error.message += `\n${diagnostic}`;
@@ -52,7 +56,7 @@ function assertGitBranchShape(branch: string): void {
   const valid = Boolean(branch) && branch !== '@' && !branch.startsWith('-')
     && !branch.endsWith('/') && !branch.endsWith('.')
     && !branch.includes('..') && !branch.includes('@{') && !branch.includes('//')
-    && !/[\x00-\x20\x7f~^:?*\[\\"'`$;]/.test(branch)
+    && !/[\x00-\x20\x7f~^:?*[\\"'`$;]/.test(branch) // eslint-disable-line no-control-regex -- 分支词法必须拒绝控制字符
     && branch.split('/').every(part => part.length > 0 && !part.startsWith('.') && !part.endsWith('.lock'));
   if (!valid) throw new Error(`Invalid git branch name: ${branch}`);
 }
@@ -68,15 +72,15 @@ async function assertGitBranches(repoDir: string, branches: string[]): Promise<v
 /** 检测仓库默认分支名（不猜 main/master） */
 export function getDefaultBranch(cwd: string): string {
   try {
-    const remoteHead = execFileSync('git', ['symbolic-ref', 'refs/remotes/origin/HEAD'], {
-      cwd, encoding: 'utf-8', timeout: 5000, stdio: ['pipe', 'pipe', 'pipe'],
+    const remoteHead = execFileSync('git', trustedAgentGitArgs(['symbolic-ref', 'refs/remotes/origin/HEAD']), {
+      cwd, encoding: 'utf-8', timeout: 5000, stdio: ['pipe', 'pipe', 'pipe'], env: trustedAgentGitEnv(),
     }).trim();
     return remoteHead.replace('refs/remotes/origin/', '');
   } catch { /* no remote HEAD */ }
   for (const branch of ['main', 'master']) {
     try {
-      execFileSync('git', ['rev-parse', '--verify', '--end-of-options', `refs/heads/${branch}`], {
-        cwd, timeout: 5000, stdio: ['pipe', 'pipe', 'pipe'],
+      execFileSync('git', trustedAgentGitArgs(['rev-parse', '--verify', '--end-of-options', `refs/heads/${branch}`]), {
+        cwd, timeout: 5000, stdio: ['pipe', 'pipe', 'pipe'], env: trustedAgentGitEnv(),
       });
       return branch;
     } catch { /* branch doesn't exist */ }
@@ -232,19 +236,7 @@ export async function propagateHarnessConfig(worktree: string, taskId: string, e
 
     const harnessDir = path.join(worktree, '.harness');
     if (!fsSync.existsSync(harnessDir)) {
-      // 模板缺失 = 静默跳过（templates/node-api/.harness fallback 死分支已删——
-      // 模板从未含 .harness，cp 吞错永远空转，#425 b2）
-      const templateDir = path.resolve(process.cwd(), '.harness');
-      if (fsSync.existsSync(templateDir)) {
-        fsSync.mkdirSync(harnessDir, { recursive: true });
-        // custom-constraints.yml 已随 harness 1.10.0（ADR-0029 文本注入层关停）整文件退役（studio#606）
-        for (const f of ['config.yml', 'checkpoints.yml']) {
-          const src = path.join(templateDir, f);
-          if (fsSync.existsSync(src)) {
-            fsSync.copyFileSync(src, path.join(harnessDir, f));
-          }
-        }
-      }
+      propagateConfig(process.cwd(), worktree);
     }
 
     // 写入 .claude/settings.json 使 root daemon 无需 --dangerously-skip-permissions；
@@ -277,16 +269,10 @@ export async function propagateHarnessConfig(worktree: string, taskId: string, e
           type: 'sse',
           url: studioMcpUrl,
         },
-        'local-rag': process.env.LOCAL_RAG_BRIDGE_URL
-          ? { type: 'sse', url: process.env.LOCAL_RAG_BRIDGE_URL }
-          : {
-              command: 'mcp-local-rag',
-              args: [
-                '--db-path', process.env.LOCAL_RAG_DB_PATH || '/root/.cache/mcp-local-rag/lancedb',
-                '--model-name', process.env.LOCAL_RAG_MODEL || '/root/.cache/huggingface/hub/models--onnx-community--bge-small-zh-v1.5-ONNX/snapshots/main',
-              ],
-            },
       };
+    } else if (typeof settings.mcpServers === 'object' && settings.mcpServers !== null) {
+      // #761：复用旧 worktree 时清理历史自动注册，保留用户其他 MCP 配置。
+      delete (settings.mcpServers as Record<string, unknown>)['local-rag'];
     }
     fsSync.mkdirSync(claudeDir, { recursive: true });
     fsSync.writeFileSync(settingsPath, JSON.stringify(settings, null, 2), 'utf-8');
@@ -541,6 +527,30 @@ async function resolveGitCommonDir(repoDir: string): Promise<string> {
   const commonDir = stdout.trim();
   if (!commonDir) throw new Error(`无法解析 git common dir：${repoDir}`);
   return commonDir;
+}
+
+/** 删除前核验交合的真实仓库与 checkout 分支；目录已不存在时幂等返回。 */
+export async function removePmoIntegrationWorktree(opts: {
+  repoDir: string;
+  worktreesDir: string;
+  projectId: string;
+  branch: string;
+}): Promise<{ removed: boolean }> {
+  const { repoDir, worktreesDir, projectId, branch } = opts;
+  const commonDir = await resolveGitCommonDir(repoDir);
+  const repoKey = crypto.createHash('sha256').update(commonDir).digest('hex').slice(0, 12);
+  const branchKey = crypto.createHash('sha256').update(branch).digest('hex').slice(0, 12);
+  const worktreePath = path.join(worktreesDir, `pmo-${projectId}-${repoKey}-${branchKey}`);
+  if (!fsSync.existsSync(worktreePath)) return { removed: false };
+  const [existingCommonDir, existingBranch] = await Promise.all([
+    resolveGitCommonDir(worktreePath),
+    runGit(['rev-parse', '--abbrev-ref', 'HEAD'], { cwd: worktreePath, timeoutMs: 5_000 }),
+  ]);
+  if (existingCommonDir !== commonDir || existingBranch.stdout.trim() !== branch) {
+    throw new Error(`PMO 集成交合身份不匹配：${worktreePath}（要求 ${commonDir} / ${branch}）`);
+  }
+  await runGit(['worktree', 'remove', '--force', '--', worktreePath], { cwd: repoDir, timeoutMs: 30_000 });
+  return { removed: true };
 }
 
 /**

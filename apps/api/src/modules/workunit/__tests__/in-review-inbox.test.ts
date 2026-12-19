@@ -14,10 +14,12 @@ const { mockDispatch } = vi.hoisted(() => ({ mockDispatch: vi.fn() }));
 vi.mock('../../ops/index.js', () => ({
   // ARCH-02：alert 端口由组合步骤注入 ops dispatchMonitorAlerts。
   dispatchMonitorAlerts: (...args: unknown[]) => mockDispatch(...args),
+  registerAgentStateCleanupPort: vi.fn(),
 }));
 
 import { initInReviewInbox } from '../in-review-inbox.js';
 import { WorkUnitService } from '../workunit-review.js';
+import { getChannelConfigStore, initStore } from '../../../core/store.js';
 
 let tmpDir: string;
 let fileStore: FileStore;
@@ -25,7 +27,7 @@ let service: WorkUnitService;
 
 beforeAll(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'in-review-inbox-test-'));
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   service = new WorkUnitService(fileStore);
   initInReviewInbox();
   initInReviewInbox(); // 幂等：重复 init 不叠加订阅
@@ -76,9 +78,9 @@ describe('#464 无频道 in_review 收件箱', () => {
 
   it('有频道 in_review → 不出声（频道内既有确认引导）', async () => {
     const now = new Date().toISOString();
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: 'ch-ir', name: '#ir', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
       createdAt: now, updatedAt: now,
     });

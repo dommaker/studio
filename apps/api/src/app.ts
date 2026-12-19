@@ -1,4 +1,7 @@
 // Express 应用配置
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
@@ -13,15 +16,12 @@ import { buildRouteTable } from './route-registry.js';
 import { mountApiDocs } from './openapi/index.js';
 import { isAllowedOrigin } from './cors-origin.js';
 import { apiRateLimit } from './middleware/rate-limit.js';
-import { isReady, readyTimestamp } from './bootstrap/readiness.js';
+import { getReadinessSnapshot } from './bootstrap/readiness.js';
 import { localNetworkGuard } from './middleware/local-network.js';
 import { streamTicketAuth } from './middleware/stream-ticket.js';
+import { isTrustedReverseProxy, shouldEnableLurkWall } from './bootstrap/exposure-policy.js';
 
 export const app = express();
-
-// 单跳反代（nginx/cloudflared 同机）：req.ip 取 X-Forwarded-For 真实客户端，
-// rate limit 才能按客户端分桶（此前全站共享 127.0.0.1 一个桶）
-app.set('trust proxy', 1);
 
 // 中间件
 // 2026-08-25 安全收口：HSTS / COOP 启用（站点 HTTPS-only，HTTP 仅 301）；
@@ -63,11 +63,13 @@ app.get('/health', (req: any, res: any) => {
 // Readiness（免认证）——全量就绪口径：bootstrap 初始化链尾 markReady() 后才 200，
 // 此前 503。listen 前移（ff546ba9）后端口可服务 ≠ 全量就绪，deploy 健康检查以本
 // 端点为准（判绿即真实可交付流量），/health 只作 liveness。见 bootstrap/readiness.ts
+// M4：必需能力失败仍 503；执行/可选能力失败保留 200 soft start，但 status='degraded'。
 app.get('/readyz', (req: any, res: any) => {
-  if (isReady()) {
-    res.json({ status: 'ready', timestamp: readyTimestamp() });
+  const snapshot = getReadinessSnapshot();
+  if (!snapshot.ready) {
+    res.status(503).json(snapshot);
   } else {
-    res.status(503).json({ status: 'starting' });
+    res.json(snapshot);
   }
 });
 
@@ -88,10 +90,12 @@ app.get('/metrics', async (req: any, res: any, next: any) => {
  * 注册所有 API 路由（异步，启动时调用一次）
  */
 export async function registerRoutes(): Promise<void> {
+  // 仅显式声明的同机单跳反代可提供真实客户端 IP；直连请求的转发头一律不可信。
+  app.set('trust proxy', isTrustedReverseProxy(process.env) ? 'loopback' : false);
   // 限定 SSE/附件 GET 的单用途票据先于 Lurk Wall 投影 Session；其他 query token 一律忽略。
   app.use('/api/v1', streamTicketAuth);
-  // Lurk Wall: read-gate — production only, skip in dev/test
-  if (process.env.NODE_ENV === 'production') {
+  // Lurk Wall 由认证策略决定，环境名称不构成访问控制旁路。
+  if (shouldEnableLurkWall(process.env)) {
     const PUBLIC_API = new Set([
       '/auth/login',
       '/auth/guest-session',
@@ -99,7 +103,6 @@ export async function registerRoutes(): Promise<void> {
       '/auth/status',         // 前端检测登录状态（未登录返回 mode:on + user:null）
       '/discord/interactions',
       '/deploy/webhook',     // GitHub webhook（HMAC 即认证）
-      '/cso/validate',
       // /events/stream 不在白名单：只接受上方已消费的资源绑定流式票据或 Bearer。
       // Public read-only endpoints (Lurk Wall bypass)
       // 2026-09-14：'/channels' 移出——读路由已挂 requireAuth（见 channel.routes.ts），
@@ -136,6 +139,25 @@ export async function registerRoutes(): Promise<void> {
 
   // OpenAPI 文档（Phase 4：/api/docs 复活——contract zod schema 派生，路由表为端点源）
   mountApiDocs(app, routes);
+
+  // npm 本地形态：API 之后托管预构建前端，非 API 页面深链回退到 SPA index。
+  // 无前端产物时保持原有 JSON 404；API 与错误处理链不经过 SPA fallback。
+  const frontendDist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'frontend', 'dist');
+  const frontendIndex = path.join(frontendDist, 'index.html');
+  if (fs.existsSync(frontendIndex)) {
+    const serveFrontend = express.static(frontendDist);
+    const isApiPath = (requestPath: string) => requestPath === '/api' || requestPath.startsWith('/api/');
+    app.use((req: any, res: any, next: any) => {
+      if (isApiPath(req.path)) return next();
+      serveFrontend(req, res, next);
+    });
+    app.get(/.*/, (req: any, res: any, next: any) => {
+      if (isApiPath(req.path) || !req.accepts('html')) return next();
+      res.sendFile(frontendIndex, (error: Error | null) => {
+        if (error) next(error);
+      });
+    });
+  }
 
   // 404 处理 - 必须在所有路由之后
   app.use((req: any, res: any) => {

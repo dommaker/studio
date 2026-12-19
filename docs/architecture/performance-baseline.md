@@ -311,3 +311,113 @@ SSE postToSse p50/p95：0.2/1.3 → 0.4/0.6ms；endToEnd：11.7/23.8 → 21.4/36
 日常本地门使用 `pnpm perf:gate --quick`：scale/browser 小矩阵，HTTP 与 browser 各20样本，legacy 空区保持60样本及相同冷启/SSE口径；复杂度、correctness、有界性仍由直接测试和同一硬门覆盖。每周 workflow 与发布前继续运行完整默认矩阵，不缩100频道/1000详情，不改阈值。
 
 full 历史上曾完成 scale/browser：重锚前 `/tmp/studio-perf07-statuses-gate-default-2.log` 的 scale correctness/绝对预算和 browser correctness/LCP/INP 均绿，legacy 有8项旧架构相对红。重锚后的 `/tmp/studio-perf07-final-gate.log`、`final-gate-2.log`、`final-gate-3.log` 分别出现时延红或 earlyoom 导致的 browser 中断，**没有完整全绿记录**。单 Chromium 实验 `/tmp/studio-perf07-single-chromium-gate.log` 也在详情283被 earlyoom 终止，已精确撤销；恢复独立进程采样不等于 full gate 已绿。
+
+---
+
+## 12. M7 v12 Run 规模基线（2026-12-12，计划 2026-12-public-contract-and-module-dependency-refactor.md M7）
+
+测量工具 `pnpm perf:run-state`（`scripts/perf/run-state-scale.ts`，新增）；方法与本文件 §2 同纪律（隔离 `STUDIO_HOME`、回环空闲端口、node 直跑 tsx、不碰默认数据根）。**数据口径：「真实形态合成数据」**——`scripts/perf/lib/run-state-seed.ts` 按当前 v12 协议合成全字段形态（Mandate、1-3 Attempt、长 StepRecord、typed 分区、Effect+Receipt、outbox 带 activity 摘要），固定种子 PRNG 字节级可复现；**不是实测真实历史**。种子经标准协议落盘：先 `runMigrations` 落 manifest，再写 `runs/<id>/state.json`（fresh 区直接手写会被 v12 迁移当孤儿删除；缺 Mandate/mergeReceipt 会触发启动期 #710 legacy 迁移污染测量）。
+
+报告口径：全部时延/字节/RSS **只诊断不判红**；`gate-thresholds.json` 预算仅作参照列印，correctness（scan/list 计数、SSE 全收）仍硬校验。复现命令：`pnpm perf:run-state --runs 1000` / `--runs 10000`（10k 档保留，可 `--skip-server` 只跑进程内段）。
+
+### 12.1 环境限制（判读前提）
+
+4 vCPU / 3.7 GiB RAM（8 GiB swap）开发机。本节有两组测量窗口，绝对值只作同机基线锚点，异机/空闲机须重跑同命令再比：
+
+- **首测（2026-12-12 早些时段）**：机上多个并行代理作业，loadAvg 6–15（4 vCPU 超订 1.5–3.7 倍），下方绝对值受此显著抬高；10k 档完整 API+SSE 段即在此窗口 600 s 内未达到 health 200。
+- **重测（2026-12-12 晚，修正写盘字节统计口径后）**：近空闲窗口（loadAvg 0.5–1.6），下方 §12.2/§12.3 观察值均已替换为该窗口新值；机上仍有常驻闲置进程占内存，10k 档 list() 全量 structuredClone 使测量进程 RSS 峰值 1.45 GiB、重启恢复后 1.55 GiB——仍逼近本机内存天花板。
+
+### 12.2 1k 档观察值（correctness 5/5；重测近空闲窗口 loadAvg 0.7/0.5/1.3；JSON `/tmp/studio-perf07-m7-run-state-1k.json`）
+
+种子 1000 runs / 8.4 MiB（均值 8820 B/run，p50 9496 / p95 14555 / max 16374）。
+
+| 测量项 | 观察值 | 参照预算（不判红） |
+|---|---:|---|
+| 进程内冷启动 scan（1000 runs） | 579 ms | — |
+| list 冷（scan 后首读） | 145 ms | 读 50/100 ms |
+| list 热（directoryStamp + 全量克隆） | p50 137 / p95 182 / max 191 ms | 读 50/100 ms |
+| directoryStamp 同形状探针（参考） | p50 16.1 / p95 18.9 ms | — |
+| 连续更新（串行 64 ops） | p50 29.1 / p95 40.0 / max 64.4 ms | 写 150/300 ms |
+| 并发读（4 读者 × 8 轮，32 样本） | p50 296 / p95 3615 ms | 读 50/100 ms |
+| 并发写（4 写者 × 8 轮，32 样本） | p50 145 / p95 1876 ms | 写 150/300 ms |
+| 重启恢复 scan（全新实例） | 451 ms；首读 124 ms | — |
+| API 冷启动（health 首 200，含 reconcile） | 13374 ms | 10000 ms |
+| API 全量就绪（readyz） | 49152 ms | — |
+| SSE 端到端（2 客户端 × 10 轮） | p50 515 / p95 1551 / max 2168 ms | SSE 50/100 ms |
+
+写放大：64 次元数据更新重写整份快照 822 KiB，逻辑增量 704 B → **写放大 ×1196**（v12 单文件全量重写的固有成本，非回归；首测为 564 KiB/×820，系测量 spy 曾按 compact JSON 统计低估落盘字节，2026-12-12 已修正为与 `writeJsonAtomic` 落盘序列化同口径）。串行 lockWait p50 4.0 ms；并发段 lockWait p50 116 / p95 1845 ms（写锁串行化 + 读侧全量克隆放大）。RSS：scan 前 139 → scan 后 165 → list 峰值 257 → 重启恢复后 400 MiB。服务端 telemetry：readBytes≈0（种子新写仍在页缓存）、parsedLines 1375、cacheMisses 0、RSS peak 57 MiB、event-loop max 25 ms。并发读未遇目录代际不稳重扫（首测窗口记录 4 次，读侧重试后成功，诊断记录）。
+
+### 12.3 10k 档观察值（进程内段 correctness 3/3；重测近空闲窗口 loadAvg 1.6/0.8/1.4；JSON `/tmp/studio-perf07-m7-run-state-10k-inprocess.json`）
+
+种子 10000 runs / 85.4 MiB（均值 8951 B/run，p50 9604 / p95 14658 / max 17688）。**完整 API+SSE 段保持「本机不可行」结论**：首测超订窗口隔离 API 进程 600 s 内未达到 /health 200（启动 reconcile 扫 10k Run + 未处理 outbox 续投，在超订机器上未跑完；失败现场与可复现命令已保留，规模档未删）；重测窗口按环境限制不强行重跑该 600 s 段。进程内段结果（重测新值，首测值见括号）：
+
+| 测量项 | 观察值 |
+|---|---:|
+| 进程内冷启动 scan（10000 runs） | 4976 ms（首测 24012 ms） |
+| list 冷 / list 热 | 1716 ms / p50 1605 · p95 1838 ms（首测 2476 / 1791 · 1796） |
+| directoryStamp 同形状探针 | p50 166 / p95 167 ms（首测 172 / 187） |
+| 连续更新（串行 64 ops） | p50 178 / p95 290 / max 456 ms（首测 233 / 469 / 729） |
+| 并发读写（4+4 × 8 轮） | 读 p50 3314 / p95 64367 ms；写 p50 764 / p95 16933 ms（首测 读 4581 / 9232，写 1200 / 29853） |
+| 重启恢复 scan / 首读 | 15971 ms / 1619 ms（首测 33012 / 3626） |
+| RSS | scan 前 237 → scan 后 584 → list 峰值 1450 → 重启恢复后 1590 MiB（首测 478 → 1283 → 1559） |
+
+写放大 ×1196（822 KiB / 704 B，与 1k 档一致；首测 ×820 为低估口径）。串行 lockWait p50 3.5 ms；并发段 lockWait p50 575 / p95 16756 ms。**读 p95 64.4 s 为本次新出现的尾部尖刺**（max 69.4 s）：近空闲窗口下仍存在，机因是 3.7 GiB 内存天花板 + structuredClone 放大下的 GC/swap 尾部，如实记录、不剔除。
+
+### 12.4 M7 结论（不优化）
+
+- **超预算项如实记录、全部只诊断**：1k 档 list 热读 p50 137 ms、API 冷启动 13.4 s、SSE p50 515 ms、10k 档读 p95 64.4 s / 写 p95 16.9 s 均超既有预算参照线，但运行环境为 4 vCPU / 3.7 GiB 内存受限机（首测窗口超订 3 倍，重测窗口近空闲但内存天花板不变），**当前没有支持归因业务回归的证据**（同机 2026-11 §11.1 同口径 SSE 38–46 ms、action-center 全绿），按 PERF-07 口径不据此开优化票。
+- **结构成本有数据支撑的事实**：① 单文件全量重写写放大 ×1196（1k/10k 两档一致，形状不变），这是 v12 协议选型的已知取舍；② list() 热读 = directoryStamp（1k 16 ms / 10k 166 ms）+ 全量 structuredClone，10k 档克隆使 RSS 破 1.4 GiB；③ 启动恢复成本随 Run 数与未处理 outbox 线性增长，10k 档在本机 600 s 内未完成启动（超订窗口实测，结论保留）。
+- **不优化结论**：M7 退出条件「达到性能预算；若已达到，则不产生存储或调度重写票」——测量数据在当前环境下不能证明业务回归，故**不产生存储/调度重写票**；上述三项结构成本记录为本票观察值，若日后在空闲参考机重测仍超预算，再按「对超过预算的单项指标建立独立优化票」流程开票。
+
+### 12.5 有界 RunState M3 摘要索引与分页下推观察值（2026-12-15，同机 1k 档 `--skip-server`）
+
+在 §12.2 同一 1000 runs 合成种子（8.4 MiB，经 v13 迁移拆为有界 `state.json` + `attempts/steps/receipts.jsonl`）上实测 `scripts/perf/run-state-scale.ts`（Node v24.14.0 / 4 vCPU / 3723 MiB RAM，loadAvg 0.48 / 1.24 / 2.06，JSON `/tmp/studio-perf-run-state-1000-1797273613268.json`，correctness 5/5）：
+
+| 测量项 | M3 观察值 | 对比 / 说明 |
+|---|---:|---|
+| 持久摘要索引体积（checkpoint + changes.jsonl） | 2646.3 KiB / 1000 runs | 仅存列表摘要、revision/updatedAt 与 outbox 游标，不复制历史正文 |
+| `querySummaries` 热查询（页 20，下推过滤/排序/分页） | p50 3.2 / p95 3.9 / max 4.0 ms | **逐 Run 目录 stat = 0**（仅 1 次 `changes.jsonl` stat + `readdir(indexes)` 增量同步）；旧全量 join `list()` 热读同窗口 p50 334.7 ms |
+| `WorkUnitQueryService.list({ limit: 10 })` 历史重组 | 仅重组页内 9 个有历史 Run | 未提交尾部不可见；`reconcileIndex` / `listPendingOutbox` / Overview `readCommitted` 零历史 JSONL 读 |
+| 删除 `workunits/indexes/` 后重建 | 结果与删前逐项一致 | 自动从权威 `runs/*/state.json` 全量重建，不读 JSONL 历史 |
+| 小字段更新写盘字节与历史长度解耦 | 2 步 vs 60 步：6766 B vs 9461 B（常数差 < 4 KiB，60 步 `steps.jsonl` > 10 KiB） | 当前内联 Attempt 的 `progress` 截断为最近 5 条并以 `progressTotal` 计数，写盘量不再随历史步数线性增长 |
+
+注：表中「list 冷/热」旧行仍测量兼容读口 `WorkUnitStore.getIndex()`（无 id 时重组全量历史）；生产 `WorkUnitQueryService.list()` 已切换至 `querySummaries` 下推 + 页内 hydrate，对应「M3 摘要索引查询」与「M3 分页列表重组」两行。
+
+### 12.6 有界列表读取与增量启动 M2 观察值（2026-12-16，同机 1k / 10k 档 `--skip-server`）
+
+在 §12.2/§12.3 同一合成种子（v13 有界形态，Node v24.14.0 / 4 vCPU / 3723 MiB RAM，1k 运行 loadAvg 0.46/1.15/1.10，JSON `/tmp/m2-perf-1000.json`、`/tmp/m2-perf-10000.json`，两档 correctness 均 7/7）上实测 `scripts/perf/run-state-scale.ts`。`stateReads`/`stateReadBytes` 由 perf 包装 `readFile` 只统计 `runs/<id>/state.json`；`indexBytesWritten` 统计 checkpoint（`indexes/` 下写盘）与 `changes.jsonl` 增量；启动恢复与零变化二次启动均为同进程全新 `RunStateStore` 实例（真实进程冷启动见 server 段，本档 `--skip-server`）：
+
+| 测量项 | 1k 档 | 10k 档 | 说明 |
+|---|---:|---:|---|
+| 冷 scan（全量建立索引） | 406 ms；读 1000 个 state.json / 5,322,409 B | 3896 ms；读 10000 个 / 53,573,806 B | 首次索引构建；RSS 311.9→329.5 / 898.7→1051.9 MiB |
+| 重启恢复 scan（checkpoint + 增量尾） | 198 ms；**state 读取 0 个 / 0 B** | 1857 ms；**0 个 / 0 B** | 全新 store 实例；只读索引 + stat 变化检测，不读全量 state.json |
+| 零变化二次启动 scan | 178 ms；**0 个 / 0 B** | 2201 ms；**0 个 / 0 B** | 无新增/变化/不确定 Run 时零 state 读取 |
+| 重启后首读 list（兼容全量口） | 568.2 ms | 6200.9 ms | 仅首读 hydrate；RSS 463.2→463.3 / 1737.1→1741.3 MiB |
+| 零变化启动后 RSS | 475.9 MiB | 1852.1 MiB | 10k 档 RSS 峰值仍为兼容 list() 重组（list 峰值 1458.7 MiB），受 3.7 GiB 内存天花板约束 |
+| 串行更新索引写盘（64 ops） | 141,566 B | 141,630 B | checkpoint + changes.jsonl 增量；同窗口 state 写 427,494 B |
+| 持久摘要索引体积（checkpoint + changes.jsonl） | 3,382,203 B | 32,652,092 B | 10k 档 31.1 MiB；列表只读摘要，不复制历史正文 |
+| `querySummaries` 热查询 | p50 4.9 / p95 6.0 / max 6.2 ms | p50 42.5 / p95 44.7 / max 44.7 ms | 逐 Run 目录 stat = 0；分页 `limit=10` 仅 hydrate 页内 9 / 10 个 Run |
+
+实现侧同窗口变化：`RunStateStore.withWriteLock(lockDir=false)` 在未建立读缓存（迁移/批处理写）时不再每次写盘全量采样 `directoryStamp`（避免 10k 迁移 O(N²) 目录 stat；下次读取仍整体重建），使 10k 档 v13 迁移与测量可重复跑完。M2 新增的摘要迭代/分页查询（`RunSummaryIndex.iterate/query`、`RunStateStore.iterateIndexedSummaries/queryIndexedSummaries/countIndexedSummaries/guardSummaries`）不计入旧 `list()` 兼容行；生产 `querySummaries` 与 `createSnapshotGuarded` 已改走无深克隆路径。
+
+## 13. M1–M6 持久化架构重锚（2026-12-17，计划 2026-12-greenfield-opposition-remediation.md M7）
+
+新 baseline 来自完整默认 `pnpm perf:gate` 同次 legacy 报告 `/tmp/studio-perf-gate-legacy-1797441893039-349523.json`（日志 `/tmp/studio-gate-full3.log`，scale/browser 同次报告同前缀），不是更快单次或 cherry-pick。基础 HEAD=`2c3e8ad4` 加 M1–M6 工作树；环境为 Ubuntu 24.04 Linux x86_64、4 vCPU、3.7 GiB RAM、8 GiB swap、Node v24.14.0，本机回环隔离空区，测量开始时 MemAvailable 约 1.9 GiB、loadAvg 约 1.5。每端点 60 样本（20×3），SSE 10 轮，coldStart 3 轮；相对门仍为 20%+5ms，绝对预算、端点集合、max/SSE/cold-start 诊断均保留。
+
+旧值来自 commit `25255f53`（§11.6 PERF-07 重锚）。新值包含已处理 activity 追加历史与同锁 state 提交、outbox 至少一次投递/ack、Assignment/Attempt 热数据、merge Effect/Receipt 与派生摘要索引的崩溃恢复成本；故 legacy 写路径相对旧值上升，而锁 owner 改为不 fsync（存活线索非提交点）后仍远低于写预算 150/300ms。下表完整保留旧值与重锚值，格式为 p50/p95/max（ms）：
+
+| 场景 | 旧 baseline | M1–M6 baseline |
+|---|---:|---:|
+| health | 7.0 / 10.5 / 19.7 | 3.6 / 5.0 / 13.0 |
+| channels 列表 | 1.1 / 2.5 / 3.7 | 0.7 / 0.8 / 1.0 |
+| workunits 列表 | 1.4 / 3.5 / 6.7 | 0.7 / 0.9 / 1.0 |
+| pmo 项目列表 | 1.8 / 3.7 / 4.3 | 1.0 / 1.4 / 2.1 |
+| skills 列表 | 1.5 / 3.9 / 9.4 | 0.8 / 1.2 / 1.6 |
+| monitoring 汇总 | 2.5 / 10.5 / 12.1 | 1.2 / 1.5 / 1.9 |
+| notifications | 8.1 / 12.9 / 18.0 | 1.8 / 2.4 / 2.9 |
+| workunits create | 15.7 / 31.0 / 139.3 | 25.1 / 34.6 / 47.2 |
+| workunits update | 16.1 / 21.9 / 39.9 | 11.5 / 14.7 / 18.2 |
+
+SSE postToSse p50/p95：0.4/0.6 → 0.5/0.5ms；endToEnd：21.4/36.5 → 25.3/30.7ms。coldStart 三轮：3890/1639/2154 → 3448/1465/1465ms。max 仍只诊断，不因重锚改判红。
+
+同次 gate 在重锚前唯一相对红为 `workunits create p50: 15.7 → 25.1 ms`（+59.9%），属于上述协议成本；重锚后 `pnpm perf:gate` 预期全绿。同次 scale 与 browser 已全绿，均未放宽预算：scale `claim concurrent roles` p50/p95 95/106.7ms（预算 150/300，锁 owner 去掉非必要 fsync 前为 176.8/209.7，红）、`action-center concurrent` 16.1/25.7（50/100）、`SSE sustained` 34.9/47.1（50/100）、correctness 0 失败；browser correctness 6/6，LCP 582/792.8（1000/2000）、INP 16/16.8（100/200）、heap start 7.9 / afterGc 10.7 / peak 12.7 MiB、完成频道访问 100 / 详情访问 1000。

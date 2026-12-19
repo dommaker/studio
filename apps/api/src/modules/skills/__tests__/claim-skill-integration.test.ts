@@ -79,7 +79,7 @@ describe('AC4 → 决策 7: claim 基础行为（skill 匹配已挪到 step 时�
     invalidateManifestCache();
     mockFileStore.getState.mockResolvedValue(null);
 
-    service = new WorkUnitService(mockFileStore as never);
+    service = new WorkUnitService(mockFileStore as never, undefined, mockFileStore as never);
   });
 
   it('claim 成功返回 claimed WU（不再触发 skill 自动加载）', async () => {

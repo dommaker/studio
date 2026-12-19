@@ -104,6 +104,12 @@ vi.mock('../../utils/logger.js', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
 
+vi.mock('../../../core/store.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../core/store.js')>()),
+  getChannelConfigStore: () => ({ get: mockGetChannel }),
+}));
+
+import { registerAgentReadPorts } from '../../agents/agent-read-ports.js';
 import { publishProject } from '../publish-project.js';
 
 function sampleProject(overrides: Record<string, unknown> = {}) {
@@ -137,6 +143,7 @@ describe('AC-5: PMO Publish API', () => {
     // #466：缺省无路由配置（各用例自行覆盖，避免泄漏）
     mockGetChannel.mockResolvedValue(null);
     mockGetProfile.mockResolvedValue(null);
+    registerAgentReadPorts({ profile: { get: mockGetProfile, list: vi.fn() } });
   });
 
   it('pending PMO publish creates ChannelMessage + WorkUnit + status→active', async () => {
@@ -422,6 +429,8 @@ describe('AC-5: PMO Publish API', () => {
       id: 'p-planner', name: 'planner', status: 'active', channels: '[]',
     });
     await publishProject({ projectId: 'proj-1', channelId: 'ch-1' });
+    expect(mockGetChannel).toHaveBeenCalledWith('ch-1');
+    expect(mockGetProfile).toHaveBeenCalledWith('p-planner');
     expect(mockWuCreate).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'plan', assigneeId: 'p-planner' })
     );

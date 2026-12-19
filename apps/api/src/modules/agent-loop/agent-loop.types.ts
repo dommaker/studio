@@ -2,8 +2,9 @@
 // StepResult/Observations/Target/RuntimeInstanceRow。
 // 纯类型模块，零运行时依赖；agent-loop.ts re-export 保持对外导出语义不变。
 // KnowledgeSearchAnalysis 零生产调用方，工单 43 随 knowledge-search-analysis 一并删除。
-import type { WorkUnitMetadata, WorkUnitData } from '../workunit/index.js';
-import type { ChannelMessageData, PresentedContextCursor, StepRecordDetails } from '@dommaker/studio-shared';
+import type { ExecutionAction, PresentedContextCursor, StepRecordDetails, WorkUnitMetadata, WorkUnitData } from '../workunit/index.js';
+import type { RuntimeStateData } from '../agents/index.js';
+import type { CoreChannelMessageData as ChannelMessageData } from '../../core/channel-message-read-port.js';
 import type { PromptContextMetrics } from './prompt-composer.js';
 import type { ExecutionResult } from '@dommaker/studio-agent';
 
@@ -12,8 +13,12 @@ export interface StepResult {
   // 'failed': CLI 执行失败（runner 返回 success:false）的显式分支——记 consecutiveStuck、
   // 不发频道消息，达到 3 次走既有 blocked 路径（W-3 接线，见 agentStep）
   // 'skipped': B2 测试特征 WU 守卫 —— agentStep 已自行关闭 WU，recordResult 直接跳过
-  action: 'progress' | 'complete' | 'need_input' | 'delegate' | 'failed' | 'skipped';
+  action: ExecutionAction;
   summary: string;
+  /** M3（执行输出协议收紧）：输出分类——'action' = 显式合法 ACTION 行；
+   *  'default-progress' = 无 ACTION 的实质裸文本（合法回落，不计畸形）；
+   *  'malformed' = 含 ACTION 意图行但无法解析、或空白输出（有限重试后转人工）。 */
+  outputProtocol?: 'action' | 'default-progress' | 'malformed';
   /** A2A §4.1: DELEGATE 协议解析结果（action='delegate' 时存在） */
   delegate?: { targetName: string; scope: string };
   /** #279（决策 #250 D3）：NEED_INPUT 下一行 OPTIONS: 解析出的结构化选项，
@@ -26,10 +31,7 @@ export interface StepResult {
   /** #567：方向锁定——NEED_INPUT 紧随的 DIRECTION: JSON 行解析结果（plan 契约，
    *  裁决轮前置可选环节）：方向抉择点 + 候选方向清单（2..4 条，recommended 恰好一个）；
    *  落 metadata.planDirections 作方向接力卡预填数据源；解析失败/缺失时为 undefined */
-  directions?: {
-    question: string;
-    options: { name: string; summary: string; tradeoffs: string; impact: string; recommended: boolean }[];
-  };
+  directions?: WorkUnitMetadata['planDirections'];
   /** §4.2 发言层新鲜度检查：step 开始时捕获的频道版本（agentStep 写入，recordResult 比对）。
    *  #319：行号口径退役（压实会压缩行数），以最后一行消息 id 为锚 */
   channelVersion?: { lastMessageId: string | null };
@@ -40,6 +42,8 @@ export interface StepResult {
   transcriptRecorded?: boolean;
   /** #711：Agent 报告与工具事件派生的结构化步骤详情。 */
   stepRecord?: StepRecordDetails;
+  /** M5-3：context-overflow 滚动摘要的结构化落点（随 StepRecord 追加，不写旧 metadata.sessionSummary）。 */
+  sessionSummary?: string;
   /** #715：学习在最终守卫与 StepRecord 落库后消费原始执行结果和实际知识曝光。 */
   learningConversation?: { role: string; content: string }[];
   executionResult?: ExecutionResult;
@@ -69,17 +73,4 @@ export interface StepContext extends Target {
   readonly instance: RuntimeInstanceRow | null;
 }
 
-export interface RuntimeInstanceRow {
-  id: string;
-  roleId: string;
-  sessionId: string | null;
-  status: string;
-  currentWorkUnitId: string | null;
-  startedAt: string;
-  terminatedAt: string | null;
-  metadata: string | null;
-  lastHeartbeat: string | null;
-  /** F2：启动失败原因（与 studio-shared RuntimeStateData 同形，#312 起随 status_changed 负载外发） */
-  lastError?: string | null;
-  lastErrorAt?: string | null;
-}
+export type RuntimeInstanceRow = RuntimeStateData;

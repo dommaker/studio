@@ -1,19 +1,16 @@
 # CAPABILITIES.md
 
-> 最后更新: 2026-11-16
+> 最后更新: 2026-12-18
 
 ---
 
 | 模块 | 文件 | 说明 |
 |------|------|------|
 | src | packages/studio-agent/src/ | studio-agent 类型定义 |
-| levels | packages/studio-shared/src/constants/levels.ts | 级别配置 - 全局统一的职级定义 |
 | src | packages/studio-shared/src/ | Studio Event Bus — 替代 Redis pub/sub（2026-05-08） |
 | auditor-types | packages/studio-shared/src/harness/auditor/auditor-types.ts | Auditor ↔ 其他角色协议定义（BP-013 + BP-014） |
 | harness | packages/studio-shared/src/harness/ | Constraint Prompt Injection — 将 harness 约束的前置声明注入 Agent prompt |
-| runtime | packages/studio-shared/src/harness/runtime/ | Harness Runtime Bootstrap — Phase 2 迁移 |
 | agents | apps/api/src/modules/agents/ | SystemExecutor — 系统级 LLM 调用抽象，替代 modelGateway |
-| types | packages/studio-shared/src/types/ | Goal 状态类型 — SQLite 不支持 enum，用 TypeScript 类型守卫约束 |
 | utils | packages/studio-shared/src/utils/ | Shared Logger - 统一日志接口 |
 | src | packages/studio-skill/src/ | SkillLoader — 按 trigger 加载 Skill，注入 Agent prompt |
 | routes | apps/api/src/modules/audit-logs/routes.ts | GET /api/audit-logs - 查询审计日志 |
@@ -29,6 +26,19 @@
 | pmo | apps/api/src/modules/pmo/ | 🆕 AS-016: 获取当前季度 |
 | skills | apps/api/src/modules/skills/ | SkillHub API — CRUD + 生命周期 + Agent 可发现性 + 使用统计 |
 | routes | apps/api/src/modules/specs/routes.ts | POST /api/v1/specs/:id/analyze-change |
+| fairness | apps/api/src/modules/agent-loop/loop/fairness.ts | M6-2 角色公平游标（进程内、仅内存、不落盘）。 |
+| knowledge-store-port | apps/api/src/modules/agent-knowledge/knowledge-store-port.ts | agent-knowledge→knowledge 出口缝（M4 T3，docs/plans/2026-12-public-contract-and-module-dependency-refactor.md）： |
+| auditor-source-port | apps/api/src/modules/audit-logs/auditor-source-port.ts | audit-logs→agent-auditor 出口缝（M4 T8，docs/plans/2026-12-public-contract-and-module-dependency-refactor.md）： |
+| token-budget-port | apps/api/src/modules/role-memory/token-budget-port.ts | role-memory→agent-loop 出口缝（M4 T4，docs/plans/2026-12-public-contract-and-module-dependency-refactor.md）： |
+| triage-knowledge-port | apps/api/src/modules/triage/triage-knowledge-port.ts | triage→knowledge 出口缝（M4 T2，docs/plans/2026-12-public-contract-and-module-dependency-refactor.md）： |
+| agent-sinks | apps/api/src/bootstrap/agent-sinks.ts | agent-sinks |
+| channel-sinks | apps/api/src/bootstrap/channel-sinks.ts | channel-sinks |
+| persistence-adapters | apps/api/src/bootstrap/persistence-adapters.ts | Persistence adapters：跨域窄口机械委托所属域 store。 |
+| workunit-persistence-sinks | apps/api/src/bootstrap/workunit-persistence-sinks.ts | workunit-persistence-sinks |
+| agent-state-write-port | apps/api/src/modules/agent-loop/agent-state-write-port.ts | agent-state-write-port |
+| agent-state-cleanup-port | apps/api/src/modules/ops/agent-state-cleanup-port.ts | agent-state-cleanup-port |
+| default-channel-write-port | apps/api/src/modules/ops/default-channel-write-port.ts | default-channel-write-port |
+| doc-update-scope | apps/api/src/modules/agent-loop/doc-update-scope.ts | doc-update-scope |
 | knowledge | packages/studio-contract/src/knowledge.ts | knowledge 域契约——正本字段以 apps/api/src/modules/knowledge/ 实测 wire 为准： |
 | exposure-policy | apps/api/src/bootstrap/exposure-policy.ts | exposure-policy |
 | knowledge | apps/api/src/bootstrap/knowledge.ts | knowledge |
@@ -75,7 +85,6 @@
 | auth | packages/studio-contract/src/auth.ts | auth 域契约（批次 6/7；敏感域）——本文件 schema 即 wire 正本（#685 归一： |
 | channels | packages/studio-contract/src/channels.ts | channels 域契约——正本字段以 apps/api/src/modules/channels/channel.service.ts |
 | companies | packages/studio-contract/src/companies.ts | companies 域契约——正本字段以 apps/api/src/modules/companies/routes.ts 实际 wire 行为为准 |
-| cso | packages/studio-contract/src/cso.ts | cso 域契约（批次 6/7）——正本以 apps/api/src/modules/harness/cso.routes.ts |
 | deploy | packages/studio-contract/src/deploy.ts | deploy 域契约（批次 7/8）——**协议面例外，只做形状声明，路由保持原样**。 |
 | discord | packages/studio-contract/src/discord.ts | discord 域契约（批次 7/8）——**协议面例外，只做形状声明，路由保持原样**。 |
 | envelope | packages/studio-contract/src/envelope.ts | 统一响应壳（target-architecture.md §契约）： |

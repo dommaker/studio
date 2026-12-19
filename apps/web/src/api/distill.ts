@@ -18,10 +18,6 @@ import { api } from './index';
 /** 提案状态（与 API review-proposal 状态词表对齐；unknown = 查无此提案；stale = evolution 超期未审） */
 export type ReviewProposalStatus = ReviewProposalStatusValue;
 
-// #351 状态词表唯一口径（distill 超集）：三类提案同一词表
-export type DistillProposalStatus = ReviewProposalStatus;
-export type GcProposalStatus = ReviewProposalStatus;
-
 /** approve 响应 data（adapter data 透传：productIds；预算熔断 skipped） */
 type DistillApproveResponse = ReviewProposalApproveResult & {
   productIds?: string[];

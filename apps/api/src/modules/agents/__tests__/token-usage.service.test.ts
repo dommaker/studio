@@ -12,10 +12,11 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import { FileStore, type WorkUnitSnapshot } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
 
 import { getAgentTokenUsage, invalidateTokenUsageCache, aggregateTreeTokens, sumTokensForWorkUnits } from '../token-usage.service.js';
-import { TREE_TOKEN_BUDGET } from '../../workunit/delegation-gate.js';
+import { TREE_TOKEN_BUDGET, type WorkUnitSnapshot } from '../../workunit/index.js';
+import { getAgentStore, initStore } from '../../../core/store.js';
 
 let tmpDir: string;
 let eventsFile: string;
@@ -64,9 +65,13 @@ function writeState(instanceId: string, roleId: string): void {
 }
 
 function writeIndex(wus: WorkUnitSnapshot[]): void {
-  const dir = path.join(tmpDir, 'workunits');
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, 'index.json'), JSON.stringify(wus), 'utf-8');
+  for (const wu of wus) {
+    const dir = path.join(tmpDir, 'workunits', 'runs', wu.id);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({
+      schemaVersion: 1, runId: wu.id, revision: 1, updatedAt: wu.updatedAt, snapshot: wu, outbox: [],
+    }), 'utf-8');
+  }
 }
 
 function tokenEvent(wuId: string, tokens: { injected: number; execution: number | null }, createdAt: string): string {
@@ -90,7 +95,7 @@ function writeEvents(lines: string[]): void {
 beforeEach(() => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-usage-'));
   eventsFile = path.join(tmpDir, 'studio-events.jsonl');
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   invalidateTokenUsageCache();
 });
 
@@ -168,7 +173,7 @@ describe('§10.5 getAgentTokenUsage', () => {
 
   it('未认领指名 WU（assigneeId=profile id）→ 直接按 profile 归因（共享 resolver 双形态口径）', async () => {
     writeState(INSTANCE_1, PROFILE_A);
-    await fileStore.createProfile({ id: PROFILE_B, name: 'AgentB', description: null, channels: '[]', provider: 'claude', status: 'active', createdAt: '2026-07-01T00:00:00Z', updatedAt: '2026-07-01T00:00:00Z' });
+    await getAgentStore().createProfile({ id: PROFILE_B, name: 'AgentB', description: null, channels: '[]', provider: 'claude', status: 'active', createdAt: '2026-07-01T00:00:00Z', updatedAt: '2026-07-01T00:00:00Z' });
     writeIndex([
       makeWu('wu-1', INSTANCE_1),
       makeWu('wu-named', PROFILE_B), // @mention/委派指名未认领：assigneeId 本身是 profile id
@@ -218,12 +223,51 @@ describe('§10.5 getAgentTokenUsage', () => {
     expect(usage.totals.totalTokens).toBe(10);
     expect(usage.workUnitCount).toBe(1);
   });
+
+  it('自定义 FileStore 时可注入同 core 的 AgentStore，不读取全局数据根', async () => {
+    const otherDir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-usage-other-'));
+    try {
+      const otherFileStore = initStore(otherDir);
+      const agentStore = getAgentStore();
+      await agentStore.createProfile({
+        id: PROFILE_B,
+        name: 'AgentB',
+        description: null,
+        channels: '[]',
+        status: 'active',
+        createdAt: '2026-07-01T00:00:00Z',
+        updatedAt: '2026-07-01T00:00:00Z',
+      });
+      const otherWu = makeWu('wu-other', PROFILE_B);
+      fs.mkdirSync(path.join(otherDir, 'workunits', 'runs', otherWu.id), { recursive: true });
+      fs.writeFileSync(
+        path.join(otherDir, 'workunits', 'runs', otherWu.id, 'state.json'),
+        JSON.stringify({
+          schemaVersion: 1, runId: otherWu.id, revision: 1, updatedAt: otherWu.updatedAt, snapshot: otherWu, outbox: [],
+        }),
+        'utf8',
+      );
+      const now = Date.now();
+      writeEvents([tokenEvent('wu-other', { injected: 5, execution: 5 }, new Date(now).toISOString())]);
+
+      const usage = await getAgentTokenUsage(PROFILE_B, {
+        eventsFile,
+        fileStore: otherFileStore,
+        agentStore,
+        now,
+      });
+      expect(usage.totals.totalTokens).toBe(10);
+      expect(usage.workUnitCount).toBe(1);
+    } finally {
+      fs.rmSync(otherDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('§8.4.3 aggregateTreeTokens', () => {
   it('单节点树：root 有 token 事件 -> 正确聚合', async () => {
     writeState(INSTANCE_1, PROFILE_A);
-    await fileStore.createProfile({ id: PROFILE_A, name: 'AgentA', description: null, channels: '[]', provider: 'claude', status: 'active', createdAt: '2026-07-01T00:00:00Z', updatedAt: '2026-07-01T00:00:00Z' });
+    await getAgentStore().createProfile({ id: PROFILE_A, name: 'AgentA', description: null, channels: '[]', provider: 'claude', status: 'active', createdAt: '2026-07-01T00:00:00Z', updatedAt: '2026-07-01T00:00:00Z' });
     writeIndex([makeWu('wu-root', INSTANCE_1)]);
     writeEvents([
       tokenEvent('wu-root', { injected: 500, execution: 1500 }, new Date().toISOString()),
@@ -246,8 +290,8 @@ describe('§8.4.3 aggregateTreeTokens', () => {
   it('多节点树：root + 子孙 WU 聚合', async () => {
     writeState(INSTANCE_1, PROFILE_A);
     writeState(INSTANCE_2, PROFILE_B);
-    await fileStore.createProfile({ id: PROFILE_A, name: 'AgentA', description: null, channels: '[]', provider: 'claude', status: 'active', createdAt: '2026-07-01T00:00:00Z', updatedAt: '2026-07-01T00:00:00Z' });
-    await fileStore.createProfile({ id: PROFILE_B, name: 'AgentB', description: null, channels: '[]', provider: 'claude', status: 'active', createdAt: '2026-07-01T00:00:00Z', updatedAt: '2026-07-01T00:00:00Z' });
+    await getAgentStore().createProfile({ id: PROFILE_A, name: 'AgentA', description: null, channels: '[]', provider: 'claude', status: 'active', createdAt: '2026-07-01T00:00:00Z', updatedAt: '2026-07-01T00:00:00Z' });
+    await getAgentStore().createProfile({ id: PROFILE_B, name: 'AgentB', description: null, channels: '[]', provider: 'claude', status: 'active', createdAt: '2026-07-01T00:00:00Z', updatedAt: '2026-07-01T00:00:00Z' });
     writeIndex([
       makeWu('wu-root', INSTANCE_1, { collab: { rootId: 'wu-root', depth: 0, chain: [PROFILE_A], delegationCount: 0 } }),
       makeWu('wu-child', INSTANCE_2, { collab: { rootId: 'wu-root', depth: 1, chain: [PROFILE_A, PROFILE_B], delegationCount: 0 } }),
@@ -266,8 +310,8 @@ describe('§8.4.3 aggregateTreeTokens', () => {
 
   it('未认领指名子 WU（assigneeId=profile id，@mention/委派语义）→ profileName 直接按 profile 归因', async () => {
     writeState(INSTANCE_1, PROFILE_A);
-    await fileStore.createProfile({ id: PROFILE_A, name: 'AgentA', description: null, channels: '[]', provider: 'claude', status: 'active', createdAt: '2026-07-01T00:00:00Z', updatedAt: '2026-07-01T00:00:00Z' });
-    await fileStore.createProfile({ id: PROFILE_B, name: 'AgentB', description: null, channels: '[]', provider: 'claude', status: 'active', createdAt: '2026-07-01T00:00:00Z', updatedAt: '2026-07-01T00:00:00Z' });
+    await getAgentStore().createProfile({ id: PROFILE_A, name: 'AgentA', description: null, channels: '[]', provider: 'claude', status: 'active', createdAt: '2026-07-01T00:00:00Z', updatedAt: '2026-07-01T00:00:00Z' });
+    await getAgentStore().createProfile({ id: PROFILE_B, name: 'AgentB', description: null, channels: '[]', provider: 'claude', status: 'active', createdAt: '2026-07-01T00:00:00Z', updatedAt: '2026-07-01T00:00:00Z' });
     writeIndex([
       makeWu('wu-root', INSTANCE_1, { collab: { rootId: 'wu-root', depth: 0, chain: [PROFILE_A], delegationCount: 0 } }),
       // 委派的未认领子 WU：assigneeId 是目标 profile id（§1.2-b），没有 state 可查

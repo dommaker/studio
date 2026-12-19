@@ -16,7 +16,12 @@ type Step = {
 type Workflow = {
   jobs?: Record<
     string,
-    { if?: string; permissions?: Record<string, string>; steps?: Step[] }
+    {
+      if?: string;
+      permissions?: Record<string, string>;
+      strategy?: { matrix?: { 'node-version'?: string[] } };
+      steps?: Step[];
+    }
   >;
 };
 
@@ -117,6 +122,74 @@ describe('workflow 静态安全门', () => {
     expect(steps.some((step) => step.run?.includes(
       'pnpm audit --prod --audit-level high --registry=https://registry.npmjs.org',
     ))).toBe(true);
+  });
+
+  it('Release 在最低与发布 Node 上运行真实产物门禁，并发布已验收 tarball 到 npm 官方源', () => {
+    const workflow = loadWorkflow('release.yml');
+    const job = workflow.jobs?.publish;
+    expect(job).toBeDefined();
+    expect(job!.strategy?.matrix?.['node-version']).toEqual(['20', '22']);
+    const steps = job!.steps ?? [];
+    const setup = steps.find((step) => step.uses?.startsWith('actions/setup-node@'));
+    expect(setup?.with?.['node-version']).toBe('${{ matrix.node-version }}');
+
+    const live = steps.find((step) => step.run?.includes('run-web.e2e.test.ts'));
+    expect(live?.env?.STUDIO_E2E_LIVE).toBe('1');
+    const artifact = steps.findIndex((step) => step.run?.includes('npm-artifact.e2e.test.ts'));
+    const publishIndex = steps.findIndex((step) => step.run?.includes('pnpm publish'));
+    expect(artifact).toBeGreaterThan(-1);
+    expect(steps[artifact]?.env?.STUDIO_E2E_LIVE).toBe('1');
+    expect(steps[artifact]?.env?.NPM_ARTIFACT_TARBALL).toBe('$TARBALL');
+    const pack = steps.find((step) => step.name === 'Pack release artifact');
+    expect(pack?.run).toContain('npm pack --silent');
+    expect(pack?.run).toContain('tail -n 1');
+    expect(publishIndex).toBeGreaterThan(artifact);
+    expect(steps[publishIndex]?.if).toBe("matrix.node-version == '22'");
+    expect(steps[publishIndex]?.run).toContain('pnpm publish "$TARBALL"');
+    expect(steps[publishIndex]?.run).toContain('--registry=https://registry.npmjs.org');
+  });
+
+  it('Release 在安装依赖前拒绝未合入远端 master 的 tag，并最小化凭证暴露', () => {
+    const workflow = loadWorkflow('release.yml');
+    const job = workflow.jobs?.publish;
+    expect(job?.permissions).toEqual({ contents: 'read' });
+    const steps = job?.steps ?? [];
+    const ancestryIndex = steps.findIndex((step) => step.name === 'Verify tag is on remote master');
+    const installIndex = steps.findIndex((step) => step.run?.includes('pnpm install'));
+    expect(ancestryIndex).toBeGreaterThan(-1);
+    expect(installIndex).toBeGreaterThan(ancestryIndex);
+    const publishIndex = steps.findIndex((step) => step.run?.includes('pnpm publish'));
+    for (const [index, step] of steps.entries()) {
+      if (index === publishIndex) expect(step.env?.NODE_AUTH_TOKEN).toBe('${{ secrets.NPM_TOKEN }}');
+      else expect(step.env?.NODE_AUTH_TOKEN).toBeUndefined();
+    }
+
+    const ancestry = steps[ancestryIndex]?.run;
+    expect(ancestry).toBeTruthy();
+    const repo = mkdtempSync(join(tmpdir(), 'release-ancestry-'));
+    try {
+      const runGit = (args: string[]) => spawnSync('git', args, { cwd: repo, encoding: 'utf8' });
+      expect(runGit(['init', '-q', '-b', 'master']).status).toBe(0);
+      runGit(['config', 'user.email', 'release@example.invalid']);
+      runGit(['config', 'user.name', 'Release Test']);
+      expect(runGit(['commit', '--allow-empty', '-qm', 'master']).status).toBe(0);
+      expect(runGit(['remote', 'add', 'origin', repo]).status).toBe(0);
+      const masterSha = runGit(['rev-parse', 'HEAD']).stdout.trim();
+      expect(runGit(['checkout', '-qb', 'unmerged']).status).toBe(0);
+      expect(runGit(['commit', '--allow-empty', '-qm', 'unmerged']).status).toBe(0);
+      const unmergedSha = runGit(['rev-parse', 'HEAD']).stdout.trim();
+      const verify = (sha: string) => spawnSync('bash', ['-c', ancestry!], {
+        cwd: repo,
+        env: { ...process.env, GITHUB_SHA: sha },
+        encoding: 'utf8',
+      });
+      expect(verify(masterSha).status).toBe(0);
+      const rejected = verify(unmergedSha);
+      expect(rejected.status).not.toBe(0);
+      expect(rejected.stderr).toContain('not an ancestor of origin/master');
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+    }
   });
 
   it('Dependabot 每周持续更新 npm 与 GitHub Actions', () => {

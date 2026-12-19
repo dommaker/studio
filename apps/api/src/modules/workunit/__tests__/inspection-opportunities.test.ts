@@ -7,6 +7,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
+import { initStore } from '../../../core/store.js';
 import { WorkUnitService } from '../workunit-review.js';
 import type { InspectionOpportunity } from '../workunit.types.js';
 import { parseWuMetadata } from '../wu-metadata';
@@ -43,7 +44,7 @@ const readOpps = async (wuId: string): Promise<InspectionOpportunity[]> => {
 
 beforeEach(() => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'inspection-opps-test-'));
-  store = new FileStore(tmpDir);
+  store = initStore(tmpDir);
   service = new WorkUnitService(store);
 });
 

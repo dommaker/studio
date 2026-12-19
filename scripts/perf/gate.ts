@@ -105,7 +105,7 @@ export function gateStages(): Array<'browser' | 'scale' | 'legacy'> {
   return ['scale', 'browser', 'legacy'];
 }
 
-export function writeGateInnerReport(kind: 'scale' | 'browser', report: unknown, runId: string): string {
+export function writeGateInnerReport(kind: 'scale' | 'browser' | 'legacy', report: unknown, runId: string): string {
   const out = join(tmpdir(), `studio-perf-gate-${kind}-${runId}.json`);
   writeFileSync(out, JSON.stringify(report, null, 2));
   return out;
@@ -131,6 +131,7 @@ export async function runGate(opts: CompareOptions, runtime: { quick?: boolean; 
   const browserFailures = browser ? evaluateBrowserReport(browser) : { correctness: [], latency: [], soak: [] };
 
   const { report } = await runBench(gateBenchOptions(quick));
+  console.error(`[perf-gate] legacy JSON 报告：${writeGateInnerReport('legacy', report, runId)}`);
   // legacy bench 与空区 baseline 同口径；默认 gate 的非空规模证据由 runScale/runBrowser 提供。
   const result = compareReports(baseline, report, { ...opts, allowSeedMismatch: true });
   for (const line of formatCompareResult(baseline, report, result, opts)) console.error(line);

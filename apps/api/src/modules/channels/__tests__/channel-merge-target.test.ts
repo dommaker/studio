@@ -18,7 +18,9 @@ import express from 'express';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { FileStore } from '@dommaker/studio-shared';
+import { workUnitSnapshotReader } from '../../workunit/index.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { getChannelConfigStore, getChannelMessageStore, initStore } from '../../../core/store.js';
 
 vi.mock('../../middleware/auth.js', () => ({
   requireAuth: () => (_q: unknown, _s: unknown, n: () => void) => n(),
@@ -35,9 +37,9 @@ let seq = 0;
 async function seedChannel(): Promise<string> {
   const id = `ch-mt-${Date.now()}-${++seq}`;
   const now = new Date().toISOString();
-  await fileStore.createChannel({
+  await getChannelConfigStore().create({
     id, name: `#${id}`, type: 'rnd',
-    defaultWorkspaceId: null, defaultPath: null,
+     defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null,
     members: '[]', createdAt: now, updatedAt: now,
   });
@@ -48,7 +50,7 @@ async function seedInFlight(channelId: string, scope: string): Promise<string> {
   const wu = await workUnitService.create({
     scope, channelId, type: 'task', status: 'active', assigneeId: 'instance-1',
   });
-  await fileStore.appendMessage(channelId, {
+  await getChannelMessageStore().appendMessage(channelId, {
     id: `m-${wu.id}`, channelId, authorType: 'human', agentName: null,
     content: '在聊这个', replyToId: null, meta: '{}', workUnitId: wu.id,
     createdAt: new Date().toISOString(),
@@ -80,7 +82,7 @@ afterAll(async () => {
 });
 
 beforeEach(() => {
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   workUnitService = new WorkUnitService(fileStore);
 });
 
@@ -148,7 +150,7 @@ describe('#632: GET /:id/merge-target 发送前归属预览', () => {
 describe('#632: POST /:id/messages intent', () => {
   it('intent=new-task → 有归属时建未指派 WU 并关联消息', async () => {
     const channelId = await seedChannel();
-    await fileStore.updateChannel(channelId, { defaultPath: tmpDir });
+    await getChannelConfigStore().update(channelId, { defaultPath: tmpDir });
     await seedInFlight(channelId, '在途任务');
 
     const res = await fetch(`${baseUrl}/${channelId}/messages`, {
@@ -159,7 +161,7 @@ describe('#632: POST /:id/messages intent', () => {
     expect(res.status).toBe(201);
     const body = await res.json();
     expect(body.data.workUnitId).toBeTruthy();
-    const snap = (await fileStore.getIndex()).find(s => s.id === body.data.workUnitId);
+    const snap = (await (await workUnitSnapshotReader()).list()).find(s => s.id === body.data.workUnitId);
     expect(snap!.status).toBe('unassigned');
     expect(snap!.assigneeId).toBeNull();
   });

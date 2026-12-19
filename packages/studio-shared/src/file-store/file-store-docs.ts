@@ -13,7 +13,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { isErrnoError } from './file-store-base';
 import type { FileStoreCore } from './file-store-core';
-import { mdCache, cacheSet, cloneCached, collectNonNull, invalidateFileKey, invalidateRemovedPath } from './cache-primitives';
+import { mdCache, cacheSet, cloneCached, collectNonNull, invalidateFileKey, invalidateRemovedPath, sameCacheStamp } from './cache-primitives';
 import { parseFrontmatter, serializeFrontmatter } from '../frontmatter';
 
 const DIR_OPEN_FLAGS = fs.constants.O_RDONLY | fs.constants.O_DIRECTORY | fs.constants.O_NOFOLLOW;
@@ -159,18 +159,18 @@ export class DocsStore {
       handle = await fs.promises.open(fdPath(parent.fd, `${key}.md`), READ_FLAGS);
       const stat = await handle.stat();
       if (!stat.isFile()) throw unsafeDocPath('final entry is not a regular file');
-      const mtimeMs = stat.mtimeMs;
+      const stamp = { mtimeMs: stat.mtimeMs, size: stat.size, ino: String(stat.ino) };
       const hit = mdCache.get(filePath);
-      if (hit && hit.mtimeMs === mtimeMs) {
-        return hit.value ? { ...cloneCached(hit.value), mtimeMs } : null;
+      if (hit && sameCacheStamp(hit, stamp)) {
+        return hit.value ? { ...cloneCached(hit.value), mtimeMs: stamp.mtimeMs } : null;
       }
 
       // 从已固定的 fd 读取，stat/read 之间替换路径不会改道。
       const content = await fs.promises.readFile(fdPath(handle.fd), 'utf-8');
       const parsed = parseFrontmatter(content);
       const doc = parsed ?? { meta: {}, body: content.trim() };
-      cacheSet(mdCache, filePath, { value: doc, mtimeMs });
-      return { ...cloneCached(doc), mtimeMs };
+      cacheSet(mdCache, filePath, { value: doc, ...stamp });
+      return { ...cloneCached(doc), mtimeMs: stamp.mtimeMs };
     } catch (err) {
       mdCache.delete(filePath);
       if (isErrnoError(err) && err.code === 'ENOENT') return null;

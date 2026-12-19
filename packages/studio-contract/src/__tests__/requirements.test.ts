@@ -99,6 +99,22 @@ describe('链路与响应 schema', () => {
     expect(requirementChainWorkUnitSchema.safeParse(noMeta).success).toBe(false);
   });
 
+  it('M2：chain workunit 接受 typed 公开读模型分区（task.ac/blockedBy + approval + delivery），旧响应可缺省', () => {
+    const typed = requirementChainWorkUnitSchema.parse({
+      ...chainWu,
+      task: { ac: ['单测通过'], blockedBy: ['wu-0'] },
+      approval: { attestations: { l3: { verdict: 'approved', by: 'human', at: '2026-09-01T00:00:00Z', kind: 'human-confirm' } }, selfReview: true },
+      delivery: { mergeIntent: { id: 'm-1', state: 'queued', requestedAt: '2026-09-01T00:00:00Z', sourceBranch: 'f', targetBranch: 'main' } },
+    });
+    expect(typed.task).toEqual({ ac: ['单测通过'], blockedBy: ['wu-0'] });
+    expect(typed.approval?.selfReview).toBe(true);
+    expect(typed.delivery?.mergeIntent?.state).toBe('queued');
+    // title/pmoId/fogId 不进 chain task 分区（title 为顶层字段，归因戳只活在 workunit 域）——
+    // zod 默认剥未知键，混入的 title 被剥除不存活
+    const stripped = requirementChainWorkUnitSchema.parse({ ...chainWu, task: { title: 'x' } });
+    expect(stripped.task).toEqual({});
+  });
+
   it('chain stat entry：finished/total 必填', () => {
     const entry = { finished: 1, total: 2 };
     expect(chainStatEntrySchema.parse(entry)).toEqual(entry);

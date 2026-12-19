@@ -1,16 +1,28 @@
 import { createHash } from 'node:crypto';
-import { parseChannels, type EffectRecord, type FileStore, type WorkUnitSnapshot } from '@dommaker/studio-shared';
+import type { FileStore } from '@dommaker/studio-shared';
+import { parseChannels } from '../../core/persistence/string-array-codec.js';
 import { isValidGitBranch } from '@dommaker/studio-contract';
 import { logger } from '@dommaker/studio-shared/node';
-import { execFileAsync } from '../../core/exec-async.js';
+import { execTrustedAgentGitAsync } from '../../core/exec-async.js';
 import { getStore } from '../../core/store.js';
 import { isSystemRole } from '../../core/system-role.js';
 import { withExecutionRepo } from '../../utils/execution-repo-policy.js';
-import { EffectService, WorkUnitService, parseWuMetadata, type WorkUnitMetadata } from '../workunit/index.js';
+import {
+  EffectService,
+  WorkUnitService,
+  assignedRoleId,
+  parseSnapshotMetadata,
+  projectSnapshotMetadata,
+  workUnitSnapshotReader,
+  type EffectRecord,
+  type WorkUnitMetadata,
+  type WorkUnitSnapshot,
+} from '../workunit/index.js';
 import type { TerminalLearningOutcomeInput } from '../knowledge/index.js';
 import { CODE_TYPES, matchWuToLeg, partitionSnapshotsByLeg, selectProjectSnapshots } from './evidence-summary.js';
 import { resolveDeliveries, type PmoCandidate, type PmoCandidateLeg, type PmoCandidateReview, type ProjectData, type UpdateProjectInput } from './model.js';
 import { projectService } from './project.service.js';
+import { agentProfileReadPort } from '../agents/index.js';
 
 const GIT_OP_TIMEOUT_MS = 15_000;
 
@@ -33,7 +45,7 @@ export function parsePmoCandidateReview(metadata: unknown): {
   projectId: string;
   candidate: PmoCandidate;
 } | null {
-  const value = parseWuMetadata(typeof metadata === 'string' ? metadata : null).pmoCandidateReview;
+  const value = parseSnapshotMetadata({ metadata: typeof metadata === 'string' ? metadata : null }).pmoCandidateReview;
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
   return typeof record.projectId === 'string' && typeof record.candidate === 'object' && record.candidate !== null
@@ -46,12 +58,12 @@ function hash(value: unknown): string {
 }
 
 function isCandidateReview(snapshot: WorkUnitSnapshot): boolean {
-  return parsePmoCandidateReview(snapshot.metadata) !== null;
+  return parsePmoCandidateReview(projectSnapshotMetadata(snapshot)) !== null;
 }
 
 function evidenceRevision(snapshots: WorkUnitSnapshot[]): string {
   return hash(snapshots.filter(snapshot => !isCandidateReview(snapshot)).map(snapshot => {
-    const metadata = parseWuMetadata(snapshot.metadata);
+    const metadata = parseSnapshotMetadata(snapshot);
     return {
       id: snapshot.id,
       status: snapshot.status,
@@ -84,7 +96,7 @@ export async function buildPmoCandidate(
     await withRepo(gitRepo, async capabilityRepo => {
       const { getDefaultBranch } = await import('@dommaker/studio-agent');
       const baseBranch = getDefaultBranch(capabilityRepo);
-      const stdout = await execFileAsync('git', ['-C', capabilityRepo, 'rev-parse', '--verify', `${branch}^{commit}`], {
+      const stdout = await execTrustedAgentGitAsync(['-C', capabilityRepo, 'rev-parse', '--verify', `${branch}^{commit}`], {
         cwd: capabilityRepo, timeout: GIT_OP_TIMEOUT_MS,
       });
       const headCommit = stdout.trim();
@@ -100,7 +112,7 @@ export async function buildPmoCandidate(
   }
   const implementerIds = [...new Set(snapshots.filter(snapshot => CODE_TYPES.has(snapshot.type) && !isCandidateReview(snapshot))
     // requestedBy/grantedBy 会沿派生链继承，不能据此认定实际实现者。
-    .flatMap(snapshot => [snapshot.assigneeRoleId, snapshot.assigneeId])
+    .flatMap(snapshot => [assignedRoleId(snapshot)])
     .filter((id): id is string => Boolean(id)))].sort();
   return { id: hash(candidateLegs), legs: candidateLegs, implementerIds };
 }
@@ -122,7 +134,7 @@ export class CandidateReviewService {
     private readonly workUnitService: WorkUnitService,
     private readonly deps: CandidateReviewDeps,
   ) {
-    this.effects = new EffectService(fileStore);
+    this.effects = new EffectService();
   }
 
   private scheduleRetry(effect: EffectRecord): void {
@@ -187,7 +199,7 @@ export class CandidateReviewService {
   private async loadProjectSnapshots(projectId: string): Promise<WorkUnitSnapshot[]> {
     const { RequirementService } = await import('../requirements/index.js');
     const requirements = await new RequirementService(this.fileStore).list();
-    return selectProjectSnapshots(projectId, requirements, await this.fileStore.getIndex());
+    return selectProjectSnapshots(projectId, requirements, await (await workUnitSnapshotReader()).list());
   }
 
   async submitHumanReview(
@@ -226,7 +238,7 @@ export class CandidateReviewService {
       : this.performResult(context.workUnit, context.effect.id), {
       include: (_snapshot, effect) => effect.kind === 'pmo-review-dispatch' || effect.kind === 'pmo-review-result',
     });
-    for (const snapshot of await this.fileStore.getIndex()) {
+    for (const snapshot of await (await workUnitSnapshotReader()).list()) {
       for (const effect of snapshot.effects ?? []) {
         if ((effect.kind === 'pmo-review-dispatch' || effect.kind === 'pmo-review-result') && effect.status === 'queued') {
           this.scheduleRetry(effect);
@@ -300,8 +312,8 @@ export class CandidateReviewService {
         : [];
     });
     if (issues.length === 0) issues.push({ message: typeof summary === 'string' && summary ? summary : '修复整体评审拒绝的问题' });
-    const snapshots = await this.fileStore.getIndex();
-    const anchor = snapshots.find(snapshot => snapshot.type === 'plan' && parseWuMetadata(snapshot.metadata).pmoId === project.id)
+    const snapshots = await (await workUnitSnapshotReader()).list();
+    const anchor = snapshots.find(snapshot => snapshot.type === 'plan' && parseSnapshotMetadata(snapshot).pmoId === project.id)
       ?? (resultAnchor.parentId ? snapshots.find(snapshot => snapshot.id === resultAnchor.parentId) : resultAnchor)
       ?? resultAnchor;
     const repairIds: string[] = [];
@@ -324,15 +336,15 @@ export class CandidateReviewService {
           pmoCandidateRepair: { projectId: project.id, candidateId: candidate.id, gitRepo: leg.gitRepo },
         },
       }, current => !current.some(snapshot => {
-        const marker = parseWuMetadata(snapshot.metadata).pmoCandidateRepair;
+        const marker = parseSnapshotMetadata(snapshot).pmoCandidateRepair;
         if (typeof marker !== 'object' || marker === null) return false;
         const value = marker as Record<string, unknown>;
         return value.candidateId === candidate.id && value.gitRepo === leg.gitRepo;
       }));
       if (repair) repairIds.push(repair.id);
       else {
-        const existing = (await this.fileStore.getIndex()).find(snapshot => {
-          const marker = parseWuMetadata(snapshot.metadata).pmoCandidateRepair;
+        const existing = (await (await workUnitSnapshotReader()).list()).find(snapshot => {
+          const marker = parseSnapshotMetadata(snapshot).pmoCandidateRepair;
           if (typeof marker !== 'object' || marker === null) return false;
           const value = marker as Record<string, unknown>;
           return value.candidateId === candidate.id && value.gitRepo === leg.gitRepo;
@@ -348,11 +360,11 @@ export class CandidateReviewService {
     const projectId = effect?.payload?.projectId;
     const candidate = effect?.payload?.candidate as PmoCandidate | undefined;
     if (typeof projectId !== 'string' || !candidate) throw new Error('整体评审派单 Effect 缺 projectId/candidate');
-    const allSnapshots = await this.fileStore.getIndex();
+    const allSnapshots = await (await workUnitSnapshotReader()).list();
     const snapshots = await this.loadProjectSnapshots(projectId);
     const project = await this.deps.getProject(projectId);
     if (!project) throw new Error(`Project ${projectId} not found`);
-    const existing = allSnapshots.find(snapshot => parsePmoCandidateReview(snapshot.metadata)?.candidate.id === candidate.id);
+    const existing = allSnapshots.find(snapshot => parsePmoCandidateReview(projectSnapshotMetadata(snapshot))?.candidate.id === candidate.id);
     if (existing) {
       if (project.candidateReview?.candidate.id === candidate.id && !project.candidateReview.reviewWorkUnitId) {
         await this.deps.updateProject(projectId, {
@@ -365,9 +377,9 @@ export class CandidateReviewService {
     if (currentCandidate.id !== candidate.id) return { stale: true };
 
     const channelId = project.channelId ?? anchor.channelId;
-    const channel = channelId ? await this.fileStore.getChannel(channelId) : null;
+    const channel = channelId ? await (await (await import('../../core/channel-config-read-port.js')).channelConfigReadPort()).get(channelId) : null;
     const memberIds = parseChannels(channel?.members);
-    const profiles = memberIds.length > 0 ? await this.fileStore.listProfiles({ status: 'active' }) : [];
+    const profiles = memberIds.length > 0 ? await (await agentProfileReadPort()).list({ status: 'active' }) : [];
     const eligible = profiles.filter(profile => memberIds.includes(profile.id)
       && !isSystemRole(profile) && !candidate.implementerIds.includes(profile.id));
     if (!channelId || eligible.length === 0) {
@@ -389,9 +401,9 @@ export class CandidateReviewService {
     const review = await this.workUnitService.createGuarded({
       type: 'review', scope, status: 'unassigned', channelId, parentId: anchor.id,
       reqId: anchor.reqId ?? project.reqAlias ?? null, metadata,
-    }, current => !current.some(snapshot => parsePmoCandidateReview(snapshot.metadata)?.candidate.id === candidate.id));
+    }, current => !current.some(snapshot => parsePmoCandidateReview(projectSnapshotMetadata(snapshot))?.candidate.id === candidate.id));
     if (!review) {
-      const adopted = (await this.fileStore.getIndex()).find(snapshot => parsePmoCandidateReview(snapshot.metadata)?.candidate.id === candidate.id);
+      const adopted = (await (await workUnitSnapshotReader()).list()).find(snapshot => parsePmoCandidateReview(projectSnapshotMetadata(snapshot))?.candidate.id === candidate.id);
       if (adopted) return { reviewWorkUnitId: adopted.id, duplicatePrevented: true };
       throw new Error('整体评审建单被并发守卫拒绝且找不到既有评审');
     }
@@ -404,12 +416,12 @@ export class CandidateReviewService {
   }
 
   private reviewScope(project: ProjectData, candidate: PmoCandidate, snapshots: WorkUnitSnapshot[]): string {
-    const acceptance = snapshots.flatMap(snapshot => parseWuMetadata(snapshot.metadata).ac ?? []);
+    const acceptance = snapshots.flatMap(snapshot => parseSnapshotMetadata(snapshot).ac ?? []);
     const legs = candidate.legs.map(leg => {
-      const evidence = snapshots.filter(snapshot => matchWuToLeg(snapshot.metadata, leg)
-        || !candidate.legs.some(other => matchWuToLeg(snapshot.metadata, other)))
+      const evidence = snapshots.filter(snapshot => matchWuToLeg(projectSnapshotMetadata(snapshot), leg)
+        || !candidate.legs.some(other => matchWuToLeg(projectSnapshotMetadata(snapshot), other)))
         .map(snapshot => {
-          const metadata = parseWuMetadata(snapshot.metadata);
+          const metadata = parseSnapshotMetadata(snapshot);
           return {
             id: snapshot.id,
             status: snapshot.status,

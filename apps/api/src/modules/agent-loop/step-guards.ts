@@ -34,8 +34,8 @@ export interface StepGuardCtx {
 /** 守卫链外部依赖。前四项为编排层绑定（agent-loop 注入），无默认实现；
  *  其余为开关/数据源，默认 = 生产实现，单测整体注入伪实现。 */
 export interface StepGuardDeps {
-  /** B2: WU metadata 写盘留痕（agent-loop 注入 workUnitService.update(id, { metadata })） */
-  updateWuMetadata: (wuId: string, metadata: WorkUnitMetadata) => Promise<unknown>;
+  /** B2: 测试特征 WU 守卫留痕（agent-loop 注入 ExecutionJournal.markTestWorkUnitGuard） */
+  markTestWorkUnitGuard: (wuId: string, reason: string) => Promise<unknown>;
   /** B2: 关闭 WU（agent-loop 注入 workUnitService.transitionStatus(id, 'closed')） */
   closeWu: (wuId: string) => Promise<unknown>;
   /** B2: 频道留痕（agent-loop 注入 postToDiscussionSpace） */
@@ -112,9 +112,8 @@ export async function runStepGuards(
     logger.warn('[AgentLoop] Test-like WorkUnit guarded — closing without execution', {
       workUnitId: wu.id, scope: wu.scope,
     });
-    await deps.updateWuMetadata(wu.id, {
-      ...metadata, testWorkUnitGuard: true, blockReason: 'test-wu-guard: 测试特征任务，守卫关闭',
-    }).catch(err => logger.warn('[AgentLoop] test-wu guard metadata write failed', { workUnitId: wu.id, error: String(err) }));
+    await deps.markTestWorkUnitGuard(wu.id, 'test-wu-guard: 测试特征任务，守卫关闭')
+      .catch(err => logger.warn('[AgentLoop] test-wu guard metadata write failed', { workUnitId: wu.id, error: String(err) }));
     if (wu.status !== 'closed') {
       await deps.closeWu(wu.id)
         .catch(err => logger.warn('[AgentLoop] test-wu guard close failed', { workUnitId: wu.id, error: String(err) }));
@@ -128,6 +127,7 @@ export async function runStepGuards(
   // 前置守卫——实现类系统派生 WU 缺需求来源（reqId）或 AC（metadata.ac[]）→ need_input 挂起喊人。
   // 口径（2026-09-17 票内裁定，只查存在性不读内容）：
   //   - 豁免：creationMode ∈ {from-message, manual}（用户指令路径，Iron Law 原文认用户指令为合法来源）；
+  //     creationMode=doc-update-request（#767 pending 人审已批准需求与文件范围）；
   //     metadata.triggerSource 在场（trigger 建单已过 #162/#130 人闸，人确认即来源批准）；
   //     metadata.requirementOverride === true（人工放行标记，见下方放行口）。
   //   - 命中：need_input 挂起 + waitingReason='requirement-guard'；频道文案说清缺什么/怎么补/放行口令
@@ -139,6 +139,7 @@ export async function runStepGuards(
     && REQUIREMENT_GUARD_TYPES.has(wu.type)
     && metadata.creationMode !== 'from-message'
     && metadata.creationMode !== 'manual'
+    && metadata.creationMode !== 'doc-update-request'
     && !metadata.triggerSource
     && metadata.requirementOverride !== true) {
     const missing: string[] = [];

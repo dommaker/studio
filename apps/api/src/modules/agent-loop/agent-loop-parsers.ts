@@ -5,10 +5,10 @@
 import { existsSync } from 'fs';
 import { join } from 'path';
 import { studioPath } from '@dommaker/studio-shared/studio-dir';
-import { extractToolCalls, type StepCommandRecord, type StepRecordDetails, type StreamEvent } from '@dommaker/studio-shared';
-import { ANALYSIS_TASKS_MAX, INSPECTION_OPPORTUNITIES_MAX, type WorkUnitData } from '../workunit/index.js';
+import { extractToolCalls, type StreamEvent } from '@dommaker/studio-shared';
+import { ANALYSIS_TASKS_MAX, INSPECTION_OPPORTUNITIES_MAX, type DocUpdateIssue, type StepCommandRecord, type StepRecordDetails, type WorkUnitData } from '../workunit/index.js';
 import { MAP_OPENING_FOG_MAX } from '../pmo/index.js';
-import type { ParsedReviewReport } from './review-contract.js';
+import { REVIEW_VERDICTS, REVIEW_SEVERITIES, type ParsedReviewReport, type ReviewVerdict } from './review-contract.js';
 import type { StepResult, Observations, Target } from './agent-loop.types.js';
 
 /** Check if a process is alive by sending signal 0 */
@@ -64,12 +64,12 @@ export function parseAgentOutput(text: string): StepResult {
   for (let i = lines.length - 1; i >= 0; i--) {
     // A2A §4.1: ACTION: DELEGATE:@<profileName>:<scope>（scope = 该行剩余内容，必填）。
     // 解析失败（@名字缺失、scope 为空、格式不对）落到下方默认 progress，与现有容错一致。
-    const delegateMatch = lines[i].match(/ACTION:\s*DELEGATE:@([\w-]+):(\s*\S.*)$/);
+    const delegateMatch = lines[i].match(/^\s*ACTION\s*:\s*DELEGATE:@([\w-]+):(\s*\S.*)$/);
     if (delegateMatch) {
       const scope = delegateMatch[2].trim();
-      return { action: 'delegate', summary: scope, delegate: { targetName: delegateMatch[1], scope }, ...(stepRecord ? { stepRecord } : {}) };
+      return { action: 'delegate', summary: scope, outputProtocol: 'action', delegate: { targetName: delegateMatch[1], scope }, ...(stepRecord ? { stepRecord } : {}) };
     }
-    const match = lines[i].match(/ACTION:\s*(PROGRESS|COMPLETE|NEED_INPUT):(.*)/);
+    const match = lines[i].match(/^\s*ACTION\s*:\s*(PROGRESS|COMPLETE|NEED_INPUT):(.*)/);
     if (match) {
       const actionMap: Record<string, StepResult['action']> = {
         PROGRESS: 'progress',
@@ -77,7 +77,7 @@ export function parseAgentOutput(text: string): StepResult {
         NEED_INPUT: 'need_input',
       };
       const result: StepResult = {
-        action: actionMap[match[1]], summary: match[2].trim(),
+        action: actionMap[match[1]], summary: match[2].trim(), outputProtocol: 'action',
         ...(stepRecord ? { stepRecord } : {}),
       };
       // #279（决策 #250 D3）：NEED_INPUT 行紧接着的下一行可选携带
@@ -97,7 +97,21 @@ export function parseAgentOutput(text: string): StepResult {
       return result;
     }
   }
-  return { action: 'progress', summary: text.trim(), ...(stepRecord ? { stepRecord } : {}) };
+  // M3（执行输出协议收紧）：无合法 ACTION 行——区分合法裸文本回落与畸形输出。
+  // malformed = 空白输出，或存在形似协议的 ACTION 意图行（行首锚定，与 STEP_RECORD
+  // 同口径）但无法解析；其余有实质内容的裸文本是合法 default-progress，不计畸形。
+  // 合法 ACTION 与畸形行同现时上方倒扫已先命中合法行，不会走到这里。
+  const malformed = text.trim().length === 0 || lines.some(line => /^\s*ACTION\s*:/.test(line));
+  return {
+    action: 'progress', summary: text.trim(), outputProtocol: malformed ? 'malformed' : 'default-progress',
+    ...(stepRecord ? { stepRecord } : {}),
+  };
+}
+
+/** M3：连续畸形输出转人工阈值（默认 3；STUDIO_MALFORMED_OUTPUT_LIMIT 覆盖，非法值回落）。 */
+export function malformedOutputLimit(env: NodeJS.ProcessEnv = process.env): number {
+  const raw = Number(env.STUDIO_MALFORMED_OUTPUT_LIMIT);
+  return Number.isInteger(raw) && raw >= 1 ? raw : 3;
 }
 
 /** #711：可选 STEP_RECORD JSON 行；逐字段校验，损坏记录不影响 ACTION 本体。 */
@@ -316,12 +330,13 @@ export function dynamicInterval(result: { action: string }): number {
 
 /**
  * P0 修复（reviewReport 回传断链）：解析 reviewer 最终输出为结构化审查结论。
- * 约定格式（已写入 review 子 WU scope）：输出以
- *   REVIEW_RESULT: {"verdict":"pass"|"reject","summary":"...","issues":[...]}
- * 结尾的行。宽松策略：优先解析 REVIEW_RESULT 行 JSON；失败则从输出尾部提取
- * verdict 关键词；仍失败 → null（不写 reviewReport，由 ReviewDispatcher 转人工）。
- * verdict 词表归 review-contract.ts 所有（needs-info 无 legacy 等价 → 解析层不落档）；
- * 返回形状 ParsedReviewReport 同由契约模块定义。
+ * 约定格式（M3 收紧，唯一正本见 review-contract.ts REVIEW_RESULT_CONTRACT）：
+ * 输出以 REVIEW_RESULT: {"verdict":"pass"|"reject"|"needs-info",...} 结尾的行。
+ * 严格结构化校验（2026-12 M3）：verdict 只认三值词表；summary 非串丢弃；issues 元素
+ * severity 只认 error|warn|info、message 必填非串，非法条目整条丢弃。行缺失 / JSON
+ * 损坏 / verdict 非法 → 一律返回 null（不写 reviewReport，由 ReviewDispatcher 转人工）；
+ * 旧「输出尾部 verdict 关键词兜底」已删除——解析失败维持转人工，绝不自动 reject。
+ * verdict/issue 语义归 review-contract.ts 所有；返回形状 ParsedReviewReport 同由契约模块定义。
  */
 export function parseReviewReport(text: string): ParsedReviewReport | null {
   const lines = text.split('\n');
@@ -330,39 +345,45 @@ export function parseReviewReport(text: string): ParsedReviewReport | null {
     if (!match) continue;
     try {
       const parsed = JSON.parse(match[1]) as { verdict?: unknown; summary?: unknown; issues?: unknown };
-      if (parsed.verdict === 'pass' || parsed.verdict === 'reject') {
-        return {
-          approved: parsed.verdict === 'pass',
-          reason: typeof parsed.summary === 'string' ? parsed.summary : undefined,
-          issues: normalizeReviewIssues(parsed.issues),
-        };
+      if (parsed === null || typeof parsed !== 'object'
+        || !REVIEW_VERDICTS.includes(parsed.verdict as ReviewVerdict)) {
+        return null; // verdict 缺失/非法 → 转人工（严格词表，无关键词兜底）
       }
-    } catch { /* JSON 损坏 → 落到关键词兜底 */ }
-    break; // 已找到（最末一条）REVIEW_RESULT 行，不再向上扫描更早的行
+      const verdict = parsed.verdict as ReviewVerdict;
+      const issues = normalizeReviewIssues(parsed.issues);
+      return {
+        verdict,
+        approved: verdict === 'pass',
+        ...(typeof parsed.summary === 'string' && parsed.summary.trim()
+          ? { reason: parsed.summary.trim().slice(0, REVIEW_FIELD_MAX_CHARS) }
+          : {}),
+        ...(issues ? { issues } : {}),
+      };
+    } catch {
+      return null; // JSON 损坏 → 转人工
+    }
   }
-
-  // 兜底：输出尾部 verdict 关键词（ reviewer 未按约定格式但给出了结论词）
-  const tail = lines.slice(-10).join('\n');
-  if (/verdict["'\s:]+reject/i.test(tail)) {
-    return { approved: false, reason: '（关键词兜底判定）' };
-  }
-  if (/verdict["'\s:]+pass/i.test(tail)) {
-    return { approved: true, reason: '（关键词兜底判定）' };
-  }
-  return null;
+  return null; // 无 REVIEW_RESULT 行 → 转人工
 }
 
-/** REVIEW_RESULT issues 字段归一化：只保留 { severity, message } 形状，非法项丢弃 */
-function normalizeReviewIssues(raw: unknown): Array<{ severity: string; message: string }> | undefined {
+/** M3：评审字段截断上限（summary/message/leg 同口径）。 */
+const REVIEW_FIELD_MAX_CHARS = 500;
+
+/** M3：REVIEW_RESULT issues 严格归一化：只保留 severity ∈ error|warn|info 且 message
+ *  为非空字符串的条目（未知级别/缺 message 整条丢弃，不做旧版的 info 强转），截 500 字符。 */
+function normalizeReviewIssues(raw: unknown): Array<{ severity: 'error' | 'warn' | 'info'; message: string; leg?: string }> | undefined {
   if (!Array.isArray(raw)) return undefined;
   const issues = raw
     .filter((i): i is Record<string, unknown> => i !== null && typeof i === 'object')
+    .filter(i => (REVIEW_SEVERITIES as readonly string[]).includes(String(i.severity))
+      && typeof i.message === 'string' && i.message.trim().length > 0)
     .map(i => ({
-      severity: typeof i.severity === 'string' ? i.severity : 'info',
-      message: typeof i.message === 'string' ? i.message : JSON.stringify(i),
-      ...(typeof i.leg === 'string' && i.leg ? { leg: i.leg } : {}),
-    }))
-    .filter(i => i.message.length > 0);
+      severity: i.severity as 'error' | 'warn' | 'info',
+      message: (i.message as string).trim().slice(0, REVIEW_FIELD_MAX_CHARS),
+      ...(typeof i.leg === 'string' && i.leg.trim()
+        ? { leg: i.leg.trim().slice(0, REVIEW_FIELD_MAX_CHARS) }
+        : {}),
+    }));
   return issues.length > 0 ? issues : undefined;
 }
 
@@ -410,6 +431,22 @@ export function parseTaskBreakdown(text: string): string[] {
     if (tasks.length >= ANALYSIS_TASKS_MAX) break;
   }
   return tasks;
+}
+
+/** #767：DOC_ISSUE 协议行解析；无证据或非 JSON 的条目按无获处理。 */
+export function parseDocIssues(text: string): DocUpdateIssue[] {
+  const issues: DocUpdateIssue[] = [];
+  for (const line of text.split('\n')) {
+    const match = line.match(/^\s*DOC_ISSUE:\s*(\{.*\})\s*$/);
+    if (!match) continue;
+    try {
+      const issue = JSON.parse(match[1]) as DocUpdateIssue;
+      if (!Array.isArray(issue.documents) || issue.documents.length === 0) continue;
+      if (issue.documents.some(doc => !Array.isArray(doc.evidence) || doc.evidence.length === 0)) continue;
+      issues.push(issue);
+    } catch { /* 非 JSON 行按无获处理，不阻断分析收口 */ }
+  }
+  return issues;
 }
 
 /**

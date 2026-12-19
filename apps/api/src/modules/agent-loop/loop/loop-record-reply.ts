@@ -3,6 +3,7 @@ import { handleDelegateBranch } from '../delegate-branch.js';
 import type { StepResult } from '../agent-loop.types.js';
 import type { ResultRecorderDeps } from './loop-deps.js';
 import { logger } from '@dommaker/studio-shared/node';
+import { channelMessageReadPort } from '../../../core/channel-message-read-port.js';
 
 export interface ResultReplyInput {
   wu: WorkUnitData;
@@ -48,7 +49,7 @@ export async function prepareResultReply(
   if (result.channelVersion && wu.channelId) {
     // #319：锚点 = 快照时最后一行消息 id（压实安全）；锚点行若已被压实抹除，
     // getMessagesSince 保守返回全部活消息，经下方「自己消息过滤 + 2 次拦截后照发」有界消化
-    const arrived = await deps.fileStore.getMessagesSince(wu.channelId, result.channelVersion.lastMessageId);
+    const arrived = await (await channelMessageReadPort()).getMessagesSince(wu.channelId, result.channelVersion.lastMessageId);
     // 本 loop 自己发的消息（如 delegate 卡片）不算「房间已变」
     const external = arrived.filter(m => !(m.authorType === 'agent' && m.agentName === deps.role.name));
     const interrupts = metadata.freshnessInterrupts ?? 0;

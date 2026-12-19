@@ -26,8 +26,8 @@
  * （只服务存量在飞 decision 单）。
  */
 
-import { FileStore, WorkUnitMetadataRepository } from '@dommaker/studio-shared';
-import { WorkUnitService, WaitingGate, type WorkUnitData } from '../workunit/index.js';
+import { FileStore } from '@dommaker/studio-shared';
+import { WorkUnitService, type WorkUnitData } from '../workunit/index.js';
 import { parseWuMetadata } from '../workunit/index.js';
 import { resumeWaitingWorkUnit } from '../workunit/index.js';
 import { postWuSystemMessage } from '../workunit/index.js';
@@ -37,8 +37,15 @@ import { createKeyedEnqueue } from './keyed-enqueue.js';
 import { getStore } from '../../core/store.js';
 import { logger } from '@dommaker/studio-shared/node';
 
-/** 载荷校验失败（路由转 400） */
-export class PlanRulingError extends Error {}
+export type PlanRulingErrorCode = 'NOT_FOUND' | 'NOT_BLOCKED' | 'NO_PENDING_RULING' | 'INVALID_RULING';
+
+/** 裁决轮用例/载荷错误（路由按 code 映射 404/409/400） */
+export class PlanRulingError extends Error {
+  constructor(message: string, readonly code: PlanRulingErrorCode = 'INVALID_RULING') {
+    super(message);
+    this.name = 'PlanRulingError';
+  }
+}
 
 /** 裁决提交的单题形态：采纳（conclusion 必填非空）/ 打回重议（只重调该题） */
 export interface PlanRulingItemInput {
@@ -83,8 +90,29 @@ export function validateRulingItems(raw: unknown): PlanRulingItemInput[] {
   });
 }
 
+/** PMO 裁决轮提交用例：存在性 → blocked → 待裁守卫 → 载荷校验 → 落账复活。 */
+export async function submitPlanRuling(
+  workUnitId: string,
+  rawItems: unknown,
+  deps: { service?: Pick<WorkUnitService, 'getById'>; fileStore?: FileStore } = {},
+): Promise<WorkUnitData> {
+  const fileStore = deps.fileStore ?? getStore();
+  const service = deps.service ?? new WorkUnitService(fileStore);
+  const wu = await service.getById(workUnitId);
+  if (!wu) throw new PlanRulingError(`WorkUnit ${workUnitId} not found`, 'NOT_FOUND');
+  if (wu.status !== 'blocked') {
+    throw new PlanRulingError(`WorkUnit 当前状态为 ${wu.status}，仅 blocked（裁决轮挂起）可提交裁决`, 'NOT_BLOCKED');
+  }
+  const meta = parseWuMetadata(wu.metadata);
+  if (!Array.isArray(meta.planRulings) || meta.planRulings.length === 0) {
+    throw new PlanRulingError('该任务无待裁的裁决轮（planRulings 为空）', 'NO_PENDING_RULING');
+  }
+  const items = validateRulingItems(rawItems);
+  return applyPlanRuling(workUnitId, items, fileStore);
+}
+
 /**
- * 应用一次性裁决：批量落账（有 pmoId 时）→ 清裁决标记 → 组合结果文本复活同会话 → 频道里程碑。
+ * 应用一次性裁决：批量落账（有 pmoId 时）→ 组合结果文本复活同会话（同事务清裁决等待事实）→ 频道里程碑。
  * @throws Error WU 不存在 / 非 blocked / 无待裁 rulings（路由按文案映射 404/409）
  */
 export async function applyPlanRuling(
@@ -109,10 +137,8 @@ export async function applyPlanRuling(
     await enqueue(pmoId, () => writeRulingsToMap(pmoId, workUnitId, items));
   }
 
-  // 清裁决标记（waitingReason/planRulings；waitingForInput 由复活原语清除）
-  await new WaitingGate(new WorkUnitMetadataRepository(fileStore)).apply(workUnitId, { kind: 'clear-plan-ruling' });
-
-  // 同会话复活：裁决结果文本进 pendingReplies 注入下一步 prompt（sessionId 不动）
+  // 同会话复活：裁决结果文本进 pendingReplies 注入下一步 prompt（sessionId 不动）；
+  // waitingReason/planRulings 由 WaitingGate.resume 在同一锁内清除
   const replyText = composeRulingReply(items);
   const resumed = await resumeWaitingWorkUnit(workUnitId, replyText, fileStore);
   if (!resumed) {

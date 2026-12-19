@@ -28,7 +28,7 @@ import {
   type MainlineChain,
   type SegmentStats,
 } from './mainline-align-core.js';
-import { parseWorkUnitIndexContent } from '@dommaker/studio-shared';
+import { parseWorkUnitIndexContent } from '../src/modules/workunit/persistence.js';
 
 export interface CliArgs {
   sinceMs: number | null;

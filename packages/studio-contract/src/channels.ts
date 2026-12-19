@@ -30,7 +30,6 @@ export const channelSchema = z.object({
   name: z.string(),
   /** 词表：rnd | decision | system */
   type: z.string(),
-  defaultWorkspaceId: z.string().nullable(),
   defaultPath: z.string().nullable(),
   discordChannelId: z.string().nullable(),
   discordWebhookUrl: z.string().nullable(),
@@ -193,13 +192,11 @@ export type SendChannelMessageBody = z.infer<typeof sendChannelMessageBodySchema
 /**
  * PATCH /:id 设置更新（全可选）。
  * defaultProfileId 已退役——携带即 400（handler 守卫，定制文案；schema 用 passthrough
- * 放行未知键让守卫能看到它，其余未知键同旧行为被 handler 忽略）；defaultWorkspaceId
- * 归一/校验（'' / null = 清除，非空须已注册）与 routing 逐档校验（未知阶段键/非 active
- * profile 400）在 handler（异步，查 workspace/profile）。
+ * 放行未知键让守卫能看到它，其余未知键同旧行为被 handler 忽略）；routing 逐档校验
+ * （未知阶段键/非 active profile 400）在 handler（异步，查 profile）。
  */
 export const updateChannelBodySchema = z.object({
   name: z.string().optional(),
-  defaultWorkspaceId: z.unknown().optional(),
   defaultPath: z.string().nullable().optional(),
   routing: z.record(z.string(), z.string().nullable()).optional(),
 }).passthrough();

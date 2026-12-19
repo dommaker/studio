@@ -11,12 +11,16 @@
  * 事件先于派发消息落库的 findAnchorMessage 竞态）；建单后 linkWorkUnit 回填
  * 消息 ↔ WU 关联（best-effort，同 createFromMessage 既有路径）。
  */
-import { type ChannelData, type FileStore, type MandatePrincipal } from '@dommaker/studio-shared';
+import { type FileStore } from '@dommaker/studio-shared';
+import type { ChannelData } from './persistence-types.js';
+import type { ChannelConfigStore } from './persistence.js';
 import { getChannelMessageService, type MessageMeta, type MessageRecord } from './channel-message.service.js';
-import { WorkUnitService, postWuSystemMessage, type WorkUnitData } from '../workunit/index.js';
+import { WorkUnitService, postWuSystemMessage, type MandatePrincipal, type WorkUnitData } from '../workunit/index.js';
 import { matchMentionAgent, stripMentionScope } from './mention-match.js';
 import { resolveReqIdForDispatch, OWNERSHIP_WAITING_QUESTION, resolveWorkspaceForWU } from '../requirements/index.js';
 import { STUDIO_ROLE_NAME } from '../../core/system-role.js';
+import { getChannelConfigStore } from '../../core/store.js';
+import { agentProfileReadPort } from '../agents/index.js';
 import { recordAgentDecision } from '../audit-logs/index.js';
 import { logger } from '@dommaker/studio-shared/node';
 
@@ -25,6 +29,7 @@ type CreateWuInput = Parameters<WorkUnitService['create']>[0];
 /** 两路径共享的调用侧依赖袋（fs/wuService 由 routeMessage 解析注入；filesMeta/reportDroppedRefs 来自 #281 文件引用校验段）。 */
 export interface WuDispatchDeps {
   fs: FileStore;
+  configStore?: ChannelConfigStore;
   wuService: WorkUnitService;
   filesMeta?: MessageMeta;
   requestedBy?: MandatePrincipal;
@@ -160,8 +165,8 @@ export async function dispatchMentionMessage(
   // B2：profile 列表 / 频道记录 / REQ 绑定三者互不依赖（REQ 绑定不依赖 profile
   // 匹配结果，也不读 channel 记录），并行发出；归属解析依赖 reqId + channel 仍在其后。
   const [allProfiles, channel, reqId] = await Promise.all([
-    fs.listProfiles({ status: 'active' }),
-    opts.channel !== undefined ? Promise.resolve(opts.channel) : fs.getChannel(channelId),
+    agentProfileReadPort().then(profiles => profiles.list({ status: 'active' })),
+    opts.channel !== undefined ? Promise.resolve(opts.channel) : (deps.configStore ?? getChannelConfigStore()).get(channelId),
     // REQ 需求编号（vision §5.3）：显式 > #REQ-XXXX token > 自动新建。
     // best-effort：绑定失败不阻断 WorkUnit 创建（log + 不带 reqId 继续）。
     resolveReqIdForDispatch({
@@ -279,7 +284,7 @@ export async function dispatchNewTaskMessage(
 ): Promise<MessageRecord> {
   const { fs, filesMeta } = deps;
   const [channel, reqId] = await Promise.all([
-    opts.channel !== undefined ? Promise.resolve(opts.channel) : fs.getChannel(channelId),
+    opts.channel !== undefined ? Promise.resolve(opts.channel) : (deps.configStore ?? getChannelConfigStore()).get(channelId),
     resolveReqIdForDispatch({
       explicitReqId: opts.reqId,
       content,

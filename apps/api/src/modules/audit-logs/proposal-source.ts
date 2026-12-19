@@ -13,6 +13,7 @@
  * evolution 另有 stale——超期未审惰性终态，读侧归一保留原值）。
  */
 import { logger } from '../../utils/logger.js';
+import { ensureAuditorAdapterRegistered } from './auditor-source-port.js';
 import {
   getReviewProposalAdapter,
   listReviewProposalAdapters,
@@ -81,28 +82,28 @@ function toRow(
  * distill/gc 由运行时装配（DistillService 构造）注册——未装配时按已知 kind 词表
  * warn 留痕（不静默缺源），读面跳过该 kind。
  * （audit kind 已随 #617/#620 拆除：adapter 删除 + 读取面清除，词表同步移除。
- *  evolution 随 #623 归位正本卡片：自定义 store 包 evolution FileStore 读写。
+ *  evolution 随 #623/#770 归位正本卡片与域 persistence：自定义 store 包本域 proposalStore 读写。
  *  constraint 随 ADR-0033 子项 7 新增：adapter 与 evolution 同机注册——EvolutionService
  *  构造即带出，下方 evolution 兜底分支覆盖。）
  */
-const KNOWN_KINDS = ['distill', 'gc', 'memory', 'skill', 'knowledge', 'auditor', 'evolution', 'constraint'] as const;
+const KNOWN_KINDS = ['distill', 'gc', 'memory', 'skill', 'knowledge', 'knowledge-retrieval-eval', 'auditor', 'evolution', 'constraint'] as const;
 
 async function ensureAdaptersRegistered(): Promise<void> {
-  const [skills, knowledge, auditor, memory, evolution] = await Promise.all([
+  const [skills, knowledge, memory] = await Promise.all([
     import('../skills/index.js'),
     import('../knowledge/index.js'),
-    import('../agent-auditor/index.js'),
     import('../role-memory/index.js'),
     import('../evolution/index.js'),
   ]);
   skills.getSkillReviewAdapter();
   knowledge.getKnowledgeReviewAdapter();
-  auditor.getAuditorReviewAdapter();
+  knowledge.getRetrievalEvalReviewAdapter();
+  // M4 T8：agent-auditor 自助注册改经 caller-owned 出口缝（bootstrap 装配注入），不再动态 import
+  ensureAuditorAdapterRegistered();
   if (!getReviewProposalAdapter('memory')) memory.registerMemoryReviewAdapter();
   if (!getReviewProposalAdapter('evolution')) {
     const { getEvolutionService } = await import('../evolution/index.js');
-    const svc = getEvolutionService();
-    evolution.registerEvolutionReviewAdapter({ fileStore: svc.store, service: svc });
+    getEvolutionService();
   }
   const missing = KNOWN_KINDS.filter(k => !getReviewProposalAdapter(k));
   if (missing.length > 0) {

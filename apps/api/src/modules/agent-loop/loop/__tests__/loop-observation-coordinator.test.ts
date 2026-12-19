@@ -3,12 +3,15 @@ import { monitorEventLoopDelay, type IntervalHistogram } from 'node:perf_hooks';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { FileStore } from '@dommaker/studio-shared';
+import type { AgentProfileData } from '../../../agents/persistence-types.js';
 import {
-  FileStore,
-  type AgentProfileData,
+  registerWorkUnitReadPorts,
+  resetWorkUnitReadPorts,
   type WorkUnitSnapshot,
-} from '@dommaker/studio-shared';
+} from '../../../workunit/index.js';
 import { LoopObserver } from '../loop-observe.js';
+import { registerChannelConfigReadPort, type CoreChannelConfigReadPort } from '../../../../core/channel-config-read-port.js';
 
 const CHANNEL_ID = 'ch-shared';
 
@@ -24,7 +27,7 @@ function snapshot(id: string, createdAtMs: number): WorkUnitSnapshot {
   return {
     id, parentId: null, type: 'task', scope: `shared-${id}`, assigneeId: null,
     status: 'unassigned', failureType: null, retryCount: 0, timeoutAt: null,
-    channelId: CHANNEL_ID, projectPath: null, workspaceId: null, metadata: null,
+    channelId: CHANNEL_ID, projectPath: null, metadata: null,
     createdAt: new Date(createdAtMs).toISOString(), updatedAt: new Date().toISOString(),
     claimedAt: null, completedAt: null,
   };
@@ -34,21 +37,28 @@ describe('PERF-03 AgentLoop 单观察协调器', () => {
   let testDir: string;
   let fileStore: FileStore;
   let snapshots: WorkUnitSnapshot[];
-  let getIndex: ReturnType<typeof vi.spyOn>;
-  let listChannels: ReturnType<typeof vi.spyOn>;
+  let getIndex: ReturnType<typeof vi.fn>;
+  let listChannels: ReturnType<typeof vi.fn>;
+  let indexVersion: number;
 
   beforeEach(() => {
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'loop-observation-coordinator-'));
     fileStore = new FileStore(testDir);
     snapshots = [snapshot('wu-1', 1_000)];
-    getIndex = vi.spyOn(fileStore, 'getIndex').mockImplementation(async () => snapshots);
+    indexVersion = 0;
+    getIndex = vi.fn(async () => snapshots);
+    registerWorkUnitReadPorts({
+      observation: { getVersion: () => indexVersion, list: getIndex },
+    });
     // 频道 map miss 保持既有“放行不裁决”语义，聚焦本轮读取去重。
-    listChannels = vi.spyOn(fileStore, 'listChannels').mockImplementation(async () => []);
+    listChannels = vi.fn().mockResolvedValue([]);
+    registerChannelConfigReadPort({ get: vi.fn(), list: listChannels } as CoreChannelConfigReadPort);
   });
 
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
+    resetWorkUnitReadPorts();
     fs.rmSync(testDir, { recursive: true, force: true });
   });
 
@@ -65,9 +75,9 @@ describe('PERF-03 AgentLoop 单观察协调器', () => {
     getIndex.mockImplementation(() => new Promise<WorkUnitSnapshot[]>(resolve => { release = resolve; }));
     const pending = observers(50).map(observer => observer.observe());
     try {
-      expect(getIndex).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => expect(getIndex).toHaveBeenCalledTimes(1));
     } finally {
-      release(snapshots);
+      release?.(snapshots);
       await Promise.all(pending);
     }
     expect(listChannels).toHaveBeenCalledTimes(1);
@@ -79,17 +89,17 @@ describe('PERF-03 AgentLoop 单观察协调器', () => {
     getIndex.mockImplementation(() => new Promise<WorkUnitSnapshot[]>(resolve => { resolvers.push(resolve); }));
     const observer = observers(1)[0];
     const first = observer.observe();
+    await vi.waitFor(() => expect(getIndex).toHaveBeenCalledTimes(1));
     snapshots = [snapshot('wu-2', 2_000)];
     if (mode === 'invalidate') {
       observer.onWorkUnitClaimable({ workunit: { id: 'wu-2', claimable: true } });
     } else {
-      // 真实写路径推进 FileStore 版本；只 mock 存储返回内容，不 mock 版本本身。
-      await fileStore.upsertSnapshot(snapshot('wu-real-write', 3_000));
+      indexVersion += 1;
     }
     const awakened = observer.observe();
 
     try {
-      expect(getIndex).toHaveBeenCalledTimes(2);
+      await vi.waitFor(() => expect(getIndex).toHaveBeenCalledTimes(2));
       // 新加载先完成：当前唤醒调用必须看到新 target。
       resolvers[1](snapshots);
       expect((await awakened).unassigned[0]?.id).toBe('wu-2');
@@ -102,6 +112,12 @@ describe('PERF-03 AgentLoop 单观察协调器', () => {
       for (const resolve of resolvers) resolve(snapshots);
       await Promise.allSettled([first, awakened]);
     }
+  });
+
+  it('观察结果不透传 legacy workspaceId', async () => {
+    const view = await observers(1)[0].observe();
+
+    expect(view.unassigned[0]).not.toHaveProperty('workspaceId');
   });
 
   it('同一 index version 的顺序观察复用 fold/排序结果，不重复读取', async () => {

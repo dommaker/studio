@@ -4,9 +4,9 @@
  * 数据源：
  *   - ~/.studio/logs/studio-events.jsonl 的 `workunit:tokens` 事件
  *     （payload: { workUnitId, injectedTokens, executionTokens|null, totalTokens }，agent-loop.ts M2）
- *   - FileStore workunits/index.json（assigneeId 双语义：认领后 = 实例 id；
+ *   - workUnitSnapshotReader().list（assigneeId 双语义：认领后 = 实例 id；
  *     未认领（unassigned，@mention/委派指名）= profile id。metadata 可能含 collab.rootId）
- *   - FileStore agents/\<id\>/state.json（RuntimeState.id = 实例 id → roleId = profileId）
+ *   - AgentStore agents/\<id\>/state.json（RuntimeState.id = 实例 id → roleId = profileId）
  *
  * 归因链：event.workUnitId → WU.assigneeId（实例）→ state.roleId（profile）；
  * assigneeId 本身就是 profile id 时（未认领指名）直接按 profile 归因。
@@ -22,14 +22,13 @@
 
 import * as os from 'os';
 import * as path from 'path';
-import { FileStore, type WorkUnitSnapshot } from '@dommaker/studio-shared';
-import { TREE_TOKEN_BUDGET } from '../workunit/index.js';
-import { readCollab } from '../workunit/index.js';
-import { buildAssigneeProfileResolver } from '../workunit/index.js';
+import { FileStore } from '@dommaker/studio-shared';
+import type { AgentStore } from './persistence.js';
+import { TREE_TOKEN_BUDGET, readCollab, buildAssigneeProfileResolver, resolveAssignmentProfile, workUnitSnapshotReader, type WorkUnitSnapshot } from '../workunit/index.js';
 import { resolveStudioEventsFile } from '@dommaker/studio-shared';
 // #342：窗口读口（尾部倒读 + 窗口外早停）——三个事件读点切到此读口
 import { readStudioEventsSince } from '../../utils/studio-events-tail.js';
-import { getStore } from '../../core/store.js';
+import { getAgentStore } from '../../core/store.js';
 
 
 /** #342：事件读窗口 30d——对齐 #173 事件热保留期（#335 先例：wu-changed-files 同款 30d） */
@@ -60,6 +59,8 @@ export interface AgentTokenUsage {
 export interface TokenUsageOptions {
   eventsFile?: string;
   fileStore?: FileStore;
+  /** 自定义 FileStore 时注入同 core 的 AgentStore，避免跨数据根读取。 */
+  agentStore?: AgentStore;
   /** 测试注入时钟 */
   now?: number;
 }
@@ -126,7 +127,7 @@ export async function getAgentTokenUsage(profileId: string, opts?: TokenUsageOpt
     if (hit && now - hit.at < CACHE_TTL_MS) return hit.data;
   }
 
-  const result = await computeAgentTokenUsage(profileId, eventsFile, opts?.fileStore, now).catch(() => zeroUsage(profileId));
+  const result = await computeAgentTokenUsage(profileId, eventsFile, opts?.fileStore, opts?.agentStore, now).catch(() => zeroUsage(profileId));
   cache.set(cacheKey, { at: now, data: result });
   return result;
 }
@@ -134,17 +135,18 @@ export async function getAgentTokenUsage(profileId: string, opts?: TokenUsageOpt
 async function computeAgentTokenUsage(
   profileId: string,
   eventsFile: string,
-  fileStoreOpt: FileStore | undefined,
+  _fileStoreOpt: FileStore | undefined,
+  agentStoreOpt: AgentStore | undefined,
   now: number,
 ): Promise<AgentTokenUsage> {
-  const fileStore = fileStoreOpt ?? getStore();
+  const agentStore = agentStoreOpt ?? getAgentStore();
   const usage = zeroUsage(profileId);
 
   // assigneeId 双语义解析（共享 helper，workunit/assignee-resolver.ts）：
   // 实例形态经 state.roleId 反查；未认领指名形态（profile id）直通
   const [states, profiles] = await Promise.all([
-    fileStore.listStates().catch(() => []),
-    fileStore.listProfiles().catch(() => [] as Array<{ id: string }>),
+    agentStore.listStates().catch(() => []),
+    agentStore.listProfiles().catch(() => [] as Array<{ id: string }>),
   ]);
   const resolveAssigneeProfile = buildAssigneeProfileResolver({
     states,
@@ -152,7 +154,7 @@ async function computeAgentTokenUsage(
   });
 
   // WU 索引：id → snapshot；树大小按全量索引统计
-  const wus = await fileStore.getIndex().catch(() => []);
+  const wus = await workUnitSnapshotReader().then(reader => reader.list()).catch(() => []);
   const wuById = new Map<string, WorkUnitSnapshot>(wus.map(w => [w.id, w] as [string, WorkUnitSnapshot]));
   const treeSize = new Map<string, number>();
   for (const wu of wus) {
@@ -183,8 +185,8 @@ async function computeAgentTokenUsage(
     if (!wuId) continue;
 
     const wu = wuById.get(wuId);
-    if (!wu?.assigneeId) continue;
-    if (resolveAssigneeProfile(wu.assigneeId) !== profileId) continue;
+    if (!wu) continue;
+    if (resolveAssignmentProfile(wu, resolveAssigneeProfile) !== profileId) continue;
 
     const injected = typeof payload.injectedTokens === 'number' && Number.isFinite(payload.injectedTokens) ? payload.injectedTokens : 0;
     const execution = typeof payload.executionTokens === 'number' && Number.isFinite(payload.executionTokens) ? payload.executionTokens : 0;
@@ -252,12 +254,12 @@ export interface TreeTokenReport {
 export async function aggregateTreeTokens(
   rootId: string,
   fileStore: FileStore,
-  opts?: { eventsFile?: string },
+  opts?: { eventsFile?: string; agentStore?: AgentStore },
 ): Promise<TreeTokenReport> {
   const eventsFile = opts?.eventsFile ?? resolveStudioEventsFile(); // #654：调用时惰性解析
 
   // 1. 找出子树 WU + 建立 workUnitId -> snapshot 映射
-  const snapshots = await fileStore.getIndex().catch(() => [] as WorkUnitSnapshot[]);
+  const snapshots = await workUnitSnapshotReader().then(reader => reader.list()).catch(() => [] as WorkUnitSnapshot[]);
   const treeNodes = new Map<string, WorkUnitSnapshot>();
   const root = snapshots.find(s => s.id === rootId);
   if (root) treeNodes.set(rootId, root);
@@ -294,8 +296,9 @@ export async function aggregateTreeTokens(
 
   // 3. 读 profiles 拿 name（assigneeId 双语义解析走共享 helper：
   // 认领后 = instance id，经 state.roleId 反查；未认领指名 = profile id 直通）
-  const allStates = await fileStore.listStates().catch(() => []);
-  const allProfiles = await fileStore.listProfiles().catch(() => []);
+  const agentStore = opts?.agentStore ?? getAgentStore();
+  const allStates = await agentStore.listStates().catch(() => []);
+  const allProfiles = await agentStore.listProfiles().catch(() => []);
   const resolveAssigneeProfile = buildAssigneeProfileResolver({
     states: allStates,
     profileIds: new Set(allProfiles.map(p => p.id)),
@@ -310,7 +313,7 @@ export async function aggregateTreeTokens(
   let rootTotal = 0;
   for (const [wuId, snap] of treeNodes) {
     const tokens = perWuTokens.get(wuId);
-    const profileId = resolveAssigneeProfile(snap.assigneeId) ?? undefined;
+    const profileId = resolveAssignmentProfile(snap, resolveAssigneeProfile) ?? undefined;
     const profileName = profileId ? profileNameById.get(profileId) ?? null : null;
     const injected = tokens?.injected ?? null;
     const execution = tokens?.execution ?? null;

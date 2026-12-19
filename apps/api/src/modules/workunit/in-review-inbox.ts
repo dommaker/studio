@@ -30,7 +30,7 @@ export function initInReviewInbox(): void {
   eventBus.subscribe('workunit.status_changed', async (payload: { workunit: WorkUnitData }) => {
     const wu = payload?.workunit;
     if (!wu || wu.status !== 'in_review') return;
-    const delivery = deriveDisplayState({ status: wu.status, metadata: wu.metadata }).delivery;
+    const delivery = deriveDisplayState({ status: wu.status, delivery: wu.delivery, metadata: wu.metadata }).delivery;
     if (delivery === 'merge-queued' || delivery === 'merge-running') return;
     if (wu.channelId || HANDLED_ELSEWHERE.has(wu.type)) return;
 

@@ -11,26 +11,52 @@
  */
 
 import { randomUUID } from 'crypto';
-import { eventBus, FileStore, parseAttestations, parseWuPmoId, WorkUnitMetadataRepository, type AssignmentRecord, type EffectReceipt, type EffectRecord, type MandateRecord, type StepVerificationRecord, type WorkUnitSnapshot, type WorkUnitEvent } from '@dommaker/studio-shared';
+import { eventBus, FileStore, isStaleClaimSleep, parseAttestations, parseWuPmoId } from '@dommaker/studio-shared';
+import type { WuAttestations } from '@dommaker/studio-shared';
+import { WorkUnitSnapshotConflictError, type WorkUnitStore } from './persistence.js';
+import { WorkUnitMetadataRepository } from './persistence/metadata-repository.js';
+import type { AssignmentRecord, EffectReceipt, EffectRecord, MandateRecord, StepVerificationRecord, WorkUnitSnapshot, WorkUnitEvent } from './persistence-types.js';
 import { assertExecutionMandate, issueMandate, type MandateAuthorization } from './mandate.js';
 import { workUnitPort } from './workunit-ports.js';
 import { postWuSystemMessage } from './wu-messenger.js';
 import { resolveInitialStatus, WU_LEASE_TTL_MS } from './workunit.types.js';
-import { buildStatusById, parseBlockedBy, resolveClaimable } from './wu-dependencies.js';
+import { buildStatusById, hasUnfinishedDeps, parseBlockedBy, resolveClaimable } from './wu-dependencies.js';
+import { assertNoDomainMetadataKeys, projectSnapshotMetadata, readRunAnalysis, readRunApproval, readRunDelivery, readRunExecution, readRunTask, readRunWait, replaceLegacyMetadataOnSnapshot, type RunAnalysisState } from './run-partitions.js';
+import { currentWorktree, getCurrentAttempt } from './current-attempt.js';
+import { attemptProgressCount, hasLegacyProgressLog, progressLogView } from './progress-projection.js';
 import type { WorkUnitMetadata } from './workunit.types.js';
-import { getStore } from '../../core/store.js';
+import { publicDelivery } from './merge-projection.js';
+import { getStore, getWorkUnitStore } from '../../core/store.js';
 import { logger } from '@dommaker/studio-shared/node';
 import type { WorkUnit } from '@dommaker/studio-contract';
+import { inspectionOpportunitySchema, mergeIntentSchema, mergeReceiptSchema, taskSpecSchema } from '@dommaker/studio-contract';
+import { getRunCommandHandler, type RunCommandHandler } from './run-command-handler.js';
+import { dispatchRunOutbox } from './run-outbox-dispatcher.js';
+import {
+  assignedInstanceId,
+  assignedRoleId,
+  claimAssignment,
+  claimAssignmentForClaimant,
+  createAssignmentFields,
+  updateAssignmentFields,
+  allowsClaimBy,
+  clearedAssignment,
+  hasDesignatedRole,
+} from './assignment-identity.js';
+import { WorkQueueFullError } from './work-queue-policy.js';
 
 export interface CreateWorkUnitInput {
   type?: string;
   scope: string;
   assigneeId?: string;
+  /** M5-1 additive：角色归属正本（旧 assigneeId 输入按角色兼容） */
+  assigneeRoleId?: string | null;
+  /** M5-1 additive：执行实例归属 */
+  assigneeInstanceId?: string | null;
   status?: string;
   channelId?: string | null;
   parentId?: string | null;
   projectPath?: string | null;
-  workspaceId?: string | null;  // F6: 绑定工程（显式指定或频道默认）
   reqId?: string | null;        // REQ 需求编号（vision §5.3：显式/#REQ-XXXX/自动新建）
   failureType?: string;
   retryCount?: number;
@@ -47,10 +73,13 @@ export interface UpdateWorkUnitInput {
   type?: string;
   scope?: string;
   assigneeId?: string | null;
+  /** M5-1 additive：显式角色归属；与 assigneeId 同口径 */
+  assigneeRoleId?: string | null;
+  /** M5-1 additive：显式执行实例归属 */
+  assigneeInstanceId?: string | null;
   channelId?: string | null;
   parentId?: string | null;
   projectPath?: string | null;
-  workspaceId?: string | null;
   reqId?: string | null;        // REQ 需求编号
   failureType?: string | null;
   retryCount?: number;
@@ -86,7 +115,43 @@ export interface AssignmentSummary {
 export interface WorkUnitExecutionSummary {
   current: AssignmentSummary | null;
   assignments: AssignmentSummary[];
+  stepCount: number;
+  progressLog: Array<{ step?: number; action?: string; summary: string; at?: string }>;
+  hasWorktree: boolean;
+  /** M2-B1：认领陈旧守卫沉睡标记（服务端处理 staleGuardBlockedAt===updatedAt 协议）。 */
+  staleSleeping: boolean;
   totals: { tokenCount: number; transcriptCount: number; progressCount: number; evidenceCount: number };
+}
+
+export interface WorkUnitTaskSummary {
+  title: string;
+  ac?: string[];
+  blockedBy?: string[];
+  pmoId: string | null;
+  fogId: string | null;
+}
+
+/** M2-B1：公开评审读模型——分层证据台账（复用 WuAttestations 形状）+ 自评标记。 */
+export interface WorkUnitApprovalSummary {
+  attestations?: WuAttestations;
+  selfReview?: boolean;
+}
+
+/** M2-B1：公开交付读模型——持久合并意图/回执（复用 WorkUnitMetadata 形状，不另造解释）。 */
+export interface WorkUnitDeliverySummary {
+  /** M5-4 additive：merge 生命周期投影（Effect/Receipt 派生）。 */
+  mergeStage?: import('./merge-projection.js').MergeStage;
+  mergeIntent?: WorkUnitMetadata['mergeIntent'] & { state?: import('./merge-projection.js').LegacyMergeIntentState };
+  mergeReceipt?: WorkUnitMetadata['mergeReceipt'];
+}
+
+export interface WorkUnitWaitingSummary {
+  waitingForInput: boolean;
+  waitingQuestion?: string;
+  waitingSince?: string;
+  waitingReason?: string;
+  planRulings?: WorkUnitMetadata['planRulings'];
+  planDirections?: WorkUnitMetadata['planDirections'];
 }
 
 export interface WorkUnitData {
@@ -101,9 +166,10 @@ export interface WorkUnitData {
   timeoutAt: Date | null;
   channelId: string | null;
   projectPath: string | null;
-  workspaceId?: string | null;  // F6: 绑定工程（旧 WorkUnit 无此字段 → null）
   reqId?: string | null;        // REQ 需求编号（旧 WorkUnit 无此字段 → null）
-  assigneeRoleId?: string | null;  // 认领时冗余的认领方 roleId 快照（旧 WorkUnit 无此字段 → null）
+  assigneeRoleId?: string | null;  // 角色归属正本（旧 WorkUnit 无此字段 → null）
+  /** M5-1 additive：执行实例归属；claim 后非空，释放/requeue 清空 */
+  assigneeInstanceId?: string | null;
   metadata: string | null;
   createdAt: Date;
   updatedAt: Date;
@@ -114,6 +180,16 @@ export interface WorkUnitData {
   /** #318（additive，ADR D2）：可认领标记——仅事件负载（workunit.created/status_changed）与 GET / 列表项附带；
       unassigned 且无未了结依赖才 true，其余状态恒 false；snapshotToData 本体不产此字段 */
   claimable?: boolean;
+  /** M1：公开任务与等待读模型；原始 metadata 仅为兼容旧客户端保留。
+      M2-B1 起 task 增 ac/blockedBy/pmoId/fogId。 */
+  task?: WorkUnitTaskSummary;
+  waiting?: WorkUnitWaitingSummary;
+  /** M2-B1：公开评审读模型（证据台账/自评标记）。 */
+  approval?: WorkUnitApprovalSummary;
+  /** M2-B1：公开交付读模型（合并意图/回执）。 */
+  delivery?: WorkUnitDeliverySummary;
+  /** M2-B1：公开分析读模型（巡检机会/拆单/方向/物化/结论建议）。 */
+  analysis?: RunAnalysisState;
   /** #706：长期授权只读事实；扩权与撤销只能走 Mandate 语义命令。 */
   mandate?: MandateRecord;
   /** #705：跨 Assignment 的只读执行摘要，不暴露内部写口。 */
@@ -178,7 +254,7 @@ export function syncCurrentAssignmentEvidence(
   };
 }
 
-function toAssignmentSummary(assignment: AssignmentRecord): AssignmentSummary {
+function toAssignmentSummary(assignment: AssignmentRecord, snapshot: WorkUnitSnapshot): AssignmentSummary {
   return {
     id: assignment.id,
     workUnitId: assignment.workUnitId,
@@ -195,51 +271,232 @@ function toAssignmentSummary(assignment: AssignmentRecord): AssignmentSummary {
     lastError: assignment.lastError,
     tokenCount: assignment.tokenCount ?? 0,
     transcriptCount: assignment.transcriptCount ?? 0,
-    progressCount: assignment.progress?.length ?? 0,
+    progressCount: attemptProgressCount(snapshot, assignment.id),
     evidenceCount: assignment.evidence?.length ?? 0,
   };
 }
 
+function toPublicProgressLog(value: unknown): WorkUnitExecutionSummary['progressLog'] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap(entry => {
+    if (!entry || typeof entry !== 'object') return [];
+    const candidate = entry as Record<string, unknown>;
+    if (typeof candidate.summary !== 'string') return [];
+    return [{
+      ...(typeof candidate.step === 'number' ? { step: candidate.step } : {}),
+      ...(typeof candidate.action === 'string' ? { action: candidate.action } : {}),
+      summary: candidate.summary,
+      ...(typeof candidate.at === 'string' ? { at: candidate.at } : {}),
+    }];
+  });
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function stringList(value: unknown): string[] | undefined {
+  return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === 'string') : undefined;
+}
+
+/** 逐任务拆分条目（analysisTaskDetails/specTasks）：缺标题剔除，ac/blockedBy 过滤非串，坏条目整行丢弃。 */
+function sanitizeTaskSpecs(
+  value: unknown,
+): Array<{ title: string; ac: string[]; blockedBy: string[]; leg?: string }> | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.flatMap(entry => {
+    if (!isPlainRecord(entry)) return [];
+    // 兼容归一（与 wire 行为一致）：ac/blockedBy 缺省补空数组、非串元素过滤；
+    // 形状校验走 contract taskSpecSchema safeParse（正本，漂移即报警）
+    const parsed = taskSpecSchema.safeParse({
+      ...entry,
+      ac: stringList(entry.ac) ?? [],
+      blockedBy: stringList(entry.blockedBy) ?? [],
+    });
+    if (!parsed.success || !parsed.data.title.trim()) return [];
+    return [parsed.data];
+  });
+}
+
+/** 巡检机会条目：contract inspectionOpportunitySchema safeParse，坏条目整行丢弃。 */
+function sanitizeOpportunities(value: unknown): WorkUnitMetadata['opportunities'] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  return value.flatMap(entry => {
+    const parsed = inspectionOpportunitySchema.safeParse(entry);
+    return parsed.success ? [parsed.data] : [];
+  });
+}
+
+/** 合并意图：contract mergeIntentSchema safeParse；空 id/分支视为坏数据，整字段省略不投影。 */
+function sanitizeMergeIntent(value: unknown): WorkUnitMetadata['mergeIntent'] | undefined {
+  const parsed = mergeIntentSchema.safeParse(value);
+  if (!parsed.success || !parsed.data.id || !parsed.data.targetBranch) return undefined;
+  return parsed.data;
+}
+
+/** 合并回执：contract mergeReceiptSchema safeParse；空 id/目标分支即整字段省略。 */
+function sanitizeMergeReceipt(value: unknown): WorkUnitMetadata['mergeReceipt'] | undefined {
+  const parsed = mergeReceiptSchema.safeParse(value);
+  if (!parsed.success || !parsed.data.id || !parsed.data.targetBranch) return undefined;
+  return parsed.data;
+}
+
+export function toTaskSummary(snapshot: WorkUnitSnapshot): WorkUnitTaskSummary {
+  const task = readRunTask(snapshot);
+  const ac = stringList(task.ac);
+  const blockedBy = stringList(task.blockedBy);
+  return {
+    title: typeof task.title === 'string' && task.title ? task.title : snapshot.scope,
+    ...(ac !== undefined ? { ac } : {}),
+    ...(blockedBy !== undefined ? { blockedBy } : {}),
+    pmoId: typeof task.pmoId === 'string' && task.pmoId ? task.pmoId : null,
+    fogId: typeof task.fogId === 'string' && task.fogId ? task.fogId : null,
+  };
+}
+
+export function toApprovalSummary(snapshot: WorkUnitSnapshot): WorkUnitApprovalSummary | undefined {
+  const state = readRunApproval(snapshot);
+  const approval: WorkUnitApprovalSummary = {};
+  // parseAttestations 逐层容错：verdict/by/at 缺失的层丢弃，全无有效层返回 undefined
+  const attestations = parseAttestations({ attestations: state.attestations });
+  if (attestations) approval.attestations = attestations;
+  if (state.selfReview === true) approval.selfReview = true;
+  return Object.keys(approval).length > 0 ? approval : undefined;
+}
+
+export function toDeliverySummary(snapshot: WorkUnitSnapshot): WorkUnitDeliverySummary | undefined {
+  const projected = publicDelivery(snapshot);
+  if (!projected) return undefined;
+  const delivery: WorkUnitDeliverySummary = { mergeStage: projected.mergeStage };
+  const mergeIntent = sanitizeMergeIntent(projected.mergeIntent);
+  if (mergeIntent) delivery.mergeIntent = mergeIntent;
+  const mergeReceipt = sanitizeMergeReceipt(projected.mergeReceipt);
+  if (mergeReceipt) delivery.mergeReceipt = mergeReceipt;
+  return delivery;
+}
+
+function toAnalysisSummary(snapshot: WorkUnitSnapshot): RunAnalysisState | undefined {
+  const state = readRunAnalysis(snapshot);
+  const analysis: RunAnalysisState = {};
+  const opportunities = sanitizeOpportunities(state.opportunities);
+  if (opportunities) analysis.opportunities = opportunities;
+  const analysisTasks = stringList(state.analysisTasks);
+  if (analysisTasks) analysis.analysisTasks = analysisTasks;
+  const analysisTaskDetails = sanitizeTaskSpecs(state.analysisTaskDetails);
+  if (analysisTaskDetails) analysis.analysisTaskDetails = analysisTaskDetails;
+  const analysisFog = stringList(state.analysisFog);
+  if (analysisFog) analysis.analysisFog = analysisFog;
+  if (typeof state.analysisDestination === 'string' && state.analysisDestination) {
+    analysis.analysisDestination = state.analysisDestination;
+  }
+  const specTasks = sanitizeTaskSpecs(state.specTasks);
+  if (specTasks) analysis.specTasks = specTasks;
+  if (typeof state.decisionSuggestion === 'string') analysis.decisionSuggestion = state.decisionSuggestion;
+  return Object.keys(analysis).length > 0 ? analysis : undefined;
+}
+
 function toExecutionSummary(snapshot: WorkUnitSnapshot): WorkUnitExecutionSummary | undefined {
   const assignments = snapshot.assignments ?? [];
-  if (assignments.length === 0) return undefined;
-  const summaries = assignments.map(toAssignmentSummary);
-  const current = assignments.find(a => a.id === snapshot.currentAssignmentId) ?? assignments[assignments.length - 1];
+  const state = readRunExecution(snapshot);
+  const worktree = currentWorktree(snapshot);
+  // M2-B1：认领陈旧守卫协议在服务端收口——unassigned 且守卫首拦时间戳未随 updatedAt 前进 = 仍在沉睡；
+  // 内部时间戳不公开，只暴露布尔（Web StaleSleepBadge 同源消费）。
+  const staleSleeping = snapshot.status === 'unassigned'
+    && typeof state.staleGuardBlockedAt === 'string'
+    && state.staleGuardBlockedAt === snapshot.updatedAt;
+  const progressLog = progressLogView(snapshot);
+  const hasProgressSource = (snapshot.stepRecords?.length ?? 0) > 0 || hasLegacyProgressLog(snapshot);
+  if (assignments.length === 0 && state.stepCount === undefined
+    && !hasProgressSource && worktree.worktreePath === undefined && !staleSleeping) return undefined;
+  const summaries = assignments.map(assignment => toAssignmentSummary(assignment, snapshot));
+  const current = getCurrentAttempt(snapshot);
   return {
-    current: current ? toAssignmentSummary(current) : null,
+    current: current ? toAssignmentSummary(current, snapshot) : null,
     assignments: summaries,
-    totals: summaries.reduce((totals, assignment) => ({
-      tokenCount: totals.tokenCount + assignment.tokenCount,
-      transcriptCount: totals.transcriptCount + assignment.transcriptCount,
-      progressCount: totals.progressCount + assignment.progressCount,
-      evidenceCount: totals.evidenceCount + assignment.evidenceCount,
-    }), { tokenCount: 0, transcriptCount: 0, progressCount: 0, evidenceCount: 0 }),
+    stepCount: typeof state.stepCount === 'number' && Number.isInteger(state.stepCount) && state.stepCount >= 0
+      ? state.stepCount : 0,
+    progressLog: toPublicProgressLog(progressLog),
+    hasWorktree: typeof worktree.worktreePath === 'string' && worktree.worktreePath.length > 0,
+    staleSleeping,
+    totals: (snapshot as import('./persistence/run-codec.js').PersistedWorkUnitSnapshot).attemptSummary
+      && assignments.length < (snapshot as import('./persistence/run-codec.js').PersistedWorkUnitSnapshot).attemptSummary!.count
+      ? (snapshot as import('./persistence/run-codec.js').PersistedWorkUnitSnapshot).attemptSummary!.totals
+      : summaries.reduce((totals, assignment) => ({
+          tokenCount: totals.tokenCount + assignment.tokenCount,
+          transcriptCount: totals.transcriptCount + assignment.transcriptCount,
+          progressCount: totals.progressCount + assignment.progressCount,
+          evidenceCount: totals.evidenceCount + assignment.evidenceCount,
+        }), { tokenCount: 0, transcriptCount: 0, progressCount: 0, evidenceCount: 0 }),
   };
+}
+
+function toWaitingSummary(snapshot: WorkUnitSnapshot): WorkUnitWaitingSummary {
+  const state = readRunWait(snapshot);
+  const waiting: WorkUnitWaitingSummary = { waitingForInput: state.waitingForInput === true };
+  if (typeof state.waitingQuestion === 'string') waiting.waitingQuestion = state.waitingQuestion;
+  if (typeof state.waitingSince === 'string') waiting.waitingSince = state.waitingSince;
+  if (typeof state.waitingReason === 'string') waiting.waitingReason = state.waitingReason;
+  if (Array.isArray(state.planRulings)) {
+    const rulings = state.planRulings.flatMap(row => {
+      if (!row || typeof row.question !== 'string' || typeof row.suggestion !== 'string') return [];
+      return [{
+        question: row.question,
+        suggestion: row.suggestion,
+        ...(typeof row.default === 'string' ? { default: row.default } : {}),
+      }];
+    });
+    if (rulings.length > 0) waiting.planRulings = rulings;
+  }
+  const directions = state.planDirections;
+  if (directions && typeof directions.question === 'string' && Array.isArray(directions.options)) {
+    const options = directions.options.flatMap(option => {
+      if (!option || typeof option.name !== 'string' || typeof option.summary !== 'string'
+        || typeof option.tradeoffs !== 'string' || typeof option.impact !== 'string'
+        || typeof option.recommended !== 'boolean') return [];
+      return [{
+        name: option.name,
+        summary: option.summary,
+        tradeoffs: option.tradeoffs,
+        impact: option.impact,
+        recommended: option.recommended,
+      }];
+    });
+    if (options.length > 0) waiting.planDirections = { question: directions.question, options };
+  }
+  return waiting;
 }
 
 export function snapshotToData(s: WorkUnitSnapshot): WorkUnitData {
   const execution = toExecutionSummary(s);
+  const approval = toApprovalSummary(s);
+  const delivery = toDeliverySummary(s);
+  const analysis = toAnalysisSummary(s);
   return {
     id: s.id,
     parentId: s.parentId,
     type: s.type,
     scope: s.scope,
-    assigneeId: s.assigneeId,
+    assigneeId: assignedRoleId(s),
+    assigneeRoleId: s.assigneeRoleId ?? null,
     status: s.status,
     failureType: s.failureType,
     retryCount: s.retryCount,
     timeoutAt: s.timeoutAt ? new Date(s.timeoutAt) : null,
     channelId: s.channelId,
     projectPath: s.projectPath,
-    workspaceId: s.workspaceId ?? null,
     reqId: s.reqId ?? null,
-    assigneeRoleId: s.assigneeRoleId ?? null,
-    metadata: s.metadata,
+    assigneeInstanceId: assignedInstanceId(s),
+    metadata: projectSnapshotMetadata(s),
     createdAt: new Date(s.createdAt),
     updatedAt: new Date(s.updatedAt),
     claimedAt: s.claimedAt ? new Date(s.claimedAt) : null,
     completedAt: s.completedAt ? new Date(s.completedAt) : null,
     closedAt: s.closedAt ? new Date(s.closedAt) : null,
+    task: toTaskSummary(s),
+    waiting: toWaitingSummary(s),
+    ...(approval ? { approval } : {}),
+    ...(delivery ? { delivery } : {}),
+    ...(analysis ? { analysis } : {}),
     ...(s.mandate ? { mandate: s.mandate } : {}),
     ...(execution ? { execution } : {}),
     ...(s.effects ? { effects: s.effects } : {}),
@@ -274,7 +531,7 @@ function inputToSnapshot(
     parentId: input.parentId ?? null,
     type: input.type ?? 'task',
     scope: input.scope,
-    assigneeId: input.assigneeId ?? null,
+    ...createAssignmentFields(input),
     // #126（T4）：扩范围类型（feature/task/spec）未显式给 status 时默认落 pending（待确认人闸）
     status: resolveInitialStatus(input.type ?? 'task', input.status),
     failureType: input.failureType ?? null,
@@ -282,9 +539,7 @@ function inputToSnapshot(
     timeoutAt: input.timeoutAt?.toISOString() ?? null,
     channelId: input.channelId ?? null,
     projectPath: input.projectPath ?? null,
-    workspaceId: input.workspaceId ?? null,
     reqId: input.reqId ?? null,
-    assigneeRoleId: null,  // 认领快照仅在 claim 时写入（create 无认领方 roleId 来源）
     metadata: input.metadata ? JSON.stringify(input.metadata) : null,
     mandate: issueMandate({
       workUnitId: id,
@@ -307,23 +562,20 @@ function patchSnapshot(
   now: Date,
 ): WorkUnitSnapshot {
   const isoNow = now.toISOString();
+  const base = input.metadata !== undefined ? replaceLegacyMetadataOnSnapshot(existing, input.metadata) : existing;
   return {
-    ...existing,
+    ...base,
     type: input.type ?? existing.type,
     scope: input.scope ?? existing.scope,
-    assigneeId: input.assigneeId !== undefined ? input.assigneeId : existing.assigneeId,
-    // 一致性规则：显式释放（assigneeId: null）连带清 roleId 认领快照，不留悬空的旧 roleId
-    assigneeRoleId: input.assigneeId === null ? null : existing.assigneeRoleId ?? null,
+    ...(updateAssignmentFields(existing, input) ?? {}),
     channelId: input.channelId !== undefined ? input.channelId : existing.channelId,
     parentId: input.parentId !== undefined ? input.parentId : existing.parentId,
     projectPath: input.projectPath !== undefined ? input.projectPath : existing.projectPath,
-    workspaceId: input.workspaceId !== undefined ? input.workspaceId : existing.workspaceId ?? null,
     reqId: input.reqId !== undefined ? input.reqId : existing.reqId ?? null,
     failureType: input.failureType !== undefined ? input.failureType : existing.failureType,
     retryCount: input.retryCount ?? existing.retryCount,
     timeoutAt: input.timeoutAt !== undefined ? input.timeoutAt?.toISOString() ?? null : existing.timeoutAt,
     completedAt: input.completedAt !== undefined ? input.completedAt?.toISOString() ?? null : existing.completedAt,
-    metadata: input.metadata !== undefined ? JSON.stringify(input.metadata) : existing.metadata,
     updatedAt: isoNow,
   };
 }
@@ -331,6 +583,25 @@ function patchSnapshot(
 interface WorkUnitMessageLinker {
   linkWorkUnit(messageId: string, workUnitId: string, channelId?: string): Promise<unknown>;
 }
+
+/** 队列认领失败码（与 WorkQueue 对外契约同口径）。 */
+export type WorkUnitClaimFailCode =
+  | 'NOT_CLAIMABLE'
+  | 'ALREADY_CLAIMED'
+  | 'WORK_QUEUE_FULL'
+  | 'ASSIGNEE_MISMATCH'
+  | 'VERSION_CONFLICT';
+
+export interface ClaimForQueueInput {
+  workUnitId: string;
+  instanceId: string;
+  roleId: string;
+  expectedUpdatedAt?: string;
+}
+
+export type ClaimForQueueResult =
+  | { ok: true; workUnit: WorkUnitSnapshot }
+  | { ok: false; code: WorkUnitClaimFailCode; message: string };
 
 /** Repository 用例面：持久化 CRUD、认领与生命周期段所需的领域事件原语。 */
 export interface WorkUnitRepository {
@@ -341,6 +612,7 @@ export interface WorkUnitRepository {
   updateMetadata(id: string, patch: WorkUnitMetadata): Promise<WorkUnitData | null>;
   delete(id: string, opts?: { reason?: string }): Promise<void>;
   claim(id: string, agentId: string): Promise<WorkUnitData>;
+  claimForQueue(input: ClaimForQueueInput): Promise<ClaimForQueueResult>;
   unclaim(id: string): Promise<WorkUnitData>;
   aggregateParentStatus(childId: string): Promise<void>;
 }
@@ -352,14 +624,29 @@ export interface WorkUnitLifecycleRepository {
   publishStatusChanged(snapshot: WorkUnitSnapshot, previousStatus?: string): Promise<void>;
 }
 
+class QueueClaimRejectedError extends Error {
+  constructor(readonly code: 'NOT_CLAIMABLE' | 'ASSIGNEE_MISMATCH', message: string) {
+    super(message);
+    this.name = 'QueueClaimRejectedError';
+  }
+}
+
 export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycleRepository {
   private readonly fileStore: FileStore;
+  private readonly workUnitStore: WorkUnitStore;
   private readonly metadataRepository: WorkUnitMetadataRepository;
+  private readonly commands: RunCommandHandler;
   private readonly messageService?: WorkUnitMessageLinker;
 
-  constructor(fileStore?: FileStore, messageService?: WorkUnitMessageLinker) {
+  constructor(
+    fileStore?: FileStore,
+    messageService?: WorkUnitMessageLinker,
+    workUnitStore: WorkUnitStore = getWorkUnitStore(),
+  ) {
     this.fileStore = fileStore ?? getStore();
-    this.metadataRepository = new WorkUnitMetadataRepository(this.fileStore);
+    this.workUnitStore = workUnitStore;
+    this.metadataRepository = new WorkUnitMetadataRepository(workUnitStore);
+    this.commands = getRunCommandHandler(workUnitStore);
     // #333：关联 WU 经 message 端口走 ChannelMessageService 统一更新路径。
     this.messageService = messageService;
   }
@@ -381,7 +668,7 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
    */
   private async inheritParentPmoId(input: CreateWorkUnitInput): Promise<CreateWorkUnitInput> {
     if (!input.parentId) return input;
-    const parent = (await this.fileStore.getIndex({ id: input.parentId }))[0];
+    const parent = (await this.workUnitStore.getIndex({ id: input.parentId }))[0];
     if (parent && !parent.mandate) throw new Error('Mandate authorization required for legacy parent');
     const stamp = parseWuPmoId(input.metadata ? JSON.stringify(input.metadata) : null)
       ?? (parent ? parseWuPmoId(parent.metadata) : null);
@@ -401,14 +688,17 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
     const now = new Date();
     const snapshot = inputToSnapshot(id, input, now);
 
-    // #170（决策 #65-3）：appendEvent + upsertSnapshot 同一把 flock 成对落盘
+    // M3：在 workunits flock 内经 RunStateStore 单文件原子提交 state.json
     const event: WorkUnitEvent = {
       type: 'created',
       wuId: id,
       timestamp: now.toISOString(),
       data: snapshot as unknown as Record<string, unknown>,
     };
-    await this.fileStore.commitSnapshot(event, snapshot);
+    await this.commands.execute({
+      type: 'create', runId: id,
+      commit: store => store.commitSnapshot(event, snapshot),
+    });
 
     // Publish event for EVENT trigger consumers (AgentLoop, etc.)
     await this.publishCreated(snapshot);
@@ -461,7 +751,10 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
     const now = new Date();
     const snapshot = inputToSnapshot(id, input, now);
 
-    const created = await this.fileStore.createSnapshotGuarded(snapshot, guard);
+    const created = await this.commands.execute({
+      type: 'create', runId: id,
+      commit: store => store.createSnapshotGuarded(snapshot, guard),
+    });
     if (!created) return null;
 
     await this.publishCreated(snapshot);
@@ -474,16 +767,15 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
    */
   private async resolveEventClaimable(snapshot: WorkUnitSnapshot): Promise<boolean> {
     if (snapshot.status !== 'unassigned') return false;
-    if (parseBlockedBy(snapshot.metadata).length === 0) return true;
-    const statusById = buildStatusById(await this.fileStore.getIndex());
+    if (parseBlockedBy(projectSnapshotMetadata(snapshot)).length === 0) return true;
+    const statusById = buildStatusById((await this.workUnitStore.querySummaries()).items);
     return resolveClaimable(snapshot, statusById);
   }
 
-  /** workunit.created 发布（best-effort，不阻断主流程；create/createGuarded 共用） */
+  /** workunit.created 经 state outbox 提交后投递（best-effort，不阻断主流程；create/createGuarded 共用） */
   private async publishCreated(snapshot: WorkUnitSnapshot): Promise<void> {
     try {
-      const claimable = await this.resolveEventClaimable(snapshot);
-      eventBus.publish('workunit.created', { workunit: { ...snapshotToData(snapshot), claimable } });
+      await dispatchRunOutbox(snapshot.id, this.workUnitStore);
     } catch (err) {
       logger.warn('[WorkUnit] Failed to publish workunit.created (non-blocking)', {
         workUnitId: snapshot.id,
@@ -530,10 +822,10 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
       return;
     }
 
-    const existing = await this.fileStore.getIndex();
-    if (existing.some(s => s.parentId === parent.id)) return;
+    const existing = await this.workUnitStore.querySummaries({ parentId: parent.id });
+    if (existing.total > 0) return;
 
-    const firstProfile = await this.fileStore.getProfile(routing.profileId);
+    const firstProfile = await (await workUnitPort('agentProfiles')).get(routing.profileId);
     if (!firstProfile) return; // 解析与建单间的竞态（角色刚被删）——按不展开处理
 
     const childMeta: WorkUnitMetadata = {
@@ -541,7 +833,7 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
         rootId: parent.id,
         depth: 1,
         chain: [firstProfile.id],
-        delegatedBy: { profileId: parent.assigneeId ?? '', workUnitId: parent.id },
+        delegatedBy: { profileId: assignedRoleId(parent) ?? '', workUnitId: parent.id },
         delegationCount: 0,
       },
     };
@@ -555,7 +847,6 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
       status: 'unassigned',
       channelId: parent.channelId,
       parentId: parent.id,
-      workspaceId: parent.workspaceId ?? null,
       reqId: parent.reqId ?? null,
       metadata: childMeta,
     });
@@ -572,14 +863,16 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
     messageId: string,
     options?: { type?: string; metadata?: WorkUnitMetadata; channelId?: string; authorization?: MandateAuthorization },
   ): Promise<WorkUnitData> {
-    const found = await this.fileStore.getMessageById(messageId, options?.channelId);
+    const found = await (await workUnitPort('message')).getMessageById({
+      fileStore: this.fileStore, messageId, channelId: options?.channelId,
+    });
     if (!found) throw new Error(`Message ${messageId} not found`);
     if (found.message.workUnitId) throw new Error(`Message already linked to WorkUnit ${found.message.workUnitId}`);
 
     const wu = await this.create({
       scope: found.message.content.slice(0, 500),
       type: options?.type ?? 'task',
-      channelId: found.message.channelId,
+      channelId: found.channelId,
       authorization: options?.authorization,
       metadata: {
         ...options?.metadata,
@@ -599,20 +892,24 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
    * Update a WorkUnit.
    */
   async update(id: string, input: UpdateWorkUnitInput): Promise<WorkUnitData> {
-    const existing = (await this.fileStore.getIndex({ id }))[0];
+    if (input.metadata !== undefined) assertNoDomainMetadataKeys(input.metadata, 'update');
+    const existing = (await this.workUnitStore.getIndex({ id }))[0];
     if (!existing) throw new Error(`WorkUnit not found: ${id}`);
 
     const now = new Date();
     const updated = patchSnapshot(existing, input, now);
 
-    // #170（决策 #65-3）：appendEvent + upsertSnapshot 同锁成对
+    // M3：在 workunits flock 内经 RunStateStore 单文件原子提交 state.json
     const event: WorkUnitEvent = {
       type: 'updated',
       wuId: id,
       timestamp: now.toISOString(),
       data: updated as unknown as Record<string, unknown>,
     };
-    await this.fileStore.commitSnapshot(event, updated);
+    await this.commands.execute({
+      type: 'update', runId: id,
+      commit: store => store.commitSnapshot(event, updated),
+    });
 
     return snapshotToData(updated);
   }
@@ -625,7 +922,12 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
    * @returns 更新后的 WorkUnitData；WU 不存在返回 null（不抛错，与 FileStore 原语同口径，
    *          与 update() 的抛错口径不同——批量/标记类调用方按忽略语义处理）
    */
+  /**
+   * @deprecated legacy 兼容写口（浅并入开放 metadata）；新生产代码必须使用命名语义命令
+   * （WaitingGate / ExecutionJournal / WorkUnitReviewService / EffectService / DerivationLedger）。
+   */
   async updateMetadata(id: string, patch: WorkUnitMetadata): Promise<WorkUnitData | null> {
+    assertNoDomainMetadataKeys(patch, 'updateMetadata');
     const updated = await this.metadataRepository.patch(id, patch);
     return updated ? snapshotToData(updated) : null;
   }
@@ -638,7 +940,7 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
    * 不进频道出声（数据卫生非对账修复）。
    */
   async delete(id: string, opts?: { reason?: string }): Promise<void> {
-    const existing = (await this.fileStore.getIndex({ id }))[0];
+    const existing = (await this.workUnitStore.getIndex({ id }))[0];
     if (!existing) throw new Error(`WorkUnit not found: ${id}`);
 
     const now = new Date();
@@ -651,7 +953,10 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
       timestamp: now.toISOString(),
       data: { deleted: true, ...(opts?.reason ? { reason: opts.reason } : {}) },
     };
-    await this.fileStore.commitRemoval(event, id);
+    await this.commands.execute({
+      type: 'delete', runId: id,
+      commit: store => store.commitRemoval(event, id),
+    });
 
     // best-effort：删除出声失败只记日志（同 publishStatusChanged 口径）
     try {
@@ -682,11 +987,9 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
     if (!files || !Array.isArray(files) || files.length === 0) return [];
 
     const fileSet = new Set(files);
-    // B6：一次 getIndex 读盘，内存过滤 active/in_review 两状态（原各调一次 = 两次全量读 index）
-    const snapshots = await this.fileStore.getIndex();
-    const activeWorkUnits = snapshots.filter(
-      s => s.id !== id && (s.status === 'active' || s.status === 'in_review'),
-    );
+    // B6：一次有界摘要查询，内存过滤 active/in_review 两状态（不重组历史）
+    const { items: snapshots } = await this.workUnitStore.querySummaries({ statuses: ['active', 'in_review'] });
+    const activeWorkUnits = snapshots.filter(s => s.id !== id);
 
     const conflicts: string[] = [];
     for (const wu of activeWorkUnits) {
@@ -698,6 +1001,125 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
       if (hasOverlap) conflicts.push(wu.id);
     }
     return conflicts;
+  }
+
+  private async channelMemberRoles(channelId: string | null): Promise<readonly string[] | null> {
+    if (!channelId) return null;
+    try {
+      const channels = await workUnitPort('channel');
+      const channel = await channels.get(channelId);
+      const raw = channel?.members;
+      if (!raw) return null;
+      const parsed: unknown = JSON.parse(raw);
+      return Array.isArray(parsed)
+        ? parsed.filter((value): value is string => typeof value === 'string')
+        : null;
+    } catch {
+      // 频道端口未装配/查询失败按开放处理（与 claimableView 频道缺省口径一致）。
+      return null;
+    }
+  }
+
+  /**
+   * 队列认领语义口：物理写只经（命名命令）claim 提交，完整保留 mandate 校验、file conflict 检查、
+   * claimAssignment 归属写入、5min 租约与 status_changed 发布；锁内 guard 再校验陈旧/频道/身份防竞态。
+   */
+  async claimForQueue(input: ClaimForQueueInput): Promise<ClaimForQueueResult> {
+    const { workUnitId, instanceId, roleId, expectedUpdatedAt } = input;
+    const wuToClaim = (await this.workUnitStore.getIndex({ id: workUnitId }))[0];
+    if (!wuToClaim) {
+      return { ok: false, code: 'NOT_CLAIMABLE', message: `WorkUnit ${workUnitId} not found` };
+    }
+    assertExecutionMandate(wuToClaim);
+    const conflicts = await this.checkFileConflicts(workUnitId, wuToClaim.metadata);
+    if (conflicts.length > 0) {
+      throw new Error(`File conflict with WorkUnit(s): ${conflicts.join(', ')}`);
+    }
+    if (expectedUpdatedAt !== undefined && wuToClaim.updatedAt !== expectedUpdatedAt) {
+      return { ok: false, code: 'VERSION_CONFLICT', message: 'WorkUnit updatedAt changed' };
+    }
+    if (wuToClaim.status !== 'unassigned') {
+      return {
+        ok: false,
+        code: wuToClaim.status === 'active' ? 'ALREADY_CLAIMED' : 'NOT_CLAIMABLE',
+        message: `WorkUnit ${workUnitId} status is ${wuToClaim.status}`,
+      };
+    }
+    if (!allowsClaimBy(wuToClaim, { claimantId: instanceId, roleId })) {
+      return { ok: false, code: 'ASSIGNEE_MISMATCH', message: 'WorkUnit is designated to another role' };
+    }
+    const channelMembers = hasDesignatedRole(wuToClaim) ? null : await this.channelMemberRoles(wuToClaim.channelId);
+    if (!hasDesignatedRole(wuToClaim) && channelMembers !== null && !channelMembers.includes(roleId)) {
+      return { ok: false, code: 'NOT_CLAIMABLE', message: 'WorkUnit channel excludes this role' };
+    }
+    if (isStaleClaimSleep(wuToClaim.updatedAt, Date.now())) {
+      return { ok: false, code: 'NOT_CLAIMABLE', message: 'WorkUnit is stale' };
+    }
+    const all = (await this.workUnitStore.querySummaries()).items;
+    if (hasUnfinishedDeps(wuToClaim.metadata, buildStatusById(all))) {
+      return { ok: false, code: 'NOT_CLAIMABLE', message: 'WorkUnit has unfinished dependencies' };
+    }
+
+    let claimed = false;
+    try {
+      claimed = await this.commands.execute({
+        type: 'claim', runId: workUnitId,
+        commit: store => store.claimWorkUnit(workUnitId, instanceId, {
+          assignment: claimAssignment({ roleId, instanceId }),
+          timeoutAt: new Date(Date.now() + WU_LEASE_TTL_MS).toISOString(),
+          ...(expectedUpdatedAt !== undefined ? { expectedUpdatedAt } : {}),
+          guard: (snapshot) => {
+            assertExecutionMandate(snapshot);
+            if (!allowsClaimBy(snapshot, { claimantId: instanceId, roleId })) {
+              throw new QueueClaimRejectedError('ASSIGNEE_MISMATCH', 'WorkUnit is designated to another role');
+            }
+            if (!hasDesignatedRole(snapshot) && channelMembers !== null
+              && !channelMembers.includes(roleId)) {
+              throw new QueueClaimRejectedError('NOT_CLAIMABLE', 'WorkUnit channel excludes this role');
+            }
+            if (isStaleClaimSleep(snapshot.updatedAt, Date.now())) {
+              throw new QueueClaimRejectedError('NOT_CLAIMABLE', 'WorkUnit is stale');
+            }
+          },
+        }),
+      });
+    } catch (error) {
+      if (error instanceof WorkQueueFullError) {
+        return { ok: false, code: 'WORK_QUEUE_FULL', message: error.message };
+      }
+      if (error instanceof WorkUnitSnapshotConflictError) {
+        return { ok: false, code: 'VERSION_CONFLICT', message: error.message };
+      }
+      if (error instanceof QueueClaimRejectedError) {
+        return { ok: false, code: error.code, message: error.message };
+      }
+      throw error;
+    }
+    if (!claimed) {
+      const latest = (await this.workUnitStore.getIndex({ id: workUnitId }))[0];
+      if (!latest) return { ok: false, code: 'NOT_CLAIMABLE', message: 'WorkUnit disappeared' };
+      if (expectedUpdatedAt !== undefined && latest.updatedAt !== expectedUpdatedAt) {
+        return { ok: false, code: 'VERSION_CONFLICT', message: 'WorkUnit updatedAt changed' };
+      }
+      if (latest.status !== 'unassigned') {
+        return {
+          ok: false,
+          code: latest.status === 'active' ? 'ALREADY_CLAIMED' : 'NOT_CLAIMABLE',
+          message: `WorkUnit ${workUnitId} status is ${latest.status}`,
+        };
+      }
+      if (!allowsClaimBy(latest, { claimantId: instanceId, roleId })) {
+        return { ok: false, code: 'ASSIGNEE_MISMATCH', message: 'WorkUnit is designated to another role' };
+      }
+      if (isStaleClaimSleep(latest.updatedAt, Date.now())) {
+        return { ok: false, code: 'NOT_CLAIMABLE', message: 'WorkUnit is stale' };
+      }
+      return { ok: false, code: 'NOT_CLAIMABLE', message: 'Claim lost CAS race' };
+    }
+    const wu = (await this.workUnitStore.getIndex({ id: workUnitId }))[0];
+    if (!wu) return { ok: false, code: 'NOT_CLAIMABLE', message: 'WorkUnit disappeared' };
+    await this.publishStatusChanged(wu);
+    return { ok: true, workUnit: wu };
   }
 
   /**
@@ -715,7 +1137,7 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
     logger.info(`[WorkUnit] Claiming WorkUnit: ${id} by agent ${agentId}`);
 
     // Read current state
-    const wuToClaim = (await this.fileStore.getIndex({ id }))[0];
+    const wuToClaim = (await this.workUnitStore.getIndex({ id }))[0];
     if (!wuToClaim) throw new Error('WorkUnit not found');
     assertExecutionMandate(wuToClaim);
 
@@ -725,14 +1147,18 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
       throw new Error(`File conflict with WorkUnit(s): ${conflicts.join(', ')}`);
     }
 
-    // 认领方是运行实例时取其 roleId 冗余快照到 WU（实例回收后展示层仍能解析角色名）；
-    // 人工 REST 认领 agentId=用户 id，getState 落空 → null（回退短 UUID，与既有表现一致）
-    const assigneeRoleId = (await this.fileStore.getState(agentId))?.roleId ?? null;
+    // M5-1：认领方是运行实例时取其实例 roleId，分别落角色归属与实例归属；
+    // 人工 REST 认领 agentId=用户 id，getState 落空 → 只写角色别名，不伪造实例归属。
+    const claimantState = await (await workUnitPort('agentStates')).get(agentId);
+    const assignment = claimAssignmentForClaimant({
+      claimantId: agentId,
+      isInstance: claimantState !== null,
+      instanceRoleId: claimantState?.roleId ?? null,
+    });
 
-    // B6 指名预检：mention 指名单只许被指名角色（其实例 roleId 命中）或同 id 认领方认领——
-    // 此前可见性只靠 AgentLoop.observe 过滤，REST 人工认领能抢走指名单
-    if (wuToClaim.assigneeId && wuToClaim.assigneeId !== agentId && wuToClaim.assigneeId !== assigneeRoleId) {
-      throw new Error(`Claim failed: already assigned to ${wuToClaim.assigneeId}`);
+    // B6 指名预检统一走 assignment-identity：只看角色归属，不因实例字段拒绝
+    if (!allowsClaimBy(wuToClaim, { claimantId: agentId, roleId: assignment.assigneeRoleId })) {
+      throw new Error(`Claim failed: already assigned to ${assignedRoleId(wuToClaim) ?? wuToClaim.assigneeId}`);
     }
 
     // Use flock-based claim
@@ -743,17 +1169,20 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
     // 持有期间由 loop 30s 心跳经 refreshWorkUnitLease 推前（agents/loop/lease-heartbeat）。
     // 2026-09 性能治理：timeoutAt 随 claim 锁内一次写入，不再二次 flock + updated 事件。
     const timeoutAt = new Date(Date.now() + WU_LEASE_TTL_MS);
-    const claimed = await this.fileStore.claimWorkUnit(id, agentId, {
-      assigneeRoleId,
-      timeoutAt: timeoutAt.toISOString(),
-      guard: assertExecutionMandate,
+    const claimed = await this.commands.execute({
+      type: 'claim', runId: id,
+      commit: store => store.claimWorkUnit(id, agentId, {
+        assignment,
+        timeoutAt: timeoutAt.toISOString(),
+        guard: assertExecutionMandate,
+      }),
     });
     if (!claimed) {
       throw new Error('Claim failed');
     }
 
     // Re-read after claim
-    const wu = (await this.fileStore.getIndex({ id }))[0];
+    const wu = (await this.workUnitStore.getIndex({ id }))[0];
     if (!wu) throw new Error('WorkUnit not found');
 
     // 认领即状态变化（unassigned → active）：补发 status_changed（WU 列表实时刷新/接力订阅消费）
@@ -765,15 +1194,14 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
    * Unclaim a WorkUnit. Resets to unassigned state.
    */
   async unclaim(id: string): Promise<WorkUnitData> {
-    const existing = (await this.fileStore.getIndex({ id }))[0];
+    const existing = (await this.workUnitStore.getIndex({ id }))[0];
     if (!existing) throw new Error(`WorkUnit not found: ${id}`);
 
     const now = new Date();
     const updated: WorkUnitSnapshot = {
       ...existing,
       ...cancelUnresolvedAssignments(existing, now.toISOString()),
-      assigneeId: null,
-      assigneeRoleId: null,  // 释放连带清认领快照（事件 data 是全量快照，rebuild 自动一致）
+      ...clearedAssignment(),
       status: 'unassigned',
       claimedAt: null,
       updatedAt: now.toISOString(),
@@ -785,7 +1213,10 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
       timestamp: now.toISOString(),
       data: updated as unknown as Record<string, unknown>,
     };
-    await this.fileStore.commitSnapshot(event, updated);
+    await this.commands.execute({
+      type: 'claim', runId: id,
+      commit: store => store.commitSnapshot(event, updated),
+    });
 
     // 释放回池（→ unassigned）同样发 status_changed（列表实时刷新/重新派工可见）
     await this.publishStatusChanged(updated);
@@ -800,6 +1231,11 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
    */
   async publishStatusChanged(snapshot: WorkUnitSnapshot, previousStatus?: string): Promise<void> {
     try {
+      const pending = (await this.workUnitStore.runStates.read(snapshot.id))?.outbox.some(entry => !entry.processedAt);
+      if (pending) {
+        await dispatchRunOutbox(snapshot.id, this.workUnitStore);
+        return;
+      }
       const claimable = await this.resolveEventClaimable(snapshot);
       eventBus.publish('workunit.status_changed', {
         workunit: { ...snapshotToData(snapshot), claimable },
@@ -841,7 +1277,7 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
    * Skips if parent doesn't exist.
    */
   async aggregateParentStatus(childId: string): Promise<void> {
-    const snapshots = await this.fileStore.getIndex();
+    const { items: snapshots } = await this.workUnitStore.querySummaries();
     const child = snapshots.find(s => s.id === childId);
     if (!child?.parentId) return;
 
@@ -852,8 +1288,10 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
     const newStatus = this.computeAggregatedStatus(siblings.map(s => s.status));
     if (!newStatus) return;
 
-    const parent = snapshots.find(s => s.id === child.parentId);
-    if (!parent || parent.status === newStatus) return;
+    const parentSummary = snapshots.find(s => s.id === child.parentId);
+    if (!parentSummary || parentSummary.status === newStatus) return;
+    const parent = (await this.workUnitStore.getIndex({ id: parentSummary.id }))[0];
+    if (!parent || parent.status !== parentSummary.status) return;
 
     // #126（T4）：pending = 待确认人闸，只能人工确认（pending→unassigned）解除，
     // 子单聚合不覆盖（否则子单 active 会顶掉人闸）。
@@ -876,7 +1314,10 @@ export class WorkUnitCrudService implements WorkUnitRepository, WorkUnitLifecycl
       timestamp: now,
       data: updatedParent as unknown as Record<string, unknown>,
     };
-    await this.fileStore.commitSnapshot(event, updatedParent);
+    await this.commands.execute({
+      type: 'transition', runId: updatedParent.id,
+      commit: store => store.commitSnapshot(event, updatedParent),
+    });
 
     // 聚合翻状态同样发 status_changed（列表实时刷新/评审触发消费，与 unclaim 等路径同口径）
     await this.publishStatusChanged(updatedParent);

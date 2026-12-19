@@ -169,6 +169,31 @@ describe('FileStoreBase（直接单元测试）', () => {
     it('readJsonl 文件不存在返回空数组', async () => {
       expect(await store.readJsonl(path.join(tmpDir, 'nope.jsonl'))).toEqual([]);
     });
+
+    it('appendJsonlDurable：截断未提交尾部后追加并触发 afterAppend，水位未对齐时拒绝写入', async () => {
+      const fp = path.join(tmpDir, 'sub', 'durable.jsonl');
+      const first = await store.appendJsonlDurable(fp, '{"id":"a"}\n', { committedOffset: 0 });
+      expect(first).toEqual({ startOffset: 0, endOffset: 11 });
+      fs.appendFileSync(fp, '{"id":"uncommitted","sta');
+
+      const hooked: string[] = [];
+      const second = await store.appendJsonlDurable(fp, '{"id":"b"}\n', {
+        committedOffset: first.endOffset,
+        hooks: { afterAppend: p => { hooked.push(p); } },
+      });
+      expect(second).toEqual({ startOffset: 11, endOffset: 22 });
+      expect(hooked).toEqual([fp]);
+      expect(fs.readFileSync(fp, 'utf8')).toBe('{"id":"a"}\n{"id":"b"}\n');
+      expect(fs.statSync(fp).mode & 0o777).toBe(0o600);
+
+      await expect(store.appendJsonlDurable(fp, '{"id":"c"}\n', { committedOffset: 12 }))
+        .rejects.toMatchObject({ code: 'EINVAL' });
+      await expect(store.appendJsonlDurable(fp, '{"id":"c"}\n', { committedOffset: 99 }))
+        .rejects.toMatchObject({ code: 'EINVAL' });
+      await expect(store.appendJsonlDurable(fp, '{"id":"c"}\n', {} as never))
+        .rejects.toThrow(/committedOffset/);
+      expect(fs.readFileSync(fp, 'utf8')).toBe('{"id":"a"}\n{"id":"b"}\n');
+    });
   });
 
   // ═══ ensureDir ═══

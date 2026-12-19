@@ -2,18 +2,23 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { FileStore, WorkUnitMetadataRepository, type WorkUnitSnapshot } from '@dommaker/studio-shared';
+import { getWorkUnitStore, initStore } from '../../../core/store.js';
+import type { WorkUnitStore } from '../persistence.js';
 import { ExecutionJournal } from '../execution-journal.js';
 import { TraceLink } from '../trace-link.js';
 import { snapshotToData } from '../workunit-crud.js';
+import { parseSnapshotMetadata } from '../run-partitions.js';
+import { WorkUnitMetadataRepository } from '../persistence/metadata-repository.js';
+import type { WorkUnitSnapshot } from '../persistence-types.js';
 
 let tmpDir: string;
-let store: FileStore;
+let store: WorkUnitStore;
 let repository: WorkUnitMetadataRepository;
 
 beforeEach(() => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'execution-journal-'));
-  store = new FileStore(tmpDir);
+  initStore(tmpDir);
+  store = getWorkUnitStore();
   repository = new WorkUnitMetadataRepository(store);
 });
 
@@ -46,6 +51,13 @@ function recordInput(snapshot: WorkUnitSnapshot) {
 }
 
 describe('ExecutionJournal.recordStepResult', () => {
+  it('缺省经 getWorkUnitStore 创建内部 metadata repository', async () => {
+    const snapshot = await createWu();
+    const result = await new ExecutionJournal().cancelUnresolved(snapshot.id);
+    expect(result?.id).toBe(snapshot.id);
+    expect(result?.assignments).toEqual([]);
+  });
+
   it('在锁内重计步数并合并非本步字段，不丢并发 TraceLink 写入', async () => {
     const snapshot = await createWu({ stepCount: 1, pendingReplies: ['old'], keep: true });
     const journal = new ExecutionJournal(repository);
@@ -57,22 +69,28 @@ describe('ExecutionJournal.recordStepResult', () => {
     ]);
 
     const [current] = await store.getIndex({ id: snapshot.id });
-    const metadata = JSON.parse(current.metadata!);
+    const metadata = parseSnapshotMetadata(current);
     expect(metadata.stepCount).toBe(2);
     expect(metadata.traceId).toBe('trace-new');
     expect(metadata.keep).toBe(true);
     expect(metadata.pendingReplies).toBeUndefined();
     expect(metadata.progressLog).toHaveLength(1);
+    // M5-3：公开 progressLog 是由 StepRecord 派生的投影，原始 metadata 不再存第二份副本。
+    const rawMeta = JSON.parse(current.metadata ?? '{}') as Record<string, unknown>;
+    expect(rawMeta.progressLog).toBeUndefined();
+    expect(rawMeta.sessionSummary).toBeUndefined();
+    expect(current.stepRecords?.[0]).toMatchObject({ assignmentId: 'legacy-assignment:wu-1:1', step: 2 });
   });
 
-  it('WU 不存在时返回 null 且不追加执行事件', async () => {
+  it('WU 不存在时返回 null 且不写 state.json', async () => {
     const snapshot = await createWu();
-    const before = fs.readFileSync(path.join(tmpDir, 'workunits/events.jsonl'), 'utf8');
+    const before = fs.readFileSync(path.join(tmpDir, 'workunits/runs', snapshot.id, 'state.json'), 'utf8');
     const result = await new ExecutionJournal(repository).recordStepResult({
       ...recordInput(snapshot),
       wu: { ...snapshotToData(snapshot), id: 'missing' },
     });
     expect(result).toBeNull();
-    expect(fs.readFileSync(path.join(tmpDir, 'workunits/events.jsonl'), 'utf8')).toBe(before);
+    expect(fs.existsSync(path.join(tmpDir, 'workunits/runs/missing/state.json'))).toBe(false);
+    expect(fs.readFileSync(path.join(tmpDir, 'workunits/runs', snapshot.id, 'state.json'), 'utf8')).toBe(before);
   });
 });

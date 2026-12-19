@@ -2,15 +2,17 @@
 // 覆盖：三种 kind 同池共存、waitingSince 缺失回退 updatedAt、通知面按 userId 隔离。
 import { describe, it, expect, vi } from 'vitest';
 import fs from 'node:fs';
+import path from 'node:path';
 import { FileStore } from '@dommaker/studio-shared';
 import { NotificationService } from '../../notifications/index.js';
-import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { WorkUnitService, workUnitSnapshotReader } from '../../workunit/index.js';
 import { ActionCenterService } from '../action-center.service.js';
+import { getChannelMessageStore, getWorkUnitStore } from '../../../core/store.js';
 
 describe('ActionCenterService（#468）', () => {
   it('waitingSince 缺失时 since 回退 updatedAt', async () => {
     const fileStore = new FileStore();
-    const wuService = new WorkUnitService(fileStore);
+    const wuService = new WorkUnitService();
     await wuService.create({
       type: 'task', scope: '无 waitingSince 的挂起', status: 'blocked',
       metadata: { waitingForInput: true },
@@ -37,51 +39,52 @@ describe('ActionCenterService（#468）', () => {
 
   it('PERF-07：只做 blocked/in_review/pending 过滤读穿，不做全量或 per-WU 聚合读取', async () => {
     const fileStore = new FileStore();
-    const wuService = new WorkUnitService(fileStore);
+    const wuService = new WorkUnitService();
     const blocked = await wuService.create({ type: 'task', scope: '挂起', status: 'blocked', metadata: { waitingForInput: true } });
     const review = await wuService.create({ type: 'analysis', scope: '验收', status: 'in_review' });
     const pending = await wuService.create({ type: 'task', scope: '确认', status: 'pending' });
-    const getIndex = vi.spyOn(fileStore, 'getIndex');
-    const listCurrentSnapshots = vi.spyOn(fileStore, 'listCurrentSnapshots');
+    const reader = await workUnitSnapshotReader();
+    const list = vi.spyOn(reader, 'list');
+    const listSummaries = vi.spyOn(reader, 'listSummaries');
+    const listCurrent = vi.spyOn(reader, 'listCurrent');
 
     const { stateItems } = await new ActionCenterService(fileStore).getActionCenter('local');
 
-    expect(getIndex.mock.calls).toEqual([
+    expect(listSummaries.mock.calls).toEqual([
       [{ statuses: ['blocked', 'in_review', 'pending'] }],
     ]);
-    expect(listCurrentSnapshots).not.toHaveBeenCalled();
+    expect(list).not.toHaveBeenCalled();
+    expect(listCurrent).not.toHaveBeenCalled();
     expect(stateItems.filter(item => [blocked.id, review.id, pending.id].includes(item.wuId)).map(item => item.kind).sort()).toEqual(['confirm', 'reply', 'review']);
   });
 
   it('PERF-07：并发 Action Center 共享过滤读穿，派生互不影响', async () => {
     const fileStore = new FileStore();
-    const wuService = new WorkUnitService(fileStore);
+    const wuService = new WorkUnitService();
     const blocked = await wuService.create({ type: 'task', scope: '挂起', status: 'blocked', metadata: { waitingForInput: true } });
     const review = await wuService.create({ type: 'analysis', scope: '验收', status: 'in_review' });
     const pending = await wuService.create({ type: 'task', scope: '确认', status: 'pending' });
-    const getIndex = vi.spyOn(fileStore, 'getIndex');
-    const listCurrentSnapshots = vi.spyOn(fileStore, 'listCurrentSnapshots');
+    const reader = await workUnitSnapshotReader();
+    const list = vi.spyOn(reader, 'list');
+    const listSummaries = vi.spyOn(reader, 'listSummaries');
+    const listCurrent = vi.spyOn(reader, 'listCurrent');
     const originalRead = fs.promises.readFile.bind(fs.promises);
-    const originalStat = fs.promises.stat.bind(fs.promises);
-    let indexReads = 0;
-    let indexStats = 0;
+    let stateReads = 0;
+    const scanSpy = vi.spyOn(getWorkUnitStore().runStates, 'scan');
     vi.spyOn(fs.promises, 'readFile').mockImplementation((async (file: fs.PathLike | fs.promises.FileHandle, options?: unknown) => {
-      if (String(file).endsWith('workunits/index.json')) indexReads++;
+      if (String(file).includes(`${path.sep}workunits${path.sep}runs${path.sep}`) && String(file).endsWith('state.json')) stateReads++;
       return originalRead(file as fs.PathLike, options as { encoding?: BufferEncoding | null });
     }) as typeof fs.promises.readFile);
-    vi.spyOn(fs.promises, 'stat').mockImplementation((async (file: fs.PathLike, options?: unknown) => {
-      if (String(file).endsWith('workunits/index.json')) indexStats++;
-      return originalStat(file, options as never);
-    }) as typeof fs.promises.stat);
     const service = new ActionCenterService(fileStore);
 
     const results = await Promise.all(Array.from({ length: 10 }, () => service.getActionCenter('local')));
 
-    expect(getIndex).toHaveBeenCalledTimes(10);
-    expect(getIndex.mock.calls.every(([filter]) => filter && Object.keys(filter).length === 1 && 'statuses' in filter)).toBe(true);
-    expect(indexStats).toBe(10);
-    expect(indexReads).toBe(1);
-    expect(listCurrentSnapshots).not.toHaveBeenCalled();
+    expect(listSummaries).toHaveBeenCalledTimes(10);
+    expect(listSummaries.mock.calls.every(([filter]) => filter && Object.keys(filter).length === 1 && 'statuses' in filter)).toBe(true);
+    expect(list).not.toHaveBeenCalled();
+    expect(stateReads).toBe(0);
+    expect(scanSpy).not.toHaveBeenCalled();
+    expect(listCurrent).not.toHaveBeenCalled();
     for (const result of results) {
       expect(result.stateItems.filter(item => [blocked.id, review.id, pending.id].includes(item.wuId)).map(item => item.kind).sort()).toEqual(['confirm', 'reply', 'review']);
     }
@@ -111,16 +114,16 @@ describe('ActionCenterService（#468）', () => {
 
     it('reply 项带 messageId = 该 WU 最新非人类消息（人类插话/他 WU 消息不抢锚点）', async () => {
       const fileStore = new FileStore();
-      const wuService = new WorkUnitService(fileStore);
+      const wuService = new WorkUnitService();
       const wu = await wuService.create({
         type: 'task', scope: '挂起单', channelId: 'ch-d2-1', status: 'blocked',
         metadata: { waitingForInput: true, waitingQuestion: '选哪个方案？' },
       });
-      await fileStore.appendMessage('ch-d2-1', msg('m-old', 'ch-d2-1', wu.id, 'agent', '2026-09-09T08:00:00Z'));
-      await fileStore.appendMessage('ch-d2-1', msg('m-question', 'ch-d2-1', wu.id, 'agent', '2026-09-09T09:00:00Z'));
+      await getChannelMessageStore().appendMessage('ch-d2-1', msg('m-old', 'ch-d2-1', wu.id, 'agent', '2026-09-09T08:00:00Z'));
+      await getChannelMessageStore().appendMessage('ch-d2-1', msg('m-question', 'ch-d2-1', wu.id, 'agent', '2026-09-09T09:00:00Z'));
       // 人类插话更晚但不作锚点；他 WU 的消息也不算
-      await fileStore.appendMessage('ch-d2-1', msg('m-human', 'ch-d2-1', wu.id, 'human', '2026-09-09T10:00:00Z'));
-      await fileStore.appendMessage('ch-d2-1', msg('m-other-wu', 'ch-d2-1', 'wu-other', 'agent', '2026-09-09T11:00:00Z'));
+      await getChannelMessageStore().appendMessage('ch-d2-1', msg('m-human', 'ch-d2-1', wu.id, 'human', '2026-09-09T10:00:00Z'));
+      await getChannelMessageStore().appendMessage('ch-d2-1', msg('m-other-wu', 'ch-d2-1', 'wu-other', 'agent', '2026-09-09T11:00:00Z'));
 
       const { stateItems } = await new ActionCenterService(fileStore).getActionCenter('local');
 
@@ -131,7 +134,7 @@ describe('ActionCenterService（#468）', () => {
 
     it('fail-closed：频道内无该 WU 消息 → messageId 缺省（其余字段不受影响）', async () => {
       const fileStore = new FileStore();
-      const wuService = new WorkUnitService(fileStore);
+      const wuService = new WorkUnitService();
       const wu = await wuService.create({
         type: 'task', scope: '无消息挂起单', channelId: 'ch-d2-2', status: 'blocked',
         metadata: { waitingForInput: true },
@@ -146,7 +149,7 @@ describe('ActionCenterService（#468）', () => {
 
     it('fail-closed：无 channelId → messageId 缺省', async () => {
       const fileStore = new FileStore();
-      const wuService = new WorkUnitService(fileStore);
+      const wuService = new WorkUnitService();
       const wu = await wuService.create({
         type: 'task', scope: '无频道挂起单', status: 'blocked',
         metadata: { waitingForInput: true },
@@ -161,7 +164,7 @@ describe('ActionCenterService（#468）', () => {
 
     it('review/confirm 项不带 messageId（字段为 reply 专用，additive）', async () => {
       const fileStore = new FileStore();
-      const wuService = new WorkUnitService(fileStore);
+      const wuService = new WorkUnitService();
       const reviewWu = await wuService.create({ type: 'analysis', scope: '待验收单', channelId: 'ch-d2-3', status: 'in_review' });
       const confirmWu = await wuService.create({ type: 'task', scope: '待确认单', channelId: 'ch-d2-3', status: 'pending' });
 
@@ -177,14 +180,14 @@ describe('ActionCenterService（#468）', () => {
 
     it('B2：锚点改 readMessagesTail 谓词倒扫 limit 1，不再全热文件 queryMessages 串行扫', async () => {
       const fileStore = new FileStore();
-      const wuService = new WorkUnitService(fileStore);
+      const wuService = new WorkUnitService();
       const wu = await wuService.create({
         type: 'task', scope: '挂起单', channelId: 'ch-d2-tail', status: 'blocked',
         metadata: { waitingForInput: true, waitingQuestion: '选哪个方案？' },
       });
-      await fileStore.appendMessage('ch-d2-tail', msg('m-tail-q', 'ch-d2-tail', wu.id, 'agent', '2026-09-09T09:00:00Z'));
-      const tailSpy = vi.spyOn(fileStore, 'readMessagesTail');
-      const querySpy = vi.spyOn(fileStore, 'queryMessages');
+      await getChannelMessageStore().appendMessage('ch-d2-tail', msg('m-tail-q', 'ch-d2-tail', wu.id, 'agent', '2026-09-09T09:00:00Z'));
+      const tailSpy = vi.spyOn(getChannelMessageStore(), 'readMessagesTail');
+      const querySpy = vi.spyOn(getChannelMessageStore(), 'queryMessages');
 
       const { stateItems } = await new ActionCenterService(fileStore).getActionCenter('local');
 
@@ -196,21 +199,21 @@ describe('ActionCenterService（#468）', () => {
 
     it('PERF-07：同一 channel version 复用提问锚点，版本推进后重扫', async () => {
       const fileStore = new FileStore();
-      const wuService = new WorkUnitService(fileStore);
+      const wuService = new WorkUnitService();
       const wu = await wuService.create({
         type: 'task', scope: '挂起单', channelId: 'ch-d2-cache', status: 'blocked',
         metadata: { waitingForInput: true, waitingQuestion: '选哪个方案？' },
       });
-      await fileStore.appendMessage('ch-d2-cache', msg('m-cache-q', 'ch-d2-cache', wu.id, 'agent', '2026-09-09T09:00:00Z'));
+      await getChannelMessageStore().appendMessage('ch-d2-cache', msg('m-cache-q', 'ch-d2-cache', wu.id, 'agent', '2026-09-09T09:00:00Z'));
       const service = new ActionCenterService(fileStore);
-      const tailSpy = vi.spyOn(fileStore, 'readMessagesTail');
+      const tailSpy = vi.spyOn(getChannelMessageStore(), 'readMessagesTail');
 
       await service.getActionCenter('local');
       await service.getActionCenter('local');
       const targetCalls = () => tailSpy.mock.calls.filter(([channelId]) => channelId === 'ch-d2-cache').length;
       expect(targetCalls()).toBe(1);
 
-      await fileStore.appendMessage('ch-d2-cache', msg('m-cache-new', 'ch-d2-cache', null, 'human', '2026-09-09T10:00:00Z'));
+      await getChannelMessageStore().appendMessage('ch-d2-cache', msg('m-cache-new', 'ch-d2-cache', null, 'human', '2026-09-09T10:00:00Z'));
       await service.getActionCenter('local');
       expect(targetCalls()).toBe(2);
     });
@@ -218,7 +221,7 @@ describe('ActionCenterService（#468）', () => {
     // 70 个 WU 建单 + 69 个 close + 两轮全量派生：本机 ~7s，5s 默认超时不够
     it('PERF-07：waitingMessageCache 有界且完结清理，不影响全部 stateItems', { timeout: 30_000 }, async () => {
       const fileStore = new FileStore();
-      const wuService = new WorkUnitService(fileStore);
+      const wuService = new WorkUnitService();
       const service = new ActionCenterService(fileStore);
       const created = [];
       for (let i = 0; i < 70; i++) {

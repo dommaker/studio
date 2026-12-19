@@ -14,9 +14,13 @@
  *  7. 重复：同（父 WU, 目标 profile）不存在未完结（非 done/closed）子 WU；
  *  8. 预算：checkTreeBudget() —— P1 留桩（TODO §4.3 P2 接通）。
  */
+import { assignmentMatchesRole } from './assignment-identity.js';
 import * as os from 'os';
 import * as path from 'path';
-import { FileStore, parseChannels, type AgentProfileData } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
+import { parseChannels } from '../../core/persistence/string-array-codec.js';
+import { getWorkUnitStore } from '../../core/store.js';
+import { workUnitPort, type WorkUnitAgentProfile } from './workunit-ports.js';
 import type { WorkUnitMetadata } from './workunit.types.js';
 import type { WorkUnitData } from './workunit-crud.js';
 import { parseWuMetadata } from './wu-metadata.js';
@@ -63,7 +67,7 @@ export interface DelegationCheckInput {
   /** 父 WU（DELEGATE 所在的当前 WU） */
   parent: WorkUnitData;
   /** 派出方 profile（当前 loop 的角色） */
-  delegator: AgentProfileData;
+  delegator: WorkUnitAgentProfile;
   /** DELEGATE 协议中的目标 profile 名 */
   targetName: string;
 }
@@ -73,7 +77,7 @@ export interface DelegationCheckResult {
   /** 拒绝原因（人类可读，进入 NEED_INPUT 卡片） */
   reason?: string;
   /** 通过时解析出的目标 profile */
-  target?: AgentProfileData;
+  target?: WorkUnitAgentProfile;
 }
 
 /** §4.3 树级 token 预算上限 */
@@ -87,9 +91,9 @@ export const TREE_TOKEN_BUDGET = 400_000;
  */
 export async function checkTreeBudget(
   rootId: string,
-  fileStore: FileStore,
+  _fileStore: FileStore,
 ): Promise<{ pass: boolean; reason?: string; treeTotal: number }> {
-  const snapshots = await fileStore.getIndex();
+  const snapshots = await getWorkUnitStore().listBoundedSnapshots();
   const treeWuIds = new Set<string>([rootId]);
   for (const s of snapshots) {
     const collab = readCollab(s.metadata);
@@ -124,7 +128,7 @@ export async function checkDelegation(input: DelegationCheckInput): Promise<Dele
   const { fileStore, parent, delegator, targetName } = input;
 
   // 1. 目标 profile 存在且 active
-  const activeProfiles = await fileStore.listProfiles({ status: 'active' });
+  const activeProfiles = await (await workUnitPort('agentProfiles')).list({ status: 'active' });
   const target = activeProfiles.find(p => p.name === targetName) ?? null;
   if (!target) {
     return { pass: false, reason: `目标 @${targetName} 不存在或未激活` };
@@ -132,7 +136,7 @@ export async function checkDelegation(input: DelegationCheckInput): Promise<Dele
 
   // 1b. 频道成员约束（members 为空 = 无可委派成员，不回退全量 active profile）
   if (parent.channelId) {
-    const channel = await fileStore.getChannel(parent.channelId);
+    const channel = await (await workUnitPort('channel')).get(parent.channelId);
     const memberIds = parseChannels(channel?.members);
     if (!memberIds.includes(target.id)) {
       return { pass: false, reason: `目标 @${targetName} 不是本频道成员` };
@@ -157,7 +161,7 @@ export async function checkDelegation(input: DelegationCheckInput): Promise<Dele
     return { pass: false, reason: `本任务委派次数已达上限（${MAX_DELEGATIONS_PER_PARENT}）` };
   }
 
-  const snapshots = await fileStore.getIndex();
+  const snapshots = await getWorkUnitStore().listBoundedSnapshots();
 
   // 5. 树规模上限（按 rootId 计数，含根自身）
   const treeSize = snapshots.filter(s =>
@@ -173,11 +177,11 @@ export async function checkDelegation(input: DelegationCheckInput): Promise<Dele
   }
 
   // 7. 重复委派：同（父, 目标）存在未完结子 WU
-  //    注：claim 后 assigneeId 被改写为 instance id（§1.2-b），故同时比对 collab.chain 末位（profile id）
+  //    注：归属判定统一走 assignment-identity（角色不因实例字段丢失）
   const duplicate = snapshots.some(s => {
     if (s.parentId !== parent.id) return false;
     if (s.status === 'done' || s.status === 'closed') return false;
-    if (s.assigneeId === target.id) return true;
+    if (assignmentMatchesRole(s, target.id)) return true;
     const childChain = readCollab(s.metadata)?.chain;
     return Array.isArray(childChain) && childChain[childChain.length - 1] === target.id;
   });

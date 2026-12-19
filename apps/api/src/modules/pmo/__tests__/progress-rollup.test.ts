@@ -21,15 +21,18 @@ import { initPmoProgressRollup, syncProjectProgress, syncProjectProgressByReqId,
 import { projectService, PROJECT_STATUS, type ProjectData } from '../project.service.js';
 import { RequirementService } from '../../requirements/requirement.service.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { ExecutionJournal } from '../../workunit/index.js';
+import { getChannelMessageStore, initStore, resetStoreForTesting } from '../../../core/store.js';
 
-/** 三层证据齐全的 metadata（l1 自动验证 / l2 agent 评审 / l3 人工确认） */
+/** 三层证据齐全的 metadata（l1 自动验证 / l2 agent 评审 / l3 人工确认 + #768 清理哨兵） */
 const att = (kind: string) => ({ verdict: 'approved', by: 'x', at: '2026-07-29T00:30:00Z', kind });
 const fullEvidence = {
   mergeReceipt: {
     id: 'merge-1', merged: true, mergedAt: '2026-07-29T00:45:00Z',
     mergeCommit: 'c0ffee1234567890', targetBranch: 'PMO-1',
-    verification: { status: 'passed', ran: ['pnpm test'] },
+    verification: { status: 'passed', ran: ['test', 'typecheck', 'lint'] },
   },
+  mergeCleanedAt: '2026-07-29T00:50:00Z', // #768：清理哨兵是交付证据的一部分，历史夹具显式补齐
   attestations: { l1: att('verify'), l2: att('agent-review'), l3: att('human-confirm') },
 };
 
@@ -49,12 +52,13 @@ async function createRealProject(): Promise<ProjectData> {
 
 beforeEach(() => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pmo-rollup-test-'));
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   reqService = new RequirementService(fileStore);
   wuService = new WorkUnitService(fileStore);
 });
 
 afterEach(async () => {
+  resetStoreForTesting();
   fs.rmSync(tmpDir, { recursive: true, force: true });
   for (const id of createdProjectIds.splice(0)) {
     // delete 仅允许 pending/cancelled —— 先复位再删
@@ -107,6 +111,40 @@ describe('syncProjectProgress（B3a 进度回写）', () => {
     expect(after!.completedAt).toBeFalsy();
   });
 
+  it('#768：代码 WU 缺 mergeCleanedAt → 证据缺口置 in_review，不翻 completed', async () => {
+    const project = await createRealProject();
+    const req = await reqService.create({ title: '需求', projectId: project.id });
+    const { mergeCleanedAt: _dropped, ...noCleanup } = fullEvidence;
+    await wuService.create({ scope: 'w1', type: 'task', status: 'done', reqId: req.id, metadata: noCleanup });
+
+    await syncProjectProgress(project.id, fileStore);
+
+    const after = await projectService.get(project.id);
+    expect(after!.status).toBe(PROJECT_STATUS.IN_REVIEW);
+    expect(after!.completedAt).toBeFalsy();
+  });
+
+  it('#768：receipt 目标 ≠ 项目当前腿分支（PMO 分支记录陈旧）→ 不翻 completed', async () => {
+    const project = await createRealProject();
+    await projectService.update(project.id, { gitBranch: 'PMO-current' });
+    const req = await reqService.create({ title: '需求', projectId: project.id });
+    // 任务记录与 receipt 一致（都是旧分支），但项目当前腿已是 PMO-current
+    await wuService.create({
+      scope: 'w1', type: 'task', status: 'done', reqId: req.id,
+      metadata: {
+        ...fullEvidence,
+        pmoBranch: 'PMO-old',
+        mergeReceipt: { ...fullEvidence.mergeReceipt, targetBranch: 'PMO-old' },
+      },
+    });
+
+    await syncProjectProgress(project.id, fileStore);
+
+    const after = await projectService.get(project.id);
+    expect(after!.status).toBe(PROJECT_STATUS.IN_REVIEW);
+    expect(after!.completedAt).toBeFalsy();
+  });
+
   it('active 项目全部完结但证据缺口 → 同样置 in_review', async () => {
     const project = await createRealProject();
     await projectService.update(project.id, { status: PROJECT_STATUS.ACTIVE });
@@ -129,7 +167,12 @@ describe('syncProjectProgress（B3a 进度回写）', () => {
     expect((await projectService.get(project.id))!.status).toBe(PROJECT_STATUS.IN_REVIEW);
 
     // 测试经显式同步验证证据补齐后的对账纠偏
-    await wuService.update(wu.id, { metadata: fullEvidence });
+    await new ExecutionJournal().recordStepResult({
+      wu: (await wuService.getById(wu.id))!, metadata: {}, action: 'progress',
+      result: { action: 'progress', summary: 'seed evidence', metadataUpdates: fullEvidence },
+      guardUpdates: {}, freshnessUpdates: {},
+      bookkeeping: { stepCount: 1, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
+    });
     await syncProjectProgress(project.id, fileStore);
 
     const after = await projectService.get(project.id);
@@ -568,7 +611,7 @@ describe('#469 完成/验收感知出声（completed/in_review 翻转 → 频道
     const after = await projectService.get(project.id);
     expect(after!.status).toBe(PROJECT_STATUS.COMPLETED);
 
-    const msgs = await fileStore.queryMessages('ch-469', {});
+    const msgs = await getChannelMessageStore().queryMessages('ch-469', {});
     expect(msgs).toHaveLength(1);
     expect(msgs[0].content).toContain(after!.pmoNumber);
     expect(msgs[0].content).toContain('completed');
@@ -592,7 +635,7 @@ describe('#469 完成/验收感知出声（completed/in_review 翻转 → 频道
     await syncProjectProgress(project.id, fileStore);
 
     expect((await projectService.get(project.id))!.status).toBe(PROJECT_STATUS.IN_REVIEW);
-    const msgs = await fileStore.queryMessages('ch-469b', {});
+    const msgs = await getChannelMessageStore().queryMessages('ch-469b', {});
     expect(msgs).toHaveLength(1);
     expect(msgs[0].content).toContain('in_review');
   });

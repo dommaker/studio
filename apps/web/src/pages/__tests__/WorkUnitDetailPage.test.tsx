@@ -1,6 +1,6 @@
 // Contract test: WorkUnitDetailPage — /workunits/:id（#396 重构：四站 stepper + 左右分栏 + ExecutionFlow + Token 图表化）
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import React from 'react';
 
 vi.mock('react', async () => {
@@ -79,13 +79,12 @@ vi.mock('../../api/sseHooks', () => ({
   useSseContext: () => ({ onEvent: () => () => {}, onReconnect: () => () => {} }),
 }));
 
-// #545：gateWriter 的 store 双写落点在模块级测试单点覆盖；本文件 stub 掉两个 store，
-// 防真实 markSuggestionsDirty 防抖定时器跨测悬挂（API 透传 + onUpdated 直替仍走真实 gateWriter）
+// #545：gateWriter 的 store 双写落点在模块级测试单点覆盖；本文件 stub 掉 channelWorkStore，
+// 防真实 markSuggestionsDirty 防抖定时器跨测悬挂（M4 起 workunitStore 用真实实例——整页详情
+// 与抽屉同消费 detailById，页面行为依赖真实 store 的 REST 打底 + SSE 快照语义）；
+// workunitStore 的 API 面经上方 workunitApi mock 收口
 vi.mock('../../stores/channelWorkStore', () => ({
   useChannelWorkStore: { getState: () => ({ applyWorkunitSnapshot: vi.fn(), markSuggestionsDirty: vi.fn() }) },
-}));
-vi.mock('../../stores/workunitStore', () => ({
-  useWorkUnitStore: { getState: () => ({ applyWorkunitEvent: vi.fn() }) },
 }));
 
 // #174: TranscriptViewer 桩（组件自身契约在 __tests__/TranscriptViewer.test.tsx 覆盖）
@@ -97,11 +96,13 @@ vi.mock('../../components/workunit/TranscriptViewer', () => ({
 import { WorkUnitDetailPage } from '../WorkUnitDetailPage';
 import { formatShortTime } from '../../utils/datetime';
 import { useRosterStore } from '../../stores/rosterStore';
+import { useWorkUnitStore } from '../../stores/workunitStore';
 
+// M2：fixtures 提供 typed 公开读模型分区（task/approval/delivery/analysis/waiting），
+// 与 REST/SSE snapshotToData 投影同形；metadata 字段不再承载展示数据。
 const baseWu = {
   id: 'wu-1',
   parentId: null,
-  dependsOn: '',
   type: 'task',
   scope: '实现登录功能',
   assigneeId: 'inst-abcdefgh1234',
@@ -111,20 +112,22 @@ const baseWu = {
   timeoutAt: null,
   channelId: 'ch-1',
   reqId: 'REQ-0042',
-  metadata: JSON.stringify({
-    title: '登录功能开发',
-    pmoId: 'proj-1',
+  metadata: null,
+  task: { title: '登录功能开发', pmoId: 'proj-1', fogId: null },
+  approval: {
     attestations: {
       l1: { verdict: 'approved', by: 'profile-aaa', at: '2026-07-30T10:00:00Z', kind: 'verify' },
       l2: { verdict: 'approved', by: 'profile-bbb', at: '2026-07-30T11:00:00Z', kind: 'agent-review', summary: 'LGTM' },
       l3: { verdict: 'approved', by: 'human-ccc', at: '2026-07-30T12:00:00Z', kind: 'human-confirm' },
     },
-  }),
+  },
   createdAt: '2026-07-30T09:00:00Z',
   updatedAt: '2026-07-30T12:00:00Z',
   claimedAt: '2026-07-30T09:30:00Z',
   completedAt: '2026-07-30T12:00:00Z',
 };
+
+const titledTask = (title: string, over: Record<string, unknown> = {}) => ({ title, pmoId: 'proj-1', fogId: null, ...over });
 
 const treeTokenReport = {
   rootId: 'wu-1',
@@ -138,6 +141,9 @@ const treeTokenReport = {
 describe('WorkUnitDetailPage', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    // M4：整页详情消费真实 workunitStore detailById（REST 打底 + SSE 快照同一份）——
+    // 每测重置 detail/fresh 切片与失效防抖簿记（模块级单例），防跨用例串味
+    useWorkUnitStore.getState().__resetForTests();
     // #346：AssigneeLabel 解析面读 rosterStore（模块级单例），每测重置避免 TTL 缓存跨测串味
     useRosterStore.setState({
       profiles: [], agents: [], channels: [],
@@ -183,7 +189,35 @@ describe('WorkUnitDetailPage', () => {
     expect(screen.getByRole('button', { name: '重试' })).toBeDefined();
   });
 
-  it('Header：标题取 metadata.title，含类型 chip / 状态 pill；头栏不再有「Token 开销」按钮（入口挪左栏事实行）', async () => {
+  it('M4：整页详情直接应用全量 SSE detailById 快照——status_changed 就地 upsert，不重新 GET', async () => {
+    render(<WorkUnitDetailPage />);
+    await screen.findByText('登录功能开发');
+    expect(mockWuGet).toHaveBeenCalledTimes(1);
+
+    // SSE 全量快照落地 detailById（路由在 App 级 useWorkUnitStoreSync，此处直驱 store 模拟）
+    act(() => {
+      useWorkUnitStore.getState().applyWorkunitEvent(
+        { ...baseWu, status: 'blocked', completedAt: null, waiting: { waitingForInput: true, waitingQuestion: '用 OAuth 吗？' } },
+        { insertIfMissing: false },
+      );
+    });
+    // 快照直替：挂起 chip 即时出现，且不发新的 GET
+    expect(await screen.findByText('挂起等待输入')).toBeDefined();
+    expect(screen.getAllByText('阻塞').length).toBeGreaterThan(0);
+    expect(mockWuGet).toHaveBeenCalledTimes(1);
+  });
+
+  it('M4：workunit:removed 经 store 置 notFound——整页详情即时出清理友好态（不等 REST 404）', async () => {
+    render(<WorkUnitDetailPage />);
+    await screen.findByText('登录功能开发');
+    act(() => {
+      useWorkUnitStore.getState().removeWorkunit('wu-1');
+    });
+    expect(await screen.findByText(/该任务不存在或已被清理/)).toBeDefined();
+    expect(mockWuGet).toHaveBeenCalledTimes(1); // 无重拉
+  });
+
+  it('Header：标题取 task.title，含类型 chip / 状态 pill；头栏不再有「Token 开销」按钮（入口挪左栏事实行）', async () => {
     render(<WorkUnitDetailPage />);
     expect(await screen.findByText('登录功能开发')).toBeDefined();
     expect(screen.getByText('任务')).toBeDefined();
@@ -229,7 +263,7 @@ describe('WorkUnitDetailPage', () => {
 
   it('关键事实卡：PMO/REQ/频道/认领人/时间/Token 行齐备且链接正确', async () => {
     render(<WorkUnitDetailPage />);
-    // PMO 行（创建期戳 metadata.pmoId 直查）→ /pmo/project/:id
+    // PMO 行（创建期戳 task.pmoId 直查）→ /pmo/project/:id
     const pmoLink = await screen.findByText('PM-0007');
     expect(pmoLink.closest('a')?.getAttribute('href')).toBe('/pmo/project/proj-1');
     // REQ 行 → 打开 RequirementChainPanel（非链接）
@@ -255,8 +289,8 @@ describe('WorkUnitDetailPage', () => {
     expect(screen.getByText('预算剩余')).toBeDefined();
   });
 
-  it('PMO 解析回落：metadata 无 pmoId 时经 reqId → requirement.projectId 解析', async () => {
-    mockWuGet.mockResolvedValue({ ...baseWu, metadata: JSON.stringify({ title: '登录功能开发' }) });
+  it('PMO 解析回落：task.pmoId 为 null 时经 reqId → requirement.projectId 解析', async () => {
+    mockWuGet.mockResolvedValue({ ...baseWu, task: { title: '登录功能开发', pmoId: null, fogId: null } });
     mockProjectGet.mockImplementation((pid: string) =>
       Promise.resolve({ data: { data: { id: pid, pmoNumber: 'PM-0009', title: '回落项目' } } }),
     );
@@ -280,9 +314,9 @@ describe('WorkUnitDetailPage', () => {
   });
 
   it('关键事实卡：无 reqId/channelId/assigneeId/PMO 时归属行不渲染（创建/Token 行仍在）', async () => {
-    mockWuGet.mockResolvedValue({ ...baseWu, reqId: null, channelId: null, assigneeId: null, metadata: '{}' });
+    mockWuGet.mockResolvedValue({ ...baseWu, reqId: null, channelId: null, assigneeId: null, task: { title: '', pmoId: null, fogId: null } });
     render(<WorkUnitDetailPage />);
-    await screen.findByText('实现登录功能'); // scope 兜底标题（metadata 无 title）
+    await screen.findByText('实现登录功能'); // scope 兜底标题（task.title 空串）
     await waitFor(() => expect(mockAgentSummary).not.toHaveBeenCalled());
     expect(screen.queryByText('PMO')).toBeNull();
     expect(screen.queryByText('认领人')).toBeNull();
@@ -328,24 +362,22 @@ describe('WorkUnitDetailPage', () => {
   });
 
   it('证据台账：存量 WU（无 attestations）显示未介入说明', async () => {
-    mockWuGet.mockResolvedValue({ ...baseWu, metadata: '{}' });
+    mockWuGet.mockResolvedValue({ ...baseWu, approval: undefined });
     render(<WorkUnitDetailPage />);
     expect(await screen.findByText('存量任务，证据模型未介入（按存储状态展示）')).toBeDefined();
   });
 
   it('交付子状态与 merge receipt 进入主状态旁徽标和证据台账', async () => {
-    const metadata = JSON.parse(baseWu.metadata) as Record<string, unknown>;
     mockWuGet.mockResolvedValue({
       ...baseWu,
       status: 'blocked',
       completedAt: null,
-      metadata: JSON.stringify({
-        ...metadata,
+      delivery: {
         mergeReceipt: {
           id: 'merge-1', merged: true, mergeCommit: 'abc123def', targetBranch: 'main',
           verification: { status: 'failed', ran: ['pnpm test'] },
         },
-      }),
+      },
     });
     render(<WorkUnitDetailPage />);
 
@@ -377,7 +409,7 @@ describe('WorkUnitDetailPage', () => {
       ...baseWu,
       status: 'blocked',
       completedAt: null,
-      metadata: JSON.stringify({ title: '登录功能开发', blockReason: 'stuck: 连续 3 步无进展' }),
+      task: titledTask('登录功能开发'),
     });
     render(<WorkUnitDetailPage />);
     // 关键事件 chip：阻塞（与状态 pill 同名，按 chip class 甄别）
@@ -396,7 +428,8 @@ describe('WorkUnitDetailPage', () => {
       ...baseWu,
       status: 'blocked',
       completedAt: null,
-      metadata: JSON.stringify({ title: '登录功能开发', waitingForInput: true, waitingQuestion: '用 OAuth 吗？' }),
+      task: titledTask('登录功能开发'),
+      waiting: { waitingForInput: true, waitingQuestion: '用 OAuth 吗？' },
     });
     render(<WorkUnitDetailPage />);
     await screen.findByRole('button', { name: '关闭任务' });
@@ -404,21 +437,17 @@ describe('WorkUnitDetailPage', () => {
     expect(screen.getByText('挂起等待输入')).toBeDefined();
   });
 
-  it('#116：metadata.blockedBy/ac 非空 → 依赖清单（含各自状态与「找不到这张单」）+ 验收标准', async () => {
+  it('#116：task.blockedBy/ac 非空 → 依赖清单（含各自状态与「找不到这张单」）+ 验收标准', async () => {
     mockWuGet.mockImplementation((id: string) => {
       if (id === 'wu-1') {
         return Promise.resolve({
           ...baseWu,
-          metadata: JSON.stringify({
-            title: '登录功能开发',
-            pmoId: 'proj-1',
-            blockedBy: ['wu-dep-1', 'wu-gone'],
-            ac: ['AC1 单测通过', 'AC2 类型检查零错误'],
-          }),
+          task: titledTask('登录功能开发', { blockedBy: ['wu-dep-1', 'wu-gone'], ac: ['AC1 单测通过', 'AC2 类型检查零错误'] }),
         });
       }
       if (id === 'wu-dep-1') {
-        return Promise.resolve({ id, status: 'done', scope: '依赖任务一', metadata: null });
+        // 依赖标题走 typed task.title（缺省回退 scope）
+        return Promise.resolve({ id, status: 'done', scope: '依赖任务一', task: { title: '依赖任务一', pmoId: null, fogId: null } });
       }
       return Promise.reject(new Error('404'));
     });
@@ -442,13 +471,12 @@ describe('WorkUnitDetailPage', () => {
     expect(screen.queryByText('依赖与验收')).toBeNull();
   });
 
-  it('#163 T8-E2：metadata.opportunities 非空 → 左栏「巡检机会」节渲染', async () => {
+  it('#163 T8-E2：analysis.opportunities 非空 → 左栏「巡检机会」节渲染', async () => {
     mockWuGet.mockResolvedValue({
       ...baseWu,
-      metadata: JSON.stringify({
-      title: '登录功能开发',
-      opportunities: [{ id: 'opp-1', problem: '重复拷贝', suggestion: '收口为工具函数', status: 'pending' }],
-      }),
+      analysis: {
+        opportunities: [{ id: 'opp-1', problem: '重复拷贝', suggestion: '收口为工具函数', status: 'pending' }],
+      },
     });
     render(<WorkUnitDetailPage />);
     expect(await screen.findByText('巡检机会')).toBeDefined();
@@ -462,7 +490,7 @@ describe('WorkUnitDetailPage', () => {
 
   // #284（决策 #250 D1/F7-F9）：详情页（「新页面打开」落点）补齐闸门入口，与列表行/抽屉一致
   it('#284：pending → 闸门动作节出「确认并开放领取」调 transitionStatus(unassigned)，响应体快照直替本地 wu（#545 不再重拉）；人闸 chip 上 stepper 下', async () => {
-    mockWuGet.mockResolvedValue({ ...baseWu, status: 'pending', completedAt: null, metadata: JSON.stringify({ title: '登录功能开发' }) });
+    mockWuGet.mockResolvedValue({ ...baseWu, status: 'pending', completedAt: null, task: titledTask('登录功能开发') });
     render(<WorkUnitDetailPage />);
     expect(await screen.findByText('闸门动作')).toBeDefined();
     expect(screen.getByText(/待确认人闸/)).toBeDefined();
@@ -474,7 +502,7 @@ describe('WorkUnitDetailPage', () => {
   });
 
   it('#284：in_review task → 通过直调 reviewPassed，响应体快照直替（done → 闸门节消失，不重拉）', async () => {
-    mockWuGet.mockResolvedValue({ ...baseWu, status: 'in_review', completedAt: null, metadata: JSON.stringify({ title: '登录功能开发' }) });
+    mockWuGet.mockResolvedValue({ ...baseWu, status: 'in_review', completedAt: null, task: titledTask('登录功能开发') });
     render(<WorkUnitDetailPage />);
 
     fireEvent.click(await screen.findByText('通过验收'));
@@ -484,7 +512,7 @@ describe('WorkUnitDetailPage', () => {
   });
 
   it('#284：in_review task → 拒绝带原因调 reviewRejected（与列表行一致）', async () => {
-    mockWuGet.mockResolvedValue({ ...baseWu, status: 'in_review', completedAt: null, metadata: JSON.stringify({ title: '登录功能开发' }) });
+    mockWuGet.mockResolvedValue({ ...baseWu, status: 'in_review', completedAt: null, task: titledTask('登录功能开发') });
     render(<WorkUnitDetailPage />);
 
     fireEvent.click(await screen.findByText('拒绝'));
@@ -499,7 +527,8 @@ describe('WorkUnitDetailPage', () => {
       type: 'analysis',
       status: 'in_review',
       completedAt: null,
-      metadata: JSON.stringify({ title: '分析单', analysisDestination: '目标', analysisFog: ['问题1'] }),
+      task: titledTask('分析单'),
+      analysis: { analysisDestination: '目标', analysisFog: ['问题1'] },
     });
     render(<WorkUnitDetailPage />);
 
@@ -516,7 +545,7 @@ describe('WorkUnitDetailPage', () => {
 
   // 批次A 项5：闸门动作失败内联错误行（BlockedActions run() 同模式），不再静默
   it('批次A 项5：审查闸门「通过」失败 → 错误行内联进闸门动作区（服务端 error.message 优先）', async () => {
-    mockWuGet.mockResolvedValue({ ...baseWu, status: 'in_review', completedAt: null, metadata: JSON.stringify({ title: '登录功能开发' }) });
+    mockWuGet.mockResolvedValue({ ...baseWu, status: 'in_review', completedAt: null, task: titledTask('登录功能开发') });
     mockReviewPassed.mockRejectedValue(Object.assign(new Error('Request failed with status code 409'), {
       isAxiosError: true,
       response: { status: 409, data: { error: { message: '状态机不允许该迁移' } } },
@@ -530,7 +559,7 @@ describe('WorkUnitDetailPage', () => {
   });
 
   it('批次A 项5：拒绝失败 → 弹窗保持打开 + 错误行进弹窗，不静默关窗', async () => {
-    mockWuGet.mockResolvedValue({ ...baseWu, status: 'in_review', completedAt: null, metadata: JSON.stringify({ title: '登录功能开发' }) });
+    mockWuGet.mockResolvedValue({ ...baseWu, status: 'in_review', completedAt: null, task: titledTask('登录功能开发') });
     mockReviewRejected.mockRejectedValue(new Error('服务端挂了'));
     render(<WorkUnitDetailPage />);
 
@@ -546,6 +575,7 @@ describe('WorkUnitDetailPage', () => {
 describe('WorkUnitDetailPage — #440 meta strip', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    useWorkUnitStore.getState().__resetForTests();
     useRosterStore.setState({
       profiles: [], agents: [], channels: [],
       loading: false, error: null, forbidden: false,
@@ -576,7 +606,7 @@ describe('WorkUnitDetailPage — #440 meta strip', () => {
     return document.querySelector('.wu-detail-meta');
   };
 
-  it('渲染涉及角色（解析到角色名）与当前阶段；baseWu 无 ac → AC 数不占位', async () => {
+  it('渲染涉及角色（解析到角色名）与当前阶段；baseWu task 无 ac → AC 数不占位', async () => {
     render(<WorkUnitDetailPage />);
     // 认领人解析是异步三级口径（#290），等它落到角色名
     await screen.findAllByText('@coder-01');
@@ -589,10 +619,10 @@ describe('WorkUnitDetailPage — #440 meta strip', () => {
     expect(strip!.textContent).not.toContain('AC 数');
   });
 
-  it('有 metadata.ac → AC 数渲染聚合计数', async () => {
+  it('有 task.ac → AC 数渲染聚合计数', async () => {
     mockWuGet.mockResolvedValue({
       ...baseWu,
-      metadata: JSON.stringify({ title: '登录功能开发', ac: ['AC1', 'AC2', 'AC3'] }),
+      task: titledTask('登录功能开发', { ac: ['AC1', 'AC2', 'AC3'] }),
     });
     const strip = await stripOf();
     expect(strip!.textContent).toContain('AC 数');

@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { FileStore, eventBus } from '@dommaker/studio-shared';
+import { getWorkUnitStore, initStore, resetStoreForTesting } from '../../../core/store.js';
 
 const { mockExecuteLightweight } = vi.hoisted(() => ({
   mockExecuteLightweight: vi.fn(),
@@ -93,7 +94,7 @@ describe('AgentLoop instance 忙闲 SSE（2026-07 §6-2）', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-loop-sse-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
     loop = new AgentLoop(mockRole, fileStore, {
       instance: {
         id: 'inst-sse-1', roleId: mockRole.id, sessionId: null, status: 'idle',
@@ -106,6 +107,7 @@ describe('AgentLoop instance 忙闲 SSE（2026-07 §6-2）', () => {
 
   afterEach(() => {
     publishSpy.mockRestore();
+    resetStoreForTesting();
     fs.rmSync(testDir, { recursive: true, force: true });
   });
 
@@ -165,7 +167,7 @@ describe('AgentLoop instance 忙闲 SSE（2026-07 §6-2）', () => {
   });
 
   it('#312：active 事件带当前 WU 快照（title = metadata.title ?? scope）+ channelId', async () => {
-    await fileStore.upsertSnapshot({
+    await getWorkUnitStore().upsertSnapshot({
       id: 'wu-sse', parentId: null, type: 'task', scope: '默认 scope',
       assigneeId: 'inst-sse-1', status: 'active', failureType: null, retryCount: 0,
       timeoutAt: null, channelId: 'ch-sse', projectPath: null,
@@ -192,7 +194,7 @@ describe('AgentLoop instance 忙闲 SSE（2026-07 §6-2）', () => {
   });
 
   it('#312：metadata 无 title → currentWorkUnit.title 回落 scope', async () => {
-    await fileStore.upsertSnapshot({
+    await getWorkUnitStore().upsertSnapshot({
       id: 'wu-notitle', parentId: null, type: 'task', scope: '修 bug',
       assigneeId: 'inst-sse-1', status: 'active', failureType: null, retryCount: 0,
       timeoutAt: null, channelId: null, projectPath: null, metadata: null,
@@ -237,7 +239,7 @@ describe('AgentLoop instance 忙闲 SSE（2026-07 §6-2）', () => {
   });
 
   it('#318：active 事件带 startedAt 透传 + pmo 字段（WU 无归属 → pmo null）', async () => {
-    await fileStore.upsertSnapshot({
+    await getWorkUnitStore().upsertSnapshot({
       id: 'wu-nopmo', parentId: null, type: 'task', scope: '无归属任务',
       assigneeId: 'inst-sse-1', status: 'active', failureType: null, retryCount: 0,
       timeoutAt: null, channelId: 'ch-sse', projectPath: null, metadata: null,

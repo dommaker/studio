@@ -12,6 +12,7 @@ import { FileStore } from '@dommaker/studio-shared';
 import { routeMessage } from '../message-routing.js';
 import { getChannelMessageService } from '../channel-message.service.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { getAgentStore, getChannelConfigStore, getChannelMessageStore, initStore } from '../../../core/store.js';
 
 const { decisionSpy } = vi.hoisted(() => ({ decisionSpy: vi.fn() }));
 vi.mock('../../audit-logs/agent-decision.js', () => ({ recordAgentDecision: decisionSpy }));
@@ -23,9 +24,9 @@ let channelSeq = 0;
 
 async function createChannelWith(): Promise<string> {
   const id = `ch-dispatch-${Date.now()}-${++channelSeq}`;
-  await fileStore.createChannel({
+  await getChannelConfigStore().create({
     id, name: `#${id}`, type: 'rnd',
-    defaultWorkspaceId: null, defaultPath: null,
+     defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null,
     members: '[]',
     createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
@@ -34,7 +35,7 @@ async function createChannelWith(): Promise<string> {
 }
 
 async function createProfile(id: string, name: string) {
-  await fileStore.createProfile({
+  await getAgentStore().createProfile({
     id, name, description: 'test', channels: '[]', status: 'active',
     createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
   });
@@ -51,15 +52,15 @@ describe('dispatch 决策埋点（#591）', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
-    fileStore = new FileStore(tmpDir);
+    fileStore = initStore(tmpDir);
     workUnitService = new WorkUnitService(fileStore);
-    getChannelMessageService().setFileStore(fileStore);
+    getChannelMessageService().setFileStore(fileStore, getChannelConfigStore(), getChannelMessageStore());
   });
 
   it('@mention 精确命中 → dispatch 行（actor=被指名 profile，via=mention，traceId 透传）', async () => {
     const channelId = await createChannelWith();
     await createProfile('prof-dev', 'Dev');
-    await fileStore.updateChannel(channelId, { members: JSON.stringify(['prof-dev']) });
+    await getChannelConfigStore().update(channelId, { members: JSON.stringify(['prof-dev']) });
 
     const msg = await routeMessage(channelId, '@Dev 看下这个', undefined, { fs: fileStore, traceId: 'trace-d1' });
 
@@ -105,7 +106,7 @@ describe('dispatch 决策埋点（#591）', () => {
     const wu = await workUnitService.create({
       scope: '在途任务', channelId, type: 'task', status: 'active', assigneeId: 'instance-1',
     });
-    await fileStore.appendMessage(channelId, {
+    await getChannelMessageStore().appendMessage(channelId, {
       id: `m-${channelId}`, channelId, authorType: 'human', agentName: null,
       content: '第一条', replyToId: null, meta: '{}', workUnitId: wu.id,
       createdAt: new Date().toISOString(),

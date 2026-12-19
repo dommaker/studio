@@ -6,7 +6,7 @@
 
 #521（2026-09-13）新增常驻测量工具：`mainline-align.ts`（频道主链路离线对齐，随六份走查 bench 先例 `npx tsx` 直跑）——只读三家数据源（频道消息热文件 / WU 快照 / studio-events 事件流）对齐出「派单 / 等认领 / 执行总时长（含步级分解）/ 回执落库」四段 p50/p95 分布 + 按 traceId 单链明细；口径与数据结构见 `mainline-align-core.ts` 头注。
 
-#524（2026-09-12）验收复跑：`route-dispatch-merge-window.ts`（走查②尺子）B/E 改测新读口（`readMessagesTail` 倒扫 / `getMessageById` 频道直查）并保留 B0/E0 旧路径对照，新增 `--wuscales`（commitSnapshot 写侧随 WU 数扫档）；`walk5-page-load.ts` 复跑验证分页首页快径。直读 workunits/index.json 的脚本（本目录 mainline-align/loop-read-worker/synthesize-dataset）统一走 `parseWorkUnitIndexContent` 双格式 fold（#524 P1-2 起 index.json 为 append-only JSONL，旧 JSON 数组兼容；synthesize-dataset 产出新格式；其测试一度残留旧 JSON.parse 断言（#524 遗留红），#525 同改 fold 读口修复）。
+#524（2026-09-12）验收复跑：`route-dispatch-merge-window.ts`（走查②尺子）B/E 改测新读口（`readMessagesTail` 倒扫 / `getMessageById` 频道直查）并保留 B0/E0 旧路径对照，新增 `--wuscales`（commitSnapshot 写侧随 WU 数扫档）；`walk5-page-load.ts` 复跑验证分页首页快径。直读 workunits/index.json 的脚本（本目录 mainline-align/loop-read-worker/synthesize-dataset）统一走 `parseWorkUnitIndexContent` 双格式 fold（#524 P1-2 起 index.json 为 append-only JSONL，旧 JSON 数组兼容；synthesize-dataset 产出新格式；其测试一度残留旧 JSON.parse 断言（#524 遗留红），#525 同改 fold 读口修复）。#771 起 parser 与 WU store/options 深引 `modules/workunit/persistence`，以 `createFileStoreCore` 组合；Messages 和其他 FileStore 能力不变。
 
 ### 核心导出
 
@@ -23,7 +23,7 @@
 
 - worker 经 env 注入（`STUDIO_HOME`/`STUDIO_DATA_DIR` 等必须在 app 模块 import 前生效——多处模块级常量 import 期冻结）；父进程 `execFileSync` 子进程隔离每档。
 - 事件副本时间单调（#335）：studio-events.jsonl ×scale 时第 k 份副本时间戳偏移 `-k*12h`（createdAt/timestamp 都移），最旧副本在前——整段复制会让全局时间非单调，`readStudioEventsSince` 窗口读口的早停前提（append-only 单调）在合成数据上不成立。
-- 安全闸两道：Triage 升级换记录桩（升级路径会拉 systemExecutor 跑 LLM）；PATH 前置假 `systemd-run` 阻断 `scheduleVectorDbSync` → mcp-local-rag ingest（写共享生产 lancedb + 30min 子进程吊住事件 loop；模块内部直线调用，exports 桩拦不住，详见 knowledge/CONTEXT.md）。
+- 安全闸：Triage 升级换记录桩（升级路径会拉 systemExecutor 跑 LLM）。#761 起知识写入不再启动外部索引进程，原 `systemd-run` 假桩与 worker exports 桩已删除；PATH 前置假 `npx` 仅用于 monitor user-model 更新的 exec 段测量。
 - monitor 常态轮预置跳过日级子项；日级窗口（dailyReflection/dataLifecycle/knowledge decay）单列 label 补测，窗口条件强制（状态重置 / Date 冻结到 23:55），只测 1x/50x。
 - ops-round 依赖本地 stub HTTP（端口 39100+scale）让 `apiResponding=true`，避开自动重启/退出分支。
 - 只读引用 `~/.studio`，合成与驱动全部落在 tmp；metrics 当次 bench root 保留（结果文件所在，启动时自清 >24h 旧根），worker 的 `bench-repo-` 目录经 `process.on('exit')` 自清（2026-08-26 /tmp 泄漏修复）。

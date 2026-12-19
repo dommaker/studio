@@ -3,15 +3,12 @@
  *
  * 固化门面对外契约：19 个 tool 的注册顺序、风险级别标注、
  * getToolSchemas 形状，以及 executeTool 的权限/执行路径。
- * permission.service 被 mock；STUDIO_EVENTS_DIR 指向临时目录隔离 trace 写入。
+ * permission.service 被 mock。
  * #149（2026-08-15）：5 个知识库 tool 随 document-store 退役移除（26 → 21）。
  * 2026-08：checkGuardrail/getSandboxLevel 随 harness 1.2.0 删除
  * InputGuardrail/OutputGuardrail/Sandbox（ADR-0003）移除（21 → 19）。
  */
-import { describe, it, expect, vi, beforeAll, afterAll } from 'vitest';
-import fs from 'node:fs';
-import path from 'node:path';
-import os from 'node:os';
+import { describe, it, expect, vi } from 'vitest';
 
 const { mockIsAllowed, mockLogAudit, mockSeed } = vi.hoisted(() => ({
   mockIsAllowed: vi.fn(),
@@ -31,21 +28,6 @@ vi.mock('../../pmo/project.service.js', () => ({
 
 import { getToolSchemas, executeTool } from '../tools.js';
 import { toolRegistry } from '../tool-registry.js';
-
-let tmpEvents: string;
-let prevEventsDir: string | undefined;
-
-beforeAll(() => {
-  tmpEvents = fs.mkdtempSync(path.join(os.tmpdir(), 'mcp-tools-facade-'));
-  prevEventsDir = process.env.STUDIO_EVENTS_DIR;
-  process.env.STUDIO_EVENTS_DIR = tmpEvents;
-});
-
-afterAll(() => {
-  if (prevEventsDir === undefined) delete process.env.STUDIO_EVENTS_DIR;
-  else process.env.STUDIO_EVENTS_DIR = prevEventsDir;
-  fs.rmSync(tmpEvents, { recursive: true, force: true });
-});
 
 const EXPECTED_ORDER: Array<[string, 'low' | 'medium']> = [
   // PMO 项目 (3)
@@ -74,10 +56,11 @@ const EXPECTED_ORDER: Array<[string, 'low' | 'medium']> = [
   ['publishPackage', 'low'],
   // Skill 按需加载 (1)
   ['loadSkill', 'low'],
-  // WorkUnit (3)
+  // WorkUnit (4)
   ['createWorkUnit', 'medium'],
   ['getWorkUnit', 'low'],
   ['listWorkUnits', 'low'],
+  ['requestDocUpdate', 'medium'],
   // Channel 消息 (1)
   ['getChannelMessages', 'low'],
   // Requirement 需求 (2)
@@ -86,8 +69,8 @@ const EXPECTED_ORDER: Array<[string, 'low' | 'medium']> = [
 ];
 
 describe('tools.ts 注册门面', () => {
-  it('注册 24 个 tool，顺序与拆分前一致', () => {
-    expect(toolRegistry.toolCount).toBe(24);
+  it('注册 25 个 tool，文档申请入口随 WorkUnit 工具注册', () => {
+    expect(toolRegistry.toolCount).toBe(25);
     expect(getToolSchemas().map(s => s.name)).toEqual(EXPECTED_ORDER.map(([name]) => name));
   });
 
@@ -138,7 +121,7 @@ describe('tools.ts 注册门面', () => {
     }));
   });
 
-  it('模块加载时种子默认权限（24 个 tool 名 + external 子集名单）', async () => {
+  it('模块加载时种子默认权限（25 个 tool 名 + external 子集名单）', async () => {
     await vi.waitFor(() => expect(mockSeed).toHaveBeenCalled());
     expect(mockSeed).toHaveBeenCalledWith(
       EXPECTED_ORDER.map(([name]) => name),

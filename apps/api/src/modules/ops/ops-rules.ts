@@ -1,12 +1,11 @@
 /**
  * Ops Rules — 运行时数据，不在代码里
  *
- * Ops Agent 启动时加载，Evolution 可以更新。
+ * Ops Agent 启动时加载。
  * 路径: process.env.OPS_RULES_PATH || ~/.studio/ops-rules.json
  */
 
 import * as fs from 'fs';
-import * as path from 'path';
 
 import { studioPath } from '@dommaker/studio-shared/studio-dir';
 import { logger } from '@dommaker/studio-shared/node';
@@ -71,17 +70,4 @@ export function loadRules(): OpsRules {
     logger.warn('[OpsRules] Failed to load, using defaults', { error: String(e) });
   }
   return DEFAULT_RULES;
-}
-
-export function saveRules(rules: OpsRules): void {
-  const rulesPath = getRulesPath();
-  try {
-    rules.updatedAt = new Date().toISOString();
-    rules.version = (rules.version || 0) + 1;
-    fs.mkdirSync(path.dirname(rulesPath), { recursive: true });
-    fs.writeFileSync(rulesPath, JSON.stringify(rules, null, 2), 'utf-8');
-    logger.info('[OpsRules] Saved', { path: rulesPath, version: rules.version });
-  } catch (e: any) {
-    logger.warn('[OpsRules] Failed to save', { error: String(e) });
-  }
 }

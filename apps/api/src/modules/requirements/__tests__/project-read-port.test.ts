@@ -49,7 +49,7 @@ describe('ProjectReadPort', () => {
     });
 
     await expect(resolvePmoBranchForWU({ metadata: JSON.stringify({ pmoId: project.id }) }))
-      .resolves.toEqual({ projectId: project.id, branch: project.pmoNumber, deliveryPolicy: 'branch-only' });
+      .resolves.toEqual({ projectId: project.id, branch: project.pmoNumber, repo: project.gitRepo, deliveryPolicy: 'branch-only' });
     expect(get).toHaveBeenCalledOnce();
     expect(get).toHaveBeenCalledWith(project.id);
   });

@@ -32,15 +32,24 @@ import {
   CONSTRAINTS,
   type ConstraintsUsageReport,
 } from '@dommaker/harness';
+import { FileStore } from '@dommaker/studio-shared';
+import { logger } from '@dommaker/studio-shared/node';
+import { readConstraintCatalogEntries } from './constraint-views.js';
+import { appendIncidents, loadIncidentLedger } from './incident-ledger.js';
 import {
-  FileStore,
+  collectDisciplineIncidents,
+  loadDisciplineSignalConfig,
+  summarizeDisciplineViolations,
+  type DisciplineCommandRunner,
+  type DisciplineViolationCount,
+} from './discipline-signals.js';
+import { loadWindowSignals, type EvolutionPaths, type WindowSignals } from './signals.js';
+import type { EvolutionProposalStore } from './persistence.js';
+import {
   formatEvolutionId,
   type EvolutionProposalData,
   type EvolutionTargetType,
-} from '@dommaker/studio-shared';
-import { logger } from '@dommaker/studio-shared/node';
-import { loadWindowSignals, type EvolutionPaths, type WindowSignals } from './signals.js';
-import { loadIncidentLedger } from './incident-ledger.js';
+} from './persistence-types.js';
 
 /** (b) 启发式阈值 */
 const MIN_OUTCOME_FAILURES = 5;
@@ -56,7 +65,9 @@ export interface GenerationResult {
   skipped: Record<string, number>;
   /** staled：本轮 TTL 清扫转 stale 的提案 id（#602 D2）；incidents：事故台账条目数（#602 D5） */
   staled: string[];
-  scanned: { constraintTraces: number; toolCalls: number; outcomes: number; incidents: number };
+  scanned: { constraintTraces: number; toolCalls: number; outcomes: number; incidents: number; disciplineSignals: number };
+  /** 30 天窗口内纪律条款违规计数（#640 Step 2 起供 runScan 侧阈值判断与晋升提案消费） */
+  disciplineCounts: DisciplineViolationCount[];
 }
 
 /** 人审 TTL：pending/approved 超期未审自动转 stale，放行同目标新提案（#602 D2，EP-0002 自锁修复） */
@@ -84,10 +95,13 @@ interface RawProposal {
 
 export interface GeneratorDeps {
   fileStore: FileStore;
+  proposalStore: EvolutionProposalStore;
   paths: EvolutionPaths;
   windowHours: number;
   /** 每个角色需经人审的既有 AgentProfile 显式目标；缺省只改 preset。 */
   roleProfileTargets?: Readonly<Record<string, string[]>>;
+  /** 纪律代理信号的命令执行口子（测试注入；缺省 spawn git/gh） */
+  disciplineRunner?: DisciplineCommandRunner;
 }
 
 /** (a) 启发式阈值：每轮最多产生的约束类提案数（保守原则） */
@@ -237,12 +251,59 @@ async function rolePresetProposals(signals: WindowSignals, deps: GeneratorDeps):
 }
 
 /**
+ * #640：纪律条款违规代理信号——采集 → 记账 → 30 天计数。
+ * 配置缺失 / 无 discipline 条款 / 命令失败 → 零信号。阈值判断与晋升提案在
+ * runScan 侧（discipline-promotion，默认 report-only），本函数只出数。
+ */
+async function disciplineSignalCounts(
+  deps: GeneratorDeps,
+): Promise<{ collected: number; counts: DisciplineViolationCount[] }> {
+  const config = await loadDisciplineSignalConfig(deps.paths.repoRoot);
+  if (!config || config.signals.length === 0) return { collected: 0, counts: [] };
+  const disciplineRuleIds = new Set(
+    // catalog 视图全量（含 discipline 登记条目）——只读可执行面会让 discipline
+    // 从进化视野消失（§8.9）；5.1 降级 getEffectiveConstraints 同口径
+    (await readConstraintCatalogEntries(deps.paths.repoRoot))
+      .filter(e => e.channel === 'discipline')
+      .map(e => e.id),
+  );
+  if (disciplineRuleIds.size === 0) return { collected: 0, counts: [] };
+
+  const collected = await collectDisciplineIncidents({
+    repoRoot: deps.paths.repoRoot,
+    config,
+    disciplineRuleIds,
+    windowHours: deps.windowHours,
+    ...(deps.disciplineRunner ? { runner: deps.disciplineRunner } : {}),
+  });
+  const { appended } = await appendIncidents(deps.fileStore, collected.entries);
+  const counts = summarizeDisciplineViolations(await loadIncidentLedger(deps.fileStore), {
+    repoRoot: deps.paths.repoRoot,
+    disciplineRuleIds,
+  });
+  if (collected.entries.length > 0 || counts.length > 0) {
+    logger.info('[Evolution] discipline signals', {
+      collected: collected.entries.length,
+      appended,
+      skipped: collected.skipped,
+      counts: counts.map(c => ({ ruleId: c.ruleId, count: c.count })),
+    });
+  }
+  return { collected: appended, counts };
+}
+
+/**
  * 跑一轮提案生成：读信号 → 三条链路 → 去重 → 落盘（pending）。
  * 绝不生效任何提案 —— 生效只在人类 approve 后由 applier 执行。
  */
 export async function generateEvolutionProposals(deps: GeneratorDeps): Promise<GenerationResult> {
   const { fileStore } = deps;
   const signals = await loadWindowSignals(deps.paths, deps.windowHours);
+  // #640 影子期：代理信号采集 + 计数（只记账，不产提案；配置缺失保守安静）
+  const discipline = await disciplineSignalCounts(deps).catch(err => {
+    logger.warn('[Evolution] discipline signal collection failed', { error: String(err) });
+    return { collected: 0, counts: [] as DisciplineViolationCount[] };
+  });
   // #602 D5：事故台账条目计数（只观测进 scanned，不进启发式——纪律事故与注入失败语义不同源）
   const incidents = (await loadIncidentLedger(fileStore).catch(() => [])).length;
   const skipped: Record<string, number> = {};
@@ -263,13 +324,13 @@ export async function generateEvolutionProposals(deps: GeneratorDeps): Promise<G
   ];
 
   // 去重：同目标已有 pending/approved（未闭环）→ 跳过；同目标已提过（历史任意状态，stale 除外）→ 跳过
-  const existing = await fileStore.listEvolutionProposals();
+  const existing = await deps.proposalStore.list();
   // TTL 清扫（#602 D2）：超期未审的 pending/approved 惰性转 stale —— 不开定时器，
   // 随每轮生成顺手做；stale 不再占 open 位，也未被人审过，允许同文案重提（不占 duplicate 位）。
   const staled: string[] = [];
   for (const p of existing) {
     if (!isProposalExpired(p)) continue;
-    await fileStore.updateEvolutionProposal(p.id, { status: 'stale', staledAt: new Date().toISOString() });
+    await deps.proposalStore.update(p.id, { status: 'stale', staledAt: new Date().toISOString() });
     p.status = 'stale';
     staled.push(p.id);
   }
@@ -294,7 +355,7 @@ export async function generateEvolutionProposals(deps: GeneratorDeps): Promise<G
     if (openTargets.has(targetKey)) { skipped['open-exists'] = (skipped['open-exists'] ?? 0) + 1; continue; }
     if (exactKeys.has(duplicateKeyOf(r))) { skipped['duplicate'] = (skipped['duplicate'] ?? 0) + 1; continue; }
 
-    const seq = await fileStore.allocateEvolutionSeq();
+    const seq = await deps.proposalStore.allocateSeq();
     const proposal: EvolutionProposalData = {
       id: formatEvolutionId(seq),
       seq,
@@ -312,7 +373,7 @@ export async function generateEvolutionProposals(deps: GeneratorDeps): Promise<G
       source: r.source,
       createdAt: new Date().toISOString(),
     };
-    await fileStore.createEvolutionProposal(proposal);
+    await deps.proposalStore.create(proposal);
     created.push(proposal);
   }
 
@@ -325,6 +386,8 @@ export async function generateEvolutionProposals(deps: GeneratorDeps): Promise<G
       toolCalls: signals.toolCalls.length,
       outcomes: signals.outcomes.length,
       incidents,
+      disciplineSignals: discipline.collected,
     },
+    disciplineCounts: discipline.counts,
   };
 }

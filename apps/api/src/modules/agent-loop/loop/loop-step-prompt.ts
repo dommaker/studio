@@ -1,5 +1,5 @@
 import { resolveStudioEventsFile } from '@dommaker/studio-shared';
-import type { WorkUnitData, WorkUnitMetadata } from '../../workunit/index.js';
+import { progressLogView, workUnitSnapshotReader, type ProgressLogEntry, type WorkUnitData, type WorkUnitMetadata } from '../../workunit/index.js';
 import {
   composeStepPrompt,
   type ComposedStepPrompt,
@@ -19,6 +19,8 @@ export interface StepPromptInput {
 export interface StepPromptResolution {
   composed: ComposedStepPrompt;
   composeDeps: PromptComposerDeps;
+  /** M5-3：本步使用的公开进度视图（StepRecord 投影），供执行期重试摘要复用。 */
+  progressLog: readonly ProgressLogEntry[];
 }
 
 /** 组装本步 prompt/注入上下文，并汇总 matchedSkills 与 hint 消费增量。 */
@@ -35,10 +37,10 @@ export async function composeAgentStepPrompt(
     role: deps.role, acceptedTypes: deps.acceptedTypes, fileStore: deps.fileStore,
     resolveEventsFile: resolveStudioEventsFile,
   };
+  // M5-3：prompt 进度只读 StepRecord 投影（旧数据由投影内只读回退），不再消费 metadata.progressLog。
   // #714：游标属于真实 CLI session，而非 Assignment id；新 linked Assignment 只在同号时继承上一棒。
-  const snapshot = resumeSessionId
-    ? (await deps.fileStore.getIndex({ id: wu.id }).catch(() => []))[0]
-    : undefined;
+  const snapshot = (await (await workUnitSnapshotReader()).list({ id: wu.id }).catch(() => []))[0];
+  const progressLog = snapshot ? progressLogView(snapshot) : [];
   const assignments = snapshot?.assignments ?? [];
   const current = assignments.find(a => a.id === snapshot?.currentAssignmentId);
   const previous = assignments.find(a => a.id === current?.previousAssignmentId);
@@ -49,7 +51,7 @@ export async function composeAgentStepPrompt(
   const composed = await composeStepPrompt(
     {
       wu, metadata, newReplies: target.newReplies?.map(r => r.content),
-      isNewSession: !resumeSessionId, presentedCursor,
+      isNewSession: !resumeSessionId, presentedCursor, progressLog,
     },
     composeDeps,
   );
@@ -62,5 +64,5 @@ export async function composeAgentStepPrompt(
   // 已消费 hint（pendingReplies/commitGuardHint/verifyFailHint/childGuardHint/processCheckHint）的清除增量
   // （undefined 在 JSON 序列化时丢弃，清除避免后续步骤重复注入）
   Object.assign(metadataUpdates, composed.consumedHintUpdates);
-  return { composed, composeDeps };
+  return { composed, composeDeps, progressLog };
 }

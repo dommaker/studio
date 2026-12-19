@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
+import { initStore } from '../../../core/store.js';
 import { WorkUnitService } from '../workunit-review.js';
 import type { WorkUnitMetadata } from '../workunit.types.js';
 
@@ -17,7 +18,7 @@ describe('WorkUnitService.blockForManualRelease（2026-07 §4）', () => {
 
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wu-manual-release-'));
-    fileStore = new FileStore(tmpDir);
+    fileStore = initStore(tmpDir);
     wuService = new WorkUnitService(fileStore);
   });
 

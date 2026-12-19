@@ -116,7 +116,7 @@ describe('listLibraryDocs', () => {
     expect(ids).toContain('proj-a:research/research-a.md');
     expect(ids).toContain('proj-a:docs/adr/adr-a.md');
     expect(ids).toContain('proj-a:CONTEXT.md');
-    expect(ids).toContain('proj-a:legacy-sdd/old-doc');
+    expect(ids).not.toContain('proj-a:legacy-sdd/old-doc');
     expect(ids).toContain('proj-b:specs/spec-b.md');
     // 无 gitRepo 的 proj-c 不产生任何条目
     expect(ids.some(id => id.startsWith('proj-c:'))).toBe(false);
@@ -134,8 +134,8 @@ describe('listLibraryDocs', () => {
     expect(byId.get('proj-a:CONTEXT.md')).toMatchObject({ kind: 'context', title: '仓甲上下文' });
   });
 
-  it('legacy 文档打 legacy 标记并带 status/tags，projectId 填真值', async () => {
-    const docs = await listLibraryDocs({});
+  it('legacy 文档仅在显式 includeArchived 时列出，并保留元数据', async () => {
+    const docs = await listLibraryDocs({ includeArchived: true });
     const legacy = docs.find(d => d.id === 'proj-a:legacy-sdd/old-doc');
 
     expect(legacy).toMatchObject({
@@ -165,14 +165,14 @@ describe('listLibraryDocs', () => {
     expect(docs.map(d => d.id)).toEqual(['proj-b:specs/spec-b.md']);
   });
 
-  it('search 匹配 title 与正文，大小写不敏感', async () => {
+  it('search 默认排除 legacy，显式归档查询可匹配其正文', async () => {
     // title 命中
     const byTitle = await listLibraryDocs({ search: '规格甲' });
     expect(byTitle.map(d => d.id)).toEqual(['proj-a:specs/spec-a.md']);
 
-    // 仅正文命中（legacy 正文 = requirement body）
-    const byBody = await listLibraryDocs({ search: 'frobnicate' });
-    expect(byBody.map(d => d.id)).toEqual(['proj-a:legacy-sdd/old-doc']);
+    expect(await listLibraryDocs({ search: 'frobnicate' })).toEqual([]);
+    const byArchivedBody = await listLibraryDocs({ search: 'frobnicate', includeArchived: true });
+    expect(byArchivedBody.map(d => d.id)).toEqual(['proj-a:legacy-sdd/old-doc']);
 
     // 大小写不敏感
     const byCase = await listLibraryDocs({ search: 'beta' });
@@ -249,7 +249,7 @@ describe('getLibraryDoc', () => {
     fs.symlinkSync(outside, requirement);
     try {
       expect(await getLibraryDoc('proj-a:legacy-sdd/old-doc')).toBeNull();
-      const docs = await listLibraryDocs({ projectId: 'proj-a' });
+      const docs = await listLibraryDocs({ projectId: 'proj-a', includeArchived: true });
       expect(docs.some(d => d.id === 'proj-a:specs/spec-a.md')).toBe(true);
       expect(docs.some(d => d.id === 'proj-a:legacy-sdd/old-doc')).toBe(false);
       expect(fs.readFileSync(outside, 'utf8')).toBe('legacy outside sentinel');
@@ -326,12 +326,12 @@ describe('getLibraryDoc', () => {
 
 describe('读穿缓存（#321）', () => {
   it('连续两次 listLibraryDocs，第二次零文档内容 readFile（stat 校验命中缓存）', async () => {
-    await listLibraryDocs({}); // 确保缓存已填充
+    await listLibraryDocs({ includeArchived: true }); // 确保缓存已填充
     const readSpy = vi.spyOn(fs.promises, 'readFile');
     const fixtureReads = () =>
       readSpy.mock.calls.filter(c => String(c[0]).startsWith(tmpRoot)).length;
 
-    const docs = await listLibraryDocs({});
+    const docs = await listLibraryDocs({ includeArchived: true });
     expect(docs.length).toBeGreaterThan(0);
     expect(fixtureReads()).toBe(0); // 含 legacy requirement.md，全部命中缓存
     readSpy.mockRestore();

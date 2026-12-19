@@ -14,7 +14,6 @@ import { postWuSystemMessage } from './wu-messenger.js';
 import { parseWuMetadata } from './wu-metadata.js';
 import { workUnitPort } from './workunit-ports.js';
 import { getErrorMessage } from '../../utils/errors.js';
-import { getStore } from '../../core/store.js';
 import { logger } from '@dommaker/studio-shared/node';
 
 export interface ClaimAndAnnounceDeps {
@@ -39,8 +38,7 @@ export async function claimWorkUnitAndAnnounce(
   // 运行实例派生（getState 命中 = 实例；REST 人工认领 userId 落空 → human），
   // traceId 取 WU metadata.traceId（频道建单链路，与 audit requestId 同值口径）；
   // fire-and-forget，埋点失败绝不阻断认领
-  const claimFs = deps.fileStore ?? getStore();
-  const instanceState = await claimFs.getState(claimerId).catch(() => null);
+  const instanceState = await (await workUnitPort('agentStates')).get(claimerId).catch(() => null);
   (await workUnitPort('audit'))({
     action: 'claim',
     resource: 'workunit',

@@ -22,6 +22,13 @@ const { tmpHome, tmpEvents, eventsFile, mockLogger, mockUnlinkSync } = vi.hoiste
   };
 });
 
+const mockPruneTraceLogs = vi.hoisted(() => vi.fn());
+const mockDeleteWorkUnit = vi.hoisted(() => vi.fn(async () => true));
+
+vi.mock('../../workunit/workunit-review.js', () => ({
+  WorkUnitService: vi.fn(function () { return { delete: mockDeleteWorkUnit }; }),
+}));
+
 vi.mock('os', async (importOriginal) => {
   const actual = await importOriginal<typeof import('os')>();
   return { ...actual, homedir: () => tmpHome };
@@ -32,11 +39,15 @@ afterAll(() => {
   for (const d of [tmpHome, tmpEvents]) fs.rmSync(d, { recursive: true, force: true });
 });
 
-// unlinkSync 置为 no-op：dataLifecycle 会清理 process.cwd()/.harness/logs 下真实 traces 备份，
-// 测试中绝不能真删仓库文件
+// sessions 归档删除置为 no-op，避免测试碰真实归档；traces 清理由 harness mock 隔离
 vi.mock('fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('fs')>();
   return { ...actual, unlinkSync: mockUnlinkSync };
+});
+
+vi.mock('@dommaker/harness', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@dommaker/harness')>();
+  return { ...actual, pruneTraceLogs: mockPruneTraceLogs };
 });
 
 vi.mock('@dommaker/studio-shared/node', async (importOriginal) => {
@@ -53,9 +64,10 @@ vi.mock('../../knowledge/knowledge-service.js', () => ({ knowledgeService: {} })
 vi.mock('../../triage/index.js', () => ({ getTriageService: () => ({ handleAlert: vi.fn(() => Promise.resolve()) }) }));
 
 import { precipitate, dataLifecycle } from '../monitor-lifecycle.js';
+import { registerWorkUnitReadPorts } from '../../workunit/index.js';
 
 function makeFileStore(overrides: Record<string, unknown> = {}): any {
-  return {
+  const store = {
     getIndex: vi.fn(async () => []),
     readJson: vi.fn(async () => null),
     readJsonl: vi.fn(async () => []),
@@ -64,6 +76,10 @@ function makeFileStore(overrides: Record<string, unknown> = {}): any {
     commitRemoval: vi.fn(async () => {}),
     ...overrides,
   };
+  registerWorkUnitReadPorts({
+    snapshots: { list: store.getIndex, listCurrent: store.getIndex },
+  });
+  return store;
 }
 
 beforeEach(() => {
@@ -125,19 +141,14 @@ describe('dataLifecycle (每日 23:55 TTL)', () => {
     expect(state.lastPrecipitateRun).not.toBe(''); // 闸门先于清理执行
     // #538（ADR 2026-09-15 决策 3）：删除循环改调 service.delete(id, { reason })——
     // 墓碑事件行由 service 单点构造（closed + deleted:true + reason），调用方不自拼
-    expect(fileStore.commitRemoval).toHaveBeenCalledTimes(1);
-    expect(fileStore.commitRemoval).toHaveBeenCalledWith(
-      expect.objectContaining({
-        type: 'closed',
-        wuId: 'wu-old',
-        data: expect.objectContaining({ deleted: true, reason: expect.stringContaining('90 days') }),
-      }),
-      'wu-old',
-    );
+    expect(mockDeleteWorkUnit).toHaveBeenCalledTimes(1);
+    expect(mockDeleteWorkUnit).toHaveBeenCalledWith('wu-old', {
+      reason: expect.stringContaining('90 days'),
+    });
 
     // 同一天第二次调用直接去重返回
     await dataLifecycle(fileStore, state);
-    expect(fileStore.commitRemoval).toHaveBeenCalledTimes(1);
+    expect(mockDeleteWorkUnit).toHaveBeenCalledTimes(1);
   });
 
   it('满 90 天的非终态单（active/blocked/in_review/pending/unassigned/无 status）不删，仅终态（done/closed）删（#540）', async () => {
@@ -160,9 +171,20 @@ describe('dataLifecycle (每日 23:55 TTL)', () => {
 
     await dataLifecycle(fileStore, state);
 
-    expect(fileStore.commitRemoval).toHaveBeenCalledTimes(2);
-    const deletedIds = fileStore.commitRemoval.mock.calls.map((c: [unknown, string]) => c[1]);
+    expect(mockDeleteWorkUnit).toHaveBeenCalledTimes(2);
+    const deletedIds = mockDeleteWorkUnit.mock.calls.map((c: [string, unknown]) => c[0]);
     expect(deletedIds.sort()).toEqual(['wu-closed', 'wu-done']);
+  });
+
+  it('traces 备份清理由 harness 公共接口执行，studio 不猜目录与文件名', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date(2026, 6, 19, 23, 55));
+    const state = { lastPrecipitateRun: '', lastDataLifecycleRun: '' };
+
+    await dataLifecycle(makeFileStore(), state);
+
+    expect(mockPruneTraceLogs).toHaveBeenCalledWith(process.cwd(), { maxAgeDays: 30 });
+    expect(mockUnlinkSync).not.toHaveBeenCalled();
   });
 
   it('#653：窗口内不再触碰 studio-events.jsonl —— >7d/>30d 事件自然存活，保留执法归 #173 轮转', async () => {

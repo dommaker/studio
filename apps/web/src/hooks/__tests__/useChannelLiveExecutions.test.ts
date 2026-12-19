@@ -18,11 +18,11 @@ vi.mock('../../api/workunit', () => ({
 }));
 
 import { useChannelLiveExecutions } from '../useChannelLiveExecutions';
-import { useChannelWorkStore } from '../../stores/channelWorkStore';
+import { useChannelWorkStore, WUS_INVALIDATE_DEBOUNCE_MS } from '../../stores/channelWorkStore';
 import type { WorkUnit } from '../../api/workunit';
 
 const wuRow = (id: string, over: Partial<WorkUnit> = {}): WorkUnit => ({
-  id, parentId: null, dependsOn: '', type: 'task', scope: `任务${id}`,
+  id, parentId: null, type: 'task', scope: `任务${id}`,
   assigneeId: null, status: 'active', failureType: null, retryCount: 0,
   timeoutAt: null, channelId: 'ch-1', metadata: null,
   createdAt: '2026-09-01T00:00:00Z', updatedAt: '2026-09-01T00:00:00Z',
@@ -30,9 +30,9 @@ const wuRow = (id: string, over: Partial<WorkUnit> = {}): WorkUnit => ({
   ...over,
 });
 
-const statusChanged = (id: string, status: string, channelId = 'ch-1', metadata = '{}') => ({
+const statusChanged = (id: string, status: string, channelId = 'ch-1') => ({
   event_type: 'workunit.status_changed',
-  data: { workunit: { id, status, channelId, metadata } },
+  data: { workunit: { id, status, channelId } },
 });
 const stepEvent = (workUnitId: string, step: number, action?: string, channelId?: string) => ({
   event_type: 'workunit.execution.step',
@@ -50,9 +50,9 @@ describe('useChannelLiveExecutions', () => {
     mockList.mockResolvedValue({ data: { data: [] } });
   });
 
-  it('active 集从 channelWorkStore.wus 派生（步号回退 metadata.stepCount）；不再发 status=active 查询', async () => {
+  it('active 集从 channelWorkStore.wus 派生（步号回退 execution.stepCount，typed 读模型）；不再发 status=active 查询', async () => {
     mockList.mockResolvedValue({ data: { data: [
-      wuRow('WU-1', { metadata: JSON.stringify({ stepCount: 2 }) }),
+      wuRow('WU-1', { execution: { stepCount: 2 } }),
       wuRow('WU-2', { status: 'done' }),
     ] } });
     const { result } = renderHook(() => useChannelLiveExecutions('ch-1'));
@@ -63,19 +63,30 @@ describe('useChannelLiveExecutions', () => {
   });
 
   it('store 快照落库驱动增删（active 出现、终态移出）；他频道 snapshot 不进本频道集', async () => {
+    mockList.mockResolvedValueOnce({ data: { data: [] } }); // 挂载打底
     const { result } = renderHook(() => useChannelLiveExecutions('ch-1'));
     await waitFor(() => expect(mockList).toHaveBeenCalled());
-    act(() => useChannelWorkStore.getState().applyWorkunitSnapshot('ch-1',
-      wuRow('WU-1', { metadata: JSON.stringify({ stepCount: 1 }) })));
-    expect(result.current).toEqual([{ workUnitId: 'WU-1', step: 1 }]);
-    act(() => useChannelWorkStore.getState().applyWorkunitSnapshot('ch-other', wuRow('WU-9', { channelId: 'ch-other' })));
-    expect(result.current).toHaveLength(1);
-    act(() => useChannelWorkStore.getState().applyWorkunitSnapshot('ch-1', wuRow('WU-1', { status: 'done' })));
-    expect(result.current).toEqual([]);
+    vi.useFakeTimers();
+    try {
+      // M4：未知行不猜插入——active 出现经 invalidateWus 防抖重拉，由服务端全集校准上榜
+      mockList.mockResolvedValue({ data: { data: [wuRow('WU-1', { execution: { stepCount: 1 } })] } });
+      act(() => useChannelWorkStore.getState().applyWorkunitSnapshot('ch-1',
+        wuRow('WU-1', { execution: { stepCount: 1 } })));
+      await act(async () => { await vi.advanceTimersByTimeAsync(WUS_INVALIDATE_DEBOUNCE_MS); });
+      expect(result.current).toEqual([{ workUnitId: 'WU-1', step: 1 }]);
+      // 他频道 snapshot：不落地本频道 slice（未打底频道失效守卫 no-op）
+      act(() => useChannelWorkStore.getState().applyWorkunitSnapshot('ch-other', wuRow('WU-9', { channelId: 'ch-other' })));
+      expect(result.current).toHaveLength(1);
+      // 终态移出：既有 WU 全量快照就地直替（无失效等待）
+      act(() => useChannelWorkStore.getState().applyWorkunitSnapshot('ch-1', wuRow('WU-1', { status: 'done' })));
+      expect(result.current).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
-  it('execution.step 事件更新步号（SSE 优先于 metadata）', async () => {
-    mockList.mockResolvedValue({ data: { data: [wuRow('WU-1', { metadata: JSON.stringify({ stepCount: 1 }) })] } });
+  it('execution.step 事件更新步号（SSE 优先于 execution.stepCount）', async () => {
+    mockList.mockResolvedValue({ data: { data: [wuRow('WU-1', { execution: { stepCount: 1 } })] } });
     const { result } = renderHook(() => useChannelLiveExecutions('ch-1'));
     await waitFor(() => expect(result.current).toHaveLength(1));
     act(() => { handler!(stepEvent('WU-1', 4, 'progress')); });
@@ -87,10 +98,18 @@ describe('useChannelLiveExecutions', () => {
     const { result } = renderHook(() => useChannelLiveExecutions('ch-1'));
     await waitFor(() => expect(mockList).toHaveBeenCalled());
     act(() => { handler!(stepEvent('WU-9', 9, undefined, 'ch-other')); });
-    // WU-9 后转入本频道：若他频道步未被过滤，步号会错显 9 而非 metadata.stepCount
-    act(() => useChannelWorkStore.getState().applyWorkunitSnapshot('ch-1',
-      wuRow('WU-9', { metadata: JSON.stringify({ stepCount: 1 }) })));
-    expect(result.current).toEqual([{ workUnitId: 'WU-9', step: 1 }]);
+    // WU-9 后转入本频道（M4：未知行经失效重拉上榜，服务端全集带 stepCount=1）——
+    // 若他频道步未被过滤，步号会错显 9 而非 execution.stepCount
+    mockList.mockResolvedValue({ data: { data: [wuRow('WU-9', { execution: { stepCount: 1 } })] } });
+    vi.useFakeTimers();
+    try {
+      act(() => useChannelWorkStore.getState().applyWorkunitSnapshot('ch-1',
+        wuRow('WU-9', { execution: { stepCount: 1 } })));
+      await act(async () => { await vi.advanceTimersByTimeAsync(WUS_INVALIDATE_DEBOUNCE_MS); });
+      expect(result.current).toEqual([{ workUnitId: 'WU-9', step: 1 }]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('本频道 step 事件（带 channelId）正常进步索引', async () => {
@@ -116,9 +135,17 @@ describe('useChannelLiveExecutions', () => {
     await waitFor(() => expect(mockList).toHaveBeenCalled());
     act(() => { handler!(stepEvent('WU-9', 9)); }); // 缺 channelId（无频道 WU）不过滤进入 steps
     act(() => { handler!(statusChanged('WU-9', 'done', 'ch-other')); }); // 他频道终态 → 清理残留
-    act(() => useChannelWorkStore.getState().applyWorkunitSnapshot('ch-1',
-      wuRow('WU-9', { metadata: JSON.stringify({ stepCount: 2 }) })));
-    expect(result.current).toEqual([{ workUnitId: 'WU-9', step: 2 }]); // 残留未清会错显 9
+    // M4：未知行经失效重拉上榜（服务端全集带 stepCount=2）
+    mockList.mockResolvedValue({ data: { data: [wuRow('WU-9', { execution: { stepCount: 2 } })] } });
+    vi.useFakeTimers();
+    try {
+      act(() => useChannelWorkStore.getState().applyWorkunitSnapshot('ch-1',
+        wuRow('WU-9', { execution: { stepCount: 2 } })));
+      await act(async () => { await vi.advanceTimersByTimeAsync(WUS_INVALIDATE_DEBOUNCE_MS); });
+      expect(result.current).toEqual([{ workUnitId: 'WU-9', step: 2 }]); // 残留未清会错显 9
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   // F3 等值守卫：同 wuId 内容等值的 step 事件不再触发 setState（无新渲染，返回引用不变）

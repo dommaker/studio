@@ -109,7 +109,8 @@ describe('Linux Agent runner boundary', () => {
     }).catch(error => { throw new Error(`${String(error.stdout ?? '')}\n${String(error.stderr ?? error)}`); });
     expect(stdout).toContain('"uid":65534');
     expect(stdout).toContain('gid=65534');
-    expect(stdout).toMatch(/groups=65534\n/);
+    // 名字回显随宿主 NSS 而异（本机 /etc 空输出裸数字，runner 上带 (65534)）；断言语义是数值
+    expect(stdout).toMatch(/groups=65534(?:\([^)]*\))?\n/);
     expect(stdout).not.toContain('0(root)');
     expect(stdout).toContain('"leaked":false');
     expect(stdout).toContain('"escaped":false');
@@ -127,26 +128,34 @@ describe('Linux Agent runner boundary', () => {
     expect(handle.env.JWT_SECRET).toBeUndefined();
   }, 20_000);
 
-  it.skipIf(!hasLinuxSandbox)('uses only gid 65534 for .git writes and restores pre-existing ownership/mode on dispose', async () => {
+  it.skipIf(!hasLinuxSandbox)('keeps trusted Git config and hooks read-only while restoring source ownership/mode', async () => {
     const gitDir = path.join(worktree, '.git');
     const gitConfig = path.join(gitDir, 'config');
-    fs.mkdirSync(gitDir, { mode: 0o750 });
+    const gitHook = path.join(gitDir, 'hooks', 'pre-commit');
+    fs.mkdirSync(path.dirname(gitHook), { recursive: true, mode: 0o750 });
     fs.writeFileSync(gitConfig, '[core]\n', { mode: 0o640 });
+    fs.writeFileSync(gitHook, '# original hook\n', { mode: 0o750 });
     fs.chmodSync(worktree, 0o755);
-    const before = [worktree, gitDir, gitConfig].map(target => {
+    const before = [worktree, gitDir, gitConfig, gitHook].map(target => {
       const stat = fs.statSync(target);
       return { target, gid: stat.gid, mode: stat.mode & 0o7777 };
     });
     handle = await prepareAgentSandbox({
-      command: "printf '# agent-write\\n' >> .git/config && echo new > new-file && id",
+      command: [
+        "! printf '# agent-write\\n' >> .git/config",
+        "! printf '# agent-hook\\n' > .git/hooks/pre-commit",
+        'echo new > new-file && id',
+      ].join(' && '),
       worktree, provider: 'claude', executionId: 'exec-permissions-sec05', env: { PATH: process.env.PATH }, egress: [],
     });
     const { stdout } = await execSh(handle.command, {
       cwd: worktree, env: handle.env, inheritProcessEnv: false, timeoutMs: 10_000,
     });
-    expect(stdout).toMatch(/uid=65534 gid=65534 groups=65534\n/);
-    expect(fs.readFileSync(gitConfig, 'utf8')).toContain('# agent-write');
-    expect(fs.statSync(gitConfig).gid).toBe(65534);
+    // 名字回显随宿主 NSS 而异；断言语义是数值
+    expect(stdout).toMatch(/uid=65534(?:\([^)]*\))? gid=65534(?:\([^)]*\))? groups=65534(?:\([^)]*\))?\n/);
+    expect(fs.readFileSync(gitConfig, 'utf8')).toBe('[core]\n');
+    expect(fs.readFileSync(gitHook, 'utf8')).toBe('# original hook\n');
+    expect(fs.statSync(gitConfig).gid).not.toBe(65534);
     await handle.dispose();
     await handle.dispose();
     for (const original of before) {
@@ -157,9 +166,12 @@ describe('Linux Agent runner boundary', () => {
     expect(fs.statSync(path.join(worktree, 'new-file')).gid).toBe(65534);
   });
 
-  it.skipIf(!hasLinuxSandbox)('mounts a linked worktree common dir and permits scoped Git commits', async () => {
+  it.skipIf(!hasLinuxSandbox)('permits linked-worktree commits without exposing trusted Git control files', async () => {
     const repo = path.join(root, 'repo');
     const commonDir = path.join(repo, '.git');
+    const objectsDir = path.join(commonDir, 'objects');
+    const gitConfig = path.join(commonDir, 'config');
+    const gitHook = path.join(commonDir, 'hooks', 'pre-commit');
     fs.mkdirSync(repo);
     execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: repo });
     execFileSync('git', ['config', 'user.email', 'e2e@studio.local'], { cwd: repo });
@@ -168,11 +180,23 @@ describe('Linux Agent runner boundary', () => {
     execFileSync('git', ['add', 'README.md'], { cwd: repo });
     execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: repo });
     execFileSync('git', ['worktree', 'add', '-q', '-b', 'task', worktree, 'main'], { cwd: repo });
-    const originalMode = fs.statSync(commonDir).mode & 0o7777;
+    fs.writeFileSync(gitHook, '# trusted hook\n');
+    const configBefore = fs.readFileSync(gitConfig, 'utf8');
+    const pointerBefore = fs.readFileSync(path.join(worktree, '.git'), 'utf8');
+    const worktreeConfig = path.join(commonDir, 'worktrees', path.basename(worktree), 'config.worktree');
+    const originalMode = fs.statSync(objectsDir).mode & 0o7777;
 
     handle = await prepareAgentSandbox({
-      command: "git status --short && git -c user.email=e2e@studio.local -c user.name=E2E commit --allow-empty -q -m sandbox",
+      command: [
+        'echo tracked > tracked.txt && git add -- tracked.txt',
+        'git -c user.email=e2e@studio.local -c user.name=E2E commit -q -m sandbox',
+        `! printf '# agent-write\\n' >> ${JSON.stringify(gitConfig)}`,
+        `! printf '# agent-hook\\n' > ${JSON.stringify(gitHook)}`,
+        `! printf '[core]\\n' > ${JSON.stringify(worktreeConfig)}`,
+        "! printf 'gitdir: /tmp/rogue\\n' > .git",
+      ].join(' && '),
       worktree, gitCommonDir: commonDir, provider: 'claude', executionId: 'exec-linked-worktree-sec05', env: { PATH: process.env.PATH }, egress: [],
+      writeScope: { files: ['tracked.txt'], directories: [] },
     });
     const other = await prepareAgentSandbox({
       command: 'true', worktree, gitCommonDir: commonDir, provider: 'claude', executionId: 'exec-linked-worktree-other', env: { PATH: process.env.PATH }, egress: [],
@@ -181,11 +205,16 @@ describe('Linux Agent runner boundary', () => {
       cwd: worktree, env: handle.env, inheritProcessEnv: false, timeoutMs: 10_000,
     })).resolves.toBeDefined();
     expect(execFileSync('git', ['log', '-1', '--format=%s'], { cwd: worktree, encoding: 'utf-8' }).trim()).toBe('sandbox');
+    expect(execFileSync('git', ['show', 'HEAD:tracked.txt'], { cwd: worktree, encoding: 'utf-8' })).toBe('tracked\n');
+    expect(fs.readFileSync(gitConfig, 'utf8')).toBe(configBefore);
+    expect(fs.readFileSync(gitHook, 'utf8')).toBe('# trusted hook\n');
+    expect(fs.readFileSync(worktreeConfig, 'utf8')).toBe('');
+    expect(fs.readFileSync(path.join(worktree, '.git'), 'utf8')).toBe(pointerBefore);
 
     await handle.dispose();
-    expect(fs.statSync(commonDir).mode & 0o7777).not.toBe(originalMode);
+    expect(fs.statSync(objectsDir).mode & 0o7777).not.toBe(originalMode);
     await other.dispose();
-    expect(fs.statSync(commonDir).mode & 0o7777).toBe(originalMode);
+    expect(fs.statSync(objectsDir).mode & 0o7777).toBe(originalMode);
 
     const rogue = path.join(root, 'rogue', '.git', 'worktrees', 'worktree');
     fs.mkdirSync(rogue, { recursive: true });
@@ -207,7 +236,7 @@ describe('Linux Agent runner boundary', () => {
     execFileSync('git', ['add', 'README.md'], { cwd: repo });
     execFileSync('git', ['commit', '-q', '-m', 'init'], { cwd: repo });
     execFileSync('git', ['worktree', 'add', '-q', '-b', 'task', worktree, 'main'], { cwd: repo });
-    const originalMode = fs.statSync(commonDir).mode & 0o7777;
+    const originalMode = fs.statSync(path.join(commonDir, 'objects')).mode & 0o7777;
     const implementation = path.resolve(__dirname, '../agent-sandbox.ts');
     const competitor = path.join(root, 'competitor.mjs');
     fs.writeFileSync(competitor, `
@@ -230,7 +259,7 @@ describe('Linux Agent runner boundary', () => {
       runNodeScript(competitor, [worktree, commonDir, 'exec-process-a']),
       runNodeScript(competitor, [worktree, commonDir, 'exec-process-b']),
     ]);
-    expect(fs.statSync(commonDir).mode & 0o7777).toBe(originalMode);
+    expect(fs.statSync(path.join(commonDir, 'objects')).mode & 0o7777).toBe(originalMode);
   }, 20_000);
 
   it.skipIf(!hasLinuxSandbox)('executes the real provider-hooks harness shim inside the sandbox', async () => {
@@ -266,17 +295,167 @@ describe('Linux Agent runner boundary', () => {
   it.skipIf(!hasLinuxSandbox).each(['after-identity', 'broker-listen', 'broker-chmod', 'after-broker'])('rolls back identity, broker, directories and permissions after %s failure', async failureStage => {
     clearAgentServiceIdentitiesForTesting();
     const beforeDirectories = brokerDirectories();
+    const knowledgeDir = path.join(root, 'rollback-knowledge');
+    const knowledgeFile = path.join(knowledgeDir, 'note.md');
+    fs.mkdirSync(knowledgeDir, { mode: 0o700 });
+    fs.writeFileSync(knowledgeFile, 'rollback-knowledge\n', { mode: 0o600 });
+    const knowledgeDirectories = () => fs.readdirSync(os.tmpdir())
+      .filter(entry => entry.startsWith('studio-agent-knowledge-')).sort();
+    const beforeKnowledgeDirectories = knowledgeDirectories();
     const originalMode = fs.statSync(worktree).mode & 0o7777;
     const originalGid = fs.statSync(worktree).gid;
     await expect(prepareAgentSandbox({
-      command: 'true', worktree, provider: 'claude', executionId: `exec-${failureStage}-sec05`,
+      command: 'true', worktree, knowledgeDir, provider: 'claude', executionId: `exec-${failureStage}-sec05`,
       env: { PATH: process.env.PATH }, egress: [],
       faultInjector: stage => { if (stage === failureStage) throw new Error(`injected-${failureStage}`); },
     })).rejects.toThrow(`injected-${failureStage}`);
     expect(activeAgentServiceIdentityCountForTesting()).toBe(0);
     expect(brokerDirectories()).toEqual(beforeDirectories);
+    expect(knowledgeDirectories()).toEqual(beforeKnowledgeDirectories);
+    expect(fs.statSync(knowledgeDir).mode & 0o777).toBe(0o700);
+    expect(fs.statSync(knowledgeFile).mode & 0o777).toBe(0o600);
     expect(fs.statSync(worktree).mode & 0o7777).toBe(originalMode);
     expect(fs.statSync(worktree).gid).toBe(originalGid);
+  });
+
+  it.skipIf(!hasLinuxSandbox)('mounts a normalized per-run knowledge snapshot read-only and disposes it without changing host permissions', async () => {
+    const knowledgeDir = path.join(root, 'knowledge');
+    const nestedDir = path.join(knowledgeDir, 'patterns');
+    const knowledgeFile = path.join(nestedDir, 'sandbox.md');
+    fs.mkdirSync(nestedDir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(knowledgeFile, 'runtime-knowledge-sec05\n', { mode: 0o600 });
+    fs.chmodSync(knowledgeDir, 0o700);
+    fs.chmodSync(nestedDir, 0o700);
+    fs.chmodSync(knowledgeFile, 0o600);
+    const snapshotDirectories = () => fs.readdirSync(os.tmpdir())
+      .filter(entry => entry.startsWith('studio-agent-knowledge-')).sort();
+    const beforeSnapshots = snapshotDirectories();
+
+    handle = await prepareAgentSandbox({
+      command: [
+        `test "$(cat ${JSON.stringify(knowledgeFile)})" = runtime-knowledge-sec05`,
+        `test "$(stat -c '%a' ${JSON.stringify(knowledgeDir)})" = 755`,
+        `test "$(stat -c '%a' ${JSON.stringify(nestedDir)})" = 755`,
+        `test "$(stat -c '%a' ${JSON.stringify(knowledgeFile)})" = 644`,
+        `! printf 'agent-write\\n' >> ${JSON.stringify(knowledgeFile)}`,
+        `! touch ${JSON.stringify(path.join(nestedDir, 'agent-write'))}`,
+      ].join(' && '),
+      worktree, knowledgeDir, provider: 'claude', executionId: 'exec-knowledge-sec05',
+      env: { PATH: process.env.PATH }, egress: [],
+    });
+    await expect(execSh(handle.command, {
+      cwd: worktree, env: handle.env, inheritProcessEnv: false, timeoutMs: 10_000,
+    })).resolves.toBeDefined();
+    expect(snapshotDirectories()).toHaveLength(beforeSnapshots.length + 1);
+
+    expect(fs.readFileSync(knowledgeFile, 'utf8')).toBe('runtime-knowledge-sec05\n');
+    expect(fs.statSync(knowledgeDir).mode & 0o777).toBe(0o700);
+    expect(fs.statSync(nestedDir).mode & 0o777).toBe(0o700);
+    expect(fs.statSync(knowledgeFile).mode & 0o777).toBe(0o600);
+    await handle.dispose();
+    expect(snapshotDirectories()).toEqual(beforeSnapshots);
+  }, 20_000);
+
+  it.skipIf(!hasLinuxSandbox)('enforces approved document write scope before tools run', async () => {
+    fs.mkdirSync(path.join(worktree, 'docs'), { recursive: true });
+    fs.writeFileSync(path.join(worktree, 'docs/a.md'), 'old-a\n');
+    fs.writeFileSync(path.join(worktree, 'docs/b.md'), 'old-b\n');
+
+    handle = await prepareAgentSandbox({
+      command: [
+        'printf approved > docs/a.md',
+        '! printf blocked > docs/b.md',
+        '! mkdir -p src && ! touch src/code.ts',
+        'mkdir -p .studio/research && printf review > .studio/research/doc.md',
+        'touch .daemon/session-state',
+      ].join(' && '),
+      worktree, provider: 'claude', executionId: 'exec-doc-scope-sec05', env: { PATH: process.env.PATH }, egress: [],
+      writeScope: { files: ['docs/a.md'], directories: ['.studio/research'] },
+    });
+    await expect(execSh(handle.command, {
+      cwd: worktree, env: handle.env, inheritProcessEnv: false, timeoutMs: 10_000,
+    })).resolves.toBeDefined();
+
+    expect(fs.readFileSync(path.join(worktree, 'docs/a.md'), 'utf8')).toBe('approved');
+    expect(fs.readFileSync(path.join(worktree, 'docs/b.md'), 'utf8')).toBe('old-b\n');
+    expect(fs.existsSync(path.join(worktree, 'src/code.ts'))).toBe(false);
+    expect(fs.readFileSync(path.join(worktree, '.studio/research/doc.md'), 'utf8')).toBe('review');
+  }, 20_000);
+
+  it.skipIf(!hasLinuxSandbox)('conflict-resolution profile allows proposal commits on a disposable worktree without final ref write capability', async () => {
+    const repo = path.join(root, 'repo');
+    const commonDir = path.join(repo, '.git');
+    const conflictWorktree = path.join(root, 'conflict-wt');
+    fs.mkdirSync(repo);
+    const git = (args: string[], cwd = repo) => execFileSync('git', args, { cwd, encoding: 'utf-8' }).trim();
+    git(['init', '-q', '-b', 'main']);
+    git(['config', 'user.email', 'e2e@studio.local']);
+    git(['config', 'user.name', 'E2E']);
+    fs.writeFileSync(path.join(repo, 'shared.txt'), 'base\n');
+    git(['add', 'shared.txt']);
+    git(['commit', '-q', '-m', 'base']);
+    git(['checkout', '-qb', 'task']);
+    fs.writeFileSync(path.join(repo, 'shared.txt'), 'base\ntask\n');
+    git(['commit', '-qam', 'task']);
+    const sourceCommit = git(['rev-parse', 'HEAD']);
+    git(['checkout', '-q', 'main']);
+    fs.writeFileSync(path.join(repo, 'shared.txt'), 'base\nmain\n');
+    git(['commit', '-qam', 'main']);
+    const targetCommit = git(['rev-parse', 'main']);
+    git(['worktree', 'add', '-q', '--detach', conflictWorktree, sourceCommit]);
+    expect(() => git(['merge', '--no-ff', '--no-commit', 'main'], conflictWorktree)).toThrow();
+
+    const refsDir = path.join(commonDir, 'refs');
+    const logsDir = path.join(commonDir, 'logs');
+    const gitConfig = path.join(commonDir, 'config');
+    const beforeRefs = fs.statSync(refsDir);
+    const beforeLogs = fs.statSync(logsDir);
+
+    handle = await prepareAgentSandbox({
+      command: [
+        'printf "base\\nresolved\\n" > shared.txt && git add -- shared.txt',
+        'git commit -q --no-edit',
+        `! git update-ref refs/heads/main HEAD`,
+        `! git branch rogue-branch`,
+        `! git update-ref refs/heads/task HEAD`,
+        `! printf '# agent-write\\n' >> ${JSON.stringify(gitConfig)}`,
+      ].join(' && '),
+      worktree: conflictWorktree,
+      gitCommonDir: commonDir,
+      provider: 'claude',
+      executionId: 'exec-conflict-resolution-profile',
+      env: { PATH: process.env.PATH },
+      egress: [],
+      profile: 'conflict-resolution',
+    });
+    await expect(execSh(handle.command, {
+      cwd: conflictWorktree, env: handle.env, inheritProcessEnv: false, timeoutMs: 10_000,
+    })).resolves.toBeDefined();
+
+    expect(git(['rev-parse', 'main'])).toBe(targetCommit);
+    expect(git(['status', '--porcelain', '--untracked-files=all', '--', '.', ':!.daemon'], conflictWorktree)).toBe('');
+    expect(git(['diff'], conflictWorktree)).toBe('');
+    expect(git(['diff', '--cached'], conflictWorktree)).toBe('');
+    const parents = git(['log', '-1', '--format=%P'], conflictWorktree).split(' ');
+    expect(parents).toEqual([sourceCommit, targetCommit]);
+    expect(fs.statSync(refsDir).gid).toBe(beforeRefs.gid);
+    expect(fs.statSync(refsDir).mode & 0o7777).toBe(beforeRefs.mode & 0o7777);
+    expect(fs.statSync(logsDir).gid).toBe(beforeLogs.gid);
+    expect(fs.statSync(logsDir).mode & 0o7777).toBe(beforeLogs.mode & 0o7777);
+  }, 20_000);
+
+  it.skipIf(!hasLinuxSandbox)('conflict-resolution profile rejects non-linked worktrees fail-closed', async () => {
+    await expect(prepareAgentSandbox({
+      command: 'true', worktree, provider: 'claude', executionId: 'exec-conflict-plain',
+      env: { PATH: process.env.PATH }, egress: [], profile: 'conflict-resolution',
+    })).rejects.toThrow(/conflict-resolution/);
+  });
+
+  it.skipIf(!hasLinuxSandbox)('rejects write-scope paths escaping the worktree', async () => {
+    await expect(prepareAgentSandbox({
+      command: 'true', worktree, provider: 'claude', executionId: 'exec-doc-scope-escape', env: {}, egress: [],
+      writeScope: { files: ['../outside.md'], directories: [] },
+    })).rejects.toThrow(/write scope/);
   });
 
   it('fails closed on unsupported platforms', async () => {

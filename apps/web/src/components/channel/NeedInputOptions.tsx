@@ -1,8 +1,6 @@
 // #267（决策 #250 D3）: NEED_INPUT 结构化选项卡 - meta.options[] 全仓首发落地。
 // 选项按钮 + 「自定义…」（展开文本输入收路径直填）+ 「交给 agent 判断」；
 // 点选即作为内嵌回复发送（走现有 replyTo -> resumeWaitingWorkUnit 通道，后端零改动）。
-// multiSelect 为预留钩子：v1 恒单选，选中态一律 Set 持有、aria-multiselectable 透传，
-// 未来开多选只改后端发字段 + 本组件 checkbox 语义，wire 与存储零迁移。
 // #276（P2 #15）：disabled 透传--发送中禁用所有按钮防重复触发。
 import { useState } from 'react';
 import type { MetaOption } from '../../utils/messageMeta';
@@ -12,8 +10,6 @@ export const AGENT_JUDGE_LABEL = '交给 agent 判断';
 
 interface Props {
   options: MetaOption[];
-  /** #250 D3 预留多选钩子（v1 恒单选，点选即发送） */
-  multiSelect?: boolean;
   /** #276：发送中禁用所有按钮防重复触发 */
   disabled?: boolean;
   /** 点选选项 / 自定义直填 / 交给 agent 判断 -- 内容作为内嵌回复发送；
@@ -21,9 +17,8 @@ interface Props {
   onReply: (content: string) => void | Promise<void>;
 }
 
-export function NeedInputOptions({ options, multiSelect, disabled, onReply }: Props) {
-  // v1 单选：点选即发送；选中态 Set 持有，供未来 multiSelect 确认制复用
-  const [selected, setSelected] = useState<Set<string>>(new Set());
+export function NeedInputOptions({ options, disabled, onReply }: Props) {
+  const [selected, setSelected] = useState<string | null>(null);
   const [customOpen, setCustomOpen] = useState(false);
   const [customDraft, setCustomDraft] = useState('');
   // #270：自定义输入框共享 composer 同款 IME 守卫
@@ -32,7 +27,7 @@ export function NeedInputOptions({ options, multiSelect, disabled, onReply }: Pr
   const pick = (opt: MetaOption) => {
     if (disabled) return;
     const key = opt.value ?? opt.label;
-    setSelected(new Set([key]));
+    setSelected(key);
     onReply(key);
   };
 
@@ -44,15 +39,15 @@ export function NeedInputOptions({ options, multiSelect, disabled, onReply }: Pr
   };
 
   return (
-    <div className="mc-need-options" role="listbox" aria-multiselectable={multiSelect || undefined}>
+    <div className="mc-need-options" role="listbox">
       {options.map(opt => {
         const key = opt.value ?? opt.label;
         return (
           <button
             key={key}
             role="option"
-            aria-selected={selected.has(key)}
-            className={`mc-need-option${selected.has(key) ? ' selected' : ''}`}
+            aria-selected={selected === key}
+            className={`mc-need-option${selected === key ? ' selected' : ''}`}
             onClick={() => pick(opt)}
             disabled={disabled}
           >

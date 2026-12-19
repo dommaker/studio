@@ -6,8 +6,8 @@
  */
 
 import { parseStudioEventPayload, getStudioEventTime } from '@dommaker/studio-shared';
-import type { WorkUnitSnapshot } from '@dommaker/studio-shared';
-import type { AssigneeProfileResolver } from '../workunit/index.js';
+import { resolveAssignmentProfile } from '../workunit/index.js';
+import type { AssigneeProfileResolver, WorkUnitSnapshot } from '../workunit/index.js';
 import type {
   CacheHitRateMetrics,
   StepCacheHitRate,
@@ -101,7 +101,8 @@ export function aggregateCacheHitRate(input: CacheHitRateAggregateInput): CacheH
       wuB.events++;
       byWuMap.set(wuId, wuB);
 
-      const profileId = input.resolveAssigneeProfile(wuById.get(wuId)?.assigneeId);
+      const wu = wuById.get(wuId);
+      const profileId = wu ? resolveAssignmentProfile(wu, input.resolveAssigneeProfile) : null;
       if (profileId) {
         const roleB = byRoleMap.get(profileId) ?? { profileId, cacheReadTokens: 0, inputTokens: 0, events: 0 };
         roleB.cacheReadTokens += cacheReadTokens;

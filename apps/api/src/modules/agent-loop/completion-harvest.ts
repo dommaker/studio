@@ -16,7 +16,7 @@
 
 import type { WorkUnitMetadata } from '../workunit/index.js';
 import {
-  parseReviewReport, parseTaskBreakdown, parseOpportunities, parseDecisionConclusion,
+  parseReviewReport, parseTaskBreakdown, parseOpportunities, parseDecisionConclusion, parseDocIssues,
 } from './agent-loop-parsers.js';
 import { parseMapOpening } from '../pmo/index.js';
 import { parseSpecTasks } from '../pmo/index.js';
@@ -95,6 +95,13 @@ const specTasksHarvester: CompletionHarvester = (outputText) => {
   return specTasks.length > 0 ? { specTasks } : {};
 };
 
+/** #767：文档语义审查只收割结构化问题；后续由 AnalysisHandoff 统一建 pending 申请。 */
+const docIssuesHarvester: CompletionHarvester = (outputText, ctx) => {
+  if (ctx.metadata.triggerId !== 'doc-semantic-review') return {};
+  const issues = parseDocIssues(outputText);
+  return issues.length > 0 ? { docIssues: issues } : {};
+};
+
 const ANALYSIS_SHARED_HARVESTERS: CompletionHarvester[] = [
   mapOpeningHarvester,
   inspectionOpportunitiesHarvester,
@@ -102,6 +109,7 @@ const ANALYSIS_SHARED_HARVESTERS: CompletionHarvester[] = [
 
 const ANALYSIS_HARVESTERS: CompletionHarvester[] = [
   analysisTasksHarvester,
+  docIssuesHarvester,
   ...ANALYSIS_SHARED_HARVESTERS,
 ];
 

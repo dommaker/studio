@@ -5,7 +5,7 @@
  * 模块本身零状态、可纯输入驱动单测（同 completion-gates 可测试性契约）。
  */
 import type { WorkUnitData, WorkUnitMetadata } from '../workunit/index.js';
-import { parseWuMetadata } from '../workunit/index.js';
+import { currentWorktree } from '../workunit/index.js';
 import { CODE_WORKTREE_TYPES } from './wu-verification.js';
 
 /** 父 WU 查询依赖（生产 = workUnitService.getById；测试 = 伪函数） */
@@ -16,8 +16,8 @@ export interface ExecutionCwdDeps {
 /**
  * B3a 归属链：执行根目录解析 — 唯一来源是 metadata.workspaceRoot
  * （Requirement→PMO gitRepo / 文件引用 / 频道默认工程 / 人工回复绑定的直接路径）。
- * #481：wu.workspaceId 不再参与 cwd 决策（F6「按 workspaceId 查 workspace 记录」
- * 旧路径已退役——记录的 root 是启动时一次性抄件，退出执行面）。
+ * #481：F6「按 workspaceId 查 workspace 记录」旧路径已退役；
+ * #760：WU legacy workspaceId 已删除，记录的 root 不再进入执行面。
  */
 export function resolveExecutionWorkspaceRoot(metadata: WorkUnitMetadata): string | null {
   if (typeof metadata.workspaceRoot === 'string' && metadata.workspaceRoot.length > 0) {
@@ -34,10 +34,9 @@ export async function resolveParentWorktreePath(wu: WorkUnitData, deps: Executio
   if (!wu.parentId) return null;
   try {
     const parent = await deps.getWuById(wu.parentId);
-    const parentMeta: WorkUnitMetadata = parseWuMetadata(parent?.metadata);
-    return typeof parentMeta.worktreePath === 'string' && parentMeta.worktreePath.length > 0
-      ? parentMeta.worktreePath
-      : null;
+    if (!parent) return null;
+    const worktree = currentWorktree(parent);
+    return worktree.worktreePath ?? null;
   } catch {
     return null;
   }
@@ -55,9 +54,9 @@ export async function resolveExecutionCwd(
   metadata: WorkUnitMetadata,
   deps: ExecutionCwdDeps,
 ): Promise<string | null> {
-  if ((CODE_WORKTREE_TYPES.has(wu.type) || wu.type === 'analysis')
-    && typeof metadata.worktreePath === 'string' && metadata.worktreePath.length > 0) {
-    return metadata.worktreePath;
+  if (CODE_WORKTREE_TYPES.has(wu.type) || wu.type === 'analysis') {
+    const worktreePath = currentWorktree(metadata).worktreePath ?? currentWorktree(wu).worktreePath;
+    if (worktreePath) return worktreePath;
   }
   if (wu.type === 'review') {
     const parentWorktree = await resolveParentWorktreePath(wu, deps);

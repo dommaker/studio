@@ -30,6 +30,8 @@ export interface PmoBranchResolution {
   projectId: string;
   /** PMO 分支名（gitBranch 缺省回落 pmoNumber——分支名 = PMO id） */
   branch: string;
+  /** 唯一命中的交付腿仓库；多腿歧义时整体解析失败。 */
+  repo: string | null;
   deliveryPolicy: ProjectDeliveryPolicy;
 }
 
@@ -83,13 +85,19 @@ export async function resolvePmoBranchForWU(
   const legs = resolveDeliveries(project);
   const matches = legs.filter(leg => matchWuToLeg(wu.metadata, leg));
   if (legs.length > 1 && matches.length !== 1) return null;
+  const leg = matches.length === 1 ? matches[0] : legs.length === 1 ? legs[0] : null;
   const branch = matches.length === 1
     ? matches[0].branch
     : legs.length === 1
       ? project.gitBranch || project.pmoNumber
       : null;
   if (!branch || !isValidGitBranch(branch)) return null;
-  return { projectId: project.id, branch, deliveryPolicy: resolveDeliveryPolicy(project) };
+  return {
+    projectId: project.id,
+    branch,
+    repo: leg?.gitRepo ?? (legs.length === 1 ? project.gitRepo : null),
+    deliveryPolicy: resolveDeliveryPolicy(project),
+  };
 }
 
 /**

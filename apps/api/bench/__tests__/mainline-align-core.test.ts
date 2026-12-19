@@ -173,7 +173,7 @@ describe('summarizeChains', () => {
     // 派单样本 [2000, 1000, 4000] → 排序 [1000, 2000, 4000]
     expect(report.segments.dispatch.n).toBe(3);
     expect(report.segments.dispatch.p50Ms).toBe(2_000);
-    expect(report.segments.dispatch.p95Ms).toBe(3_800); // 线性插值：idx=1.9 → 2000*0.1+4000*0.9
+    expect(report.segments.dispatch.p95Ms).toBeCloseTo(3_800, 8); // 线性插值：idx=1.9 → 2000*0.1+4000*0.9（允许浮点尾差）
     // 等认领 [10000, 5000]（线性插值：偶数样本 p50 取两中位均值）；wu-c 缺 claimedAt 跳过
     expect(report.segments.waitClaim.n).toBe(2);
     expect(report.segments.waitClaim.p50Ms).toBe(7_500);

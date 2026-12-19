@@ -56,6 +56,17 @@ describe('incident-ledger', () => {
     expect(await loadIncidentLedger(fileStore)).toHaveLength(2);
   });
 
+  it('dedupe 维度含 repo+ruleId：同 ref 不同条款/仓库分别记账（#640 Phase 2）', async () => {
+    const a = entry({ ruleId: 'app_rule_a', detector: 'test-deletion', repo: '/repo/x', source: 'counter:app_rule_a' });
+    const b = entry({ ruleId: 'app_rule_b', detector: 'ci-red', repo: '/repo/x', source: 'counter:app_rule_b' });
+    const c = entry({ ruleId: 'app_rule_a', detector: 'test-deletion', repo: '/repo/y', source: 'counter:app_rule_a' });
+    expect(await appendIncidents(fileStore, [a, b, c])).toEqual({ appended: 3, skipped: 0 });
+    expect(await appendIncidents(fileStore, [a])).toEqual({ appended: 0, skipped: 1 });
+    const loaded = await loadIncidentLedger(fileStore);
+    expect(loaded.filter(e => e.ruleId === 'app_rule_a')).toHaveLength(2);
+    expect(loaded.find(e => e.ruleId === 'app_rule_a' && e.repo === '/repo/x')?.detector).toBe('test-deletion');
+  });
+
   it('load 空台账 → []（文件不存在不报错）', async () => {
     expect(await loadIncidentLedger(fileStore)).toEqual([]);
   });

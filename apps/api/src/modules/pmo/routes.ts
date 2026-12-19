@@ -134,6 +134,7 @@ writeRoutes.post('/project', defineRoute(
       description: body.description,
       requirement: body.requirement,
       okrId: body.okrId,
+      verificationPolicy: body.verificationPolicy,
       priority: body.priority,
       gitBranch: body.gitBranch,
       gitRepo: body.gitRepo,

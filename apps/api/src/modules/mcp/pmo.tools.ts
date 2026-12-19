@@ -5,6 +5,7 @@
  */
 
 import type { RegisteredTool } from './tool-registry.js';
+import { mcpPmoServicePort } from './pmo-service-port.js';
 
 // ─── PMO 项目管理 ───
 
@@ -21,8 +22,7 @@ const createProject: RegisteredTool = {
     required: ['title'],
   },
   handler: async (input) => {
-    const { projectService } = await import('../pmo/index.js');
-    const project = await projectService.create({
+    const project = await mcpPmoServicePort().create({
       title: input.title,
       description: input.description,
       requirement: input.requirement,
@@ -44,8 +44,7 @@ const listProjects: RegisteredTool = {
     required: [],
   },
   handler: async (input) => {
-    const { projectService } = await import('../pmo/index.js');
-    const projects = await projectService.list({
+    const projects = await mcpPmoServicePort().list({
       status: input.status,
       limit: input.limit || 50,
     });
@@ -65,8 +64,7 @@ const getProjectStatus: RegisteredTool = {
     required: ['projectId'],
   },
   handler: async (input) => {
-    const { projectService } = await import('../pmo/index.js');
-    const project = await projectService.get(input.projectId);
+    const project = await mcpPmoServicePort().get(input.projectId);
     if (!project) throw new Error('Project not found');
     return project;
   },

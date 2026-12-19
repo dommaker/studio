@@ -15,18 +15,27 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import { FileStore, eventBus, stringifyChannels, type AgentProfileData } from '@dommaker/studio-shared';
+import { FileStore, eventBus } from '@dommaker/studio-shared';
+import { stringifyChannels } from '../../../core/persistence/string-array-codec.js';
+import type { AgentProfileData } from '../../agents/persistence-types.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
-import { EffectService } from '../../workunit/index.js';
+import { EffectService, ExecutionJournal, workUnitSnapshotReader } from '../../workunit/index.js';
 import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
 import { ReviewDispatcher, REVIEW_DISPATCH_RETRY_DELAY_MS } from '../review-dispatcher.js';
+import { getAgentStore, getChannelConfigStore, getChannelMessageStore, getWorkUnitStore, initStore } from '../../../core/store.js';
+import { registerAgentPersistencePorts } from '../../../bootstrap/agent-sinks.js';
+import { registerChannelPersistencePorts } from '../../../bootstrap/channel-sinks.js';
 
 const { mockPostWuSystemMessage, mockDispatchMonitorAlerts } = vi.hoisted(() => ({
   mockPostWuSystemMessage: vi.fn(),
   mockDispatchMonitorAlerts: vi.fn(),
 }));
 
-vi.mock('../../ops/index.js', () => ({ dispatchMonitorAlerts: mockDispatchMonitorAlerts }));
+vi.mock('../../ops/index.js', () => ({
+  dispatchMonitorAlerts: mockDispatchMonitorAlerts,
+  registerAgentStateCleanupPort: vi.fn(),
+  registerDefaultChannelWritePort: vi.fn(),
+}));
 
 // wu-messenger 间谍包装：真实发送保留（消息断言不受影响），另断言委托参数（milestone 等）
 vi.mock('../../workunit/wu-messenger.js', async (importOriginal) => {
@@ -70,21 +79,22 @@ beforeEach(async () => {
   mockPostWuSystemMessage.mockClear(); // 清调用记录（保留间谍包装的实现）
   mockDispatchMonitorAlerts.mockClear();
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'review-dispatcher-'));
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
+  registerAgentPersistencePorts();
+  registerChannelPersistencePorts();
   wuService = new WorkUnitService(fileStore);
   dispatcher = new ReviewDispatcher(fileStore, wuService);
 
   // Clean eventBus subscribers between tests
   eventBus.unsubscribeAll?.('workunit.status_changed');
 
-  await fileStore.createProfile(reviewerProfile);
-  await fileStore.createProfile(executorProfile);
-  await fileStore.createChannel({
+  await getAgentStore().createProfile(reviewerProfile);
+  await getAgentStore().createProfile(executorProfile);
+  await getChannelConfigStore().create({
     id: 'ch-test',
     name: '#test',
     type: 'rnd',
-    defaultWorkspaceId: null,
-    defaultPath: null,
+     defaultPath: null,
     discordChannelId: null,
     discordWebhookUrl: null,
     members: stringifyChannels([reviewerProfile.id, executorProfile.id]),
@@ -112,7 +122,7 @@ async function createParentAndReview(scope: string, assigneeId: string | null) {
   // #228：确定性等待派单事件链落定（替代 100ms 盲等——全量负载下自评兜底
   // 频道提醒在盲等窗口内落不了盘，F4 决策 5 近确定性红）
   await dispatcher.waitForSettled();
-  const snapshots = await fileStore.getIndex();
+  const snapshots = await (await workUnitSnapshotReader()).list();
   return { parent, child: snapshots.find(s => s.parentId === parent.id && s.type === 'review') };
 }
 
@@ -123,13 +133,14 @@ describe('ReviewDispatcher (AC-4.1 ~ AC-4.5 + F4)', () => {
     expect(child).toBeDefined();
     expect(child!.assigneeId).toBeNull();
     expect(child!.status).toBe('unassigned');
+    expect(child).not.toHaveProperty('workspaceId');
     const meta = metaOf(child!.metadata);
     expect(meta.excludeAssignee).toBe(executorProfile.id);
     expect(meta.selfReview).toBeUndefined();
   });
 
   it('F4: assigneeId 为 instance id（已认领形态）-> 经 instance.state.roleId 解析排除实现者', async () => {
-    await fileStore.createState('inst-exec-1', {
+    await getAgentStore().createState('inst-exec-1', {
       id: 'inst-exec-1',
       roleId: executorProfile.id,
       status: 'idle',
@@ -147,7 +158,7 @@ describe('ReviewDispatcher (AC-4.1 ~ AC-4.5 + F4)', () => {
 
   it('F4 决策 5: 频道内除实现者外无成员 -> 自评兜底（不排除 + selfReview + 频道提醒）', async () => {
     // Channel with only executor (无其他可评审成员)
-    await fileStore.updateChannel('ch-test', {
+    await getChannelConfigStore().update('ch-test', {
       members: stringifyChannels([executorProfile.id]),
     });
 
@@ -158,14 +169,14 @@ describe('ReviewDispatcher (AC-4.1 ~ AC-4.5 + F4)', () => {
     expect(meta.excludeAssignee).toBeUndefined();
     expect(meta.selfReview).toBe(true);
 
-    const messages = await fileStore.queryMessages('ch-test', { workUnitId: parent.id });
+    const messages = await getChannelMessageStore().queryMessages('ch-test', { workUnitId: parent.id });
     // #523 起线程里新增「已派评审」出声，自评提醒须按内容过滤而非取首条 Studio 消息
     const sysMsg = messages.find(m => m.authorType === 'agent' && m.agentName === 'Studio' && m.content.includes('自评'));
     expect(sysMsg).toBeDefined();
   });
 
   it('F4: 频道 members 未回填（历史频道）-> 保守按自评兜底', async () => {
-    await fileStore.updateChannel('ch-test', { members: '[]' });
+    await getChannelConfigStore().update('ch-test', { members: '[]' });
 
     const { child } = await createParentAndReview('实现功能 B2', executorProfile.id);
     expect(child).toBeDefined();
@@ -181,6 +192,8 @@ describe('ReviewDispatcher (AC-4.1 ~ AC-4.5 + F4)', () => {
     expect(child!.scope).toContain('+code-review');
     expect(child!.scope).toContain('needs-info');
     expect(child!.scope).toContain('REVIEW_RESULT');
+    // M3：契约收紧——缺失/损坏/verdict 非法一律转人工，不按关键词猜测结论
+    expect(child!.scope).toContain('关键词猜测');
     const meta = metaOf(child!.metadata);
     expect(meta.reviewInput).toEqual({ mode: 'diff-only', skill: 'code-review' });
   });
@@ -188,7 +201,7 @@ describe('ReviewDispatcher (AC-4.1 ~ AC-4.5 + F4)', () => {
   it.each(['claude', 'kimi', 'codex', 'opencode'] as const)(
     '#699: %s review 子 WU 不继承父 WU 的真实 CLI session/执行簿记，域血缘保留',
     async (provider) => {
-      await fileStore.updateProfile(executorProfile.id, { provider });
+      await getAgentStore().updateProfile(executorProfile.id, { provider });
       const parent = await wuService.create({
         scope: '实现功能 S',
         type: 'feature',
@@ -217,7 +230,7 @@ describe('ReviewDispatcher (AC-4.1 ~ AC-4.5 + F4)', () => {
       await wuService.transitionStatus(parent.id, 'in_review');
       await dispatcher.waitForSettled();
 
-      const snapshots = await fileStore.getIndex();
+      const snapshots = await (await workUnitSnapshotReader()).list();
       const child = snapshots.find(s => s.parentId === parent.id && s.type === 'review');
       expect(child).toBeDefined();
       const meta = metaOf(child!.metadata);
@@ -263,7 +276,7 @@ describe('ReviewDispatcher (AC-4.1 ~ AC-4.5 + F4)', () => {
     await wuService.transitionStatus(parent.id, 'in_review');
     await dispatcher.waitForSettled();
 
-    const snapshots = await fileStore.getIndex();
+    const snapshots = await (await workUnitSnapshotReader()).list();
     const reviewChildren = snapshots.filter(s => s.parentId === parent.id && s.type === 'review');
     expect(reviewChildren).toHaveLength(1); // 不创建第二个
   });
@@ -274,27 +287,29 @@ describe('ReviewDispatcher (AC-4.1 ~ AC-4.5 + F4)', () => {
       scope: '可恢复评审', type: 'feature', channelId: 'ch-test', status: 'active',
     });
     await wuService.transitionStatus(parent.id, 'in_review');
-    expect((await fileStore.getIndex()).filter(s => s.parentId === parent.id && s.type === 'review')).toHaveLength(0);
+    expect((await (await workUnitSnapshotReader()).list()).filter(s => s.parentId === parent.id && s.type === 'review')).toHaveLength(0);
 
-    const restartedStore = new FileStore(tmpDir);
+    const restartedStore = initStore(tmpDir);
+    registerAgentPersistencePorts();
+    registerChannelPersistencePorts();
     const restarted = new ReviewDispatcher(restartedStore, new WorkUnitService(restartedStore));
     await restarted.recoverEffects();
 
-    let snapshots = await restartedStore.getIndex();
+    let snapshots = await (await workUnitSnapshotReader()).list();
     const children = snapshots.filter(s => s.parentId === parent.id && s.type === 'review');
     expect(children).toHaveLength(1);
-    const persistedParent = snapshots.find(s => s.id === parent.id)!;
+    const persistedParent = (await (await workUnitSnapshotReader()).list({ id: parent.id }))[0]!;
     expect(persistedParent.effects?.[0]).toMatchObject({ status: 'succeeded', attempts: 1 });
     expect(persistedParent.effectReceipts?.at(-1)).toMatchObject({
       outcome: 'succeeded', recovery: 'queued-restarted',
       result: { reviewWorkUnitId: children[0].id },
     });
 
-    const recoveredMessages = await restartedStore.queryMessages('ch-test', { workUnitId: parent.id });
+    const recoveredMessages = await getChannelMessageStore().queryMessages('ch-test', { workUnitId: parent.id });
     expect(recoveredMessages.some(message => message.content.includes('评审派单') && message.content.includes('恢复'))).toBe(true);
 
     await restarted.recoverEffects();
-    snapshots = await restartedStore.getIndex();
+    snapshots = await (await workUnitSnapshotReader()).list();
     expect(snapshots.filter(s => s.parentId === parent.id && s.type === 'review')).toHaveLength(1);
   });
 
@@ -304,8 +319,8 @@ describe('ReviewDispatcher (AC-4.1 ~ AC-4.5 + F4)', () => {
       scope: '持久合并', type: 'task', channelId: 'ch-test', status: 'active',
     });
     await wuService.transitionStatus(parent.id, 'in_review');
-    const effects = new EffectService(fileStore);
-    const persisted = (await fileStore.getIndex({ id: parent.id }))[0]!;
+    const effects = new EffectService();
+    const persisted = (await (await workUnitSnapshotReader()).list({ id: parent.id }))[0]!;
     for (const effect of persisted.effects ?? []) {
       if (effect.kind === 'review-dispatch') await effects.cancel(parent.id, effect.id, 'isolate merge recovery');
     }
@@ -313,11 +328,13 @@ describe('ReviewDispatcher (AC-4.1 ~ AC-4.5 + F4)', () => {
       kind: 'merge', idempotencyKey: `merge:${parent.id}`, trigger: 'automatic',
     });
 
-    const restartedStore = new FileStore(tmpDir);
+    const restartedStore = initStore(tmpDir);
+    registerAgentPersistencePorts();
+    registerChannelPersistencePorts();
     const restarted = new ReviewDispatcher(restartedStore, new WorkUnitService(restartedStore));
     await restarted.recoverEffects();
 
-    const snapshots = await restartedStore.getIndex();
+    const snapshots = await (await workUnitSnapshotReader()).list();
     expect(snapshots.filter(s => s.parentId === parent.id && s.type === 'review')).toHaveLength(0);
     expect(snapshots.find(s => s.id === parent.id)?.effects?.find(effect => effect.id === merge.id)).toMatchObject({
       kind: 'merge', status: 'queued', attempts: 0,
@@ -330,20 +347,23 @@ describe('ReviewDispatcher (AC-4.1 ~ AC-4.5 + F4)', () => {
       scope: '崩溃窗口评审', type: 'feature', channelId: 'ch-test', status: 'active',
     });
     await wuService.transitionStatus(parent.id, 'in_review');
-    const persisted = (await fileStore.getIndex({ id: parent.id }))[0]!;
+    const persisted = (await (await workUnitSnapshotReader()).list({ id: parent.id }))[0]!;
     const effect = persisted.effects![0]!;
     await wuService.create({
       scope: '已创建但未回执的评审', type: 'review', parentId: parent.id,
       channelId: 'ch-test', status: 'unassigned', metadata: { effectId: effect.id },
     });
 
-    const restartedStore = new FileStore(tmpDir);
+    const restartedStore = initStore(tmpDir);
+    registerAgentPersistencePorts();
+    registerChannelPersistencePorts();
     const restarted = new ReviewDispatcher(restartedStore, new WorkUnitService(restartedStore));
     await restarted.recoverEffects();
 
-    const snapshots = await restartedStore.getIndex();
+    const snapshots = await (await workUnitSnapshotReader()).list();
     expect(snapshots.filter(s => s.parentId === parent.id && s.type === 'review')).toHaveLength(1);
-    expect(snapshots.find(s => s.id === parent.id)?.effectReceipts?.at(-1)).toMatchObject({
+    const persistedParent = (await (await workUnitSnapshotReader()).list({ id: parent.id }))[0]!;
+    expect(persistedParent.effectReceipts?.at(-1)).toMatchObject({
       outcome: 'succeeded', recovery: 'queued-restarted',
       result: { duplicatePrevented: true },
     });
@@ -358,7 +378,12 @@ describe('ReviewDispatcher (AC-4.1 ~ AC-4.5 + F4)', () => {
     await wuService.transitionStatus(child!.id, 'in_review');
     const childMeta = metaOf(child!.metadata);
     childMeta.reviewReport = { approved: true, reason: '代码质量良好' };
-    await wuService.update(child!.id, { metadata: childMeta });
+    await new ExecutionJournal().recordStepResult({
+      wu: child!, metadata: {}, action: 'progress',
+      result: { action: 'progress', summary: 'seed review report', metadataUpdates: { reviewReport: childMeta.reviewReport } },
+      guardUpdates: {}, freshnessUpdates: {},
+      bookkeeping: { stepCount: 1, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
+    });
     await wuService.transitionStatus(child!.id, 'done');
     await dispatcher.waitForSettled();
 
@@ -376,7 +401,12 @@ describe('ReviewDispatcher (AC-4.1 ~ AC-4.5 + F4)', () => {
     await wuService.transitionStatus(child!.id, 'in_review');
     const childMeta = metaOf((await wuService.getById(child!.id))!.metadata);
     childMeta.reviewReport = { approved: true, reason: '代码质量良好' };
-    await wuService.update(child!.id, { metadata: childMeta });
+    await new ExecutionJournal().recordStepResult({
+      wu: child!, metadata: {}, action: 'progress',
+      result: { action: 'progress', summary: 'seed review report', metadataUpdates: { reviewReport: childMeta.reviewReport } },
+      guardUpdates: {}, freshnessUpdates: {},
+      bookkeeping: { stepCount: 1, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
+    });
     await wuService.transitionStatus(child!.id, 'done');
     await dispatcher.waitForSettled();
 
@@ -390,7 +420,7 @@ describe('ReviewDispatcher (AC-4.1 ~ AC-4.5 + F4)', () => {
   });
 
   it('F6 决策 5: 自评兜底场景 -> 父台账 l2 带 selfReview 标记', async () => {
-    await fileStore.updateChannel('ch-test', {
+    await getChannelConfigStore().update('ch-test', {
       members: stringifyChannels([executorProfile.id]),
     });
     const { parent, child } = await createParentAndReview('实现功能 D3', executorProfile.id);
@@ -401,7 +431,12 @@ describe('ReviewDispatcher (AC-4.1 ~ AC-4.5 + F4)', () => {
     await wuService.transitionStatus(child!.id, 'in_review');
     const childMeta = metaOf((await wuService.getById(child!.id))!.metadata);
     childMeta.reviewReport = { approved: true };
-    await wuService.update(child!.id, { metadata: childMeta });
+    await new ExecutionJournal().recordStepResult({
+      wu: child!, metadata: {}, action: 'progress',
+      result: { action: 'progress', summary: 'seed review report', metadataUpdates: { reviewReport: childMeta.reviewReport } },
+      guardUpdates: {}, freshnessUpdates: {},
+      bookkeeping: { stepCount: 1, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
+    });
     await wuService.transitionStatus(child!.id, 'done');
     await dispatcher.waitForSettled();
 
@@ -419,7 +454,12 @@ describe('ReviewDispatcher (AC-4.1 ~ AC-4.5 + F4)', () => {
     await wuService.transitionStatus(child!.id, 'in_review');
     const childMeta = metaOf(child!.metadata);
     childMeta.reviewReport = { approved: false, reason: '缺少错误处理' };
-    await wuService.update(child!.id, { metadata: childMeta });
+    await new ExecutionJournal().recordStepResult({
+      wu: child!, metadata: {}, action: 'progress',
+      result: { action: 'progress', summary: 'seed review report', metadataUpdates: { reviewReport: childMeta.reviewReport } },
+      guardUpdates: {}, freshnessUpdates: {},
+      bookkeeping: { stepCount: 1, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
+    });
     await wuService.transitionStatus(child!.id, 'done');
     await dispatcher.waitForSettled();
 
@@ -427,7 +467,7 @@ describe('ReviewDispatcher (AC-4.1 ~ AC-4.5 + F4)', () => {
     expect(['active', 'blocked']).toContain(updatedParent!.status);
 
     // B1：打回出声——父 WU 线程补一条「评审未通过」里程碑（含 reason，经 wu-messenger 统一出口）
-    const messages = await fileStore.queryMessages('ch-test', { workUnitId: parent.id });
+    const messages = await getChannelMessageStore().queryMessages('ch-test', { workUnitId: parent.id });
     const sysMsg = messages.find(m => m.authorType === 'agent' && m.agentName === 'Studio' && m.content.includes('评审未通过：缺少错误处理'));
     expect(sysMsg).toBeDefined();
     expect(mockPostWuSystemMessage).toHaveBeenCalledWith(
@@ -452,7 +492,7 @@ describe('ReviewDispatcher (AC-4.1 ~ AC-4.5 + F4)', () => {
     const updatedParent = await wuService.getById(parent.id);
     expect(updatedParent!.status).toBe('in_review');
 
-    const messages = await fileStore.queryMessages('ch-test', { workUnitId: parent.id });
+    const messages = await getChannelMessageStore().queryMessages('ch-test', { workUnitId: parent.id });
     const sysMsg = messages.find(m => m.authorType === 'agent' && m.agentName === 'Studio' && m.content.includes('转人工'));
     expect(sysMsg).toBeDefined();
     // 2026-07 PMO-flow UX（§6-3）：评审结果转人工 → 以里程碑消息委托 wu-messenger
@@ -460,6 +500,37 @@ describe('ReviewDispatcher (AC-4.1 ~ AC-4.5 + F4)', () => {
       expect.objectContaining({ id: parent.id }),
       expect.stringContaining('转人工'),
       expect.objectContaining({ milestone: true, fileStore }),
+    );
+  });
+
+  it('M3: child done + verdict=needs-info -> 父保持 in_review，结构化转人工（不是 reject 打回）', async () => {
+    const { parent, child } = await createParentAndReview('实现功能 F2', executorProfile.id);
+    expect(child).toBeDefined();
+
+    await wuService.transitionStatus(child!.id, 'active');
+    await wuService.transitionStatus(child!.id, 'in_review');
+    const reviewReport = { verdict: 'needs-info' as const, approved: false, reason: 'diff 取不到基线' };
+    await new ExecutionJournal().recordStepResult({
+      wu: child!, metadata: {}, action: 'progress',
+      result: { action: 'progress', summary: 'seed needs-info report', metadataUpdates: { reviewReport } },
+      guardUpdates: {}, freshnessUpdates: {},
+      bookkeeping: { stepCount: 1, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
+    });
+    await wuService.transitionStatus(child!.id, 'done');
+    await dispatcher.waitForSettled();
+
+    // needs-info = 评审上下文不足，父 WU 保持 in_review 等人工，不走 reviewRejected 返工
+    const updatedParent = await wuService.getById(parent.id);
+    expect(updatedParent!.status).toBe('in_review');
+    expect(mockPostWuSystemMessage).toHaveBeenCalledWith(
+      expect.objectContaining({ id: parent.id }),
+      expect.stringContaining('needs-info'),
+      expect.objectContaining({ milestone: true, fileStore }),
+    );
+    expect(mockPostWuSystemMessage).not.toHaveBeenCalledWith(
+      expect.objectContaining({ id: parent.id }),
+      expect.stringContaining('已退回返工'),
+      expect.anything(),
     );
   });
 
@@ -474,7 +545,7 @@ describe('ReviewDispatcher (AC-4.1 ~ AC-4.5 + F4)', () => {
     await wuService.transitionStatus(analysis.id, 'in_review');
     await dispatcher.waitForSettled();
 
-    const snapshots = await fileStore.getIndex();
+    const snapshots = await (await workUnitSnapshotReader()).list();
     const reviewChild = snapshots.find(s => s.parentId === analysis.id && s.type === 'review');
     expect(reviewChild).toBeUndefined();
   });
@@ -492,7 +563,7 @@ describe('ReviewDispatcher (AC-4.1 ~ AC-4.5 + F4)', () => {
       });
       await wuService.transitionStatus(wu.id, 'in_review');
       await dispatcher.waitForSettled();
-      const snapshots = await fileStore.getIndex();
+      const snapshots = await (await workUnitSnapshotReader()).list();
       expect(snapshots.find(s => s.parentId === wu.id && s.type === 'review')).toBeUndefined();
       expect(await dispatcher.redispatchReview((await wuService.getById(wu.id))!)).toBeNull();
       await expect(dispatcher.dispatchReviewNow(wu.id)).rejects.toThrow('merge');
@@ -511,7 +582,7 @@ describe('ReviewDispatcher (AC-4.1 ~ AC-4.5 + F4)', () => {
     });
     await wuService.transitionStatus(wu.id, 'in_review');
     await dispatcher.waitForSettled();
-    const snapshots = await fileStore.getIndex();
+    const snapshots = await (await workUnitSnapshotReader()).list();
     expect(snapshots.find(s => s.parentId === wu.id && s.type === 'review')).toBeUndefined();
   });
 
@@ -527,7 +598,7 @@ describe('ReviewDispatcher (AC-4.1 ~ AC-4.5 + F4)', () => {
       await wuService.transitionStatus(wu.id, 'in_review');
       await dispatcher.waitForSettled();
 
-      const snapshots = await fileStore.getIndex();
+      const snapshots = await (await workUnitSnapshotReader()).list();
       const reviewChild = snapshots.find(s => s.parentId === wu.id && s.type === 'review');
       expect(reviewChild).toBeUndefined();
     }
@@ -648,7 +719,7 @@ describe('ReviewDispatcher (AC-4.1 ~ AC-4.5 + F4)', () => {
     for (const r of results) {
       if (r.status === 'rejected') expect(String(r.reason)).toContain('already in flight');
     }
-    const snapshots = await fileStore.getIndex();
+    const snapshots = await (await workUnitSnapshotReader()).list();
     expect(snapshots.filter(s => s.parentId === parent.id && s.type === 'review')).toHaveLength(1);
   });
 
@@ -669,7 +740,7 @@ describe('ReviewDispatcher (AC-4.1 ~ AC-4.5 + F4)', () => {
     });
     await wuService.transitionStatus(parent.id, 'in_review');
     await dispatcher.waitForSettled();
-    const snapshots = await fileStore.getIndex();
+    const snapshots = await (await workUnitSnapshotReader()).list();
     const child = snapshots.find(s => s.parentId === parent.id && s.type === 'review');
     return { parent, child: child! };
   }
@@ -687,7 +758,12 @@ describe('ReviewDispatcher (AC-4.1 ~ AC-4.5 + F4)', () => {
     await wuService.transitionStatus(child.id, 'in_review');
     const childMeta = metaOf((await wuService.getById(child.id))!.metadata);
     childMeta.reviewReport = { approved: true, reason: '迟到但通过' };
-    await wuService.update(child.id, { metadata: childMeta });
+    await new ExecutionJournal().recordStepResult({
+      wu: child, metadata: {}, action: 'progress',
+      result: { action: 'progress', summary: 'seed review report', metadataUpdates: { reviewReport: childMeta.reviewReport } },
+      guardUpdates: {}, freshnessUpdates: {},
+      bookkeeping: { stepCount: 1, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
+    });
     await wuService.transitionStatus(child.id, 'done');
 
     await dispatcher.waitForSettled();
@@ -712,7 +788,7 @@ describe('ReviewDispatcher (AC-4.1 ~ AC-4.5 + F4)', () => {
     const updatedParent = await wuService.getById(parent.id);
     expect(updatedParent!.status).toBe('done');
     expect(metaOf(updatedParent!.metadata).attestations?.l2).toBeUndefined();
-    const messages = await fileStore.queryMessages('ch-test', { workUnitId: parent.id });
+    const messages = await getChannelMessageStore().queryMessages('ch-test', { workUnitId: parent.id });
     expect(messages.some(m => m.content.includes('转人工'))).toBe(false);
   });
 
@@ -724,11 +800,16 @@ describe('ReviewDispatcher (AC-4.1 ~ AC-4.5 + F4)', () => {
     await wuService.transitionStatus(child.id, 'in_review');
     const childMeta = metaOf((await wuService.getById(child.id))!.metadata);
     childMeta.reviewReport = { approved: false, reason: '缺少错误处理' };
-    await wuService.update(child.id, { metadata: childMeta });
+    await new ExecutionJournal().recordStepResult({
+      wu: child, metadata: {}, action: 'progress',
+      result: { action: 'progress', summary: 'seed review report', metadataUpdates: { reviewReport: childMeta.reviewReport } },
+      guardUpdates: {}, freshnessUpdates: {},
+      bookkeeping: { stepCount: 1, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
+    });
     await wuService.transitionStatus(child.id, 'done');
 
     await dispatcher.waitForSettled();
-    const messages = await fileStore.queryMessages('ch-test', { workUnitId: parent.id });
+    const messages = await getChannelMessageStore().queryMessages('ch-test', { workUnitId: parent.id });
     const notice = messages.find(m => m.authorType === 'agent' && m.agentName === 'Studio' && m.content.includes('人工复核'));
     expect(notice).toBeDefined();
     expect(notice!.content).toContain('缺少错误处理');
@@ -751,7 +832,12 @@ describe('ReviewDispatcher (AC-4.1 ~ AC-4.5 + F4)', () => {
     await wuService.transitionStatus(child.id, 'in_review');
     const childMeta = metaOf((await wuService.getById(child.id))!.metadata);
     childMeta.reviewReport = { approved: true, reason: '重复结论' };
-    await wuService.update(child.id, { metadata: childMeta });
+    await new ExecutionJournal().recordStepResult({
+      wu: child, metadata: {}, action: 'progress',
+      result: { action: 'progress', summary: 'seed review report', metadataUpdates: { reviewReport: childMeta.reviewReport } },
+      guardUpdates: {}, freshnessUpdates: {},
+      bookkeeping: { stepCount: 1, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
+    });
     await wuService.transitionStatus(child.id, 'done');
     // 「不发生」断言：settled 后事件链已落定，比定长 sleep 窗口更强
     await dispatcher.waitForSettled();
@@ -769,7 +855,7 @@ describe('#523 派评审出声', () => {
     const { parent, child } = await createParentAndReview('实现功能 T1', executorProfile.id);
     expect(child).toBeDefined();
 
-    const messages = await fileStore.queryMessages('ch-test', { workUnitId: parent.id });
+    const messages = await getChannelMessageStore().queryMessages('ch-test', { workUnitId: parent.id });
     const dispatched = messages.filter(m => m.authorType === 'agent' && m.content.includes('已派评审'));
     expect(dispatched).toHaveLength(1);
     expect(dispatched[0].content).toContain(`#${child!.id.slice(0, 8)}`);
@@ -784,7 +870,7 @@ describe('#523 派评审出声', () => {
 
     const child = await dispatcher.dispatchReviewNow(parent.id);
 
-    const messages = await fileStore.queryMessages('ch-test', { workUnitId: parent.id });
+    const messages = await getChannelMessageStore().queryMessages('ch-test', { workUnitId: parent.id });
     const dispatched = messages.filter(m => m.authorType === 'agent' && m.content.includes('已派评审'));
     expect(dispatched).toHaveLength(1);
     expect(dispatched[0].content).toContain(`#${child.id.slice(0, 8)}`);
@@ -794,7 +880,7 @@ describe('#523 派评审出声', () => {
 // #466：路由表 review 档 —— 评审子 WU 查表指名；路由评审=实现者/路由不可用时回池涌现 + 频道出声
 describe('#466 routing.review（评审路由）', () => {
   it('频道配置 routing.review → 评审子 WU 指名路由角色（不再涌现/排除约束）', async () => {
-    await fileStore.updateChannel('ch-test', { routing: { review: reviewerProfile.id } });
+    await getChannelConfigStore().update('ch-test', { routing: { review: reviewerProfile.id } });
 
     const { child } = await createParentAndReview('实现功能 R1', executorProfile.id);
     expect(child).toBeDefined();
@@ -806,7 +892,7 @@ describe('#466 routing.review（评审路由）', () => {
   });
 
   it('路由评审 = 实现者本人 → 回池涌现（保留 excludeAssignee）+ 频道出声提醒', async () => {
-    await fileStore.updateChannel('ch-test', { routing: { review: executorProfile.id } });
+    await getChannelConfigStore().update('ch-test', { routing: { review: executorProfile.id } });
 
     const { parent, child } = await createParentAndReview('实现功能 R2', executorProfile.id);
     expect(child).toBeDefined();
@@ -815,30 +901,30 @@ describe('#466 routing.review（评审路由）', () => {
     expect(meta.excludeAssignee).toBe(executorProfile.id);
     expect(meta.selfReview).toBeUndefined();
 
-    const messages = await fileStore.queryMessages('ch-test', { workUnitId: parent.id });
+    const messages = await getChannelMessageStore().queryMessages('ch-test', { workUnitId: parent.id });
     const notice = messages.find(m => m.content.includes('路由') && m.content.includes('Executor'));
     expect(notice).toBeDefined();
   });
 
   it('路由评审 inactive → 回池涌现 + 频道出声提醒', async () => {
-    await fileStore.updateChannel('ch-test', { routing: { review: reviewerProfile.id } });
-    await fileStore.updateProfile(reviewerProfile.id, { status: 'inactive' });
+    await getChannelConfigStore().update('ch-test', { routing: { review: reviewerProfile.id } });
+    await getAgentStore().updateProfile(reviewerProfile.id, { status: 'inactive' });
 
     const { parent, child } = await createParentAndReview('实现功能 R3', executorProfile.id);
     expect(child).toBeDefined();
     expect(child!.assigneeId).toBeNull();
 
-    const messages = await fileStore.queryMessages('ch-test', { workUnitId: parent.id });
+    const messages = await getChannelMessageStore().queryMessages('ch-test', { workUnitId: parent.id });
     const notice = messages.find(m => m.content.includes('Reviewer'));
     expect(notice).toBeDefined();
   });
 
   it('路由评审被移出频道 → 回池涌现 + 频道出声提醒', async () => {
-    await fileStore.updateChannel('ch-test', {
+    await getChannelConfigStore().update('ch-test', {
       members: stringifyChannels([executorProfile.id, reviewerProfile.id]),
       routing: { review: 'p-outsider' },
     });
-    await fileStore.createProfile({
+    await getAgentStore().createProfile({
       id: 'p-outsider', name: 'Outsider', description: null,
       channels: '[]', status: 'active', provider: null,
       createdAt: '2026-09-09T00:00:00Z', updatedAt: '2026-09-09T00:00:00Z',
@@ -848,7 +934,7 @@ describe('#466 routing.review（评审路由）', () => {
     expect(child).toBeDefined();
     expect(child!.assigneeId).toBeNull();
 
-    const messages = await fileStore.queryMessages('ch-test', { workUnitId: parent.id });
+    const messages = await getChannelMessageStore().queryMessages('ch-test', { workUnitId: parent.id });
     const notice = messages.find(m => m.content.includes('Outsider'));
     expect(notice).toBeDefined();
   });
@@ -878,7 +964,7 @@ describe('P7: STUDIO_AUTO_REVIEW 开关（fake/无凭证环境豁免自动评审
     await dispatcher.waitForSettled();
     const out = await dispatcher.redispatchReview(inReview);
     expect(out).toBeNull();
-    const snapshots = await fileStore.getIndex();
+    const snapshots = await (await workUnitSnapshotReader()).list();
     expect(snapshots.find(s => s.parentId === parent.id && s.type === 'review')).toBeUndefined();
   });
 
@@ -904,15 +990,15 @@ describe('2026-09 性能治理：路径 A 事件链失败 30s 进程内重试', 
     });
   }
 
-  function findReviewChild(parentId: string) {
-    return fileStore.getIndex().then(snaps =>
+  async function findReviewChild(parentId: string) {
+    return (await workUnitSnapshotReader()).list().then(snaps =>
       snaps.find(s => s.parentId === parentId && s.type === 'review'));
   }
 
   it('首次建单瞬时失败 → 30s 后自动重试成功建评审子 WU', async () => {
     vi.useFakeTimers();
     // 首次事件链 getChannel 抖动失败一次，其后恢复正常（spyOn 默认透传原实现）
-    const getChannelSpy = vi.spyOn(fileStore, 'getChannel')
+    const getChannelSpy = vi.spyOn(getChannelConfigStore(), 'get')
       .mockRejectedValueOnce(new Error('fs jitter'));
 
     const parent = await createActiveParent('实现功能 RT1');
@@ -935,32 +1021,34 @@ describe('2026-09 性能治理：路径 A 事件链失败 30s 进程内重试', 
     eventBus.unsubscribeAll?.('workunit.status_changed');
     const parent = await createActiveParent('实现功能 RT1R');
     await wuService.transitionStatus(parent.id, 'in_review');
-    const current = (await fileStore.getIndex({ id: parent.id }))[0]!;
+    const current = (await (await workUnitSnapshotReader()).list({ id: parent.id }))[0]!;
     const nextAttemptAt = new Date(Date.now() + REVIEW_DISPATCH_RETRY_DELAY_MS).toISOString();
     const queued = {
       ...current,
       effects: current.effects?.map(effect => ({ ...effect, nextAttemptAt })),
     };
-    await fileStore.commitSnapshot({
+    await getWorkUnitStore().commitSnapshot({
       type: 'updated', wuId: parent.id, timestamp: new Date().toISOString(),
       data: queued as unknown as Record<string, unknown>,
     }, queued);
 
-    const restartedStore = new FileStore(tmpDir);
+    const restartedStore = initStore(tmpDir);
+    registerAgentPersistencePorts();
+    registerChannelPersistencePorts();
     const restarted = new ReviewDispatcher(restartedStore, new WorkUnitService(restartedStore));
-    const getChannelSpy = vi.spyOn(restartedStore, 'getChannel');
+    const getChannelSpy = vi.spyOn(getChannelConfigStore(), 'get');
     await restarted.recoverEffects();
     expect(getChannelSpy).not.toHaveBeenCalled();
 
     await vi.advanceTimersByTimeAsync(REVIEW_DISPATCH_RETRY_DELAY_MS);
     await restarted.waitForSettled();
     expect(getChannelSpy).toHaveBeenCalled();
-    expect(await restartedStore.getIndex().then(snaps => snaps.find(s => s.parentId === parent.id && s.type === 'review'))).toBeDefined();
+    expect(await (await workUnitSnapshotReader()).list().then(snaps => snaps.find(s => s.parentId === parent.id && s.type === 'review'))).toBeDefined();
   });
 
   it('三次执行都失败 → 永久失败，不再叠加重试', async () => {
     vi.useFakeTimers();
-    const getChannelSpy = vi.spyOn(fileStore, 'getChannel')
+    const getChannelSpy = vi.spyOn(getChannelConfigStore(), 'get')
       .mockRejectedValue(new Error('persistent jitter'));
 
     const parent = await createActiveParent('实现功能 RT2');
@@ -973,7 +1061,7 @@ describe('2026-09 性能治理：路径 A 事件链失败 30s 进程内重试', 
     }
     expect(await findReviewChild(parent.id)).toBeUndefined();
     expect(getChannelSpy).toHaveBeenCalledTimes(3);
-    const persisted = (await fileStore.getIndex({ id: parent.id }))[0]!;
+    const persisted = (await (await workUnitSnapshotReader()).list({ id: parent.id }))[0]!;
     expect(persisted.effects?.[0]).toMatchObject({ status: 'failed', attempts: 3 });
     expect(mockDispatchMonitorAlerts).toHaveBeenCalledWith([expect.objectContaining({
       source: 'review_redispatch', level: 'critical', relatedTaskIds: [parent.id],
@@ -990,18 +1078,19 @@ describe('2026-09 性能治理：路径 A 事件链失败 30s 进程内重试', 
     eventBus.unsubscribeAll?.('workunit.status_changed');
     const parent = await createActiveParent('实现功能 RT2R');
     await wuService.transitionStatus(parent.id, 'in_review');
-    const current = (await fileStore.getIndex({ id: parent.id }))[0]!;
+    const current = (await (await workUnitSnapshotReader()).list({ id: parent.id }))[0]!;
     const queued = {
       ...current,
       effects: current.effects?.map(effect => ({ ...effect, attempts: 2 })),
     };
-    await fileStore.commitSnapshot({
+    await getWorkUnitStore().commitSnapshot({
       type: 'updated', wuId: parent.id, timestamp: new Date().toISOString(),
       data: queued as unknown as Record<string, unknown>,
     }, queued);
 
-    const restartedStore = new FileStore(tmpDir);
-    vi.spyOn(restartedStore, 'getChannel').mockRejectedValue(new Error('still failing'));
+    const restartedStore = initStore(tmpDir);
+    registerChannelPersistencePorts();
+    vi.spyOn(getChannelConfigStore(), 'get').mockRejectedValue(new Error('still failing'));
     const restarted = new ReviewDispatcher(restartedStore, new WorkUnitService(restartedStore));
     await restarted.recoverEffects();
 
@@ -1012,7 +1101,7 @@ describe('2026-09 性能治理：路径 A 事件链失败 30s 进程内重试', 
 
   it('重试触发时父 WU 已离开 in_review（人工已收口）→ 跳过不建单', async () => {
     vi.useFakeTimers();
-    vi.spyOn(fileStore, 'getChannel').mockRejectedValueOnce(new Error('fs jitter'));
+    vi.spyOn(getChannelConfigStore(), 'get').mockRejectedValueOnce(new Error('fs jitter'));
 
     const parent = await createActiveParent('实现功能 RT3');
     await wuService.transitionStatus(parent.id, 'in_review');

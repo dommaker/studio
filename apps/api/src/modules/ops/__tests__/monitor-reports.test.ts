@@ -59,6 +59,7 @@ vi.mock('../../knowledge/producers/preference-observer.js', () => ({
 
 vi.mock('../../knowledge/knowledge-singletons.js', () => ({
   sharedStore: { list: vi.fn(() => []) },
+  UNIFIED_KNOWLEDGE_DIR: path.join(tmpHome, 'knowledge'),
 }));
 
 vi.mock('../../triage/index.js', () => ({
@@ -75,6 +76,8 @@ vi.mock('@dommaker/harness', async (importOriginal) => {
 });
 
 import { evaluateTrajectory, dailyReflection } from '../monitor-reports.js';
+import { registerWorkUnitReadPorts } from '../../workunit/index.js';
+import { registerChannelConfigReadPort } from '../../../core/channel-config-read-port.js';
 
 function readEventLines(): any[] {
   if (!fs.existsSync(eventsFile)) return [];
@@ -85,13 +88,24 @@ function readEventLines(): any[] {
 }
 
 function makeFileStore(overrides: Record<string, unknown> = {}): any {
-  return {
+  const store = {
     getIndex: vi.fn(async () => []),
     readJsonl: vi.fn(async () => []),
     appendJsonl: vi.fn(async () => {}),
-    listChannels: vi.fn(async () => []),
+    listChannelConfigs: vi.fn(async () => []),
     ...overrides,
   };
+  registerChannelConfigReadPort({
+    get: vi.fn(async () => null),
+    list: store.listChannelConfigs,
+  } as any);
+  registerWorkUnitReadPorts({
+    snapshots: {
+      list: store.getIndex,
+      listCurrent: store.getIndex,
+    },
+  });
+  return store;
 }
 
 beforeEach(() => {
@@ -175,8 +189,8 @@ describe('dailyReflection', () => {
       const evt = lines.find(l => l.type === 'daily_reflection' && l.source === 'monitor');
       expect(evt).toBeDefined();
     });
-    // listChannels → [] → 不发频道卡片；DISCORD_DAILY_CHANNEL 未设置 → 不发 Discord
-    expect(fileStore.listChannels).toHaveBeenCalledWith({ name: '#系统' });
+    // listChannelConfigs → [] → 不发频道卡片；DISCORD_DAILY_CHANNEL 未设置 → 不发 Discord
+    expect(fileStore.listChannelConfigs).toHaveBeenCalledWith({ name: '#系统' });
   });
 
   it('读方一致（D18 裂口修复）：session:summary / knowledge:consumption 从统一文件可读', async () => {
@@ -201,7 +215,7 @@ describe('dailyReflection', () => {
 
     const posted: string[] = [];
     const fileStore = makeFileStore({
-      listChannels: vi.fn(async () => [{ id: 'ch-sys', name: '#系统' }]),
+      listChannelConfigs: vi.fn(async () => [{ id: 'ch-sys', name: '#系统' }]),
     });
     vi.doMock('../../channels/channel-message.service.js', () => ({
       getChannelMessageService: () => ({
@@ -211,6 +225,8 @@ describe('dailyReflection', () => {
       }),
     }));
     vi.resetModules();
+    const { registerChannelConfigReadPort: register } = await import('../../../core/channel-config-read-port.js');
+    register({ get: vi.fn(), list: fileStore.listChannelConfigs } as any);
     const { dailyReflection: dr } = await import('../monitor-reports.js');
 
     await dr(fileStore, { lastDailyReflectionTs: 0 });
@@ -236,7 +252,7 @@ describe('dailyReflection', () => {
 
     const posted: string[] = [];
     const fileStore = makeFileStore({
-      listChannels: vi.fn(async () => [{ id: 'ch-sys', name: '#系统' }]),
+      listChannelConfigs: vi.fn(async () => [{ id: 'ch-sys', name: '#系统' }]),
     });
     vi.doMock('../../channels/channel-message.service.js', () => ({
       getChannelMessageService: () => ({
@@ -246,6 +262,8 @@ describe('dailyReflection', () => {
       }),
     }));
     vi.resetModules();
+    const { registerChannelConfigReadPort: register } = await import('../../../core/channel-config-read-port.js');
+    register({ get: vi.fn(), list: fileStore.listChannelConfigs } as any);
     const { dailyReflection: dr } = await import('../monitor-reports.js');
 
     await dr(fileStore, { lastDailyReflectionTs: 0 });
@@ -280,7 +298,10 @@ describe('dailyReflection', () => {
     } as any);
 
     vi.doMock('@dommaker/harness', async (importOriginal) => importOriginal());
-    vi.doMock('../../knowledge/knowledge-singletons.js', () => ({ sharedStore: realStore }));
+    vi.doMock('../../knowledge/knowledge-singletons.js', () => ({
+      sharedStore: realStore,
+      UNIFIED_KNOWLEDGE_DIR: kaDir,
+    }));
     const posted: string[] = [];
     vi.doMock('../../channels/channel-message.service.js', () => ({
       getChannelMessageService: () => ({
@@ -290,11 +311,13 @@ describe('dailyReflection', () => {
       }),
     }));
     vi.resetModules();
+    const { registerChannelConfigReadPort: register } = await import('../../../core/channel-config-read-port.js');
     const { dailyReflection: dr } = await import('../monitor-reports.js');
 
     const fileStore = makeFileStore({
-      listChannels: vi.fn(async () => [{ id: 'ch-sys', name: '#系统' }]),
+      listChannelConfigs: vi.fn(async () => [{ id: 'ch-sys', name: '#系统' }]),
     });
+    register({ get: vi.fn(), list: fileStore.listChannelConfigs } as any);
     await dr(fileStore, { lastDailyReflectionTs: 0 });
 
     expect(posted.length).toBeGreaterThan(0);

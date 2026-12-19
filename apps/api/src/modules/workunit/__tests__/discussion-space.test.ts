@@ -6,6 +6,7 @@ import * as path from 'path';
 import * as os from 'os';
 import { FileStore } from '@dommaker/studio-shared';
 import { getChannelMessageService } from '../../channels/channel-message.service.js';
+import { getChannelConfigStore, initStore } from '../../../core/store.js';
 
 let channelId: string;
 let tmpDir: string;
@@ -15,17 +16,16 @@ describe('Discussion Space (ChannelMessage.workUnitId)', () => {
 
   beforeAll(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'discussion-test-'));
-    const testFs = new FileStore(tmpDir);
-    getChannelMessageService().setFileStore(testFs);
+    const testFs = initStore(tmpDir);
+    getChannelMessageService().setFileStore(testFs, getChannelConfigStore());
 
     const id = `test-discussion-${Date.now()}`;
     channelId = id;
-    await testFs.createChannel({
+    await getChannelConfigStore().create({
       id,
       name: `#test-discussion-${Date.now()}`,
       type: 'rnd',
-      defaultWorkspaceId: null,
-      defaultPath: null,
+       defaultPath: null,
       discordChannelId: null,
       discordWebhookUrl: null,
       members: '[]',

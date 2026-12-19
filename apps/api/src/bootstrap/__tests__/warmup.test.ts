@@ -42,6 +42,9 @@ vi.mock('@dommaker/studio-shared', async (importOriginal) => ({
 vi.mock('../../modules/workspaces/index.js', () => ({
   ensureLocalWorkspace: spies.ensureLocalWorkspace,
 }));
+vi.mock('../../core/store.js', () => ({
+  getChannelMessageStore: () => ({ archiveChannelMessages: spies.archiveChannelMessages }),
+}));
 
 import { startWarmupTasks, startPostRoutesWarmup } from '../warmup.js';
 import { logger } from '@dommaker/studio-shared/node';
@@ -65,8 +68,30 @@ describe('warmup 冷启动任务挂载', () => {
     warn.mockRestore();
   });
 
+  it('message-archive 经 Channels 域 store 挂载并执行', async () => {
+    vi.useFakeTimers();
+    spies.archiveChannelMessages.mockClear();
+    startWarmupTasks();
+    await vi.advanceTimersByTimeAsync(25_000);
+    expect(spies.archiveChannelMessages).toHaveBeenCalled();
+    vi.useRealTimers();
+  });
+
   it('startPostRoutesWarmup：本地 workspace 注册被触达', async () => {
     expect(() => startPostRoutesWarmup()).not.toThrow();
     await vi.waitFor(() => expect(spies.ensureLocalWorkspace).toHaveBeenCalled());
+  });
+
+  it('standby：不挂载任何写知识/学习提取/日志轮转/消息归档/Workspace 注册任务', async () => {
+    vi.useFakeTimers();
+    try {
+      for (const spy of Object.values(spies)) spy.mockClear();
+      expect(() => startWarmupTasks({ standby: true })).not.toThrow();
+      expect(() => startPostRoutesWarmup({ standby: true })).not.toThrow();
+      await vi.advanceTimersByTimeAsync(60_000);
+      for (const spy of Object.values(spies)) expect(spy).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

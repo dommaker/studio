@@ -10,6 +10,12 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const mockCreate = vi.fn().mockResolvedValue({ id: 'wu-1', type: 'task', scope: 'S', status: 'unassigned' });
 const mockGetById = vi.fn();
 const mockList = vi.fn();
+const { mockRequestDocUpdate } = vi.hoisted(() => ({ mockRequestDocUpdate: vi.fn() }));
+
+vi.mock('../../workunit/index.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../../workunit/index.js')>(),
+  requestDocUpdate: mockRequestDocUpdate,
+}));
 
 vi.mock('../../workunit/workunit-review.js', () => ({
   WorkUnitService: vi.fn().mockImplementation(function () {
@@ -22,6 +28,7 @@ import { workunitTools } from '../workunit.tools.js';
 const createWorkUnit = workunitTools[0];
 const getWorkUnit = workunitTools[1];
 const listWorkUnits = workunitTools[2];
+const requestDocUpdate = workunitTools[3];
 
 describe('workunit.tools', () => {
   beforeEach(() => {
@@ -29,9 +36,10 @@ describe('workunit.tools', () => {
     mockCreate.mockResolvedValue({ id: 'wu-1', type: 'task', scope: 'S', status: 'unassigned' });
   });
 
-  it('导出 createWorkUnit + getWorkUnit + listWorkUnits，写 tool internal、读 tool external', () => {
-    expect(workunitTools.map(t => t.name)).toEqual(['createWorkUnit', 'getWorkUnit', 'listWorkUnits']);
+  it('导出通用 WorkUnit 工具和文档申请专用入口，写 tool internal、读 tool external', () => {
+    expect(workunitTools.map(t => t.name)).toEqual(['createWorkUnit', 'getWorkUnit', 'listWorkUnits', 'requestDocUpdate']);
     expect(createWorkUnit.exposure).toBeUndefined();
+    expect(requestDocUpdate.exposure).toBeUndefined();
     expect(getWorkUnit.exposure).toBe('external');
     expect(listWorkUnits.exposure).toBe('external');
     expect(createWorkUnit.inputSchema.required).toEqual(['type', 'scope']);
@@ -73,5 +81,18 @@ describe('workunit.tools', () => {
     expect(mockList).toHaveBeenCalledWith(expect.objectContaining({
       status: 'active', channelId: 'ch-1', q: 'abc', page: 2, limit: 5,
     }));
+  });
+
+  it('requestDocUpdate 只透传结构化 finding，由统一服务决定 pending/去重', async () => {
+    mockRequestDocUpdate.mockResolvedValue({ outcome: 'created', workUnitId: 'wu-doc' });
+    const input = {
+      repository: '/repo', directory: 'src', problem: '文档漂移', channelId: 'ch-1',
+      documents: [{ path: 'src/CONTEXT.md', currentClaim: '旧', codeActual: '新', evidence: ['src/a.ts'] }],
+      exclusions: ['其他目录'], sourceWorkUnitId: 'wu-current', mode: 'update',
+    };
+
+    expect(await requestDocUpdate.handler(input)).toEqual({ outcome: 'created', workUnitId: 'wu-doc' });
+    expect(mockRequestDocUpdate).toHaveBeenCalledWith(input, expect.anything());
+    expect(mockCreate).not.toHaveBeenCalled();
   });
 });

@@ -23,6 +23,7 @@ vi.mock('../../knowledge/knowledge-service', () => ({
 }));
 
 import { AgentLoop } from '../agent-loop';
+import { initStore } from '../../../core/store.js';
 import { LoopLifecycle } from '../loop/loop-lifecycle';
 import { LoopObserver } from '../loop/loop-observe';
 import { LoopClaim } from '../loop/loop-claim';
@@ -47,7 +48,7 @@ const instance: RuntimeInstanceRow = {
 const workUnit: WorkUnitData = {
   id: 'wu-1', parentId: null, type: 'task', scope: 'step context', assigneeId: instance.id,
   status: 'active', failureType: null, retryCount: 0, timeoutAt: null, channelId: null,
-  projectPath: null, workspaceId: null, reqId: null, metadata: null,
+  projectPath: null, reqId: null, metadata: null,
   createdAt: new Date(), updatedAt: new Date(), claimedAt: new Date(), completedAt: null,
 };
 
@@ -58,7 +59,7 @@ describe('AgentLoop 窄段接口与 StepContext（ARCH-05）', () => {
 
   beforeEach(() => {
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-loop-segments-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
     loop = new AgentLoop(mockRole, fileStore, { instance });
   });
 

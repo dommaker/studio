@@ -1,10 +1,11 @@
 // #114 T8：地图区纯函数测试 — 徽章口径 / 下一个该干什么排序 / 依赖图拼装
+// M2：预填构建器/候选筛选/依赖图改吃 typed 公开读模型（WorkUnit.task/analysis 分区），
+// 服务端 snapshotToData 已逐字段容错清洗，构建器侧保持空白项剔除/缺标题过滤的兜底语义。
 import { describe, it, expect } from 'vitest';
 import {
   resolveFogBadge,
   pickNextAction,
   toNextActionCandidate,
-  parseBlockedBy,
   buildAnalysisConfirmPrefill,
   buildSpecConfirmPrefill,
   buildDecisionConfirmPrefill,
@@ -74,13 +75,13 @@ describe('pickNextAction：下一个该干什么排序细则', () => {
 });
 
 describe('toNextActionCandidate：列表行 → 下一个该干什么候选', () => {
-  it('claimable=true 且 pmoId 属本 PMO → 候选（标题取 metadata.title，带 fogId）', () => {
+  it('claimable=true 且 task.pmoId 属本 PMO → 候选（标题取 task.title，带 fogId）', () => {
     const wu = {
       id: 'wu-1',
       type: 'decision',
       scope: '待决问题 PMO-1: 存储选型？',
       createdAt: '2026-08-01T00:00:00Z',
-      metadata: JSON.stringify({ pmoId: 'p1', fogId: 'fog-1', title: '存储选型？' }),
+      task: { title: '存储选型？', pmoId: 'p1', fogId: 'fog-1' },
       claimable: true,
     };
     expect(toNextActionCandidate(wu, 'p1')).toEqual({
@@ -88,42 +89,30 @@ describe('toNextActionCandidate：列表行 → 下一个该干什么候选', ()
     });
   });
 
-  it('claimable 非 true / pmoId 不匹配 / 坏 metadata → null', () => {
-    const base = { id: 'wu-1', scope: 'x', metadata: JSON.stringify({ pmoId: 'p1' }) };
+  it('claimable 非 true / pmoId 不匹配 / 无 task 分区 → null', () => {
+    const base = { id: 'wu-1', scope: 'x', task: { title: 'x', pmoId: 'p1', fogId: null } };
     expect(toNextActionCandidate({ ...base, claimable: false }, 'p1')).toBeNull();
     expect(toNextActionCandidate({ ...base, claimable: true }, 'p2')).toBeNull();
-    expect(toNextActionCandidate({ ...base, claimable: true, metadata: 'oops' }, 'p1')).toBeNull();
-    expect(toNextActionCandidate({ ...base, claimable: true, metadata: null }, 'p1')).toBeNull();
+    expect(toNextActionCandidate({ id: 'wu-1', scope: 'x', claimable: true }, 'p1')).toBeNull();
   });
 
-  it('metadata 无 title → 回退 scope 首行', () => {
+  it('task.title 为空串 → 回退 scope 首行', () => {
     const wu = {
       id: 'wu-2', scope: '实现登录\n第二行', claimable: true,
-      metadata: JSON.stringify({ pmoId: 'p1' }),
+      task: { title: '', pmoId: 'p1', fogId: null },
     };
     expect(toNextActionCandidate(wu, 'p1')?.title).toBe('实现登录');
   });
 });
 
-describe('parseBlockedBy：metadata 依赖解析', () => {
-  it('正常解析字符串数组；缺失/坏 JSON/非数组 → []', () => {
-    expect(parseBlockedBy(JSON.stringify({ blockedBy: ['wu-1', 'wu-2'] }))).toEqual(['wu-1', 'wu-2']);
-    expect(parseBlockedBy(null)).toEqual([]);
-    expect(parseBlockedBy('not-json')).toEqual([]);
-    expect(parseBlockedBy(JSON.stringify({ blockedBy: 'wu-1' }))).toEqual([]);
-    expect(parseBlockedBy(JSON.stringify({ other: 1 }))).toEqual([]);
-    expect(parseBlockedBy(JSON.stringify({ blockedBy: ['wu-1', 42, ''] }))).toEqual(['wu-1']);
-  });
-});
-
-describe('#463 buildAnalysisConfirmPrefill：analysis 确认弹窗结构化预填（吸收 buildMapOpeningPrefill）', () => {
+describe('#463 buildAnalysisConfirmPrefill：analysis 确认弹窗结构化预填（typed analysis 读模型）', () => {
   it('analysisDestination/analysisFog/analysisTasks → 结构化三段；空白项剔除', () => {
-    const metadata = JSON.stringify({
+    const analysis = {
       analysisDestination: '三仓特性联动上线',
-      analysisFog: ['存储选型用哪个？', '  ', 42],
+      analysisFog: ['存储选型用哪个？', '  '],
       analysisTasks: ['实现存储层', ''],
-    });
-    expect(buildAnalysisConfirmPrefill(metadata)).toEqual({
+    };
+    expect(buildAnalysisConfirmPrefill(analysis)).toEqual({
       destination: '三仓特性联动上线',
       fog: ['存储选型用哪个？'],
       tasks: ['实现存储层'],
@@ -131,7 +120,7 @@ describe('#463 buildAnalysisConfirmPrefill：analysis 确认弹窗结构化预�
   });
 
   it('#701：analysisTaskDetails → plan 逐任务 LEG/AC/依赖预填', () => {
-    const metadata = JSON.stringify({
+    const analysis = {
       analysisTasks: ['实现存储层'],
       analysisTaskDetails: [{
         title: '实现存储层',
@@ -139,8 +128,8 @@ describe('#463 buildAnalysisConfirmPrefill：analysis 确认弹窗结构化预�
         blockedBy: ['wu-dependency'],
         leg: '/repo/api',
       }],
-    });
-    expect(buildAnalysisConfirmPrefill(metadata)).toEqual({
+    };
+    expect(buildAnalysisConfirmPrefill(analysis)).toEqual({
       destination: '',
       fog: [],
       tasks: ['实现存储层'],
@@ -153,57 +142,53 @@ describe('#463 buildAnalysisConfirmPrefill：analysis 确认弹窗结构化预�
     });
   });
 
-  it('无清单 / 坏 JSON / null → 全空结构（弹窗空手评）', () => {
+  it('无 analysis / 无清单 → 全空结构（弹窗空手评）', () => {
     const EMPTY = { destination: '', fog: [], tasks: [] };
-    expect(buildAnalysisConfirmPrefill(null)).toEqual(EMPTY);
-    expect(buildAnalysisConfirmPrefill('not-json')).toEqual(EMPTY);
-    expect(buildAnalysisConfirmPrefill(JSON.stringify({ other: 1 }))).toEqual(EMPTY);
+    expect(buildAnalysisConfirmPrefill(undefined)).toEqual(EMPTY);
+    expect(buildAnalysisConfirmPrefill({})).toEqual(EMPTY);
   });
 });
 
-describe('#463 buildSpecConfirmPrefill：spec 确认弹窗卡片墙预填（metadata.specTasks）', () => {
+describe('#463 buildSpecConfirmPrefill：spec 确认弹窗卡片墙预填（typed analysis.specTasks）', () => {
   it('specTasks → 卡片（title/ac/blockedBy/leg 保留，blockedBy/leg 过堂不编辑但须透传）', () => {
-    const metadata = JSON.stringify({
+    const analysis = {
       specTasks: [
         { title: '实现存储层', ac: ['单测覆盖'], blockedBy: ['wu-1'], leg: 'dommaker/studio' },
         { title: '接通派工', ac: [], blockedBy: [] },
       ],
-    });
-    expect(buildSpecConfirmPrefill(metadata)).toEqual([
+    };
+    expect(buildSpecConfirmPrefill(analysis)).toEqual([
       { title: '实现存储层', ac: ['单测覆盖'], blockedBy: ['wu-1'], leg: 'dommaker/studio' },
       { title: '接通派工', ac: [], blockedBy: [] },
     ]);
   });
 
-  it('无 specTasks / 坏 JSON / 畸形条目 → 兜底空数组或过滤', () => {
-    expect(buildSpecConfirmPrefill(null)).toEqual([]);
-    expect(buildSpecConfirmPrefill('not-json')).toEqual([]);
-    expect(buildSpecConfirmPrefill(JSON.stringify({ specTasks: 'x' }))).toEqual([]);
-    expect(buildSpecConfirmPrefill(JSON.stringify({
-      specTasks: [{ title: '有效' }, { ac: ['缺标题'] }, 'junk', { title: '  ' }],
-    }))).toEqual([{ title: '有效', ac: [], blockedBy: [] }]);
+  it('无 specTasks / 缺标题条目 → 兜底空数组或过滤', () => {
+    expect(buildSpecConfirmPrefill(undefined)).toEqual([]);
+    expect(buildSpecConfirmPrefill({})).toEqual([]);
+    expect(buildSpecConfirmPrefill({
+      specTasks: [{ title: '有效' }, { title: '  ' }],
+    })).toEqual([{ title: '有效', ac: [], blockedBy: [] }]);
   });
 });
 
-describe('#463 buildDecisionConfirmPrefill：decision 确认弹窗建议结论预填（metadata.decisionSuggestion）', () => {
-  it('decisionSuggestion → 预填文本；缺失/坏 JSON → 空串', () => {
-    expect(buildDecisionConfirmPrefill(JSON.stringify({ decisionSuggestion: '选型用 SQLite' })))
-      .toBe('选型用 SQLite');
-    expect(buildDecisionConfirmPrefill(null)).toBe('');
-    expect(buildDecisionConfirmPrefill('not-json')).toBe('');
-    expect(buildDecisionConfirmPrefill(JSON.stringify({ decisionSuggestion: 42 }))).toBe('');
+describe('#463 buildDecisionConfirmPrefill：decision 确认弹窗建议结论预填（typed analysis.decisionSuggestion）', () => {
+  it('decisionSuggestion → 预填文本；缺失 → 空串', () => {
+    expect(buildDecisionConfirmPrefill({ decisionSuggestion: '选型用 SQLite' })).toBe('选型用 SQLite');
+    expect(buildDecisionConfirmPrefill(undefined)).toBe('');
+    expect(buildDecisionConfirmPrefill({})).toBe('');
   });
 });
 
-describe('buildTaskDepRows：任务单依赖图', () => {
+describe('buildTaskDepRows：任务单依赖图（typed task.blockedBy）', () => {
   it('只收有依赖的单；依赖对象能解析出标题/状态', () => {
     const wus = [
-      { id: 'wu-1', title: '搭框架', status: 'done', metadata: null },
+      { id: 'wu-1', title: '搭框架', status: 'done', task: { ac: undefined, blockedBy: undefined } },
       {
         id: 'wu-2', title: '写逻辑', status: 'unassigned',
-        metadata: JSON.stringify({ blockedBy: ['wu-1'] }),
+        task: { ac: undefined, blockedBy: ['wu-1'] },
       },
-      { id: 'wu-3', title: '独立任务', status: 'active', metadata: null },
+      { id: 'wu-3', title: '独立任务', status: 'active', task: { ac: undefined, blockedBy: undefined } },
     ];
     const rows = buildTaskDepRows(wus);
     expect(rows).toHaveLength(1);
@@ -219,13 +204,14 @@ describe('buildTaskDepRows：任务单依赖图', () => {
     const rows = buildTaskDepRows([
       {
         id: 'wu-9', title: '跨项目任务', status: 'blocked',
-        metadata: JSON.stringify({ blockedBy: ['wu-other'] }),
+        task: { ac: undefined, blockedBy: ['wu-other'] },
       },
     ]);
     expect(rows[0].deps).toEqual([{ id: 'wu-other', title: null, status: null }]);
   });
 
   it('全部无依赖 → 空数组（页面空态）', () => {
-    expect(buildTaskDepRows([{ id: 'wu-1', title: 'a', status: 'done', metadata: null }])).toEqual([]);
+    expect(buildTaskDepRows([{ id: 'wu-1', title: 'a', status: 'done', task: { ac: undefined, blockedBy: undefined } }])).toEqual([]);
+    expect(buildTaskDepRows([{ id: 'wu-1', title: 'a', status: 'done' }])).toEqual([]);
   });
 });

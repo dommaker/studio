@@ -5,7 +5,12 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { FileStore, type WorkUnitSnapshot } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
+import { createFileStoreCore } from '@dommaker/studio-shared/file-io';
+import { getChannelConfigStore, getChannelMessageStore, getWorkUnitStore, initStore } from '../../../core/store.js';
+import { ChannelMessageStore } from '../../channels/persistence.js';
+import { WorkUnitStore } from '../persistence.js';
+import type { WorkUnitSnapshot } from '../persistence-types.js';
 import { WorkUnitService } from '../workunit-review.js';
 
 let tmpDir: string;
@@ -15,7 +20,7 @@ let wuService: WorkUnitService;
 beforeEach(() => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wu-closedat-test-'));
   process.env.STUDIO_EVENTS_FILE = path.join(tmpDir, 'studio-events.jsonl');
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   wuService = new WorkUnitService(fileStore);
 });
 
@@ -25,7 +30,7 @@ afterEach(() => {
 });
 
 async function snapshotOf(id: string): Promise<WorkUnitSnapshot> {
-  return (await fileStore.getIndex()).find(s => s.id === id)!;
+  return (await getWorkUnitStore().getIndex()).find(s => s.id === id)!;
 }
 
 describe('WorkUnit closedAt（#327 归档计龄锚点）', () => {
@@ -96,32 +101,38 @@ describe('WorkUnit closedAt（#327 归档计龄锚点）', () => {
 
   it('reopen（closed → unassigned）自动解冻：已归档消息搬回热文件，查询面可见', async () => {
     const channelId = 'ch-reopen-thaw';
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: channelId, name: '#reopen-thaw', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     });
     const wu = await wuService.create({ scope: '解冻任务', channelId, type: 'task', status: 'active', assigneeId: 'inst-1' });
-    await fileStore.appendMessage(channelId, {
+    await getChannelMessageStore().appendMessage(channelId, {
       id: 'thaw-m1', channelId, workUnitId: wu.id, authorType: 'human', agentName: null,
       content: 'm1', replyToId: null, meta: '{}', createdAt: new Date().toISOString(),
     });
     await wuService.transitionStatus(wu.id, 'closed');
 
-    // 用「未来 now」的 FileStore 跑 sweep：同一 baseDir，closedAt + 30d 已超龄 → 归档
-    const futureStore = new FileStore(tmpDir, {
+    // 用「未来 now」的消息 Store 跑 sweep：同一 baseDir，closedAt + 30d 已超龄 → 归档
+    const futureCore = createFileStoreCore(tmpDir);
+    const futureWorkUnits = new WorkUnitStore(futureCore);
+    const futureMessages = new ChannelMessageStore(futureCore, {
+      listArchiveAnchors: async () => (await futureWorkUnits.getIndex()).map(
+        ({ id, status, closedAt, updatedAt }) => ({ id, status, closedAt, updatedAt }),
+      ),
+    }, {
       messageArchive: { now: () => new Date(Date.now() + 40 * 86_400_000) },
     });
-    const swept = await futureStore.archiveChannelMessages();
+    const swept = await futureMessages.archiveChannelMessages();
     expect(swept.archivedMessages).toBe(1);
     // 归档后热只读查询面失明
-    expect(await fileStore.queryMessages(channelId, { workUnitId: wu.id })).toEqual([]);
+    expect(await getChannelMessageStore().queryMessages(channelId, { workUnitId: wu.id })).toEqual([]);
 
     await wuService.transitionStatus(wu.id, 'unassigned');
 
     // 解冻后查询面（热层）恢复可见，原始 id/createdAt 保留
-    const visible = await fileStore.queryMessages(channelId, { workUnitId: wu.id });
+    const visible = await getChannelMessageStore().queryMessages(channelId, { workUnitId: wu.id });
     expect(visible.map(m => m.id)).toEqual(['thaw-m1']);
   });
 });

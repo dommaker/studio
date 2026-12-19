@@ -1,12 +1,12 @@
 /**
  * MCP Tools — Channel 消息（P2，#566）
  *
- * 只读：getChannelMessages 包 FileStore.readMessagesTail（热层尾部倒扫，新→旧）。
+ * 只读：getChannelMessages 经 Channels provider 读热层尾部（新→旧）。
  * 冷层穿透分页不外放（方案 §P2：先热层）。
  */
 
 import type { RegisteredTool } from './tool-registry.js';
-import { fileStore } from './tool-store.js';
+import { channelMessageReadPort } from '../../core/channel-message-read-port.js';
 
 const MAX_LIMIT = 100;
 
@@ -24,7 +24,7 @@ const getChannelMessages: RegisteredTool = {
   },
   handler: async (input) => {
     const limit = Math.min(Math.max(Number(input.limit) || 20, 1), MAX_LIMIT);
-    const { messages } = await fileStore.readMessagesTail(input.channelId, { limit });
+    const { messages } = await (await channelMessageReadPort()).readMessagesTail(input.channelId, { limit });
     return { messages, total: messages.length };
   },
 };

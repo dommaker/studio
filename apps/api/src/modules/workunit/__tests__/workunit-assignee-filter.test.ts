@@ -7,6 +7,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
+import { getWorkUnitStore, initStore } from '../../../core/store.js';
 import { WorkUnitService } from '../workunit-review.js';
 
 describe('WorkUnitService.list assigneeId 过滤口径扩展（ADR 2026-09-23-role-form-module 决策 7）', () => {
@@ -23,16 +24,17 @@ describe('WorkUnitService.list assigneeId 过滤口径扩展（ADR 2026-09-23-ro
 
   beforeAll(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wu-assignee-filter-test-'));
-    const fileStore = new FileStore(tmpDir);
+    const fileStore = initStore(tmpDir);
     service = new WorkUnitService(fileStore);
 
     directHitId = (await service.create({ scope: '指名未认领', assigneeId: 'role-coder' })).id;
     claimedHitId = (await service.create({ scope: '已被实例认领', status: 'active', assigneeId: 'inst-1' })).id;
     otherRoleId = (await service.create({ scope: '别人的任务', assigneeId: 'role-reviewer' })).id;
 
-    // 模拟 claim 落认领快照：assigneeId=实例 id，assigneeRoleId=认领方 profile id
-    const snap = (await fileStore.getIndex()).find((s) => s.id === claimedHitId)!;
-    await fileStore.upsertSnapshot({ ...snap, assigneeId: 'inst-1', assigneeRoleId: 'role-coder' });
+    // 模拟 v14 旧数据：没有 assigneeInstanceId 字段，claim 把 assigneeId 写成实例 id、assigneeRoleId=认领方 profile id
+    const snap = (await getWorkUnitStore().getIndex()).find((s) => s.id === claimedHitId)!;
+    const { assigneeInstanceId: _legacyOmitted, ...legacySnap } = snap;
+    await getWorkUnitStore().upsertSnapshot({ ...legacySnap, assigneeId: 'inst-1', assigneeRoleId: 'role-coder' });
   });
 
   afterAll(() => {
@@ -45,7 +47,7 @@ describe('WorkUnitService.list assigneeId 过滤口径扩展（ADR 2026-09-23-ro
     expect(result.data.map((w) => w.id)).toContain(directHitId);
   });
 
-  it('assigneeRoleId 认领快照命中：已认领 WU（assigneeId=实例 id）按角色查得', async () => {
+  it('assigneeRoleId 认领快照命中：已认领 WU（旧数据 assigneeId=实例 id）按角色查得', async () => {
     const result = await service.list({ assigneeId: 'role-coder' });
     const ids = result.data.map((w) => w.id);
 
@@ -54,8 +56,14 @@ describe('WorkUnitService.list assigneeId 过滤口径扩展（ADR 2026-09-23-ro
     expect(result.total).toBe(2);
   });
 
-  it('按实例 id 查询仍命中（assigneeId 直比语义不变）', async () => {
+  it('assigneeId 筛选保持按角色口径：实例 id 不再按角色命中', async () => {
     const result = await service.list({ assigneeId: 'inst-1' });
+
+    expect(result.data.map((w) => w.id)).toEqual([]);
+  });
+
+  it('新增 assigneeInstanceId 筛选按实例查询（兼容旧数据 assigneeId=实例 id 形态）', async () => {
+    const result = await service.list({ assigneeInstanceId: 'inst-1' });
 
     expect(result.data.map((w) => w.id)).toEqual([claimedHitId]);
   });

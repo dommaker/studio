@@ -7,10 +7,16 @@ import { startEvolutionScheduler } from '../modules/knowledge/index.js';
 import { getMonitorService } from '../modules/ops/index.js';
 import { getAuditorService } from '../modules/agent-auditor/index.js';
 import { runSoftSteps, type SoftStep } from './soft-steps.js';
+import { reportCapabilityStatus, type CapabilityName } from './readiness.js';
 
+const STANDBY_CAPABILITIES: readonly CapabilityName[] = ['notifications', 'audit', 'delivery', 'evolution'];
+
+// CORE_SERVICES 全部会写运行态、改共享文件或产生外部副作用（监控巡检/TTL/GC/告警、
+// 日审自动应用、REQ/PMO 投影回写、进程看门狗重启、旧单迁移、merge/外部回复恢复、进化调度）；
+// standby 单活动控制面写者纪律下一律不启动，能力记 standby。
 const CORE_SERVICES: readonly SoftStep[] = [
-  { name: 'Monitor', run: () => getMonitorService().start() },
-  { name: 'Auditor', run: () => getAuditorService().start() },
+  { name: 'Monitor', capability: 'notifications', run: () => getMonitorService().start() },
+  { name: 'Auditor', capability: 'audit', run: () => getAuditorService().start() },
   {
     // REQ 需求编号体系（vision §5.3）：WorkUnit 终态 → Requirement done 状态汇总
     name: 'RequirementRollup',
@@ -35,6 +41,7 @@ const CORE_SERVICES: readonly SoftStep[] = [
   },
   {
     name: 'WorkUnitMergeRecovery',
+    capability: 'delivery',
     run: async () => {
       const { getStore } = await import('../core/store.js');
       const { WorkUnitService, recoverWorktreeMerges } = await import('../modules/workunit/index.js');
@@ -44,15 +51,22 @@ const CORE_SERVICES: readonly SoftStep[] = [
   },
   {
     name: 'ExternalReplyRecovery',
+    capability: 'delivery',
     run: async () => {
       const { getStore } = await import('../core/store.js');
       const { recoverExternalReplies } = await import('../modules/channels/index.js');
       await recoverExternalReplies(getStore());
     },
   },
-  { name: 'EvolutionScheduler', run: () => startEvolutionScheduler() },
+  { name: 'EvolutionScheduler', capability: 'evolution', run: () => startEvolutionScheduler() },
 ];
 
-export async function startCoreServices(): Promise<void> {
+export async function startCoreServices(options?: { standby?: boolean }): Promise<void> {
+  if (options?.standby) {
+    for (const capability of STANDBY_CAPABILITIES) {
+      reportCapabilityStatus(capability, 'standby');
+    }
+    return;
+  }
   await runSoftSteps(CORE_SERVICES);
 }

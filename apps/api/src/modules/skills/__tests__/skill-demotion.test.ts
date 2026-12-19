@@ -15,7 +15,9 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import * as crypto from 'node:crypto';
-import { FileStore, type WorkUnitSnapshot } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
+import { initStore } from '../../../core/store.js';
+import type { WorkUnitSnapshot } from '../../workunit/index.js';
 
 import {
   DemotionProposalStore,
@@ -57,9 +59,13 @@ function makeWu(id: string, status: string, matchedSkills?: string[]): WorkUnitS
 }
 
 function writeIndex(wus: WorkUnitSnapshot[]): void {
-  const dir = path.join(tmpDir, 'workunits');
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, 'index.json'), JSON.stringify(wus), 'utf-8');
+  for (const wu of wus) {
+    const dir = path.join(tmpDir, 'workunits', 'runs', wu.id);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, 'state.json'), JSON.stringify({
+      schemaVersion: 1, runId: wu.id, revision: 1, updatedAt: wu.updatedAt, snapshot: wu, outbox: [],
+    }), 'utf-8');
+  }
 }
 
 function skillUsedEvent(skillName: string, createdAt: string): string {
@@ -109,7 +115,7 @@ beforeEach(() => {
   skillsDir = path.join(tmpDir, 'skills');
   fs.mkdirSync(skillsDir, { recursive: true });
   store = new DemotionProposalStore(path.join(tmpDir, 'demotion-proposals.json'));
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   writeEvents([]);
   writeIndex([]);
 });

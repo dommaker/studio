@@ -21,7 +21,7 @@ updatedAt: "2026-07-02T18:00:00.000Z"
 
 E2E 验证发现 Agent Network EventBus 架构存在 9 个断点、5 个设计问题。第一性分析结论：EventBus 三层（级联/通知/可见性）都不是，不需要存在。Agent = 外部算力进程，编排层零 LLM 调用。
 
-设计文档：`studio/docs/agent-network-loop-design.md`
+设计文档（历史参考）：`studio/docs/_archive/obsolete/agent-network-loop-design.md`
 
 ## AC Groups
 

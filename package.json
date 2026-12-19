@@ -8,13 +8,14 @@
     "url": "git+https://github.com/dommaker/studio.git"
   },
   "publishConfig": {
-    "access": "public"
+    "access": "public",
+    "registry": "https://registry.npmjs.org"
   },
   "bin": {
-    "studio": "./bin/studio"
+    "studio": "./bin/studio.mjs"
   },
   "files": [
-    "bin/studio",
+    "bin/studio.mjs",
     "dist-npm"
   ],
   "workspaces": [
@@ -28,11 +29,13 @@
     "dev": "pnpm -r dev",
     "test": "vitest run",
     "test:e2e": "vitest run --config vitest.e2e.config.ts",
-    "lint": "pnpm lint:cycles && pnpm -r lint",
+    "lint": "pnpm lint:cycles && pnpm lint:contract-debt && pnpm -r lint",
     "lint:cycles": "node scripts/check-module-cycles.mjs",
+    "lint:contract-debt": "node scripts/check-public-contract-debt.mjs",
     "perf:bench": "node node_modules/tsx/dist/cli.mjs scripts/perf/bench.ts",
     "perf:gate": "node node_modules/tsx/dist/cli.mjs scripts/perf/gate.ts",
     "perf:scale": "node node_modules/tsx/dist/cli.mjs scripts/perf/scale.ts",
+    "perf:run-state": "node node_modules/tsx/dist/cli.mjs scripts/perf/run-state-scale.ts",
     "perf:browser": "node node_modules/tsx/dist/cli.mjs scripts/perf/browser.ts",
     "perf:bundle": "node node_modules/tsx/dist/cli.mjs scripts/perf/bundle-budget.ts",
     "perf:lcp": "node node_modules/tsx/dist/cli.mjs scripts/perf/lcp.ts",
@@ -41,7 +44,6 @@
     "dev:stop": "./scripts/dev/stop.sh",
     "dev:status": "./scripts/dev/status.sh",
     "dev:logs": "./scripts/dev/logs.sh",
-    "=== 生产环境 ===": "生产部署/启停脚本在 /root/projects/studio-config（scripts/prod/* + scripts/auto-deploy.sh），流程见该仓 SHIP.md；本仓只保留通用 start",
     "start": "npx tsx apps/api/src/index.ts",
     "=== 数据库 ===": "(Spec 4 Phase 4 — DB已移除, 全部使用 FileStore)",
     "=== 单独启动 ===": "",
@@ -50,14 +52,11 @@
     "build:api": "pnpm --filter @dommaker/studio-api build",
     "build:web": "pnpm --filter @dommaker/studio-web build",
     "test:api": "pnpm --filter @dommaker/studio-api test",
-    "=== 工具脚本 ===": "",
-    "tools:health": "./scripts/tools/health-check.sh",
-    "tools:status": "./scripts/tools/status.sh",
     "typecheck": "node bin/tsc-gate.js --check",
+    "verify": "node scripts/verify.mjs",
     "gen:agents-md": "node scripts/gen-agents-md.mjs",
     "gen:required-dirs": "node scripts/gen-required-dirs.mjs",
-    "agents-md:sync": "npx harness sync-docs --agents && node scripts/gen-agents-md.mjs",
-    "postinstall": "node -e \"const fs=require('fs'),{execSync}=require('child_process');if(fs.existsSync('scripts/harness-sync.js'))execSync('node scripts/harness-sync.js',{stdio:'inherit'})\"",
+    "agents-md:sync": "pnpm exec harness sync-docs --agents && node scripts/gen-agents-md.mjs",
     "prepare": "node scripts/harness-sync.js"
   },
   "devDependencies": {
@@ -78,7 +77,7 @@
   },
   "packageManager": "pnpm@11.19.0",
   "dependencies": {
-    "@dommaker/harness": "^4.0.2",
+    "@dommaker/harness": "6.0.0",
     "bcryptjs": "^2.4.3",
     "compression": "^1.8.2",
     "cookie-parser": "^1.4.7",

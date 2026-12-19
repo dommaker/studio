@@ -17,9 +17,12 @@ import { FileStore } from '@dommaker/studio-shared';
 import { routeMessage } from '../../channels/message-routing.js';
 import { getChannelMessageService } from '../../channels/channel-message.service.js';
 import { ConvertToTaskService } from '../../channels/convert-to-task.service.js';
+import { workUnitSnapshotReader } from '../../workunit/index.js';
 import { RequirementService, type RequirementWithProject } from '../requirement.service.js';
 import { deriveChannelReqPmo } from '../channel-req-pmo.js';
 import { parseReqToken, normalizeReqId, resolveReqIdForDispatch } from '../req-binding.js';
+import { getChannelConfigStore, getChannelMessageStore, getRequirementStore, initStore, resetStoreForTesting } from '../../../core/store.js';
+import type { RequirementData } from '../persistence-types.js';
 
 let tmpDir: string;
 let fileStore: FileStore;
@@ -27,13 +30,13 @@ let reqService: RequirementService;
 const channelId = 'req-binding-ch';
 
 async function findWuByMessage(workUnitId: string | null | undefined) {
-  const snapshots = await fileStore.getIndex();
+  const snapshots = await (await workUnitSnapshotReader()).list();
   return snapshots.find(s => s.id === workUnitId) ?? null;
 }
 
 beforeEach(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'req-binding-test-'));
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   // 中性化 PMO 依赖（默认实现绑模块级 projectService，读 #219 隔离根 projects/——与本文件 tmpDir store 不同源）
   reqService = new RequirementService(fileStore, {
     getProjectByAlias: async () => null,
@@ -41,19 +44,20 @@ beforeEach(async () => {
     listAliasProjects: async () => [],
     getProjectByPmoNumber: async () => null,
   });
-  await fileStore.createChannel({
+  await getChannelConfigStore().create({
     id: channelId, name: '#req-binding', type: 'rnd',
-    defaultWorkspaceId: null, defaultPath: null,
+     defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null, members: '[]',
     createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
   });
-  getChannelMessageService().setFileStore(fileStore);
+  getChannelMessageService().setFileStore(fileStore, getChannelConfigStore(), getChannelMessageStore());
   // B3a：线程回复触发归属解析时会查 project-discovery —— 指向空 tmp 目录保持隔离
   process.env.STUDIO_PROJECTS_ROOT = tmpDir;
 });
 
 afterEach(() => {
   delete process.env.STUDIO_PROJECTS_ROOT;
+  resetStoreForTesting();
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
@@ -284,10 +288,10 @@ describe('#636 无 token 派单挂频道当前 PMO（A′ 裁决）', () => {
   };
 
   async function seedAttachedReq(id: string, seq: number, projectId: string) {
-    await fileStore.createRequirement({
+    await getRequirementStore().create({
       id, seq, title: id, status: 'in-progress',
       channelId, createdAt: new Date().toISOString(), createdBy: 'mention', projectId,
-    } as Parameters<FileStore['createRequirement']>[0]);
+    } as RequirementData & { projectId: string });
   }
 
   /** 真实派生查询（tmp FileStore + getProject 中性桩），非全桩替身 */

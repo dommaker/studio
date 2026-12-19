@@ -1,14 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
-import {
-  FileStore,
-  WorkUnitMetadataRepository,
-  type EffectReceipt,
-  type EffectRecord,
-  type WorkUnitSnapshot,
-} from '@dommaker/studio-shared';
+import { getWorkUnitStore } from '../../core/store.js';
+import type { WorkUnitStore } from './persistence.js';
+import { WorkUnitMetadataRepository } from './persistence/metadata-repository.js';
+import type { EffectReceipt, EffectRecord, WorkUnitSnapshot } from './persistence-types.js';
 import { assertMandateActive } from './mandate.js';
 import { MANUAL_GATE_TYPES } from './workunit.types.js';
-import { parseWuMetadata } from './wu-metadata.js';
+import { parseSnapshotMetadata } from './run-partitions.js';
+import { assignedRoleId } from './assignment-identity.js';
 
 export const EFFECT_MAX_ATTEMPTS = 3;
 export const EFFECT_RETRY_DELAY_MS = 30_000;
@@ -96,14 +94,14 @@ export function withPmoReviewResultIntent(
   updated: WorkUnitSnapshot,
 ): WorkUnitSnapshot {
   if (current.status === 'done' || updated.status !== 'done') return updated;
-  const metadata = parseWuMetadata(updated.metadata);
+  const metadata = parseSnapshotMetadata(updated);
   const candidateReview = metadata.pmoCandidateReview;
   if (typeof candidateReview !== 'object' || candidateReview === null || Array.isArray(candidateReview)) return updated;
   const { projectId, candidate } = candidateReview as { projectId?: unknown; candidate?: unknown };
   if (typeof projectId !== 'string' || typeof candidate !== 'object' || candidate === null) return updated;
   const report = metadata.reviewReport;
   const approved = typeof report?.approved === 'boolean' ? report.approved : null;
-  const reviewerId = updated.assigneeRoleId ?? updated.assigneeId;
+  const reviewerId = assignedRoleId(updated);
   const idempotencyKey = `pmo-review-result:${updated.id}`;
   const effect = newEffect(updated.id, 'pmo-review-result', idempotencyKey, 'automatic', updated.updatedAt, {
     projectId,
@@ -146,15 +144,15 @@ export class EffectService {
   private readonly retryDelayMs: number;
 
   constructor(
-    private readonly fileStore: FileStore,
+    private readonly workUnitStore: WorkUnitStore = getWorkUnitStore(),
     opts: { retryDelayMs?: number } = {},
   ) {
-    this.repository = new WorkUnitMetadataRepository(fileStore);
+    this.repository = new WorkUnitMetadataRepository(workUnitStore, 'effect');
     this.retryDelayMs = opts.retryDelayMs ?? EFFECT_RETRY_DELAY_MS;
   }
 
   async getProjection(workUnitId: string): Promise<EffectProjection> {
-    const snapshot = (await this.fileStore.getIndex({ id: workUnitId }))[0];
+    const snapshot = (await this.workUnitStore.getIndex({ id: workUnitId }))[0];
     return { effects: snapshot?.effects ?? [], receipts: snapshot?.effectReceipts ?? [] };
   }
 
@@ -166,6 +164,32 @@ export class EffectService {
       payload?: Record<string, unknown>;
     },
   ): Promise<EffectRecord> {
+    // 快路径只读有界 state；仅当终态幂等卡发生过淘汰且未命中内联卡时，才从已提交 Receipt 认养旧终局，防重复副作用
+    const persisted = await this.workUnitStore.runStates.readPersistedSnapshot(workUnitId);
+    if (!persisted) throw new Error('WorkUnit not found');
+    const inline = persisted.snapshot.effects?.find(effect => effect.idempotencyKey === input.idempotencyKey);
+    if (inline) return inline;
+    const summary = (persisted.snapshot as import('./persistence/run-codec.js').PersistedWorkUnitSnapshot).effectSummary;
+    if (summary && summary.total > (persisted.snapshot.effects?.length ?? 0)) {
+      const prior = await this.workUnitStore.findCommittedEffectReceipt(workUnitId, input.idempotencyKey);
+      if (prior) {
+        const outcome = prior.outcome === 'succeeded' ? 'succeeded' : prior.outcome === 'failed' ? 'failed' : 'cancelled';
+        return {
+          id: prior.effectId,
+          workUnitId,
+          kind: input.kind,
+          idempotencyKey: input.idempotencyKey,
+          trigger: input.trigger,
+          status: outcome,
+          attempts: prior.attempts,
+          maxAttempts: EFFECT_MAX_ATTEMPTS,
+          createdAt: prior.at,
+          updatedAt: prior.at,
+          ...(input.payload ? { payload: input.payload } : {}),
+        };
+      }
+    }
+
     let selected: EffectRecord | undefined;
     const updated = await this.repository.mutateSnapshot(workUnitId, current => {
       const existing = (current.effects ?? []).find(effect => effect.idempotencyKey === input.idempotencyKey);
@@ -197,7 +221,7 @@ export class EffectService {
         effectReceipts: appendReceipt(current, receiptFor(selected, 'cancelled', at, { error: reason })),
         updatedAt: at,
       };
-    });
+    }, 'receipt');
     return updated ? selected : null;
   }
 
@@ -301,7 +325,7 @@ export class EffectService {
           })),
           updatedAt: at,
         };
-      });
+      }, 'receipt');
       return completed ? selected ?? null : null;
     } catch (error) {
       const failed = await this.repository.mutateSnapshot(workUnitId, current => {
@@ -340,7 +364,7 @@ export class EffectService {
           })),
           updatedAt: at,
         };
-      });
+      }, 'receipt');
       return failed ? selected ?? null : null;
     }
   }
@@ -355,7 +379,7 @@ export class EffectService {
     } = {},
   ): Promise<EffectRecoveryResult> {
     const result: EffectRecoveryResult = { attempted: 0, succeeded: 0, failed: 0, cancelled: 0 };
-    const snapshots = await this.fileStore.getIndex();
+    const snapshots = await this.workUnitStore.listBoundedSnapshots();
     for (const snapshot of snapshots) {
       for (const effect of snapshot.effects ?? []) {
         if (!['queued', 'running', 'needs_reconciliation'].includes(effect.status)) continue;

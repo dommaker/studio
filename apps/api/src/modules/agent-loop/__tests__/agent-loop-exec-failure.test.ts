@@ -10,6 +10,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { getChannelConfigStore, getChannelMessageStore, initStore } from '../../../core/store.js';
 import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
 
 const { mockExecuteLightweight } = vi.hoisted(() => ({
@@ -30,7 +31,6 @@ vi.mock('../../knowledge/knowledge-service', () => {
   };
   return {
     knowledgeService,
-    knowledgePorts: { consume: knowledgeService, produce: knowledgeService, track: knowledgeService },
   };
 });
 
@@ -64,15 +64,15 @@ describe('P0/W-3: CLI 执行失败显式分支', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-loop-w3-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
     wuService = new WorkUnitService(fileStore);
     channelId = `ch-w3-${Date.now()}`;
     // #172: 事件文件按用例隔离（writeStudioEvent 系落盘经 STUDIO_EVENTS_FILE 覆盖）
     eventsFile = path.join(testDir, 'studio-events.jsonl');
     process.env.STUDIO_EVENTS_FILE = eventsFile;
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: channelId, name: '#w3-test', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     });
@@ -172,7 +172,7 @@ describe('P0/W-3: CLI 执行失败显式分支', () => {
     expect(meta.errorType).toBe('execution_failed');
     expect(meta.errorDetail).toBe('boom');
 
-    const messages = await fileStore.queryMessages(channelId, { workUnitId: wu.id });
+    const messages = await getChannelMessageStore().queryMessages(channelId, { workUnitId: wu.id });
     const agentMsgs = messages.filter(m => m.authorType === 'agent');
     expect(agentMsgs).toHaveLength(1);
     expect(agentMsgs[0].content).toBe('『w3-agent』执行失败（第 1 次）：CLI 执行失败: boom');
@@ -197,7 +197,7 @@ describe('P0/W-3: CLI 执行失败显式分支', () => {
     const meta: WorkUnitMetadata = JSON.parse(after.metadata!);
     expect(meta.consecutiveStuck).toBe(3);
 
-    const messages = await fileStore.queryMessages(channelId, { workUnitId: wu.id });
+    const messages = await getChannelMessageStore().queryMessages(channelId, { workUnitId: wu.id });
     // #175：第 1/2 次各发一条步失败消息，第 3 次走 blocked 里程碑（不额外发失败消息）
     expect(messages).toHaveLength(3);
     expect(messages[0].content).toContain('执行失败（第 1 次）');
@@ -229,12 +229,12 @@ describe('P0/W-3: CLI 执行失败显式分支', () => {
 
     await loop.recordResult({ workUnit: wu }, { action: 'progress', summary: '' });
     await loop.recordResult({ workUnit: wu }, { action: 'progress', summary: '   ' });
-    let messages = await fileStore.queryMessages(channelId, { workUnitId: wu.id });
+    let messages = await getChannelMessageStore().queryMessages(channelId, { workUnitId: wu.id });
     expect(messages.filter(m => m.authorType === 'agent')).toHaveLength(0);
 
     // 非空 summary 正常发帖
     await loop.recordResult({ workUnit: wu }, { action: 'progress', summary: '有实质进展' });
-    messages = await fileStore.queryMessages(channelId, { workUnitId: wu.id });
+    messages = await getChannelMessageStore().queryMessages(channelId, { workUnitId: wu.id });
     expect(messages.filter(m => m.authorType === 'agent')).toHaveLength(1);
   });
 

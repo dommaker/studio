@@ -40,7 +40,7 @@ pnpm start  # 启动生产服务
 ## 知识入口
 
 - `.harness/knowledge/`：项目知识库，用 `harness knowledge` 查询
-- 各源码目录的 `CONTEXT.md` 是权威模块文档（现有 37 个），改动代码时同步更新
+- 各源码目录的 `CONTEXT.md` 是权威模块文档（现有 37 个）；代码改动直接涉及的事实时同步更新，后台自主修改须经频道批准
 
 <!-- PRESERVE:governance -->
 ## 治理契约
@@ -55,7 +55,7 @@ pnpm start  # 启动生产服务
 > 以下两条文本由原注入段承接迁入本段（studio#606，治理人闸 2026-09-20 当场通过）。
 > `no_completion_without_verification` 的 checker 机制本体仍在 harness 机制面，此处只承接文本。
 
-- **no_completion_without_verification**（harness 内置 checker，severity=error）：在声明任务完成前，必须重新运行新鲜的验证命令——受改动影响的测试（vitest run --changed origin/master）+ type check，使用新鲜的输出作为完成证据，不得复用旧结果。全量测试由 CI / 发布流程兜底。（文本原采用 .harness/custom-constraints.yml 的 studio 覆写口径——该文件已随 ADR-0029/#606 退役、仓内运行时通道随 #617 拆除；2026-08-14 决策；#606 迁入，2026-09-20）
+- **no_completion_without_verification**（harness 内置 checker，severity=error）：在声明任务完成前，必须重新运行新鲜的验证命令——受改动影响的测试（vitest run --changed origin/master）+ type check，使用新鲜的输出作为完成证据，不得复用旧结果。全量测试由 CI / 发布流程兜底。统一入口 `pnpm verify`（`scripts/verify.mjs`：逐命令经 harness `runAndRecord` 落 `.harness/evidence/test-*.json` 成功证据，失败诊断单独落 `failed/`；#650，2026-12-08 治理人闸当场通过；2026-12-14 结构化证据接入）。（文本原采用 .harness/custom-constraints.yml 的 studio 覆写口径——该文件已随 ADR-0029/#606 退役、仓内运行时通道随 #617 拆除；2026-08-14 决策；#606 迁入，2026-09-20）
 - **public_repo_sanitization**（纯文本治理约束，无 checker，**违反即停——非建议**）：本仓为公开仓库，任何写入内容（代码、文档、注释、测试数据、commit message）提交前必须脱敏自查：禁止写入凭证/密钥、内部基础设施信息（主机名、内网域名、IP、部署路径、运维流程细节）、私有仓库内容、个人隐私数据。从私有配置仓复制配置或文档时必须重新逐行审查。规则文本本身也不得列举具体敏感值。（出处：2026-08-26 公开仓安全脱敏决策；#606 自 custom-constraints.yml 迁入（该文件已退役、仓内运行时通道随 #617 拆除），2026-09-20。阻断口径承接自旧注入段的 Iron Laws 分级——机制无 checker 不等于可建议性遵守；2026-09-21 治理人闸当场通过）
 
 ## 探索结论沉淀
@@ -63,7 +63,7 @@ pnpm start  # 启动生产服务
 避免重复探索的三条规则：
 
 - **探索前**：先读目标目录的 `CONTEXT.md`（模块级耐久知识散置在各源码目录）+ `docs/plans/` 相关计划，能回答就不再重复探索。
-- **探索/实现后**：把新发现的关键事实（数据流、存储布局、调用链、坑）更新到对应源码目录 `CONTEXT.md` 的「核心导出 / 注意事项」。凡启动过调研（explore agent / 多路搜索 / 多文件排查）的任务，收尾必须按 `~/.studio/skills/exploration-sediment/SKILL.md` 的分流清单过一遍，并在交付回复中列出沉淀清单（写了哪几条、其余为何不写）。
+- **探索/实现后**：当前代码改动直接要求的 `CONTEXT.md` 事实性同步（职责、核心导出、依赖、当前行为、已修坑位）属于本票收尾，必须对照 diff 和代码证据，与代码同评审、同提交，不另走频道批准。本票之外的探索性结论、经验推广或额外文件不得擅自扩大范围；后台巡检自主发起的文档修改仍须列出原因、证据和文件范围，经对应频道批准后执行。凡启动过调研（explore agent / 多路搜索 / 多文件排查）的任务，收尾必须按 `~/.studio/skills/exploration-sediment/SKILL.md` 的分流清单过一遍；交付清单区分「已同步」和「仅提出建议」，不得把建议写成已完成沉淀。（#767，2026-11-26；2026-11-28 会话批准收窄人审范围）
 - **计划落盘**：非平凡任务的计划一律先写 `docs/plans/YYYY-MM-<slug>.md` 再实施。
 
 ## AGENTS.md 维护
@@ -115,7 +115,7 @@ pnpm start  # 启动生产服务
 ## 模块索引
 
 > 本区段由 `pnpm gen:agents-md`（scripts/gen-agents-md.mjs）生成，请勿手改；
-> 摘要取自各目录 CONTEXT.md 的「职责」节；新增/变更模块后补 CONTEXT.md 并重跑该命令。
+> 摘要取自各目录 CONTEXT.md 的「职责」节；新增/变更模块后同步更新 CONTEXT.md，再重跑该命令；后台自主文档修改仍须频道批准。
 > AGENTS.md 全文（含 harness 生成的导读部分）用 `pnpm agents-md:sync` 重建，勿手改本文件。
 
 | 目录 | 说明 |
@@ -145,7 +145,7 @@ pnpm start  # 启动生产服务
 | `apps/api/src/modules/requirements` | REQ 需求编号体系（vision §5.3）：一个需求（REQ-<序号>）= 一组 WorkUnit。负责 REQ 的创建、绑定解析与状态汇总，需求文档/SDD/产物以编号关联，UI 按编号串联全链路。 |
 | `apps/api/src/modules/review-proposal` | 人审提案卡生命周期唯一正本（#351，docs/adr/2026-08-25-review-proposal-lifecycle-module.md）： |
 | `apps/api/src/modules/role-memory` | 角色记忆存储服务：per-role 目录落数据区（经 studioPath()），MEMORY.md 索引 + topics/*.md 正文 + draft.jsonl 草稿 + maintenance.jsonl 持久维护 run。... |
-| `apps/api/src/modules/skills` | skills 模块负责技能（Skill）的完整生命周期管理，包括基于文件的技能元数据存储（SkillStore）、技能目录扫描与加载（manifest-loader）、基于描述的技能匹配（skill-selector）、从 WorkU... |
+| `apps/api/src/modules/skills` | skills 模块负责技能（Skill）的完整生命周期管理，包括基于文件的技能元数据存储（SkillStore）、技能目录扫描与加载（manifest-loader）、基于描述的技能匹配（skill-selector）以及对应的 RE... |
 | `apps/api/src/modules/specs` | Specs 域：变更分析（L1-L4 分级与审批推荐）、变更历史查询、门禁验证（SP-002/SP-003）。服务实现自 packages/studio-spec 并回本模块（#684 包下沉）。 |
 | `apps/api/src/modules/transcripts` | transcript 归档器（#97，#88 子票；#712 完整性）：把会话原文落盘到数据区（经 studioDir()/studioPath()），供恢复包、#99 WU 收尾提取、#85 执行质量评估（后续）与 Skill 使用... |
 | `apps/api/src/modules/triage` | 错误分类（triage）与严重度评估 + Triage Agent 事件响应。两层同域合并（P2-d 刀2，agents 超级域拆分）： |
@@ -154,7 +154,7 @@ pnpm start  # 启动生产服务
 | `apps/api/src/modules/workunit` | WorkUnit 核心域: 任务单元 CRUD、认领与状态机; F5 双向沟通的 NEED_INPUT 挂起/恢复与超时提醒。 |
 | `packages/studio-agent` | Sub-agent 的完整生命周期管理：创建隔离 worktree → 传播 harness 配置 → spawn provider CLI（单 session）→ stream-json 解析与事件发射。完成判定/状态机不在本包，由... |
 | `packages/studio-contract` | API 契约唯一正本（docs/architecture/target-architecture.md）：按域一个文件的 zod schema，定义请求/响应形状；envelope.ts 定义统一响应壳（{ data } / { da... |
-| `packages/studio-shared` | 跨 apps/packages 的共享层：provider 注册表（agent CLI 定义与 spawn 模板）、FileStore（全部运行时数据的文件存储）、eventBus、共享类型与工具、 harness 运行时。Node-... |
+| `packages/studio-shared` | 跨 apps/packages 的共享层：provider 注册表（agent CLI 定义与 spawn 模板）、通用 FileStore/FileIo（JSON/JSONL/readdir/lock/Docs）、eventBus、... |
 | `packages/studio-skill` | 本目录是 Studio Skill 的核心模块，负责 Skill 的定义类型、从磁盘加载 Skill 定义（支持 frontmatter 解析和缓存）。为 Agent prompt 注入可加载的能力单元。内置 skill 库正本随包分... |
 <!-- /AUTO-GENERATED:modules -->
 <!-- /PRESERVE:modules -->

@@ -5,15 +5,17 @@
  * and LLM-based suggestions for task creation (AC-E2，走 SystemExecutor /
  * studio 角色绑定的 CLI；角色未配置或调用失败时 suggest 返回空建议，非阻断).
  */
-import { FileStore, parseChannels, type MandatePrincipal } from '@dommaker/studio-shared';
-import { WorkUnitService } from '../workunit/index.js';
+import { FileStore } from '@dommaker/studio-shared';
+import { parseChannels } from '../../core/persistence/string-array-codec.js';
+import { WorkUnitService, type MandatePrincipal } from '../workunit/index.js';
 import type { WorkUnitData } from '../workunit/index.js';
 import { ChannelMessageService, getChannelMessageService, type MessageMeta } from './channel-message.service.js';
 import { buildOwnershipMetadata, postOwnershipQuestion } from './wu-dispatch.js';
 import { resolveReqIdForDispatch, resolveWorkspaceForWU } from '../requirements/index.js';
-import { getSystemExecutor } from '../agents/index.js';
-import { getStore } from '../../core/store.js';
+import { agentProfileReadPort, getSystemExecutor } from '../agents/index.js';
+import { getChannelConfigStore, getChannelMessageStore, getStore } from '../../core/store.js';
 import { logger } from '@dommaker/studio-shared/node';
+import type { ChannelConfigStore } from './persistence.js';
 
 export interface ConvertInput {
   title?: string;
@@ -33,15 +35,17 @@ export interface ConvertSuggestion {
 
 export class ConvertToTaskService {
   private fileStore: FileStore;
+  private configStore: ChannelConfigStore;
   private workUnitService: WorkUnitService;
   private messageService: ChannelMessageService;
 
-  constructor(fileStore?: FileStore, messageService?: ChannelMessageService) {
+  constructor(fileStore?: FileStore, messageService?: ChannelMessageService, configStore?: ChannelConfigStore) {
     this.fileStore = fileStore ?? getStore();
+    this.configStore = configStore ?? getChannelConfigStore();
     this.workUnitService = new WorkUnitService(this.fileStore);
     // #333：关联 WU 走 ChannelMessageService 统一更新路径（自带 channel.message_updated 双发）；
     // 注入口径：可注入；缺省 fileStore 新建 ChannelMessageService，无 fileStore 用单例
-    this.messageService = messageService ?? (fileStore ? new ChannelMessageService(fileStore) : getChannelMessageService());
+    this.messageService = messageService ?? (fileStore ? new ChannelMessageService(fileStore, this.configStore) : getChannelMessageService());
   }
 
   /**
@@ -49,16 +53,16 @@ export class ConvertToTaskService {
    * Creates WorkUnit via FileStore, links message as thread anchor.
    */
   async convert(channelId: string, messageId: string, input: ConvertInput): Promise<WorkUnitData> {
-    // 1. Fetch original message via FileStore（#524 P1-1：频道已知，按频道直查免全频道扇出）
-    const found = await this.fileStore.getMessageById(messageId, channelId);
+    // 1. 经本域 MessageStore 读原消息（#524 P1-1：频道已知，按频道直查免全频道扇出）
+    const found = await getChannelMessageStore().getMessageById(messageId, channelId);
     if (!found) {
       throw new Error(`Message ${messageId} not found`);
     }
     if (found.message.workUnitId) {
       throw new Error(`Message already has WorkUnit ${found.message.workUnitId}`);
     }
+    const channel = await this.configStore.get(channelId);
     if (input.assigneeId) {
-      const channel = await this.fileStore.getChannel(channelId);
       const memberIds = parseChannels(channel?.members);
       if (!memberIds.includes(input.assigneeId)) {
         throw new Error(`Assignee ${input.assigneeId} is not a channel member`);
@@ -90,6 +94,7 @@ export class ConvertToTaskService {
       channelId,
       fileRefs: messageMeta.files,
       fileStore: this.fileStore,
+      channel,
     }).catch(err => {
       logger.warn('[ConvertToTask] Ownership resolution failed, continuing without attribution', { error: String(err) });
       return null;
@@ -142,8 +147,8 @@ export class ConvertToTaskService {
     try {
       // 只把显式 active 频道成员提供给 LLM；空频道候选为空（#699）
       const [profiles, channel] = await Promise.all([
-        this.fileStore.listProfiles({ status: 'active' }),
-        this.fileStore.getChannel(channelId),
+        agentProfileReadPort().then(profiles => profiles.list({ status: 'active' })),
+        this.configStore.get(channelId),
       ]);
       const memberIds = parseChannels(channel?.members);
       const agents = profiles

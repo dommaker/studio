@@ -8,7 +8,7 @@
  * ARCH-05：只组合 ResultRecorderDeps；fencing 归 WuLeaseTracker，原子写归 ExecutionJournal。
  */
 import {
-  mergedWuView, parseWuMetadata, postWuSystemMessage,
+  currentWorktree, mergedWuView, postWuSystemMessage, workUnitSnapshotReader,
   type WorkUnitData, type WorkUnitMetadata,
 } from '../../workunit/index.js';
 import type { MessageMeta } from '../../channels/index.js';
@@ -20,9 +20,8 @@ import { logger } from '@dommaker/studio-shared/node';
 import { prepareResultReply } from './loop-record-reply.js';
 import { persistResultBookkeeping } from './loop-record-persistence.js';
 import { dispatchResultEvents } from './loop-record-events.js';
-import { knowledgePorts, getKnowledgeExtractionEffects } from '../../knowledge/index.js';
-import { CODE_WORKTREE_TYPES } from '../wu-verification.js';
-import { getErrorMessage } from '../../../utils/errors.js';
+import { recordStepLearning } from '../../knowledge/index.js';
+import { listWorkspaceChangedFiles, requestDocScopeExpansion } from '../doc-update-scope.js';
 
 export class ResultRecorder {
   constructor(private readonly deps: ResultRecorderDeps) {}
@@ -48,6 +47,35 @@ export class ResultRecorder {
     // （首 step 的 worktreePath 尚未落库，只看持久化值会漏拦 → 假 complete；
     //   完整事故实录与 undefined-清除口径见 workunit/wu-metadata.ts mergedWuView）
     const metadata: WorkUnitMetadata = mergedWuView(wu.metadata, result.metadataUpdates);
+    const cwdDeps = { getWuById: (id: string) => deps.workUnits.getById(id) };
+    const modifiedFiles = new Set(result.stepRecord?.modifiedFiles ?? []);
+    const gitModifiedFiles = new Set<string>();
+    // #767：工具事件 + COMPLETE 真实 Git diff 先于完成守卫截停；原批准清单不改写。
+    if (!['failed', 'skipped', 'delegate'].includes(result.action)) {
+      if (result.action === 'complete' && metadata.docUpdateRequest) {
+        const cwd = await resolveExecutionCwd(wu, metadata, cwdDeps);
+        if (cwd) {
+          const stepStartedAt = wu.execution?.current?.startedAt ?? (typeof result.executionResult?.totalDurationMs === 'number'
+            ? new Date(Date.now() - result.executionResult.totalDurationMs).toISOString()
+            : undefined);
+          for (const file of await listWorkspaceChangedFiles(
+            cwd, currentWorktree(metadata).worktreeBaseBranch, metadata.docUpdateRequest.mode === 'review', stepStartedAt,
+          )) {
+            modifiedFiles.add(file);
+            gitModifiedFiles.add(file);
+          }
+        }
+      }
+      const expansion = await requestDocScopeExpansion(wu, metadata, [...modifiedFiles], deps.fileStore);
+      if (expansion) {
+        result.action = 'need_input';
+        result.summary = `发现批准范围外修改信号：${expansion.files.join('、')}。已暂停并提交扩范围复核申请`
+          + ('workUnitId' in expansion.request ? `（WU ${expansion.request.workUnitId.slice(0, 8)}）` : '（申请未创建）')
+          + '；原工单的批准范围没有改变';
+        result.metadataUpdates = { ...result.metadataUpdates, waitingReason: 'doc-scope-approval' };
+      }
+    }
+
     // P0 修复 6: traceId（与 agentStep 同一来源，供日志行携带）
     const traceId = typeof metadata.traceId === 'string' && metadata.traceId ? metadata.traceId : undefined;
 
@@ -55,9 +83,8 @@ export class ResultRecorder {
     // ./completion-gates.js（行为一字不改，含守卫顺序/hint 写法/l1 台账/合并视图口径）——
     // recordResult 只保留编排：构建合并视图（上方）→ 跑守卫 → delegate/新鲜度/强制收口 →
     // 单次原子写 → 状态迁移与频道通知。git/子任务查询经 deps 注入（loop 绑定的两个方法下传）。
-    const cwdDeps = { getWuById: (id: string) => deps.workUnits.getById(id) };
     const guards = await runCompletionGuards(
-      { wu, wuId, metadata, action: result.action, roleId: deps.role.id },
+      { wu, wuId, metadata, action: result.action, roleId: deps.role.id, stepModifiedFiles: [...gitModifiedFiles] },
       {
         resolveExecutionCwd: (w, m) => resolveExecutionCwd(w, m, cwdDeps),
         listUnfinishedChildren: id => this.listUnfinishedChildren(id),
@@ -76,68 +103,17 @@ export class ResultRecorder {
     if (!persisted.recorded) return; // WU 已被删除（terminate/GC 竞态）——簿记无处落，放弃本步收尾
     const { stepCount, consecutiveStuck, blockReasonUpdates, stepLimit } = persisted;
 
-    // #715：所有学习产物统一使用最终 action、已持久化 StepRecord 和真实证据。
-    if (persisted.snapshot && (result.executionResult || (action === 'complete' && result.learningConversation))) {
-      const snapshot = persisted.snapshot;
-      const latestMetadata = parseWuMetadata(snapshot.metadata);
-      const stepRecord = [...(snapshot.stepRecords ?? [])].reverse()
-        .find(record => record.assignmentId === result.assignmentId);
-      const repo = latestMetadata.worktreeBaseRepo ?? latestMetadata.workspaceRoot ?? wu.projectPath ?? undefined;
-      const scope = repo ? { kind: 'repo' as const, id: repo }
-        : latestMetadata.pmoId ? { kind: 'project' as const, id: latestMetadata.pmoId }
-          : { kind: 'role' as const, id: deps.role.id };
-      const evidence = {
-        workUnitId: wu.id,
+    // #715：学习产物统一经知识域处理器，使用最终 action、已持久化 StepRecord 和真实证据。
+    if (persisted.snapshot) {
+      await recordStepLearning({
+        snapshot: persisted.snapshot,
+        roleId: deps.role.id,
+        action,
         assignmentId: result.assignmentId,
-        stepRecordId: stepRecord?.id,
-        repo,
-        commit: latestMetadata.mergeCommit ?? latestMetadata.lastCommitHash,
-        transcriptRefs: stepRecord?.transcriptRefs ?? [],
-        evidenceRefs: stepRecord?.artifacts ?? [],
-        scope,
-      };
-      const outcome = {
-        execution: result.executionResult?.success === false ? 'failed' as const : 'succeeded' as const,
-        verification: stepRecord?.verification?.status ?? 'not-run' as const,
-        delivery: CODE_WORKTREE_TYPES.has(wu.type) ? 'unmerged' as const : 'not-required' as const,
-      };
-      if (result.executionResult) {
-        void knowledgePorts.track.recordOutcome({
-          executionId: wu.id,
-          workUnitId: wu.id,
-          assignmentId: result.assignmentId,
-          stepRecordId: stepRecord?.id,
-          verification: outcome.verification,
-          final: true,
-          agentType: 'claude',
-          consumedKnowledge: result.consumedKnowledge ?? [],
-          success: result.executionResult.success && outcome.verification !== 'failed',
-          details: result.executionResult.outputText ?? '',
-          timestamp: new Date().toISOString(),
-        }).catch(err => logger.warn(`[AgentLoop] recordOutcome failed: ${getErrorMessage(err)}`));
-        void knowledgePorts.produce.extractFromExecution({
-          task: wu.scope ?? '',
-          diff: result.executionResult.outputText ?? '',
-          success: result.executionResult.success,
-          duration: result.executionResult.totalDurationMs ?? 0,
-          agentType: 'claude',
-          consumedKnowledge: result.consumedKnowledge ?? [],
-          learning: { ...evidence, extractionVersion: 'execution-1', revision: 1, outcome },
-        }).catch(err => logger.warn(`[AgentLoop] extractFromExecution failed: ${getErrorMessage(err)}`));
-      }
-      if (action === 'complete' && result.learningConversation && result.assignmentId) {
-        try {
-          await getKnowledgeExtractionEffects(deps.fileStore).trigger(wu.id, result.assignmentId, {
-            ...evidence,
-            extractionVersion: 'conversation-1',
-            revision: 1,
-            outcome,
-          });
-        } catch (err) {
-          // 完成主链不被提取存储故障阻断；启动补扫会从未消费 transcript 重建意图。
-          logger.warn(`[AgentLoop] knowledge extraction effect enqueue failed: ${getErrorMessage(err)}`);
-        }
-      }
+        executionResult: result.executionResult,
+        consumedKnowledge: result.consumedKnowledge,
+        learningConversation: result.learningConversation,
+      }, { fileStore: deps.fileStore });
     }
 
     // P0 修复 6: trace 锚点 — 有 traceId 的 WU（频道消息链路）每步留一条可 grep 日志
@@ -168,7 +144,7 @@ export class ResultRecorder {
 
   /** §6-2 父 complete 守卫：未完结（unassigned/active/blocked/in_review）子 WU 的 id 列表 */
   private async listUnfinishedChildren(wuId: string): Promise<string[]> {
-    const snapshots = await this.deps.fileStore.getIndex();
+    const snapshots = await (await workUnitSnapshotReader()).list();
     return snapshots
       .filter(s => s.parentId === wuId && !['done', 'closed'].includes(s.status))
       .map(s => s.id);

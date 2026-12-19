@@ -3,8 +3,17 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-const { mockExecFile, mockExecSh } = vi.hoisted(() => ({ mockExecFile: vi.fn(), mockExecSh: vi.fn() }));
-vi.mock('@dommaker/studio-shared/node', () => ({ execFile: mockExecFile, execSh: mockExecSh }));
+const { mockExecFile, mockExecSh, mockPrepareVerificationSandbox, mockDispose } = vi.hoisted(() => ({
+  mockExecFile: vi.fn(),
+  mockExecSh: vi.fn(),
+  mockPrepareVerificationSandbox: vi.fn(),
+  mockDispose: vi.fn(),
+}));
+vi.mock('@dommaker/studio-shared/node', () => ({
+  execFile: mockExecFile,
+  execSh: mockExecSh,
+  prepareVerificationSandbox: mockPrepareVerificationSandbox,
+}));
 
 import {
   assertTrustedWuWorktree,
@@ -55,23 +64,33 @@ describe('HostExecutionPolicy', () => {
     expect(() => resolveHostPath(root, 'link.txt')).toThrow(/项目根/);
   });
 
-  it('只执行服务端固定 argv，子进程不继承宿主环境并有资源上限', async () => {
-    mockExecFile.mockResolvedValue({ stdout: '', stderr: '' });
+  it('只在独立沙箱执行固定 argv，保留环境白名单与资源上限并恢复权限', async () => {
+    mockPrepareVerificationSandbox.mockImplementation(async (opts: { command: string; env: NodeJS.ProcessEnv }) => ({
+      command: `sandboxed:${opts.command}`,
+      env: { ...opts.env, HOME: '/sandbox-home' },
+      dispose: mockDispose,
+    }));
+    mockExecSh.mockResolvedValue({ stdout: '', stderr: '' });
 
     await runHostCheck('test', root);
 
-    expect(mockExecFile).toHaveBeenCalledWith('pnpm', ['exec', 'vitest', 'run'], expect.objectContaining({
-      cwd: fs.realpathSync(root),
+    expect(mockPrepareVerificationSandbox).toHaveBeenCalledWith({
+      command: 'pnpm exec vitest run',
+      worktree: root,
+      env: { PATH: process.env.PATH ?? '/usr/local/bin:/usr/bin:/bin', CI: '1', NO_COLOR: '1' },
+    });
+    expect(mockExecSh).toHaveBeenCalledWith('sandboxed:pnpm exec vitest run', expect.objectContaining({
+      cwd: root,
       timeoutMs: 600_000,
       maxBuffer: 1024 * 1024,
       killProcessGroup: true,
       inheritProcessEnv: false,
     }));
-    const options = mockExecFile.mock.calls[0][2];
-    expect(Object.keys(options.env)).toEqual(['PATH', 'CI', 'NO_COLOR']);
-    expect(mockExecSh).not.toHaveBeenCalled();
+    expect(mockExecSh.mock.calls[0][1].env.HOME).toBe('/sandbox-home');
+    expect(mockExecFile).not.toHaveBeenCalled();
+    expect(mockDispose).toHaveBeenCalledTimes(1);
 
     await expect(runHostCheck('custom-command' as never, root)).rejects.toThrow(/未登记/);
-    expect(mockExecFile).toHaveBeenCalledTimes(1);
+    expect(mockPrepareVerificationSandbox).toHaveBeenCalledTimes(1);
   });
 });

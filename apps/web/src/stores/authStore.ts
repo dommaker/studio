@@ -182,7 +182,7 @@ export const useAuthStore = create<AuthState>()(
           console.error('Logout error:', e);
         }
 
-        set({ token: null, user: null, session: null });
+        set({ token: null, user: null, session: null, refreshToken: null });
         await get().createGuestSession();
       },
 

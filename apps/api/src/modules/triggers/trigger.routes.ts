@@ -23,7 +23,7 @@ import { executeCreateAction, executeExecuteAction } from './trigger-action.js';
 import { parseStudioEventPayload } from '@dommaker/studio-shared';
 // #342/#654：窗口读口（尾部倒读 + 窗口外早停；file 缺省即 resolveStudioEventsFile()）
 import { readStudioEventsSince } from '../../utils/studio-events-tail.js';
-import { recordAgentDecision } from '../audit-logs/index.js';
+import { recordTriggerDecision } from './trigger-decision-sink.js';
 import { randomUUID } from 'node:crypto';
 import { defineRoute, HttpError } from '../../core/http.js';
 
@@ -78,7 +78,7 @@ router.post('/:id/fire', defineRoute({ params: triggerIdParamsSchema, response: 
   const traceId = randomUUID();
   const actor = { id: (req as { user?: { id?: string } }).user?.id ?? 'unknown', type: 'human' as const };
   const recordFire = (outcome: Record<string, unknown>, status: 'success' | 'failure' = 'success') =>
-    recordAgentDecision({
+    recordTriggerDecision({
       action: config.action.type.toLowerCase(),
       resource: 'trigger',
       resourceId: config.id,

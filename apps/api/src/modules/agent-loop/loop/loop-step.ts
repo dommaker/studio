@@ -7,9 +7,16 @@
  * ARCH-05：输入为显式 StepContext，执行 id 由本类独占，依赖限 StepDeps。
  */
 import type { ExecutionResult } from '@dommaker/studio-agent';
-import { parseWuMetadata, type WorkUnitData, type WorkUnitMetadata } from '../../workunit/index.js';
+import {
+  currentSessionMeta,
+  currentWorktree,
+  ExecutionJournal,
+  parseWuMetadata,
+  type WorkUnitData,
+  type WorkUnitMetadata,
+} from '../../workunit/index.js';
 import { resolveStudioEventsFile } from '@dommaker/studio-shared';
-import { knowledgePorts } from '../../knowledge/index.js';
+import { knowledgeService } from '../../knowledge/index.js';
 import { runStepGuards } from '../step-guards.js';
 import type { StepContext, StepResult } from '../agent-loop.types.js';
 import type { StepDeps } from './loop-deps.js';
@@ -17,6 +24,7 @@ import { resolveStepWorktree } from './loop-step-worktree.js';
 import { issueStepSession, resolveStepSession } from './loop-step-session.js';
 import { composeAgentStepPrompt } from './loop-step-prompt.js';
 import { executeAgentStep } from './loop-step-execution.js';
+import { channelMessageReadPort } from '../../../core/channel-message-read-port.js';
 
 export class StepRunner {
   private currentExecutionId: string | null = null;
@@ -38,7 +46,7 @@ export class StepRunner {
     // C3 日 token 预算 / #162 WU 级 tokenBudget / #471 plan 步数额度五段「该不该跑这一步」
     // 前置判定抽到 ./step-guards.js（顺序即优先级，首个命中短路）。命中即返回（skipped/need_input），放行继续。
     const guardOutcome = await runStepGuards({ wu, metadata }, {
-      updateWuMetadata: (wuId, m) => deps.workUnits.update(wuId, { metadata: m }),
+      markTestWorkUnitGuard: (wuId, reason) => new ExecutionJournal().markTestWorkUnitGuard(wuId, reason),
       closeWu: wuId => deps.workUnits.transitionStatus(wuId, 'closed', { id: context.instance?.id ?? deps.role.id, type: 'agent' }),
       postNotice: (wuId, text) => deps.discussion.postToDiscussionSpace(wuId, text),
       eventsFilePath: resolveStudioEventsFile,
@@ -51,7 +59,7 @@ export class StepRunner {
     // §4.2 发言层新鲜度检查：step 开始记录频道版本（recordResult 回帖前比对）。
     // 读取失败按 undefined 处理 —— 跳过检查直接发帖，绝不阻断执行。
     const channelVersion = wu.channelId
-      ? await deps.fileStore.getChannelVersion(wu.channelId).catch(() => undefined)
+      ? await (await channelMessageReadPort()).getChannelVersion(wu.channelId).catch(() => undefined)
       : undefined;
 
     // 本 step metadata 增量（agentStep 落盘、recordResult 原子写）。worktree 解析 / 会话签发 /
@@ -64,19 +72,24 @@ export class StepRunner {
       { wu, metadata, workspaceRoot: worktree.workspaceRoot, traceId },
       deps,
     );
-    const { composed, composeDeps } = await composeAgentStepPrompt(
+    const { composed, composeDeps, progressLog } = await composeAgentStepPrompt(
       { target, wu, metadata, resumeSessionId, metadataUpdates },
       deps,
     );
     const session = issueStepSession({ wu, metadata, resumeSessionId, metadataUpdates });
     if (session.failure) return session.failure;
 
+    const mergedHot = currentWorktree({ ...metadata, ...metadataUpdates });
+    const mergedSession = currentSessionMeta({ ...metadata, ...metadataUpdates });
     const assignmentSnapshot = await deps.executionJournal.beginStep({
       wu,
       provider: taskProvider,
-      sessionId: resumeSessionId ?? session.newSessionId ?? undefined,
-      worktreePath: metadataUpdates.worktreePath ?? metadata.worktreePath,
-      worktreeBranch: metadataUpdates.worktreeBranch ?? metadata.worktreeBranch,
+      sessionId: resumeSessionId ?? session.newSessionId ?? mergedSession.sessionId,
+      cliSessionId: mergedSession.cliSessionId,
+      worktreePath: mergedHot.worktreePath,
+      worktreeBranch: mergedHot.worktreeBranch,
+      worktreeBaseBranch: mergedHot.worktreeBaseBranch,
+      worktreeBaseRepo: mergedHot.worktreeBaseRepo,
     });
     const assignmentId = assignmentSnapshot?.currentAssignmentId;
     if (!assignmentId) return { action: 'failed', summary: '执行轮次已失效，放弃本步写回' };
@@ -97,6 +110,7 @@ export class StepRunner {
       sessionsUsed: session.sessionsUsed,
       composed,
       composeDeps,
+      progressLog,
     }, {
       step: deps,
       setCurrentExecutionId: executionId => { this.currentExecutionId = executionId; },
@@ -115,7 +129,7 @@ export class StepRunner {
 
   /** #90: knowledge:outcome 事件单一正本；此处仅承载执行阶段的非 final failure。 */
   private recordOutcomeEvent(wu: WorkUnitData, success: boolean, details: string, errorType: string | undefined, consumedKnowledge: string[]): void {
-    void knowledgePorts.track.recordOutcome({
+    void knowledgeService.recordOutcome({
       executionId: wu.id,
       workUnitId: wu.id,
       agentType: 'claude',

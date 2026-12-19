@@ -44,7 +44,7 @@ vi.mock('@dommaker/studio-shared', async (importOriginal) => {
 
 vi.mock('../../knowledge/knowledge-service', () => ({
   knowledgeService: { injectContext: mockInjectContext },
-  knowledgePorts: { consume: { injectContext: mockInjectContext } },
+  knowledgeService: { injectContext: mockInjectContext },
 }));
 
 vi.mock('../agent-loop-events', () => ({
@@ -64,10 +64,11 @@ vi.mock('../../workunit/wu-messenger.js', () => ({
 }));
 
 import { FileStore } from '@dommaker/studio-shared';
-import type { AgentProfileData } from '@dommaker/studio-shared';
+import type { AgentProfileData } from '../../agents/persistence-types.js';
 import { estimateTokens } from '@dommaker/harness';
 // 推导块的 2K 线常量之一（INJECT_TOKEN_BUDGET 走 vi.importActual，本文件把 knowledge-service 整体 mock 了）
 import { INJECTED_TOKEN_BUDGET } from '../../ops/monitoring.service.js';
+import { getAgentStore, getChannelConfigStore, getWorkUnitStore, initStore } from '../../../core/store.js';
 
 // 动态 import：保证 process.env.SKILLS_DIR 赋值先于 manifest-loader 模块加载
 const { composeStepPrompt, SECTION_QUOTAS, CONTRACT_TEMPLATES } = await import('../prompt-composer');
@@ -188,7 +189,7 @@ describe('#91: composeStepPrompt 分段软定额 + 池内余量共享 + trim 埋
     clearSkills();
     mockInjectContext.mockResolvedValue({ prompt: '## 系统约束\n- test rule', injectedIds: ['rule-1'] });
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompt-composer-fs-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
   });
 
   afterEach(() => { if (testDir) fs.rmSync(testDir, { recursive: true, force: true }); });
@@ -323,15 +324,15 @@ describe('#91: composeStepPrompt 分段软定额 + 池内余量共享 + trim 埋
   it('roster 段超有效预算截断并落事件', async () => {
     const now = new Date().toISOString();
     const memberIds = Array.from({ length: 20 }, (_, i) => `p-${i}`);
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: 'ch-1', name: '#test', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: JSON.stringify(memberIds),
       createdAt: now, updatedAt: now,
     } as any);
     for (const id of memberIds) {
-      await fileStore.createProfile({
+      await getAgentStore().createProfile({
         id, name: id, description: '员'.repeat(500),
         channels: '[]', status: 'active', provider: 'claude',
         createdAt: now, updatedAt: now,
@@ -553,7 +554,7 @@ describe('#91: composeStepPrompt 分段软定额 + 池内余量共享 + trim 埋
   const KNOWLEDGE_CONTEXTS = [
     'provider default is claude; the roster section falls back to all active profiles when channel.members is empty（历史频道未回填成员时的过渡口径）.',
     'studio-events.jsonl path is resolved per call by resolveStudioEventsFile(); STUDIO_EVENTS_FILE env overrides it for test isolation — never freeze the path at module load.',
-    'Worktree agent CLI starts with the worktree as cwd and loads .claude/settings.json, where the local-rag MCP server is registered by propagateHarnessConfig.',
+    'Runtime knowledge lives under studioPath(\'knowledge\'); agents search its Markdown files with Grep and read hits directly without a background index.',
     'PMO id doubles as the branch name; requirements aggregate by REQ-<n>; status derives from the WorkUnit ledger rather than manual flags.',
   ].map((content, i) => ({
     id: `ctx-${i}`,
@@ -615,15 +616,15 @@ describe('#91: composeStepPrompt 分段软定额 + 池内余量共享 + trim 埋
       'buildPersonaSection(role.persona=中文自述句×10)', SECTION_QUOTAS.persona);
 
     const now = new Date().toISOString();
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: 'ch-derive', name: '#derive', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: JSON.stringify(ROSTER_DESCS.map((_, i) => `dm-${i}`)),
       createdAt: now, updatedAt: now,
     } as any);
     for (let i = 0; i < ROSTER_DESCS.length; i++) {
-      await fileStore.createProfile({
+      await getAgentStore().createProfile({
         id: `dm-${i}`, name: `成员-${i}`, description: ROSTER_DESCS[i],
         channels: '[]', status: 'active', provider: 'claude',
         createdAt: now, updatedAt: now,
@@ -655,7 +656,7 @@ describe('#91: composeStepPrompt 分段软定额 + 池内余量共享 + trim 埋
     mockReadIndex.mockResolvedValue('');
 
     const actualKs = await vi.importActual<any>('../../knowledge/knowledge-service.js');
-    const ks = new actualKs.KnowledgeService({
+    const ks = actualKs.createKnowledgeService({
       store: { list: vi.fn(() => []), get: vi.fn(), save: vi.fn(), update: vi.fn(), delete: vi.fn() } as any,
       lifecycle: { recordReference: vi.fn() } as any,
       ingest: { ingestEntry: vi.fn() } as any,
@@ -707,7 +708,7 @@ describe('#91: composeStepPrompt 分段软定额 + 池内余量共享 + trim 埋
       await renderUntrimmed(
         'handoff',
         () => composeStepPrompt(
-          { wu: makeWu(), metadata: { stepCount: 25, progressLog: HANDOFF_FIXTURE } as any, isNewSession: true },
+          { wu: makeWu(), metadata: { stepCount: 25 } as any, isNewSession: true, progressLog: HANDOFF_FIXTURE },
           deps(makeRole()),
         ),
         o => o.prompt.slice(o.prompt.indexOf('## 前序进展')),
@@ -764,7 +765,7 @@ describe('#92: skills 硬预裁剪 + MANIFEST 指针', () => {
     clearSkills();
     mockInjectContext.mockResolvedValue({ prompt: '## 系统约束\n- test rule', injectedIds: ['rule-1'] });
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompt-composer-precrop-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
   });
 
   afterEach(() => {
@@ -896,7 +897,7 @@ describe('#111 T5: PMO 地图段完整渲染（destination + 近 N 条决策 + �
     mockProjectGet.mockResolvedValue(null);
     mockInjectContext.mockResolvedValue({ prompt: '## 系统约束\n- test rule', injectedIds: ['rule-1'] });
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompt-composer-pmo-map-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
   });
 
   afterEach(() => { if (testDir) fs.rmSync(testDir, { recursive: true, force: true }); });
@@ -1050,12 +1051,12 @@ describe('#95: handoff 前序进展段', () => {
     resolveEventsFile: () => path.join(testDir, 'studio-events.jsonl'),
   });
 
+  const progressLog = [
+    { step: 1, action: 'progress', summary: '完成数据层', at: '2026-08-12T10:00:00Z' },
+    { step: 2, action: 'progress', summary: '完成接口层', at: '2026-08-12T10:05:00Z' },
+  ];
   const meta = (overrides: Record<string, unknown> = {}) => ({
     stepCount: 2,
-    progressLog: [
-      { step: 1, action: 'progress', summary: '完成数据层', at: '2026-08-12T10:00:00Z' },
-      { step: 2, action: 'progress', summary: '完成接口层', at: '2026-08-12T10:05:00Z' },
-    ],
     ...overrides,
   });
 
@@ -1064,14 +1065,14 @@ describe('#95: handoff 前序进展段', () => {
     clearSkills();
     mockInjectContext.mockResolvedValue({ prompt: '', injectedIds: [] });
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompt-composer-handoff-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
   });
 
   afterEach(() => { if (testDir) fs.rmSync(testDir, { recursive: true, force: true }); });
 
   it('续用不命中（isNewSession）+ stepCount>0 → prompt 含前序进展段（progressLog 逐条渲染）', async () => {
     const { prompt } = await composeStepPrompt(
-      { wu: makeWu(), metadata: meta() as any, isNewSession: true },
+      { wu: makeWu(), metadata: meta() as any, isNewSession: true, progressLog },
       deps(makeRole()),
     );
 
@@ -1082,7 +1083,7 @@ describe('#95: handoff 前序进展段', () => {
 
   it('续用命中（非新会话）→ 不注入前序进展段', async () => {
     const { prompt } = await composeStepPrompt(
-      { wu: makeWu(), metadata: meta() as any, isNewSession: false },
+      { wu: makeWu(), metadata: meta() as any, isNewSession: false, progressLog },
       deps(makeRole()),
     );
 
@@ -1091,7 +1092,7 @@ describe('#95: handoff 前序进展段', () => {
 
   it('stepCount=0（首步）→ 不注入前序进展段', async () => {
     const { prompt } = await composeStepPrompt(
-      { wu: makeWu(), metadata: meta({ stepCount: 0 }) as any, isNewSession: true },
+      { wu: makeWu(), metadata: meta({ stepCount: 0 }) as any, isNewSession: true, progressLog },
       deps(makeRole()),
     );
 
@@ -1100,7 +1101,7 @@ describe('#95: handoff 前序进展段', () => {
 
   it('errorType 存在 → 附「上一步失败」行（失败步不落 log 但注入失败行）', async () => {
     const { prompt } = await composeStepPrompt(
-      { wu: makeWu(), metadata: meta({ errorType: 'execution_failed' }) as any, isNewSession: true },
+      { wu: makeWu(), metadata: meta({ errorType: 'execution_failed' }) as any, isNewSession: true, progressLog },
       deps(makeRole()),
     );
 
@@ -1111,7 +1112,7 @@ describe('#95: handoff 前序进展段', () => {
 
   it('挂载位：base 之后、hint 之前', async () => {
     const { prompt } = await composeStepPrompt(
-      { wu: makeWu(), metadata: meta({ commitGuardHint: '有未提交改动' }) as any, isNewSession: true },
+      { wu: makeWu(), metadata: meta({ commitGuardHint: '有未提交改动' }) as any, isNewSession: true, progressLog },
       deps(makeRole()),
     );
 
@@ -1125,7 +1126,21 @@ describe('#95: handoff 前序进展段', () => {
 
   it('progressLog 空且无 errorType → 不注入（空段）', async () => {
     const { prompt } = await composeStepPrompt(
-      { wu: makeWu(), metadata: { stepCount: 2 } as any, isNewSession: true },
+      { wu: makeWu(), metadata: { stepCount: 2 } as any, isNewSession: true, progressLog: [] },
+      deps(makeRole()),
+    );
+
+    expect(prompt).not.toContain('## 前序进展');
+  });
+
+  it('只认投影 progressLog，不读旧 metadata.progressLog', async () => {
+    const { prompt } = await composeStepPrompt(
+      {
+        wu: makeWu(),
+        metadata: meta({ progressLog: progressLog }) as any,
+        isNewSession: true,
+        progressLog: [],
+      },
       deps(makeRole()),
     );
 
@@ -1149,7 +1164,7 @@ describe('#95: waitingQuestion 回放（仅新会话）', () => {
     clearSkills();
     mockInjectContext.mockResolvedValue({ prompt: '', injectedIds: [] });
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompt-composer-wq-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
   });
 
   afterEach(() => { if (testDir) fs.rmSync(testDir, { recursive: true, force: true }); });
@@ -1223,7 +1238,7 @@ describe('#100: 角色记忆索引常驻注入（memory 段 = per-role MEMORY.md
     mockInjectContext.mockResolvedValue({ prompt: '## 系统约束\n- test rule', injectedIds: ['rule-1'] });
     mockReadIndex.mockResolvedValue('');
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompt-composer-memory-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
   });
 
   afterEach(() => { if (testDir) fs.rmSync(testDir, { recursive: true, force: true }); });
@@ -1319,7 +1334,7 @@ describe('#119: 契约段生成器（按 WU type）+ 段序稳定性重排', () 
     mockReadIndex.mockResolvedValue('');
     mockProjectGet.mockResolvedValue(null);
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompt-composer-contract-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
   });
 
   afterEach(() => {
@@ -1330,14 +1345,14 @@ describe('#119: 契约段生成器（按 WU type）+ 段序稳定性重排', () 
   it('AC 段序：稳定前缀 persona → roster → skills → map → memory → knowledge，map 不进 prompt 尾部', async () => {
     // 备齐全部稳定前缀段：persona / roster / skills / map / memory
     const now = new Date().toISOString();
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: 'ch-1', name: '#test', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: JSON.stringify(['p-1']),
       createdAt: now, updatedAt: now,
     } as any);
-    await fileStore.createProfile({
+    await getAgentStore().createProfile({
       id: 'p-1', name: 'p-1', description: '协作成员',
       channels: '[]', status: 'active', provider: 'claude',
       createdAt: now, updatedAt: now,
@@ -1559,7 +1574,7 @@ describe('#161 T7-E2: processCheckHint 注入→消费→清除回路', () => {
     clearSkills();
     mockInjectContext.mockResolvedValue({ prompt: '', injectedIds: [] });
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompt-composer-pch-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
   });
 
   afterEach(() => { if (testDir) fs.rmSync(testDir, { recursive: true, force: true }); });
@@ -1628,7 +1643,7 @@ describe('#285（决策 #257 D1/D2/D4/D6/D7/D9）：files 段「## 引用文件�
     mockReadIndex.mockResolvedValue('');
     mockProjectGet.mockResolvedValue(null);
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompt-composer-files-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
   });
 
   afterEach(() => { if (testDir) fs.rmSync(testDir, { recursive: true, force: true }); });
@@ -1833,7 +1848,7 @@ describe('#713: 按执行用途组装上下文', () => {
     mockReadIndex.mockResolvedValue('');
     mockProjectGet.mockResolvedValue(null);
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompt-composer-purpose-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
   });
 
   afterEach(() => { if (testDir) fs.rmSync(testDir, { recursive: true, force: true }); });
@@ -1932,11 +1947,15 @@ describe('#713: 按执行用途组装上下文', () => {
       commands: [], verification: null, decisions: [], artifacts: [],
       nextStep: '实现登录处理器', transcriptRefs: [],
     };
+    const nowIso = new Date().toISOString();
     const snapshot = {
-      ...wu, metadata: JSON.stringify(metadata), stepRecords: [step], currentAssignmentId: 'assignment-1',
-      createdAt: new Date(), updatedAt: new Date(),
+      ...wu,
+      parentId: null, assigneeId: null, status: 'active', failureType: null, retryCount: 0,
+      timeoutAt: null, projectPath: null, claimedAt: null, completedAt: null,
+      metadata: JSON.stringify(metadata), stepRecords: [step], currentAssignmentId: 'assignment-1',
+      createdAt: nowIso, updatedAt: nowIso,
     };
-    await fileStore.commitSnapshot({
+    await getWorkUnitStore().commitSnapshot({
       type: 'created', wuId: wu.id, timestamp: '2026-11-15T00:00:00Z', data: snapshot,
     }, snapshot as any);
 
@@ -2067,7 +2086,7 @@ describe('#714: 同一真实 CLI session 的增量上下文', () => {
     mockReadIndex.mockResolvedValue('');
     mockProjectGet.mockResolvedValue(null);
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompt-composer-delta-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
   });
 
   afterEach(() => {

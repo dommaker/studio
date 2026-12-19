@@ -8,6 +8,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { LIBRARY_DOC_STATUS_COLORS, LIBRARY_DOC_STATUS_LABELS } from '@dommaker/studio-shared/web';
+import type { ListLibraryDocsQuery } from '@dommaker/studio-contract';
 import { libraryApi } from '../api';
 import { maintenanceApi } from '../api/maintenance';
 import { usePmoDataStore } from '../stores/pmoDataStore';
@@ -44,6 +45,7 @@ export function LibraryPage() {
   const [projectId, setProjectId] = useState('');
   // #436 B11：类型筛选（前端过滤已拉取列表，零后端改动）
   const [kind, setKind] = useState('');
+  const [includeArchived, setIncludeArchived] = useState(false);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // P3-b 拉取页收口：取数状态机统一走 useAsyncData——
@@ -66,20 +68,21 @@ export function LibraryPage() {
 
   // 防抖后的检索条件（300ms，同原 debounceRef 定时器口径）——进 useAsyncData deps 驱动重拉；
   // 挂载首拉由 useAsyncData 自身触发（微任务推迟，时序与原实现等价）
-  const [query, setQuery] = useState({ search: '', projectId: '' });
+  const [query, setQuery] = useState({ search: '', projectId: '', includeArchived: false });
   useEffect(() => {
     if (debounceRef.current) clearTimeout(debounceRef.current);
-    debounceRef.current = setTimeout(() => setQuery({ search, projectId }), 300);
+    debounceRef.current = setTimeout(() => setQuery({ search, projectId, includeArchived }), 300);
     return () => {
       if (debounceRef.current) clearTimeout(debounceRef.current);
     };
-  }, [search, projectId]);
+  }, [search, projectId, includeArchived]);
 
   // 文档列表：deps 渲染期重置（切条件当帧清数据回骨架，替代原 fetchDocs 内同步 setLoading）
   const docsQ = useAsyncData(async () => {
-    const params: { search?: string; project?: string } = {};
+    const params: Partial<ListLibraryDocsQuery> = {};
     if (query.search) params.search = query.search;
     if (query.projectId) params.project = query.projectId;
+    if (query.includeArchived) params.includeArchived = true;
     try {
       const res = await libraryApi.list(params);
       return (res.data?.data || []) as LibraryDoc[];
@@ -221,6 +224,14 @@ export function LibraryPage() {
             className="flex-1 min-w-0 sm:flex-none sm:w-[140px]"
             aria-label="类型筛选"
           />
+          <label className="flex items-center gap-2 text-sm whitespace-nowrap">
+            <input
+              type="checkbox"
+              checked={includeArchived}
+              onChange={(e) => setIncludeArchived(e.target.checked)}
+            />
+            含历史归档
+          </label>
         </div>
       </div>
 

@@ -10,7 +10,7 @@ const { mockExec, mockExecFile } = vi.hoisted(() => ({
 
 vi.mock('child_process', () => ({ exec: mockExec, execFile: mockExecFile }));
 
-import { execAsync, execFileAsync } from '../exec-async.js';
+import { execAsync, execFileAsync, execTrustedAgentGitAsync } from '../exec-async.js';
 import { setSegmentMetricsSink, type SegmentMetricEvent } from '@dommaker/studio-shared/read-metrics';
 
 describe('exec-async (#374)', () => {
@@ -34,6 +34,18 @@ describe('exec-async (#374)', () => {
   it('execFileAsync：git 失败 reject（走调用方 best-effort catch）', async () => {
     mockExecFile.mockImplementation((_cmd: string, _args: string[], _opts: unknown, cb: (err: Error | null, out: string) => void) => cb(new Error('git fail'), ''));
     await expect(execFileAsync('git', ['diff'])).rejects.toThrow('git fail');
+  });
+
+  it('execTrustedAgentGitAsync：叠加可信配置且保留业务 argv 与 cwd', async () => {
+    mockExecFile.mockImplementation((_cmd: string, _args: string[], _opts: unknown, cb: (err: Error | null, out: string) => void) => cb(null, 'clean'));
+    await expect(execTrustedAgentGitAsync(['status', '--porcelain'], { cwd: '/repo', timeout: 5000 })).resolves.toBe('clean');
+    const [cmd, args, opts] = mockExecFile.mock.calls.at(-1)!;
+    expect(cmd).toBe('git');
+    expect(args.slice(-2)).toEqual(['status', '--porcelain']);
+    expect(args).toContain('core.hooksPath=/dev/null');
+    expect(args).toContain('core.fsmonitor=false');
+    expect(opts).toMatchObject({ cwd: '/repo', timeout: 5000 });
+    expect(opts.env).toMatchObject({ GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_TERMINAL_PROMPT: '0' });
   });
 });
 

@@ -22,6 +22,7 @@ import { TriggerStore } from '../../triggers/trigger-store.js';
 import { executeCreateAction, setTriggerActionFileStore } from '../../triggers/trigger-action.js';
 import { WorkUnitService } from '../workunit-review.js';
 import { getChannelMessageService } from '../../channels/channel-message.service.js';
+import { getChannelConfigStore, initStore } from '../../../core/store.js';
 import { selectSkills } from '../../skills/skill-selector.js';
 import type { TriggerConfig } from '../../triggers/trigger.types.js';
 import type { SkillEntry } from '../../skills/manifest-loader.js';
@@ -69,21 +70,20 @@ describe('WorkUnit E2E Lifecycle (3.28c-6)', () => {
   beforeAll(async () => {
     // Temp FileStore — 不触碰默认 ~/.studio/data（本机可能有运行中的 server 并发写）
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'e2e-lifecycle-'));
-    fileStore = new FileStore(tmpDir);
+    fileStore = initStore(tmpDir);
     workUnitService = new WorkUnitService(fileStore);
     // trigger-action / channelMessageService 的模块级单例同样注入 tmp store
     setTriggerActionFileStore(fileStore);
-    getChannelMessageService().setFileStore(fileStore);
+    getChannelMessageService().setFileStore(fileStore, getChannelConfigStore());
 
-    // 1. Create test Channel in FileStore (for message ops)
+    // 1. Create test Channel in ChannelConfigStore (for message ops)
     const channelName = `#e2e-lifecycle-${Date.now()}`;
     testChannelId = `e2e-ch-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: testChannelId,
       name: channelName,
       type: 'rnd',
-      defaultWorkspaceId: null,
-      defaultPath: null,
+       defaultPath: null,
       discordChannelId: null,
       discordWebhookUrl: null,
       members: '[]',

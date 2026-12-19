@@ -1,17 +1,12 @@
-/**
- * channel.tools 单元测试（P2，#566）。
- *
- * 覆盖 getChannelMessages：包装 fileStore.readMessagesTail（热层尾部，新→旧），
- * limit 钳制 [1,100] 默认 20。tool-store 的 fileStore 被 mock。
- */
+/** channel.tools 单元测试：Channels 只读 provider 委托与 limit 钳制。 */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const { mockReadMessagesTail } = vi.hoisted(() => ({
   mockReadMessagesTail: vi.fn(),
 }));
 
-vi.mock('../tool-store.js', () => ({
-  fileStore: { readMessagesTail: mockReadMessagesTail },
+vi.mock('../../../core/channel-message-read-port.js', () => ({
+  channelMessageReadPort: async () => ({ readMessagesTail: mockReadMessagesTail }),
 }));
 
 import { channelTools } from '../channel.tools.js';

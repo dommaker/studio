@@ -8,7 +8,7 @@
  * 六个只读端点（route-registry /api/v1/monitoring 挂 admin）：
  *   GET /agents     AgentProfile + RuntimeInstance 聚合
  *   GET /stats      WorkUnit + Agent + recent 聚合
- *   GET /flywheel   M1 飞轮指标
+ *   GET /flywheel   M1 飞轮指标 + #774 检索评测只读投影
  *   GET /overhead   M2 封装开销
  *   GET /overview   D16 九组聚合（60s 缓存；windowDays 1-90 clamp 在 handler）
  *   GET /efficiency #120 输入缓存命中率 + 段 trim 率（60s 缓存；windowDays 同上）
@@ -108,6 +108,64 @@ export type MonitoringStats = z.infer<typeof monitoringStatsSchema>;
 export const metricsSourceSchema = z.enum(['events', 'insufficient-data']);
 export type MetricsSource = z.infer<typeof metricsSourceSchema>;
 
+const retrievalEvalDataStatusSchema = z.enum(['ok', 'insufficient-data']);
+const retrievalEvalCoverageSchema = z.object({
+  status: retrievalEvalDataStatusSchema,
+  eligibleCount: z.number().int().nonnegative(),
+  coveredCount: z.number().int().nonnegative(),
+  coverageRate: z.number().nullable(),
+  uncoveredCount: z.number().int().nonnegative(),
+});
+
+export const retrievalEvalSummarySchema = z.object({
+  inputSignature: z.string(),
+  knowledgeHash: z.string(),
+  caseSetHash: z.string(),
+  snapshotsHash: z.string(),
+  promptOverridesHash: z.string(),
+  runnerVersion: z.string(),
+  studioVersion: z.string(),
+  harnessVersion: z.string(),
+  grep: z.object({
+    status: retrievalEvalDataStatusSchema,
+    macro: z.object({
+      recallAll: z.number().nullable(),
+      completeMissRate: z.number().nullable(),
+      archivedPollutionRate: z.number().nullable(),
+    }),
+  }),
+  keyword: z.object({
+    status: retrievalEvalDataStatusSchema,
+    macro: z.object({
+      recall5: z.number().nullable(),
+      recall10: z.number().nullable(),
+      archivedPollutionRate: z.number().nullable(),
+    }),
+  }),
+  injection: z.object({
+    status: retrievalEvalDataStatusSchema,
+    macro: z.object({
+      preTrimRecall: z.number().nullable(),
+      postTrimRecall: z.number().nullable(),
+      archivedPollutionRate: z.number().nullable(),
+    }),
+    trimmedExpectedCount: z.number().int().nonnegative(),
+  }),
+  searchCoverage: retrievalEvalCoverageSchema,
+  injectionCoverage: retrievalEvalCoverageSchema,
+});
+export type RetrievalEvalSummary = z.infer<typeof retrievalEvalSummarySchema>;
+
+export const retrievalEvalStatusSchema = z.object({
+  status: z.enum(['ok', 'failed', 'insufficient-data']),
+  lastAttemptAt: z.string().nullable(),
+  lastSuccessAt: z.string().nullable(),
+  lastError: z.string().nullable(),
+  stale: z.boolean().nullable(),
+  report: retrievalEvalSummarySchema.nullable(),
+});
+export type RetrievalEvalStatus = z.infer<typeof retrievalEvalStatusSchema>;
+
 /** M1 飞轮指标（前端 MonitoringPage 按必填消费） */
 export const flywheelStatsSchema = z.object({
   quality: z.number(),
@@ -118,6 +176,7 @@ export const flywheelStatsSchema = z.object({
   /** maturity=draft 的 proposal 数（审核前不参与注入） */
   proposalsPendingReview: z.number(),
   extraction: z.object({ count30d: z.number(), totalTokens30d: z.number() }),
+  retrievalEval: retrievalEvalStatusSchema,
   windowDays: z.number(),
   timestamp: z.string(),
 });
@@ -132,9 +191,9 @@ export const overheadStatsSchema = z.object({
   workUnits: z.number(),
   /** 平均每任务注入估算 tokens（estimateTokens 口径） */
   avgInjectedTokens: z.number(),
-  /** 注入红线 = 927（INJECTED_TOKEN_BUDGET） */
+  /** 注入预算参考值 = 927（INJECTED_TOKEN_BUDGET；不是总量硬上限） */
   injectedBudget: z.number(),
-  /** avgInjectedTokens / injectedBudget × 100（>100 即越红线） */
+  /** avgInjectedTokens / injectedBudget × 100（>100 表示高于参考值，不触发告警） */
   injectedBudgetUsedPct: z.number(),
   /** 有 CLI usage 回报的执行平均总 tokens；全部未回报 → null（不编造） */
   avgExecutionTokens: z.number().nullable(),
@@ -144,7 +203,7 @@ export const overheadStatsSchema = z.object({
   avgOverheadRatio: z.number().nullable(),
   /** 开销比红线 = 0.2 */
   overheadBudget: z.number(),
-  /** 窗口内 LLM 提取 tokens 合计（单独核算，不计入注入红线） */
+  /** 窗口内 LLM 提取 tokens 合计（单独核算，不计入注入预算） */
   extractionTokens: z.number(),
   source: metricsSourceSchema,
   timestamp: z.string(),

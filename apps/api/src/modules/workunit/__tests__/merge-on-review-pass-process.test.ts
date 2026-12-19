@@ -4,12 +4,14 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
+import { fileURLToPath } from 'node:url';
 import { FileStore } from '@dommaker/studio-shared';
+import { initStore } from '../../../core/store.js';
 import { WorkUnitService } from '../workunit-review.js';
 import type { WorkUnitMetadata } from '../workunit.types.js';
 
 const execFileAsync = promisify(execFile);
-const workerPath = path.resolve('apps/api/src/modules/workunit/__tests__/fixtures/merge-recovery-worker.ts');
+const workerPath = fileURLToPath(new URL('./fixtures/merge-recovery-worker.ts', import.meta.url));
 const tsxPath = path.resolve('node_modules/tsx/dist/cli.mjs');
 
 describe('merge delivery-leg process coordination', () => {
@@ -30,7 +32,7 @@ describe('merge delivery-leg process coordination', () => {
     fs.writeFileSync(path.join(repo, 'README.md'), 'base\n');
     await execFileAsync('git', ['add', 'README.md'], { cwd: repo });
     await execFileAsync('git', ['commit', '-m', 'base'], { cwd: repo });
-    fileStore = new FileStore(path.join(tmpDir, 'data'));
+    fileStore = initStore(path.join(tmpDir, 'data'));
     service = new WorkUnitService(fileStore);
   });
 
@@ -62,6 +64,7 @@ describe('merge delivery-leg process coordination', () => {
   }
 
   function runWorker(mode: string, workUnitId?: string, expectedCode = 0) {
+    const llmCallMarker = path.join(tmpDir, 'llm-calls.log');
     const child = spawn(process.execPath, [tsxPath, workerPath, mode, ...(workUnitId ? [workUnitId] : [])], {
       env: {
         ...process.env,
@@ -69,16 +72,19 @@ describe('merge delivery-leg process coordination', () => {
         PMO_GIT_REPO_ROOTS: tmpDir,
         WORKTREES_DIR: path.join(tmpDir, 'worktrees'),
         MERGE_MARKER_FILE: markerFile,
+        MERGE_LLM_CALL_MARKER: llmCallMarker,
       },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let stderr = '';
+    let stdout = '';
+    child.stdout.on('data', chunk => { stdout += chunk; });
     child.stderr.on('data', chunk => { stderr += chunk; });
-    const exited = new Promise<void>((resolve, reject) => {
+    const exited = new Promise<string>((resolve, reject) => {
       child.on('error', reject);
-      child.on('exit', code => code === expectedCode ? resolve() : reject(new Error(`worker ${mode} exited ${code}: ${stderr}`)));
+      child.on('exit', code => code === expectedCode ? resolve(stdout) : reject(new Error(`worker ${mode} exited ${code}: ${stderr}`)));
     });
-    return { child, exited };
+    return { child, exited, llmCallMarker };
   }
 
   it('两个独立进程完成同腿 WU 时验证临界区不重叠，receipt 均在真实目标历史', async () => {
@@ -192,18 +198,103 @@ describe('merge delivery-leg process coordination', () => {
     expect(recoveredHead.trim()).toBe(crashedHead.trim());
   }, 30_000);
 
+  it('锁外 LLM 提案提交后进程崩溃：真实目标未动，恢复复用提案由 Delivery 完成 merge', async () => {
+    const item = await createBranchWorkUnit('wu-conflict-crash');
+    const worktreePath = path.join(tmpDir, 'wt-wu-conflict-crash');
+    fs.writeFileSync(path.join(worktreePath, 'README.md'), 'base\ntask-side\n');
+    await execFileAsync('git', ['commit', '-qam', 'conflicting-task-change'], { cwd: worktreePath });
+    fs.writeFileSync(path.join(repo, 'README.md'), 'base\ntarget-side\n');
+    await execFileAsync('git', ['commit', '-qam', 'conflicting-target-change'], { cwd: repo });
+    const { stdout: targetBefore } = await execFileAsync('git', ['rev-parse', 'HEAD'], { cwd: repo });
+
+    await runWorker('crash-after-proposal', item.workUnitId, 42).exited;
+
+    const { stdout: afterCrash } = await execFileAsync('git', ['rev-parse', 'HEAD'], { cwd: repo });
+    expect(afterCrash.trim()).toBe(targetBefore.trim());
+    const crashedMeta = JSON.parse((await service.getById(item.workUnitId))!.metadata!) as WorkUnitMetadata;
+    expect(crashedMeta.mergeReceipt).toBeUndefined();
+    expect(crashedMeta.mergeResolution).toEqual(expect.objectContaining({ ok: false, cwd: expect.stringContaining('conflict-resolution') }));
+    expect(fs.existsSync(crashedMeta.mergeResolution!.cwd)).toBe(true);
+
+    await runWorker('recover').exited;
+
+    const updated = (await service.getById(item.workUnitId))!;
+    const metadata = JSON.parse(updated!.metadata!) as WorkUnitMetadata;
+    expect(updated!.status).toBe('done');
+    expect(metadata.mergeResolution?.ok).toBe(true);
+    expect(fs.existsSync(metadata.mergeResolution!.cwd)).toBe(false);
+    const { stdout: mergedContent } = await execFileAsync('git', ['show', 'HEAD:README.md'], { cwd: repo });
+    expect(mergedContent).toBe('base\nresolved\n');
+    const { stdout: mergeLog } = await execFileAsync('git', ['log', '--merges', '--format=%s'], { cwd: repo });
+    expect(mergeLog.split('\n').filter(subject => subject.includes(`merge: ${item.workUnitId} `))).toHaveLength(1);
+  }, 30_000);
+
+  it('进程崩溃留下已提交提案后，非 recovery 重试按死属主认养自愈，不重复调用 LLM', async () => {
+    const item = await createBranchWorkUnit('wu-nonrec-adopt');
+    const worktreePath = path.join(tmpDir, 'wt-wu-nonrec-adopt');
+    fs.writeFileSync(path.join(worktreePath, 'README.md'), 'base\ntask-side\n');
+    await execFileAsync('git', ['commit', '-qam', 'conflicting-task-change'], { cwd: worktreePath });
+    fs.writeFileSync(path.join(repo, 'README.md'), 'base\ntarget-side\n');
+    await execFileAsync('git', ['commit', '-qam', 'conflicting-target-change'], { cwd: repo });
+
+    const crashed = runWorker('crash-after-proposal', item.workUnitId, 42);
+    await crashed.exited;
+    const crashedMeta = JSON.parse((await service.getById(item.workUnitId))!.metadata!) as WorkUnitMetadata;
+    expect(crashedMeta.mergeResolution?.ownerPid).toEqual(expect.any(Number));
+    expect(fs.existsSync(crashedMeta.mergeResolution!.cwd)).toBe(true);
+
+    const retried = runWorker('retry-non-recovery', item.workUnitId);
+    const output = await retried.exited;
+
+    expect(output).toContain('"merged":true');
+    expect(fs.readFileSync(retried.llmCallMarker, 'utf-8').trim().split('\n')).toHaveLength(1);
+    const updated = (await service.getById(item.workUnitId))!;
+    expect(updated!.status).toBe('done');
+    const { stdout: mergedContent } = await execFileAsync('git', ['show', 'HEAD:README.md'], { cwd: repo });
+    expect(mergedContent).toBe('base\nresolved\n');
+  }, 30_000);
+
+  it('进程崩溃留下未提交死属主现场后，非 recovery 重试清理陈旧现场并重新提案完成合并', async () => {
+    const item = await createBranchWorkUnit('wu-nonrec-rebuild');
+    const worktreePath = path.join(tmpDir, 'wt-wu-nonrec-rebuild');
+    fs.writeFileSync(path.join(worktreePath, 'README.md'), 'base\ntask-side\n');
+    await execFileAsync('git', ['commit', '-qam', 'conflicting-task-change'], { cwd: worktreePath });
+    fs.writeFileSync(path.join(repo, 'README.md'), 'base\ntarget-side\n');
+    await execFileAsync('git', ['commit', '-qam', 'conflicting-target-change'], { cwd: repo });
+
+    const crashed = runWorker('crash-during-llm', item.workUnitId, 42);
+    await crashed.exited;
+    const crashedMeta = JSON.parse((await service.getById(item.workUnitId))!.metadata!) as WorkUnitMetadata;
+    const stalePath = crashedMeta.mergeResolution!.cwd;
+    expect(fs.existsSync(stalePath)).toBe(true);
+
+    const retried = runWorker('retry-non-recovery', item.workUnitId);
+    const output = await retried.exited;
+
+    expect(output).toContain('"merged":true');
+    expect(fs.existsSync(stalePath)).toBe(false);
+    expect(fs.readFileSync(retried.llmCallMarker, 'utf-8').trim().split('\n')).toHaveLength(2);
+    const updated = (await service.getById(item.workUnitId))!;
+    expect(updated!.status).toBe('done');
+    const { stdout: mergedContent } = await execFileAsync('git', ['show', 'HEAD:README.md'], { cwd: repo });
+    expect(mergedContent).toBe('base\nresolved\n');
+  }, 30_000);
+
   it('已有 receipt 指向 source 之前的基址：恢复拒绝接受，不伪造成 done', async () => {
     const item = await createBranchWorkUnit('wu-invalid-receipt');
     const { stdout: baseHead } = await execFileAsync('git', ['rev-parse', 'main'], { cwd: repo });
     const current = await service.getById(item.workUnitId);
-    await service.update(item.workUnitId, { metadata: {
-      ...JSON.parse(current!.metadata!),
-      mergeIntent: { id: `merge:${item.workUnitId}`, state: 'running', requestedAt: new Date().toISOString() },
-      mergeReceipt: {
+    await service.recordMergeProgress(item.workUnitId, {
+      id: `merge:${item.workUnitId}`, state: 'running', requestedAt: new Date().toISOString(),
+      sourceBranch: `task/${item.workUnitId}`, targetBranch: 'main',
+    });
+    await service.settleMerge(item.workUnitId, {
+      outcome: 'in_review',
+      receipt: {
         id: `merge:${item.workUnitId}`, merged: true, mergedAt: new Date().toISOString(),
         mergeCommit: baseHead.trim(), targetBranch: 'main', verification: { status: 'not-run', ran: [] },
       },
-    } });
+    });
 
     await runWorker('recover').exited;
 

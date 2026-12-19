@@ -36,7 +36,7 @@ Studio 是一个**多 Agent 群聊控制台**，其价值结构是一座四层�
                                             │
                               AgentLoop 认领（observe→claim→step）
                                             │
-                          注入知识/约束（≤2K tokens）→ spawn agent CLI
+                          注入知识/约束（分段软定额 + 余量共享）→ spawn agent CLI
                                             │
               ┌─── COMPLETE ──结果回写频道──┴── NEED_INPUT ──阻塞问题发频道──▶ 人回复 ──▶ 继续执行
               │
@@ -49,7 +49,7 @@ Studio 是一个**多 Agent 群聊控制台**，其价值结构是一座四层�
 - **双向沟通**：agent 执行中遇到疑问/阻塞，在频道向人提问（做实已有 `NEED_INPUT` 状态机），人回复后继续执行。
 - **角色**：角色 = 持久 AgentProfile（provider + 描述 + 频道成员身份）。支持四家 agent CLI：**claude / kimi / codex / opencode**（cli-scanner 配置化）。`.agents/roles/*.yaml` 作为创建 profile 的预设模板。
 - **agent→agent 协作**：一期不做，二期再议（需防消息循环、协作预算设计）。
-- **成本红线**：知识/约束注入 ≤ 2K tokens/任务；单任务总 token ≤ 直连 CLI 的 1.2 倍；监控页展示「封装开销 vs 直连」对比。
+- **成本与注入预算**：知识/约束等注入段采用分段软定额 + 池内余量共享；单任务总 token ≤ 直连 CLI 的 1.2 倍；监控页展示「封装开销 vs 直连」对比。
 
 ## 4. 知识飞轮
 
@@ -59,7 +59,7 @@ Studio 是一个**多 Agent 群聊控制台**，其价值结构是一座四层�
 
 - **存储**：单一运行时知识库 `~/.studio/knowledge`（harness FileKnowledgeStore 格式：md + frontmatter + index.json）；仓库内 `.harness/knowledge` 仅放项目级约束知识。**不重建 DB**。
 - **检索**：index.json 精确查询 + mcp-local-rag 语义检索，双通道。
-- **提取**：任务 COMPLETE 时自动触发一次 LLM 提取（根因/模式/用户偏好）→ 写入知识库，成熟度 = proposal **待审核** → 审核通过才参与注入。模板式提取作兜底。提取开销单独度量，不计入 2K 注入红线。
+- **提取**：任务 COMPLETE 时自动触发一次 LLM 提取（根因/模式/用户偏好）→ 写入知识库，成熟度 = proposal **待审核** → 审核通过才参与注入。模板式提取作兜底。提取开销单独度量，不计入注入预算。
 - **推进顺序**：先通数据（断点 A/B/D + 污染清洗）→ 再度量 → 后进化。
 
 ## 5. 特色（差异化价值）
@@ -108,7 +108,7 @@ PMO 不是 OKR 异常检测器集合，而是**全链路追踪脊柱**：
 | D3 | agent-network 主干 | 保留现有链路，修 4 个 bug 跑通 |
 | D4 | 频道模型 | human→agent + 双向沟通；agent→agent 二期 |
 | D5 | 角色/算力 | claude/kimi/codex/opencode；角色=AgentProfile |
-| D6 | 成本红线 | 注入 ≤2K tokens；总开销 ≤1.2x 直连 |
+| D6 | 成本与注入预算 | 注入采用分段软定额 + 池内余量共享；总开销 ≤1.2x 直连 |
 | D7 | 飞轮顺序 | 先通数据 → 度量 → 进化 |
 | D8 | 特色 | 知识复利 + 文档治理 + PMO（需求编号） |
 | D9 | 清理 | 高置信直接删，中置信待确认，两批执行 |

@@ -7,6 +7,8 @@ import path from 'node:path';
 import os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { workUnitSnapshotReader } from '../../workunit/index.js';
+import { getChannelConfigStore, initStore } from '../../../core/store.js';
 import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
 import type { WorkUnitData } from '../../workunit/workunit-crud.js';
 
@@ -33,7 +35,6 @@ vi.mock('../../knowledge/knowledge-service', () => {
   };
   return {
     knowledgeService,
-    knowledgePorts: { consume: knowledgeService, produce: knowledgeService, track: knowledgeService },
   };
 });
 
@@ -63,12 +64,12 @@ describe('R3: COMPLETE → extractFromConversation', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-loop-r3-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
     wuService = new WorkUnitService(fileStore);
     channelId = `ch-r3-${Date.now()}`;
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: channelId, name: '#r3-test', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     });
@@ -104,10 +105,10 @@ describe('R3: COMPLETE → extractFromConversation', () => {
     expect(result.action).toBe('complete');
     expect(result.metadataUpdates?.knowledgeExtractedAt).toBeUndefined();
     await vi.waitFor(async () => {
-      const snapshot = (await fileStore.getIndex({ id: wu.id }))[0];
+      const snapshot = (await (await workUnitSnapshotReader()).list({ id: wu.id }))[0];
       expect(snapshot?.effects?.find(effect => effect.kind === 'knowledge-extraction')?.status).toBe('succeeded');
     });
-    const snapshot = (await fileStore.getIndex({ id: wu.id }))[0];
+    const snapshot = (await (await workUnitSnapshotReader()).list({ id: wu.id }))[0];
     const effect = snapshot?.effects?.find(item => item.kind === 'knowledge-extraction');
     expect(effect).toMatchObject({
       workUnitId: wu.id,
@@ -167,7 +168,7 @@ describe('R3: COMPLETE → extractFromConversation', () => {
     expect(result.action).toBe('complete');
     expect(result.summary).toBe('登录功能已完成');
     await vi.waitFor(async () => {
-      const snapshot = (await fileStore.getIndex({ id: wu.id }))[0];
+      const snapshot = (await (await workUnitSnapshotReader()).list({ id: wu.id }))[0];
       const effect = snapshot?.effects?.find(item => item.kind === 'knowledge-extraction');
       expect(effect).toMatchObject({ status: 'queued', attempts: 1, lastError: expect.stringContaining('LLM down') });
       expect(effect?.nextAttemptAt).toBeTruthy();
@@ -184,7 +185,7 @@ describe('R3: COMPLETE → extractFromConversation', () => {
 
     expect(result.action).toBe('complete');
     await vi.waitFor(async () => {
-      const snapshot = (await fileStore.getIndex({ id: wu.id }))[0];
+      const snapshot = (await (await workUnitSnapshotReader()).list({ id: wu.id }))[0];
       expect(snapshot?.effects?.find(effect => effect.kind === 'knowledge-extraction')?.status).toBe('succeeded');
     });
     expect(mockExtractFromConversation).toHaveBeenCalledTimes(1);

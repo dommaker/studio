@@ -9,7 +9,7 @@
  * - 不带 extras：payload 无这两个键（行为不变）
  */
 
-import { describe, test, expect, afterAll } from 'vitest';
+import { describe, test, expect, afterAll, vi } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -21,7 +21,18 @@ afterAll(() => {
   delete process.env.STUDIO_EVENTS_FILE;
 });
 
-import { emitSessionStart, emitSessionEnd, emitToolCall } from '../output-capture.js';
+import { getConstraintsMeta } from '@dommaker/harness';
+import { emitSessionStart, emitSessionEnd, emitToolCall, getConstraintMeta } from '../output-capture.js';
+
+vi.mock('@dommaker/harness', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@dommaker/harness')>();
+  return {
+    ...actual,
+    getConstraintsMeta: vi.fn(() => ({
+      version: '5.0.0', hash: 'library-hash', counts: { errors: 1, warnings: 2 },
+    })),
+  };
+});
 
 /** 读隔离事件文件最后一条 envelope 行；解析 payload 供旧断言复用 */
 function lastRow(): Record<string, unknown> {
@@ -97,5 +108,13 @@ describe('#361 事件统一入口', () => {
       sessionId: 'sess-1',
       executionId: 'exec-1',
     });
+  });
+});
+
+describe('getConstraintMeta (#658)', () => {
+  test('从 harness 库读取 hash，文本注入 size 恒 0，并缓存结果', async () => {
+    await expect(getConstraintMeta()).resolves.toEqual({ hash: 'library-hash', size: 0 });
+    await expect(getConstraintMeta()).resolves.toEqual({ hash: 'library-hash', size: 0 });
+    expect(getConstraintsMeta).toHaveBeenCalledTimes(1);
   });
 });

@@ -2,21 +2,25 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { FileStore, type WorkUnitSnapshot } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
+import { getWorkUnitStore, initStore } from '../../../core/store.js';
+import type { WorkUnitStore } from '../persistence.js';
+import type { WorkUnitSnapshot } from '../persistence-types.js';
 import { workUnitSchema } from '@dommaker/studio-contract';
 import { EffectService } from '../effects.js';
 import { toWorkUnitWire } from '../workunit-crud.js';
 import { WorkUnitService } from '../workunit-review.js';
 
 let tmpDir: string;
-let store: FileStore;
+let store: WorkUnitStore;
 let service: WorkUnitService;
 let effects: EffectService;
 
 beforeEach(() => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'workunit-effects-'));
-  store = new FileStore(tmpDir);
-  service = new WorkUnitService(store);
+  const fileStore = initStore(tmpDir);
+  store = getWorkUnitStore();
+  service = new WorkUnitService(fileStore);
   effects = new EffectService(store, { retryDelayMs: 0 });
 });
 
@@ -107,7 +111,7 @@ describe('EffectService', () => {
       data: running as unknown as Record<string, unknown>,
     }, running);
 
-    const restarted = new EffectService(new FileStore(tmpDir), { retryDelayMs: 0 });
+    const restarted = new EffectService(store, { retryDelayMs: 0 });
     let calls = 0;
     const result = await restarted.recover(async ({ recovery }) => {
       calls++;
@@ -123,5 +127,33 @@ describe('EffectService', () => {
       outcome: 'succeeded', recovery: 'running-reconciled',
     });
   });
+
+  it('终态幂等卡超过 50 条淘汰后，从已提交 Receipt 认养同幂等键，不重复执行副作用', async () => {
+    const wu = await service.create({ scope: '幂等淘汰', type: 'task', status: 'active' });
+    let calls = 0;
+    const handler = async () => { calls++; return { dispatched: true }; };
+
+    const first = await effects.enqueue(wu.id, {
+      kind: 'review-dispatch', idempotencyKey: `review-dispatch:${wu.id}:0`, trigger: 'automatic',
+    });
+    await effects.execute(wu.id, first.id, handler);
+    for (let i = 1; i < 55; i++) {
+      const next = await effects.enqueue(wu.id, {
+        kind: 'review-dispatch', idempotencyKey: `review-dispatch:${wu.id}:${i}`, trigger: 'automatic',
+      });
+      await effects.execute(wu.id, next.id, handler);
+    }
+    expect(calls).toBe(55);
+    expect((await effects.getProjection(wu.id)).effects).toHaveLength(50);
+
+    const reloaded = new EffectService(store, { retryDelayMs: 0 });
+    const duplicate = await reloaded.enqueue(wu.id, {
+      kind: 'review-dispatch', idempotencyKey: `review-dispatch:${wu.id}:0`, trigger: 'automatic',
+    });
+    expect(duplicate.id).toBe(first.id);
+    await reloaded.execute(wu.id, duplicate.id, handler);
+    expect(calls).toBe(55);
+    expect((await reloaded.getProjection(wu.id)).effects.filter(e => e.idempotencyKey === `review-dispatch:${wu.id}:0`)).toHaveLength(0);
+  }, 20_000);
 
 });

@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * build-npm — npm 单包形态构建（#571 / docs/plans/2026-09-npm-local-form.md）
+ * build-npm — npm 单包形态构建（#571 / docs/plans/_archive/2026-09-npm-local-form.md）
  *
  * 产物布局（全部落在 dist-npm/，由根 package.json files 白名单随包分发）：
  *   dist-npm/apps/api/dist/studio-cli.mjs   esbuild 单文件 bundle（CLI + server 全链路；
@@ -97,8 +97,7 @@ console.log(`[build-npm] done:
   skills:   ${(dirSize(path.join(API_OUT, 'skills')) / 1024).toFixed(0)} KB`);
 
 // 5. 产物冒烟：bundle 必须能被 Node 解析并跑通 --help。
-// CI/测试全部跑源码，无任何环节执行 dist-npm 产物——此处兜底"包能构建但起不来"的盲区
-// （先例：banner createRequire 撞名导致 bundle 解析即 SyntaxError，#571 后长期无人发现）。
-console.log('[build-npm] smoke: node bin/studio --help ...');
-execSync(`node "${path.join(ROOT, 'bin', 'studio')}" --help`, { cwd: ROOT, stdio: 'inherit' });
+// 此处先兜底“包能构建但起不来”；完整隔离安装与 HTTP 验收由 npm-artifact.e2e.test.ts 执行。
+console.log('[build-npm] smoke: node bin/studio.mjs --help ...');
+execSync(`node "${path.join(ROOT, 'bin', 'studio.mjs')}" --help`, { cwd: ROOT, stdio: 'inherit' });
 console.log('[build-npm] smoke passed');

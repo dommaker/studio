@@ -18,7 +18,7 @@ import { validateKnowledgeForm } from '../knowledge-form-gate.js';
 import { writeTrendData } from '../trend-data.js';
 import { logger } from '@dommaker/studio-shared/node';
 
-/** R3: 会话提取 transcript 上限（字符）。提取输入独立度量，不占 2K 注入红线，但仍控制单次调用规模。 */
+/** R3: 会话提取 transcript 上限（字符）。提取输入独立度量，不占注入预算，但仍控制单次调用规模。 */
 const CONVERSATION_TRANSCRIPT_MAX_CHARS = 12_000;
 const CONVERSATION_MESSAGE_MAX_CHARS = 2_000;
 

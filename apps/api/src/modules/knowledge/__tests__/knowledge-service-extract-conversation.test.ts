@@ -4,7 +4,7 @@
  * 自足测试（不依赖真实 LLM / 真实 HOME）：
  * - modelGateway mock：复用 KnowledgeCurator 底层 LLM 路径（promptJson + provider/tier）
  * - knowledge-curator.service mock：仅提供 EXTRACT_FROM_TEXT_SYSTEM_PROMPT（验证 prompt 复用）
- * - knowledge-singletons mock：避免模块加载副作用（pkill / vector-db sync timer）
+ * - knowledge-singletons mock：隔离共享存储装配
  *
  * 覆盖：
  *  (a) LLM 输出解析 → ingest 入库 maturity=draft（proposal）
@@ -14,10 +14,9 @@
  */
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 
-const { mockAppendJsonl, mockRun, mockScheduleVectorDbSync, mockListChannels, mockCreateCardMessage } = vi.hoisted(() => ({
+const { mockAppendJsonl, mockRun, mockListChannels, mockCreateCardMessage } = vi.hoisted(() => ({
   mockAppendJsonl: vi.fn().mockResolvedValue(undefined),
   mockRun: vi.fn(),
-  mockScheduleVectorDbSync: vi.fn(),
   mockListChannels: vi.fn().mockResolvedValue([]),
   mockCreateCardMessage: vi.fn().mockResolvedValue({}),
 }));
@@ -56,18 +55,18 @@ vi.mock('../../agent-knowledge/index.js', () => ({
 // 审核闭环：发卡经 review-proposal 正本 + 装配注入的 ChannelCardPoster（Phase 5 SCC 第一刀 #3，
 // 原 channels 单例 mock 已死）——poster 注册在该文件下方 beforeEach
 import { registerChannelCardPoster } from '../../review-proposal/card.js';
+import { registerChannelConfigReadPort } from '../../../core/channel-config-read-port.js';
 
 vi.mock('../knowledge-singletons.js', () => ({
   sharedStore: {},
   sharedLifecycle: {},
   sharedIngest: {},
   sharedQuery: {},
-  scheduleVectorDbSync: mockScheduleVectorDbSync,
   ingestWithQualityGate: vi.fn(),
   UNIFIED_KNOWLEDGE_DIR: '/tmp/unused',
 }));
 
-import { KnowledgeService } from '../knowledge-service.js';
+import { createKnowledgeService } from '../knowledge-service.js';
 
 // ── Mock factories（与 knowledge-service.test.ts 同款） ──
 
@@ -121,7 +120,7 @@ function createKS(opts?: { entries?: any[] }) {
   const query = createMockQuery();
   const eventEmitter = { emit: vi.fn() };
 
-  const ks = new KnowledgeService({
+  const ks = createKnowledgeService({
     store: store as any,
     lifecycle: lifecycle as any,
     ingest: ingest as any,
@@ -147,6 +146,7 @@ function makeRunResult(data: unknown, usage?: { inputTokens: number; outputToken
 describe('R3: extractFromConversation', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    registerChannelConfigReadPort({ get: vi.fn(), list: mockListChannels } as any);
     // Phase 5 SCC 第一刀 #3：发卡经装配注入的 ChannelCardPoster（原 channels mock 已死）
     registerChannelCardPoster((post) =>
       mockCreateCardMessage(post.channelId, post.author, post.content, post.cardType, post.cardData),
@@ -182,7 +182,6 @@ describe('R3: extractFromConversation', () => {
       origin: 'agent',
       source: 'conversation:wu-r3',
     });
-    expect(mockScheduleVectorDbSync).toHaveBeenCalled();
   });
 
   it('persists complete learning provenance, scope, revision and outcome', async () => {

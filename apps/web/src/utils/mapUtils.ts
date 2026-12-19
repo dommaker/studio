@@ -2,6 +2,9 @@
 // 待决问题徽章口径 / 「下一个该干什么」排序细则 / 任务单依赖图拼装。
 // 组件见 ProjectMap.tsx；页面数据流见 ProjectDetailPage。
 // UI 文案不用行话（#53/#74 偏好）：fog=待决问题、blockedBy=依赖、decision=决策单。
+// M2：确认表单预填/候选筛选/依赖图一律吃 typed 公开读模型（contract WorkUnit.task/analysis 分区，
+// REST/SSE snapshotToData 统一投影，服务端已逐字段容错），不再解析原始 metadata。
+import type { RequirementChainWorkUnit, WorkUnit } from '@dommaker/studio-contract';
 
 /** 待决问题状态（后端 FogStatus，机制只写 open / resolved；in-discussion 预留） */
 export type FogStatus = 'open' | 'in-discussion' | 'resolved';
@@ -58,7 +61,7 @@ export interface NextActionCandidate {
   title: string;
   type?: string;
   createdAt?: string | null;
-  /** 决策单 metadata.fogId（决定它在地图里的顺序） */
+  /** 决策单 task.fogId（typed 读模型；决定它在地图里的顺序） */
   fogId?: string | null;
 }
 
@@ -85,22 +88,11 @@ export function pickNextAction(
   return [...candidates].sort((a, b) => time(a) - time(b))[0];
 }
 
-/** 容错解析 metadata.blockedBy（字符串 metadata；缺失/坏 JSON/非数组 → []） */
-export function parseBlockedBy(metadata?: string | null): string[] {  if (!metadata) return [];
-  try {
-    const v = (JSON.parse(metadata) as { blockedBy?: unknown }).blockedBy;
-    if (!Array.isArray(v)) return [];
-    return v.filter((x): x is string => typeof x === 'string' && x.length > 0);
-  } catch {
-    return [];
-  }
-}
-
 /**
  * #463：确认弹窗结构化预填（resolution 评论：结构化数据在确认之前已落档，
  * 人审表单不做录入只做判断；后端把表单序列化进 l3.summary，存储契约不变）。
- * 三个构建器分别对应 analysis / spec / decision 确认弹窗；metadata 坏 JSON / 字段畸形
- * 一律兜底空结构（弹窗空手评，不炸）。
+ * 三个构建器分别对应 analysis / spec / decision 确认弹窗；输入 = typed 公开分析读模型
+ * analysis 分区（服务端 snapshotToData 已逐字段容错清洗），缺失一律兜底空结构（弹窗空手评，不炸）。
  */
 
 /** analysis 确认表单预填：destination（目标）+ fog（待决清单）+ tasks（TASK 拆分预览） */
@@ -112,42 +104,29 @@ export interface AnalysisConfirmPrefill {
   taskDetails?: Array<{ title: string; ac: string[]; blockedBy: string[]; leg?: string }>;
 }
 
+const trimStrings = (x: string[] | undefined): string[] =>
+  (x ?? []).filter((s): s is string => typeof s === 'string' && s.trim().length > 0).map(s => s.trim());
+
 /** 吸收 #106 M7 buildMapOpeningPrefill：同一数据源，结构化输出替代魔法行文本 */
-export function buildAnalysisConfirmPrefill(metadata?: string | null): AnalysisConfirmPrefill {
+export function buildAnalysisConfirmPrefill(analysis?: WorkUnit['analysis']): AnalysisConfirmPrefill {
   const empty: AnalysisConfirmPrefill = { destination: '', fog: [], tasks: [] };
-  if (!metadata) return empty;
-  try {
-    const v = JSON.parse(metadata) as {
-      analysisDestination?: unknown;
-      analysisFog?: unknown;
-      analysisTasks?: unknown;
-      analysisTaskDetails?: unknown;
-    };
-    const strings = (x: unknown): string[] =>
-      Array.isArray(x) ? x.filter((s): s is string => typeof s === 'string' && s.trim().length > 0).map(s => s.trim()) : [];
-    const taskDetails = Array.isArray(v.analysisTaskDetails)
-      ? v.analysisTaskDetails.flatMap(item => {
-          if (!item || typeof item !== 'object') return [];
-          const detail = item as { title?: unknown; ac?: unknown; blockedBy?: unknown; leg?: unknown };
-          return typeof detail.title === 'string' && detail.title.trim()
-            ? [{
-                title: detail.title.trim(),
-                ac: strings(detail.ac),
-                blockedBy: strings(detail.blockedBy),
-                ...(typeof detail.leg === 'string' && detail.leg.trim() ? { leg: detail.leg.trim() } : {}),
-              }]
-            : [];
-        })
-      : [];
-    return {
-      destination: typeof v.analysisDestination === 'string' ? v.analysisDestination.trim() : '',
-      fog: strings(v.analysisFog),
-      tasks: strings(v.analysisTasks),
-      ...(taskDetails.length > 0 ? { taskDetails } : {}),
-    };
-  } catch {
-    return empty;
-  }
+  if (!analysis) return empty;
+  const taskDetails = (analysis.analysisTaskDetails ?? []).flatMap(detail =>
+    typeof detail.title === 'string' && detail.title.trim()
+      ? [{
+          title: detail.title.trim(),
+          ac: trimStrings(detail.ac),
+          blockedBy: trimStrings(detail.blockedBy),
+          ...(typeof detail.leg === 'string' && detail.leg.trim() ? { leg: detail.leg.trim() } : {}),
+        }]
+      : [],
+  );
+  return {
+    destination: typeof analysis.analysisDestination === 'string' ? analysis.analysisDestination.trim() : '',
+    fog: trimStrings(analysis.analysisFog),
+    tasks: trimStrings(analysis.analysisTasks),
+    ...(taskDetails.length > 0 ? { taskDetails } : {}),
+  };
 }
 
 /** spec 确认表单卡片墙条目（blockedBy/leg 人审不编辑但须透传给后端序列化） */
@@ -158,68 +137,44 @@ export interface SpecTaskFormItem {
   leg?: string;
 }
 
-/** spec 卡片墙预填（metadata.specTasks，agent COMPLETE 时 agent-loop 落档） */
-export function buildSpecConfirmPrefill(metadata?: string | null): SpecTaskFormItem[] {
-  if (!metadata) return [];
-  try {
-    const v = (JSON.parse(metadata) as { specTasks?: unknown }).specTasks;
-    if (!Array.isArray(v)) return [];
-    return v
-      .filter((t): t is Record<string, unknown> => t !== null && typeof t === 'object')
-      .filter(t => typeof t.title === 'string' && t.title.trim().length > 0)
-      .map(t => ({
-        title: (t.title as string).trim(),
-        ac: Array.isArray(t.ac) ? t.ac.filter((s): s is string => typeof s === 'string') : [],
-        blockedBy: Array.isArray(t.blockedBy) ? t.blockedBy.filter((s): s is string => typeof s === 'string') : [],
-        ...(typeof t.leg === 'string' && t.leg ? { leg: t.leg } : {}),
-      }));
-  } catch {
-    return [];
-  }
+/** spec 卡片墙预填（analysis.specTasks，agent COMPLETE 时 agent-loop 落档） */
+export function buildSpecConfirmPrefill(analysis?: WorkUnit['analysis']): SpecTaskFormItem[] {
+  if (!analysis?.specTasks) return [];
+  return analysis.specTasks
+    .filter(t => typeof t.title === 'string' && t.title.trim().length > 0)
+    .map(t => ({
+      title: (t.title as string).trim(),
+      ac: Array.isArray(t.ac) ? t.ac.filter((s): s is string => typeof s === 'string') : [],
+      blockedBy: Array.isArray(t.blockedBy) ? t.blockedBy.filter((s): s is string => typeof s === 'string') : [],
+      ...(typeof t.leg === 'string' && t.leg ? { leg: t.leg } : {}),
+    }));
 }
 
-/** decision 确认表单预填（metadata.decisionSuggestion，agent `## 结论摘要` 段落档） */
-export function buildDecisionConfirmPrefill(metadata?: string | null): string {
-  if (!metadata) return '';
-  try {
-    const v = (JSON.parse(metadata) as { decisionSuggestion?: unknown }).decisionSuggestion;
-    return typeof v === 'string' ? v : '';
-  } catch {
-    return '';
-  }
+/** decision 确认表单预填（analysis.decisionSuggestion，agent `## 结论摘要` 段落档） */
+export function buildDecisionConfirmPrefill(analysis?: WorkUnit['analysis']): string {
+  return typeof analysis?.decisionSuggestion === 'string' ? analysis.decisionSuggestion : '';
 }
 
 /**
  * 列表 API 的 WU 行 → 「下一个该干什么」候选。
- * 门槛：claimable=true（未指派且依赖已清）且 metadata.pmoId 属于本 PMO；
- * 标题取 metadata.title，缺省回退 scope 首行截断。metadata 坏 JSON / 不属本 PMO → null。
+ * 门槛：claimable=true（未指派且依赖已清）且 task.pmoId 归因戳（typed 读模型）属于本 PMO；
+ * 标题取 task.title（服务端缺省已回退 scope），缺省回退 scope 首行截断。
+ * 无 task 分区/不属本 PMO → null（同旧坏 JSON 容错语义）。
  */
 export function toNextActionCandidate(
-  wu: {
-    id: string;
-    type?: string;
-    scope?: string;
-    createdAt?: string | null;
-    metadata?: string | null;
-    claimable?: boolean;
-  },
+  wu: Pick<WorkUnit, 'id' | 'type' | 'scope' | 'createdAt' | 'claimable' | 'task'>,
   projectId: string,
 ): NextActionCandidate | null {
   if (wu.claimable !== true) return null;
-  let meta: { pmoId?: unknown; title?: unknown; fogId?: unknown } | null = null;
-  try {
-    meta = wu.metadata ? JSON.parse(wu.metadata) : null;
-  } catch {
-    meta = null;
-  }
-  if (!meta || meta.pmoId !== projectId) return null;
+  const task = wu.task;
+  if (!task || task.pmoId !== projectId) return null;
   const fallbackTitle = (wu.scope ?? '').split('\n')[0].trim();
   return {
     id: wu.id,
-    title: typeof meta.title === 'string' && meta.title ? meta.title : (fallbackTitle || wu.id).slice(0, 60),
+    title: task.title ? task.title : (fallbackTitle || wu.id).slice(0, 60),
     type: wu.type,
     createdAt: wu.createdAt ?? null,
-    fogId: typeof meta.fogId === 'string' ? meta.fogId : null,
+    fogId: task.fogId ?? null,
   };
 }
 
@@ -236,15 +191,15 @@ export interface TaskDepRow {  id: string;
 }
 
 /**
- * 任务单依赖图拼装：只收有依赖的单（blockedBy 非空），按输入顺序（chain 已按创建时间升序）。
+ * 任务单依赖图拼装：只收有依赖的单（task.blockedBy 非空，typed 读模型），按输入顺序（chain 已按创建时间升序）。
  */
 export function buildTaskDepRows(
-  wus: Array<{ id: string; title: string; status: string; metadata?: string | null }>,
+  wus: Array<Pick<RequirementChainWorkUnit, 'id' | 'title' | 'status' | 'task'>>,
 ): TaskDepRow[] {
   const byId = new Map(wus.map(w => [w.id, w]));
   const rows: TaskDepRow[] = [];
   for (const wu of wus) {
-    const blockedBy = parseBlockedBy(wu.metadata);
+    const blockedBy = wu.task?.blockedBy ?? [];
     if (blockedBy.length === 0) continue;
     rows.push({
       id: wu.id,

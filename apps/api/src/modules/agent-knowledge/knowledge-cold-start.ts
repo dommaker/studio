@@ -6,7 +6,7 @@
  */
 
 import { ColdStartImporter } from '@dommaker/harness';
-import { sharedStore } from '../knowledge/index.js';
+import { curatorColdStartStore } from './knowledge-store-port.js';
 import * as os from 'os';
 import * as path from 'path';
 import { logger } from '@dommaker/studio-shared/node';
@@ -19,6 +19,9 @@ import { logger } from '@dommaker/studio-shared/node';
  * 4. Manual: agent network flow, agent responsibilities (layer: 'system', types: process)
  */
 export async function coldStartAll(): Promise<void> {
+  const sharedStore = curatorColdStartStore();
+  if (!sharedStore) return; // 未注册 = 装配缺失：跳过本次导入（warn 一次已在出口缝内）
+
   const projectRoot = process.env.REPO_DIR || path.join(os.homedir(), 'projects');
   const memoryDir = path.join(os.homedir(), '.claude', 'projects', '-root-projects', 'memory');
 

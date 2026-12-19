@@ -11,9 +11,9 @@
  * 本测试：
  * - 以模块级单例（与 index.ts 生产装配完全同款构造）驱动 injectContext；
  * - knowledge-singletons mock 成 tmp 目录上的真实 harness 组件
- *   （避免 pkill / 真实 ~/.studio 副作用，构造参数与生产一致）；
- * - 断言：query 是 UnifiedQuery 实例；active 条目被注入；draft（proposal）
- *   条目被 R3 提案闸门排除（getIndexes 的 draft 过滤 + isInjectableMaturity）。
+ *   （避免真实 ~/.studio 数据区副作用，构造参数与生产一致）；
+ * - 通过真实行为断言：active 条目被注入；draft（proposal）条目被
+ *   R3 提案闸门排除（getIndexes 的 draft 过滤 + isInjectableMaturity）。
  */
 import { describe, it, expect, afterAll, vi } from 'vitest';
 import * as fs from 'fs';
@@ -46,16 +46,14 @@ vi.mock('../knowledge-singletons.js', async () => {
     sharedIngest,
     sharedQuery,
     sharedInjector,
-    scheduleVectorDbSync: vi.fn(),
     ingestWithQualityGate: vi.fn(),
     appendKnowledgeEvent: vi.fn(),
     verifyConsumptionChain: vi.fn().mockResolvedValue(true),
-    isVectorDbSyncing: () => false,
   };
 });
 
 import { knowledgeService } from '../knowledge-service.js';
-import { UnifiedQuery } from '../engine/unified-query.js';
+
 import { sharedStore, sharedIngest, UNIFIED_KNOWLEDGE_DIR } from '../knowledge-singletons.js';
 
 const ACTIVE_MARKER = 'R4WIRING-ACTIVE-CONTENT 生产接线验证：此 active 条目必须出现在注入 prompt 中';
@@ -88,13 +86,6 @@ afterAll(() => {
 });
 
 describe('R4 regression: production knowledgeService wiring (injectContext)', () => {
-  it('module singleton is wired with UnifiedQuery (not harness KnowledgeQuery)', () => {
-    // 修复前：query 是 KnowledgeQuery —— injectContext 第一步就抛
-    // "query.queryEntries is not a function"
-    expect((knowledgeService as any).query).toBeInstanceOf(UnifiedQuery);
-    // 且复用共享 FileKnowledgeStore（同一 store 实例，dedup/成熟度语义一致）
-    expect((knowledgeService as any).query.store).toBe(sharedStore);
-  });
 
   it('injectContext returns active entry content and excludes draft (previously threw)', async () => {
     const { active, draft } = seedEntries();

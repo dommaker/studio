@@ -83,14 +83,10 @@ async function main(): Promise<void> {
   const resultFiles: string[] = [];
   const synthStats: Record<string, SynthesizeStats> = {};
 
-  // 向量库同步隔离：knowledge 写入会 scheduleVectorDbSync → execFile('systemd-run', …) 起
-  // mcp-local-rag ingest（写共享生产 lancedb + 30min 子进程吊住 worker 事件 loop；模块内部
-  // 直线调用，exports 桩拦不住）。PATH 前置假 systemd-run（立即 exit 0），ingest 物理不发生。
-  // #411 再前置假 npx：monitor 轮 user-model 更新（npx harness …）已纳入 exec 段测量，
+  // #411 前置假 npx：monitor 轮 user-model 更新（npx harness …）已纳入 exec 段测量，
   // worker 预置 lastUserModelRun=0 每轮触发，桩输出 '{}' 让调用侧静默跳过，只测子进程壳开销。
   const fakeBin = path.join(benchRoot, 'fake-bin');
   fs.mkdirSync(fakeBin, { recursive: true });
-  fs.writeFileSync(path.join(fakeBin, 'systemd-run'), '#!/bin/sh\n# bench stub: vector-db sync 隔离（#323）\nexit 0\n', { mode: 0o755 });
   fs.writeFileSync(path.join(fakeBin, 'npx'), '#!/bin/sh\n# bench stub: npx harness update-user-model 桩（#411 exec 段演示）\necho "{}"\nexit 0\n', { mode: 0o755 });
 
   for (const scale of scales) {

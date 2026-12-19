@@ -1,5 +1,5 @@
 // wu-metadata 契约测试：WorkUnitMetadata 访问器三件套（parseWuMetadata / clearSessionBookkeeping / mergedWuView）
-// 覆盖：容错解析矩阵（null/undefined/空串/坏 JSON/非对象 JSON）、22 字段会话簿记清除
+// 覆盖：容错解析矩阵（null/undefined/空串/坏 JSON/非对象 JSON）、23 字段会话簿记清除
 //       （含 cliSessionId、列表外字段存活、入参不可变）、
 //       合并视图语义（updates 覆盖、显式 undefined 清除 hint 的序列化口径）。
 // 纯函数无 FileStore 依赖，直接单测。
@@ -35,7 +35,7 @@ describe('parseWuMetadata 容错解析矩阵', () => {
   });
 });
 
-describe('clearSessionBookkeeping 22 字段权威清单', () => {
+describe('clearSessionBookkeeping 23 字段权威清单', () => {
   const BOOKKEEPING: Record<string, unknown> = {
     sessionId: 'sess-1',
     cliSessionId: 'cli-sess-1', // #699: 新增真实 CLI 会话号也必须进入隔离回归清单
@@ -59,6 +59,7 @@ describe('clearSessionBookkeeping 22 字段权威清单', () => {
     waitingForInput: true,
     waitingQuestion: '父任务待答问题',
     ownershipAttempts: 2, // #265: 归属问答轮次计数不继承（子 WU 自己的归属问答从零计）
+    malformedOutputCount: 3, // M3: 畸形输出重试计数不继承（子 WU 有自己的输出协议预算）
   };
 
   it('簿记字段全部清除', () => {
@@ -68,17 +69,23 @@ describe('clearSessionBookkeeping 22 字段权威清单', () => {
     }
   });
 
-  it('列表外字段原样存活（域血缘/worktree/collab/评审契约）', () => {
+  it('列表外字段原样存活；当前 Attempt 热键不再继承到子 WU metadata', () => {
     const cleaned = clearSessionBookkeeping({
       ...BOOKKEEPING,
       pmoId: 'pmo-1',
       worktreePath: '/tmp/wt',
+      worktreeBranch: 'task/child',
+      worktreeBaseBranch: 'main',
+      worktreeBaseRepo: '/repo',
       collab: { rootId: 'wu-1', depth: 1, chain: ['p1'], delegationCount: 0 },
       reviewInput: { mode: 'diff-only', skill: 'code-review' },
       title: '评审任务',
     });
     expect(cleaned.pmoId).toBe('pmo-1');
-    expect(cleaned.worktreePath).toBe('/tmp/wt');
+    expect(cleaned.worktreePath).toBeUndefined();
+    expect(cleaned.worktreeBranch).toBeUndefined();
+    expect(cleaned.worktreeBaseBranch).toBeUndefined();
+    expect(cleaned.worktreeBaseRepo).toBeUndefined();
     expect(cleaned.collab).toEqual({ rootId: 'wu-1', depth: 1, chain: ['p1'], delegationCount: 0 });
     expect(cleaned.reviewInput).toEqual({ mode: 'diff-only', skill: 'code-review' });
     expect(cleaned.title).toBe('评审任务');

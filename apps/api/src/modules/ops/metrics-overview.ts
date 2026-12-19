@@ -1,7 +1,7 @@
-import { deriveDisplayState, POOL_STAGNATION_WARN_MS, type WorkUnitSnapshot, type WorkUnitEvent } from '@dommaker/studio-shared';
+import { deriveDisplayState, POOL_STAGNATION_WARN_MS } from '@dommaker/studio-shared';
 import { parseStudioEventPayload, getStudioEventTime, percentile } from '@dommaker/studio-shared';
-import { isAcceptedMergeReceipt, parseWuMetadata } from '../workunit/index.js';
-import type { AssigneeProfileResolver } from '../workunit/index.js';
+import { isAcceptedMergeReceipt, activityAssigneeCarrier, parseSnapshotMetadata, parseWuMetadata, projectSnapshotMetadata, resolveAssignmentProfile } from '../workunit/index.js';
+import type { AssigneeProfileResolver, WorkUnitEvent, WorkUnitSnapshot } from '../workunit/index.js';
 import { CODE_TYPES } from '../pmo/index.js';
 import type {
   TaskFlowMetrics,
@@ -87,7 +87,7 @@ function buildOverviewContext(input: OverviewAggregateInput): OverviewContext {
   const iso = (s: string | null | undefined) => (s ? new Date(s).getTime() : NaN);
 
   const metas = new Map<string, Record<string, any>>();
-  for (const s of input.snapshots) metas.set(s.id, parseMeta(s.metadata));
+  for (const s of input.snapshots) metas.set(s.id, parseSnapshotMetadata(s) as Record<string, any>);
   const wuById = new Map(input.snapshots.map(s => [s.id, s] as [string, WorkUnitSnapshot]));
 
   const byStatus: Record<string, number> = {};
@@ -285,7 +285,7 @@ function aggregateRoles(ctx: OverviewContext, samples: NeedInputSamples): RoleMe
   }>();
   const roleOfWu = (wuId: string): string | null => {
     const s = wuById.get(wuId);
-    return input.resolveAssigneeProfile(s?.assigneeId);
+    return s ? resolveAssignmentProfile(s, input.resolveAssigneeProfile) : null;
   };
   const roleEntry = (profileId: string) => {
     let e = roleAgg.get(profileId);
@@ -298,14 +298,20 @@ function aggregateRoles(ctx: OverviewContext, samples: NeedInputSamples): RoleMe
 
   for (const e of input.wuEvents) {
     if (e.type !== 'claimed' || !inWindow(iso(e.timestamp))) continue;
-    // claimed 事件的 data 携带 assigneeId
-    const assigneeId = typeof (e.data as any)?.assigneeId === 'string' ? (e.data as any).assigneeId
-      : input.snapshots.find(x => x.id === e.wuId)?.assigneeId;
-    const profileId = input.resolveAssigneeProfile(assigneeId);
+    // claimed 事件的 data 携带 assigneeId / assigneeRoleId / assigneeInstanceId（旧事件可能只有 assigneeId）
+    const data = (e.data ?? {}) as Record<string, unknown>;
+    const carrier = activityAssigneeCarrier(
+      typeof data.assigneeId === 'string' ? data.assigneeId : input.snapshots.find(x => x.id === e.wuId)?.assigneeId,
+      {
+        ...(typeof data.assigneeRoleId === 'string' ? { assigneeRoleId: data.assigneeRoleId } : {}),
+        ...(typeof data.assigneeInstanceId === 'string' ? { assigneeInstanceId: data.assigneeInstanceId } : {}),
+      },
+    );
+    const profileId = resolveAssignmentProfile(carrier, input.resolveAssigneeProfile);
     if (profileId) roleEntry(profileId).claims++;
   }
   for (const s of completedSnapshots) {
-    const profileId = input.resolveAssigneeProfile(s.assigneeId);
+    const profileId = resolveAssignmentProfile(s, input.resolveAssigneeProfile);
     if (!profileId) continue;
     const entry = roleEntry(profileId);
     entry.completions++;
@@ -403,7 +409,7 @@ function aggregateTokens(ctx: OverviewContext): TokenMetrics {
     if (wuId) {
       tokenWuIds.add(wuId);
       const wu = wuById.get(wuId);
-      const profileId = input.resolveAssigneeProfile(wu?.assigneeId);
+      const profileId = wu ? resolveAssignmentProfile(wu, input.resolveAssigneeProfile) : null;
       if (profileId) {
         let rt = roleTokens.get(profileId);
         if (!rt) {
@@ -541,7 +547,7 @@ function aggregateEvidence(ctx: OverviewContext): EvidenceMetrics {
   let doneWithoutReceipt = 0;
   const derivedByColumn: Record<string, number> = {};
   for (const s of input.snapshots) {
-    const d = deriveDisplayState({ status: s.status, metadata: s.metadata });
+    const d = deriveDisplayState({ status: s.status, metadata: projectSnapshotMetadata(s) });
     derivedByColumn[d.column] = (derivedByColumn[d.column] ?? 0) + 1;
     if (d.column !== s.status) derivedMismatch++;
     if (CODE_TYPES.has(s.type)) {
@@ -595,13 +601,31 @@ function aggregateEffects(ctx: OverviewContext): EffectMetrics {
   let recoveryChecks = 0;
   let duplicatesPrevented = 0;
   for (const snapshot of ctx.input.snapshots) {
-    for (const effect of snapshot.effects ?? []) {
-      byStatus[effect.status] = (byStatus[effect.status] ?? 0) + 1;
+    const summary = (snapshot as WorkUnitSnapshot & { effectSummary?: { byStatus?: Record<string, number> } }).effectSummary;
+    if (summary?.byStatus) {
+      for (const [status, count] of Object.entries(summary.byStatus)) {
+        byStatus[status] = (byStatus[status] ?? 0) + count;
+      }
+    } else {
+      for (const effect of snapshot.effects ?? []) {
+        byStatus[effect.status] = (byStatus[effect.status] ?? 0) + 1;
+      }
     }
-    for (const receipt of snapshot.effectReceipts ?? []) {
-      receiptsByOutcome[receipt.outcome] = (receiptsByOutcome[receipt.outcome] ?? 0) + 1;
-      if (receipt.recovery === 'queued-restarted' || receipt.recovery === 'running-reconciled') recoveryChecks++;
-      if (receipt.result?.duplicatePrevented === true) duplicatesPrevented++;
+    const receiptSummary = (snapshot as WorkUnitSnapshot & {
+      receiptSummary?: { byOutcome?: Record<string, number>; recoveryChecks?: number; duplicatesPrevented?: number };
+    }).receiptSummary;
+    if (receiptSummary) {
+      for (const [outcome, count] of Object.entries(receiptSummary.byOutcome ?? {})) {
+        receiptsByOutcome[outcome] = (receiptsByOutcome[outcome] ?? 0) + count;
+      }
+      recoveryChecks += receiptSummary.recoveryChecks ?? 0;
+      duplicatesPrevented += receiptSummary.duplicatesPrevented ?? 0;
+    } else {
+      for (const receipt of snapshot.effectReceipts ?? []) {
+        receiptsByOutcome[receipt.outcome] = (receiptsByOutcome[receipt.outcome] ?? 0) + 1;
+        if (receipt.recovery === 'queued-restarted' || receipt.recovery === 'running-reconciled') recoveryChecks++;
+        if (receipt.result?.duplicatePrevented === true) duplicatesPrevented++;
+      }
     }
   }
   return {

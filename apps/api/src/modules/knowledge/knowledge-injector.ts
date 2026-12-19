@@ -190,10 +190,4 @@ export class KnowledgeInjector {
     return `${prefix}[${entry.id}] ${entry.title} (${entry.maturity}) — ${entry.content.slice(0, 100)}${entry.content.length > 100 ? '...' : ''}`;
   }
 
-  /**
-   * 获取查询引擎
-   */
-  getQuery(): KnowledgeQuery {
-    return this.query;
-  }
 }

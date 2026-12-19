@@ -88,12 +88,33 @@ describe('agent-loop 执行事件 wire round-trip 过契约', () => {
 });
 
 describe('桥事件 wire round-trip 过契约', () => {
-  it('workunit.status_changed：snapshotToData 快照 + claimable 的 wire 形态过判别联合', () => {
+  it('workunit.status_changed：snapshotToData 快照 + claimable 的 wire 形态过判别联合（含 M2-B1 读模型）', () => {
     const snapshot = {
       id: 'wu-1', parentId: null, type: 'task', scope: 's', assigneeId: null,
       status: 'in_progress', failureType: null, retryCount: 0, timeoutAt: null,
-      channelId: 'ch-1', projectPath: null, workspaceId: null, reqId: null,
-      assigneeRoleId: null, metadata: null,
+      channelId: 'ch-1', projectPath: null, reqId: null,
+      assigneeRoleId: null,
+      metadata: JSON.stringify({
+        title: '公开标题', stepCount: 3,
+        progressLog: [{ step: 3, action: 'progress', summary: '执行中', at: TS }],
+        waitingForInput: true, waitingQuestion: '继续吗？', waitingSince: TS,
+        ac: ['单测通过'], blockedBy: ['wu-0'], pmoId: 'PMO-1',
+        attestations: { l1: { verdict: 'approved', by: 'dev', at: TS, kind: 'verify' } },
+        mergeIntent: { id: 'merge-1', state: 'queued', requestedAt: TS, sourceBranch: 'task/wu-1', targetBranch: 'main' },
+        analysisTasks: ['实现存储层'], analysisFog: ['存储选型？'],
+        analysisDestination: '三仓联动', decisionSuggestion: '选型用 SQLite',
+      }),
+      approval: {
+        attestations: {
+          l2: { verdict: 'approved', by: 'reviewer', at: TS, kind: 'agent-review', selfReview: true },
+        },
+      },
+      delivery: {
+        mergeReceipt: {
+          id: 'receipt-1', merged: true, mergedAt: TS, mergeCommit: 'abc', targetBranch: 'main',
+          verification: { status: 'passed', ran: ['pnpm test'] },
+        },
+      },
       createdAt: TS, updatedAt: TS, claimedAt: TS, completedAt: null,
     };
     // 与 workunit-crud.publishStatusChanged 同一构造：{ workunit: { ...snapshotToData(s), claimable } }
@@ -102,6 +123,25 @@ describe('桥事件 wire round-trip 过契约', () => {
     if (parsed.event_type !== 'workunit.status_changed') throw new Error('narrow failed');
     expect(parsed.data.workunit.id).toBe('wu-1');
     expect(parsed.data.workunit.claimedAt).toBe(TS); // Date → ISO string 的 wire 形态
+    expect(parsed.data.workunit.task).toEqual({ title: '公开标题', ac: ['单测通过'], blockedBy: ['wu-0'], pmoId: 'PMO-1', fogId: null });
+    expect(parsed.data.workunit.execution).toMatchObject({ stepCount: 3, hasWorktree: false, staleSleeping: false });
+    expect(parsed.data.workunit.waiting).toMatchObject({ waitingForInput: true, waitingQuestion: '继续吗？' });
+    // M2-B1：typed approval/delivery 分区优先于 legacy metadata 同名字段；analysis 走 legacy metadata 读口
+    expect(parsed.data.workunit.approval).toEqual({
+      attestations: { l2: { verdict: 'approved', by: 'reviewer', at: TS, kind: 'agent-review', selfReview: true } },
+    });
+    expect(parsed.data.workunit.delivery).toEqual({
+      mergeStage: 'succeeded',
+      mergeIntent: { id: 'merge-1', state: 'succeeded', requestedAt: TS, sourceBranch: 'task/wu-1', targetBranch: 'main' },
+      mergeReceipt: {
+        id: 'receipt-1', merged: true, mergedAt: TS, mergeCommit: 'abc', targetBranch: 'main',
+        verification: { status: 'passed', ran: ['pnpm test'] },
+      },
+    });
+    expect(parsed.data.workunit.analysis).toEqual({
+      analysisTasks: ['实现存储层'], analysisFog: ['存储选型？'],
+      analysisDestination: '三仓联动', decisionSuggestion: '选型用 SQLite',
+    });
   });
 
   it('workunit:removed：{ id, channelId } 过判别联合（channelId 可 null）', () => {

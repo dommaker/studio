@@ -1,4 +1,33 @@
-## [2026-05-26]
+## [Unreleased]
+
+### Added
+- npm 单包分发：`@dommaker/studio` 内置 CLI、API server、预构建 Web 与 17 个内置 skills。
+- `studio run web` 一体启动入口，含首启检测、数据迁移、端口顺延和 npm 产物完整性检查。
+- 频道、PMO、知识、监控与角色记忆等主链路功能及性能投影。
+
+### Changed
+- 数据区 schema 升级至 v9，首启自动建立 webhook 台账、WU/read-model 投影与交付锁布局。
+- 运行时依赖升级至 `@dommaker/harness` 4.x、Zod 4、UUID 11。
+- OKR 详情公开 contract 移除 Prisma 时代的 `Company` / `Execution` / `_count` 外壳；迁移映射：`Execution → linkedProjects`、`_count.Execution → projectCount`、`Execution[].startTime → linkedProjects[].startedAt`、`Execution[].endTime → linkedProjects[].completedAt`，`Company` 无替代字段。
+
+### Removed
+- **BREAKING CHANGE（`@dommaker/studio-shared`，#773）**：业务类型与 store 归 API 私有域，无兼容 re-export；仓外消费者须保留旧版或自行维护旧类型，不应改 import 私有 API。本变更不自行 bump、publish 或 deploy。
+  - 删除类型：`AgentProfileData`、`RuntimeStateData`、`ChannelData`、`ChannelMessageData/Row`、`QueryOpts`、`MessagePage(Opts)`、`MessageCompactionOptions`、`MessageArchiveOptions`、`RequirementData/Status/Filter`、`EvolutionProposalData/Status/Filter`、`EvolutionTargetType`、`EvolutionMetricSnapshot`、`EvolutionObservation`、`FileStoreOptions`。
+  - 删除 runtime exports：`parseChannels`、`stringifyChannels`、`formatRequirementId`、`formatEvolutionId`、`getDefaultFileStore`、`setDefaultFileStore`、`resetDefaultFileStoreForTesting`。
+  - 删除 39 个业务方法：Messages 13 个（append/softDelete/getChannelVersion/getMessagesSince/readMessagesTail/readChannelMessagesDelta/listMessageChannelIds/queryMessages/queryMessagesPage/queryAllMessages/getMessageById/archive/thaw）；Profile 5 个、State 5 个 + `sweepEmptyAgentDirs`、Channel 5 个、Requirement 5 个、Evolution 5 个 CRUD/序号方法。
+  - 保留 facade values：`FileStore`、`LockTimeoutError`、`parseFrontmatter`、`serializeFrontmatter`；FileStore 保留 `getDataDir`、JSON/JSONL 读写、`readdir`、`withLock`、`listJsonInDir`、Docs 读写/索引/changelog。`/file-io` 保留通用 IO/core/cache/default holder，`/types` 保留 Resolution/Knowledge/harness 类型且运行时零导出。
+- 移除遗留的 `SkillLoader.init()`；调用方按 `loader.init(prisma) → loader.refresh()` 迁移，同步强制从磁盘刷新。
+- 移除请求已不存在 API 的 `studio task`、`studio agent`、旧 `knowledge list/show/search` 与 `approve/reject`，以及空 `studio db` 和误导性的 `studio dev`。
+- 前端 `channel.message_updated` 只消费强制全量 `message`，移除无生产发射方的增量 patch fallback；服务端 eventBus 与 SSE 同步移除顶层重复 `content` / `meta` / `workUnitId`（#742/#752）。迁移映射：`data.content → data.message.content`、`data.meta → data.message.meta`、`data.workUnitId → data.message.workUnitId`；`message.meta` 是合并后真值，无需 REST 补拉。
+- 移除旧 Prisma/PostgreSQL 巡检、不可工作的 dist 启动脚本和未接线的手工性能 baseline；现行 `scripts/perf/` 性能门保留。
+
+### Security
+- 默认监听回环地址，收紧 daemon 密钥目录与文件权限，并补齐发布依赖审计和 secret scan。
+
+## [0.1.0] - 2026-05-26
+
+> 历史说明：该 tag 的 Release workflow 在 Build 阶段失败，未发布到 npm；首个公开 npm 版本由后续 0.2.0 首发承载。
+
 
 ### Added
 - full studio release pipeline + docs gitignore

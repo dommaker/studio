@@ -23,7 +23,7 @@
  * LLM 调用复用 system-executor（轻量一次性 spawn，无 worktree，与 distill /
  * wu-completion-extraction 同款机制），经 getSystemExecutor() 懒单例；测试注入 run 替代。
  */
-import type { AgentProfileData } from '@dommaker/studio-shared';
+import type { AgentProfileData } from '../agents/index.js';
 import type { WorkUnitData, WorkUnitMetadata } from '../workunit/index.js';
 import type { UnfitRoleEntry } from '../workunit/index.js';
 import { getSystemExecutor } from '../agents/index.js';

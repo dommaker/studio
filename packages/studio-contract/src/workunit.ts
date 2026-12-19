@@ -35,9 +35,65 @@ export const assignmentSummarySchema = z.object({
   evidenceCount: z.number().int().nonnegative(),
 });
 
+/** #163 巡检机会条目（WU metadata.opportunities 数组元素；adopt/ignore 响应内嵌） */
+export const inspectionOpportunitySchema = z.object({
+  id: z.string(),
+  problem: z.string(),
+  suggestion: z.string(),
+  estimate: z.string().optional(),
+  status: z.enum(['pending', 'adopted', 'ignored']),
+  wuId: z.string().optional(),
+  ignoreReason: z.string().optional(),
+});
+export type InspectionOpportunity = z.infer<typeof inspectionOpportunitySchema>;
+
+export const workUnitTaskSchema = z.object({
+  title: z.string(),
+  /** M2-B1：验收标准（旧响应可缺省；坏数据回退省略）。 */
+  ac: z.array(z.string()).optional(),
+  /** M2-B1：接单依赖 WU id 列表（旧响应可缺省；坏数据回退省略）。 */
+  blockedBy: z.array(z.string()).optional(),
+  /** M2-B1：PMO 归因戳（旧响应/坏数据回退 null）。 */
+  pmoId: z.string().nullable().optional(),
+  /** M2-B1：探路地图 fog 条目关联戳（旧响应/坏数据回退 null）。 */
+  fogId: z.string().nullable().optional(),
+});
+
+export const workUnitWaitingSchema = z.object({
+  waitingForInput: z.boolean(),
+  waitingQuestion: z.string().optional(),
+  waitingSince: z.string().optional(),
+  waitingReason: z.string().optional(),
+  planRulings: z.array(z.object({
+    question: z.string(),
+    suggestion: z.string(),
+    default: z.string().optional(),
+  })).optional(),
+  planDirections: z.object({
+    question: z.string(),
+    options: z.array(z.object({
+      name: z.string(),
+      summary: z.string(),
+      tradeoffs: z.string(),
+      impact: z.string(),
+      recommended: z.boolean(),
+    })),
+  }).optional(),
+});
+
 export const workUnitExecutionSchema = z.object({
   current: assignmentSummarySchema.nullable(),
   assignments: z.array(assignmentSummarySchema),
+  stepCount: z.number().int().nonnegative(),
+  progressLog: z.array(z.object({
+    step: z.number().optional(),
+    action: z.string().optional(),
+    summary: z.string(),
+    at: z.string().optional(),
+  })),
+  hasWorktree: z.boolean(),
+  /** M2-B1：认领陈旧守卫沉睡标记（服务端处理 staleGuardBlockedAt===updatedAt 协议；不公开内部时间戳）。 */
+  staleSleeping: z.boolean().optional(),
   totals: z.object({
     tokenCount: z.number(),
     transcriptCount: z.number().int().nonnegative(),
@@ -49,6 +105,96 @@ export const workUnitExecutionSchema = z.object({
 const mandatePrincipalSchema = z.object({
   id: z.string(),
   type: z.enum(['Operator', 'System']),
+});
+
+/** F6 证据台账条目（与 studio-shared AttestationEntry 同形；schema 即 wire 正本）。 */
+const attestationEntrySchema = z.object({
+  verdict: z.enum(['approved', 'rejected']),
+  by: z.string(),
+  at: z.string(),
+  kind: z.string(),
+  summary: z.string().optional(),
+  selfReview: z.boolean().optional(),
+  ref: z.string().optional(),
+});
+
+/** M2-B1：additive 公开评审读模型——分层证据台账与自评标记；旧响应可缺省。 */
+export const workUnitApprovalSchema = z.object({
+  attestations: z.object({
+    l1: attestationEntrySchema.optional(),
+    l2: attestationEntrySchema.optional(),
+    l3: attestationEntrySchema.optional(),
+  }).optional(),
+  selfReview: z.boolean().optional(),
+});
+
+/** 合并意图（交付意图元数据；M5-4 起生命周期由 merge Effect/Receipt 派生，不再持久化 state）。
+ *  公开读模型仍投影 `state` 给旧客户端（@deprecated，不落盘，仅由 mergeStage 派生）；
+ *  `startedAt` 同样仅为旧客户端兼容保留在公开形状，不再持久化。
+ *  导出供服务端投影层 safeParse 复用（sanitize 正本，防手写校验漂移）。 */
+export const mergeIntentSchema = z.object({
+  id: z.string(),
+  /** @deprecated 由 delivery.mergeStage 派生并投影，不落盘。 */
+  state: z.enum(['queued', 'running', 'failed', 'succeeded']).optional(),
+  requestedAt: z.string(),
+  /** @deprecated 生命周期由 merge Effect 的 status/startedAt 承载。 */
+  startedAt: z.string().optional(),
+  sourceBranch: z.string(),
+  targetBranch: z.string(),
+  rebasedSourceHead: z.string().optional(),
+});
+
+/** 真实合并与目标验证回执（与 apps/api WorkUnitMergeReceipt 同形；只读）。
+ *  导出供服务端投影层 safeParse 复用（sanitize 正本，防手写校验漂移）。 */
+export const mergeReceiptSchema = z.object({
+  id: z.string(),
+  merged: z.boolean(),
+  legacy: z.boolean().optional(),
+  mergedAt: z.string().optional(),
+  mergeCommit: z.string().optional(),
+  sourceCommit: z.string().optional(),
+  targetBranch: z.string(),
+  verification: z.object({
+    status: z.enum(['not-run', 'passed', 'failed', 'unavailable']),
+    ran: z.array(z.string()),
+    missing: z.array(z.string()).optional(),
+    unavailable: z.array(z.string()).optional(),
+    reason: z.string().optional(),
+    failure: z.object({ command: z.string(), tail: z.string() }).optional(),
+  }),
+  failure: z.object({
+    kind: z.enum(['conflict', 'uncommitted-changes', 'merge-error', 'verification']),
+    detail: z.string().optional(),
+    conflictFiles: z.array(z.string()).optional(),
+  }).optional(),
+});
+
+/** M2-B1：additive 公开交付读模型——合并意图/回执；复用既有持久形状，不另造领域解释。 */
+export const workUnitDeliverySchema = z.object({
+  /** M5-4 additive：merge 生命周期投影（Effect/Receipt 派生）。 */
+  mergeStage: z.enum(['none', 'queued', 'running', 'succeeded', 'failed', 'conflict']).optional(),
+  mergeIntent: mergeIntentSchema.optional(),
+  mergeReceipt: mergeReceiptSchema.optional(),
+});
+
+/** analysis/spec 逐任务拆分条目（analysisTaskDetails 与 specTasks 同形）。
+ *  导出供服务端投影层 safeParse 复用（sanitize 正本，防手写校验漂移）。 */
+export const taskSpecSchema = z.object({
+  title: z.string(),
+  ac: z.array(z.string()),
+  blockedBy: z.array(z.string()),
+  leg: z.string().optional(),
+});
+
+/** M2-B1：additive 公开分析读模型——巡检机会/拆单/方向/物化/结论建议；旧响应可缺省。 */
+export const workUnitAnalysisSchema = z.object({
+  opportunities: z.array(inspectionOpportunitySchema).optional(),
+  analysisTasks: z.array(z.string()).optional(),
+  analysisTaskDetails: z.array(taskSpecSchema).optional(),
+  analysisFog: z.array(z.string()).optional(),
+  analysisDestination: z.string().optional(),
+  specTasks: z.array(taskSpecSchema).optional(),
+  decisionSuggestion: z.string().optional(),
 });
 
 /** #706：additive 长期授权只读事实；不接受客户端直接写入。 */
@@ -123,13 +269,14 @@ export const workUnitSchema = z.object({
   type: z.string(),
   scope: z.string(),
   assigneeId: z.string().nullable(),
+  /** M5-1 additive：执行实例归属；旧响应缺省 */
+  assigneeInstanceId: z.string().nullable().optional(),
   status: z.string(),
   failureType: z.string().nullable(),
   retryCount: z.number(),
   timeoutAt: z.string().nullable(),
   channelId: z.string().nullable(),
   projectPath: z.string().nullable(),
-  workspaceId: z.string().nullable().optional(),
   reqId: z.string().nullable().optional(),
   assigneeRoleId: z.string().nullable().optional(),
   metadata: z.string().nullable(),
@@ -137,29 +284,27 @@ export const workUnitSchema = z.object({
   updatedAt: z.string(),
   claimedAt: z.string().nullable(),
   completedAt: z.string().nullable(),
+  /** M1：additive 公开任务读模型；旧响应可缺省。 */
+  task: workUnitTaskSchema.optional(),
+  /** M1：additive 公开等待读模型；旧响应可缺省。 */
+  waiting: workUnitWaitingSchema.optional(),
   /** #706：additive 长期授权只读事实；旧 WU 可缺省。 */
   mandate: mandateSchema.optional(),
-  /** #705：additive 执行轮次只读摘要；旧 WU 可缺省。 */
+  /** #705：additive 执行轮次只读摘要；M1 增加展示所需执行事实，旧响应可缺省。 */
   execution: workUnitExecutionSchema.optional(),
   /** #707：additive Effect/Receipt 只读投影；旧 WU 可缺省。 */
   effects: z.array(effectRecordSchema).optional(),
   effectReceipts: z.array(effectReceiptSchema).optional(),
+  /** M2-B1：additive 公开评审读模型（证据台账/自评标记）；旧响应可缺省。 */
+  approval: workUnitApprovalSchema.optional(),
+  /** M2-B1：additive 公开交付读模型（合并意图/回执）；旧响应可缺省。 */
+  delivery: workUnitDeliverySchema.optional(),
+  /** M2-B1：additive 公开分析读模型（巡检机会/拆单/方向/物化/结论建议）；旧响应可缺省。 */
+  analysis: workUnitAnalysisSchema.optional(),
   /** #109：仅列表项与事件负载附带的「可认领」标记 */
   claimable: z.boolean().optional(),
 });
 export type WorkUnit = z.infer<typeof workUnitSchema>;
-
-/** #163 巡检机会条目（WU metadata.opportunities 数组元素；adopt/ignore 响应内嵌） */
-export const inspectionOpportunitySchema = z.object({
-  id: z.string(),
-  problem: z.string(),
-  suggestion: z.string(),
-  estimate: z.string().optional(),
-  status: z.enum(['pending', 'adopted', 'ignored']),
-  wuId: z.string().optional(),
-  ignoreReason: z.string().optional(),
-});
-export type InspectionOpportunity = z.infer<typeof inspectionOpportunitySchema>;
 
 /** AC-5.4：GET /:id/tree-tokens 的树级 token 开销报告 */
 export const treeTokenReportSchema = z.object({
@@ -198,6 +343,8 @@ export const listWorkUnitsQuerySchema = z.object({
   type: z.string().optional(),
   status: z.string().optional(),
   assigneeId: z.string().optional(),
+  /** M5-1 additive：按执行实例筛选 */
+  assigneeInstanceId: z.string().optional(),
   channelId: z.string().optional(),
   parentId: z.string().optional(),
   attributed: z.string().optional(),
@@ -213,6 +360,22 @@ export const lastDoneQuerySchema = z.object({
   assigneeIds: z.string().min(1),
 });
 export type LastDoneQuery = z.infer<typeof lastDoneQuerySchema>;
+
+/** M6：GET /workunits/queue/depth 只读查询（可选按角色/频道收窄）。 */
+export const workQueueDepthQuerySchema = z.object({
+  roleId: z.string().optional(),
+  channelId: z.string().optional(),
+});
+export type WorkQueueDepthQuery = z.infer<typeof workQueueDepthQuerySchema>;
+
+/** M6：GET /workunits/queue/depth 响应 `{ data: { runnable, byRole, capacity } }`。 */
+export const workQueueDepthSchema = z.object({
+  runnable: z.number().int().nonnegative(),
+  byRole: z.record(z.string(), z.number().int().nonnegative()),
+  capacity: z.number().int().positive(),
+});
+export type WorkQueueDepth = z.infer<typeof workQueueDepthSchema>;
+export const workQueueDepthResponseSchema = dataBodySchema(workQueueDepthSchema);
 
 export const changedFilesQuerySchema = z.object({
   /** 逗号分隔 WU id（≤100，超出静默截断）；缺省 = 空映射 */
@@ -266,11 +429,13 @@ const updateWorkUnitMetadataSchema = restWorkUnitMetadataSchema.superRefine((met
   }
 });
 
-/** POST / 建单（路由只透传这些字段；workspaceId/reqId 等列由机制路径写入，REST 不收） */
+/** POST / 建单（路由只透传这些字段；reqId 等列由机制路径写入，REST 不收） */
 export const createWorkUnitBodySchema = z.object({
   scope: z.string().min(1),
   type: z.string().optional(),
   assigneeId: z.string().optional(),
+  assigneeRoleId: z.string().nullable().optional(),
+  assigneeInstanceId: z.string().nullable().optional(),
   status: z.string().optional(),
   channelId: z.string().nullable().optional(),
   parentId: z.string().nullable().optional(),
@@ -287,10 +452,11 @@ export const updateWorkUnitBodySchema = z.object({
   type: z.string().optional(),
   scope: z.string().optional(),
   assigneeId: z.string().nullable().optional(),
+  assigneeRoleId: z.string().nullable().optional(),
+  assigneeInstanceId: z.string().nullable().optional(),
   channelId: z.string().nullable().optional(),
   parentId: z.string().nullable().optional(),
   projectPath: z.string().nullable().optional(),
-  workspaceId: z.string().nullable().optional(),
   reqId: z.string().nullable().optional(),
   failureType: z.string().nullable().optional(),
   retryCount: z.number().optional(),

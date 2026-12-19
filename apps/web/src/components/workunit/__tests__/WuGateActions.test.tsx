@@ -47,11 +47,19 @@ function makeWu(overrides: Record<string, unknown>): WorkUnit {
   } as unknown as WorkUnit;
 }
 
-const L2_ONLY = JSON.stringify({
+// M2：typed approval 读模型 fixtures（REST/SSE 统一投影同形），不再解析 metadata
+const l2OnlyApproval = () => ({
   attestations: {
-    l1: { verdict: 'approved', by: 'dev', at: 't', kind: 'verify' },
-    l2: { verdict: 'approved', by: 'rev', at: 't', kind: 'agent-review' },
+    l1: { verdict: 'approved' as const, by: 'dev', at: 't', kind: 'verify' },
+    l2: { verdict: 'approved' as const, by: 'rev', at: 't', kind: 'agent-review' },
     // l3 缺失 → needsHuman
+  },
+});
+const l3ApprovedApproval = () => ({
+  attestations: {
+    l1: { verdict: 'approved' as const, by: 'dev', at: 't', kind: 'verify' },
+    l2: { verdict: 'approved' as const, by: 'rev', at: 't', kind: 'agent-review' },
+    l3: { verdict: 'approved' as const, by: 'human', at: 't', kind: 'human-confirm' },
   },
 });
 
@@ -85,7 +93,7 @@ describe('WuGateActions — 状态分支（E2-4）', () => {
   it.each(['queued', 'running'] as const)('merge %s → 不渲染通过/拒绝，仅显示等待文案且不可调 API', state => {
     setup(makeWu({
       status: 'in_review',
-      metadata: JSON.stringify({ mergeIntent: { id: `merge-${state}`, state } }),
+      delivery: { mergeIntent: { id: `merge-${state}`, state } },
     }));
 
     expect(screen.getByText('等待合并与目标验证')).toBeTruthy();
@@ -98,12 +106,12 @@ describe('WuGateActions — 状态分支（E2-4）', () => {
   it('verification unavailable → 保留人工 L3 通过出口', () => {
     setup(makeWu({
       status: 'in_review',
-      metadata: JSON.stringify({
+      delivery: {
         mergeReceipt: {
           id: 'merge-1', merged: true, mergeCommit: 'abc123', targetBranch: 'main',
           verification: { status: 'unavailable', ran: [] },
         },
-      }),
+      },
     }));
 
     fireEvent.click(screen.getByText('通过验收'));
@@ -111,7 +119,7 @@ describe('WuGateActions — 状态分支（E2-4）', () => {
   });
 
   it('done 缺 l3 → 「人工验收确认」调 gateWriter.reviewPassed（同端点幂等补写）', () => {
-    setup(makeWu({ status: 'done', metadata: L2_ONLY }));
+    setup(makeWu({ status: 'done', approval: l2OnlyApproval() }));
     fireEvent.click(screen.getByText('人工验收确认'));
     expect(mockReviewPassed).toHaveBeenCalledWith('wu-1');
   });
@@ -123,14 +131,7 @@ describe('WuGateActions — 状态分支（E2-4）', () => {
   });
 
   it('active / blocked / done 有 l3 → 不渲染任何闸门动作', () => {
-    const l3 = JSON.stringify({
-      attestations: {
-        l1: { verdict: 'approved', by: 'dev', at: 't', kind: 'verify' },
-        l2: { verdict: 'approved', by: 'rev', at: 't', kind: 'agent-review' },
-        l3: { verdict: 'approved', by: 'human', at: 't', kind: 'human-confirm' },
-      },
-    });
-    for (const wu of [makeWu({ status: 'active' }), makeWu({ status: 'blocked' }), makeWu({ status: 'done', metadata: l3 })]) {
+    for (const wu of [makeWu({ status: 'active' }), makeWu({ status: 'blocked' }), makeWu({ status: 'done', approval: l3ApprovedApproval() })]) {
       const { container, unmount } = render(<WuGateActions wu={wu} />);
       expect(container.querySelector('button')).toBeNull();
       unmount();
@@ -211,7 +212,7 @@ describe('WuGateActions — #463 结构化确认弹窗（analysis/decision/spec�
     setup(makeWu({
       status: 'in_review',
       type: 'analysis',
-      metadata: JSON.stringify({ analysisDestination: '目的地', analysisFog: ['问题1'], analysisTasks: ['干活'] }),
+      analysis: { analysisDestination: '目的地', analysisFog: ['问题1'], analysisTasks: ['干活'] },
     }));
 
     fireEvent.click(screen.getByText('通过验收'));
@@ -230,12 +231,12 @@ describe('WuGateActions — #463 结构化确认弹窗（analysis/decision/spec�
     setup(makeWu({
       status: 'in_review',
       type: 'plan',
-      metadata: JSON.stringify({
+      analysis: {
         analysisDestination: '目的地',
         analysisFog: ['问题1'],
         analysisTasks: ['干活'],
         analysisTaskDetails: [{ title: '干活', ac: ['验收通过'], leg: '/repo/api', blockedBy: [] }],
-      }),
+      },
     }));
 
     fireEvent.click(screen.getByText('通过验收'));
@@ -257,7 +258,7 @@ describe('WuGateActions — #463 结构化确认弹窗（analysis/decision/spec�
       status: 'in_review',
       type: 'decision',
       scope: '待决问题 PMO-1: 存储选型？',
-      metadata: JSON.stringify({ decisionSuggestion: '用 SQLite' }),
+      analysis: { decisionSuggestion: '用 SQLite' },
     }));
 
     fireEvent.click(screen.getByText('通过验收'));
@@ -274,7 +275,7 @@ describe('WuGateActions — #463 结构化确认弹窗（analysis/decision/spec�
     setup(makeWu({
       status: 'in_review',
       type: 'decision',
-      metadata: JSON.stringify({ decisionSuggestion: '用 SQLite' }),
+      analysis: { decisionSuggestion: '用 SQLite' },
     }));
 
     fireEvent.click(screen.getByText('通过验收'));
@@ -287,7 +288,7 @@ describe('WuGateActions — #463 结构化确认弹窗（analysis/decision/spec�
     setup(makeWu({
       status: 'in_review',
       type: 'spec',
-      metadata: JSON.stringify({ specTasks: [{ title: '实现存储层', ac: ['单测覆盖'], blockedBy: [] }] }),
+      analysis: { specTasks: [{ title: '实现存储层', ac: ['单测覆盖'], blockedBy: [] }] },
     }));
 
     fireEvent.click(screen.getByText('通过验收'));
@@ -316,7 +317,7 @@ describe('WuGateActions — #463 结构化确认弹窗（analysis/decision/spec�
     setup(makeWu({
       status: 'in_review',
       type: 'analysis',
-      metadata: JSON.stringify({ analysisDestination: '目的地', analysisFog: ['问题1'] }),
+      analysis: { analysisDestination: '目的地', analysisFog: ['问题1'] },
     }), { autoApprove: true });
 
     expect((await screen.findByLabelText('目标') as HTMLInputElement).value).toBe('目的地');
@@ -352,7 +353,15 @@ describe('WuGateActions — #468 闸门动作成功 toast 说明后续', () => {
   it('有 worktree 的代码 WU 初次通过 → toast 改提示等待合并与目标验证', async () => {
     setup(makeWu({
       status: 'in_review', type: 'task',
-      metadata: JSON.stringify({ worktreePath: '/worktrees/wu-1' }),
+      metadata: null,
+      execution: {
+        current: null,
+        assignments: [],
+        stepCount: 0,
+        progressLog: [],
+        hasWorktree: true,
+        totals: { tokenCount: 0, transcriptCount: 0, progressCount: 0, evidenceCount: 0 },
+      },
     }));
     fireEvent.click(screen.getByText('通过验收'));
     await waitFor(() => expect(mockToast.success).toHaveBeenCalledWith('等待合并与目标验证'));
@@ -361,7 +370,7 @@ describe('WuGateActions — #468 闸门动作成功 toast 说明后续', () => {
   it('analysis 弹窗确认成功 → toast 说明将自动派工', async () => {
     setup(makeWu({
       status: 'in_review', type: 'analysis',
-      metadata: JSON.stringify({ analysisDestination: '目的地', analysisFog: [], analysisTasks: ['干活'] }),
+      analysis: { analysisDestination: '目的地', analysisFog: [], analysisTasks: ['干活'] },
     }));
     fireEvent.click(screen.getByText('通过验收'));
     fireEvent.click(await screen.findByText('确认开图'));

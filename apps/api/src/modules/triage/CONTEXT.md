@@ -21,10 +21,11 @@
 | `classifySystemError` | error-class.ts | 系统级错误分类入口（triage.service 与告警升级链消费） |
 | `getTriageService()` | triage.service.ts | Triage Agent 单例（handleAlert 入口；Monitor 告警升级消费方走 barrel） |
 | `TriageIncidentInput` / `TriageIncidentType` / `TriageLogEntry` | types.ts | incident 类型契约（P2-d 自 agents/types.ts 拆分归属） |
+| `registerTriageKnowledgePort` / `TriageKnowledgePort` | triage-knowledge-port.ts | M4 T2 caller-owned 知识出口缝：覆盖 recordPattern/createResolution/matchResolutions/verifyResolution 四路；bootstrap/module-sinks 装配期注入 knowledgeService 与 resolutionService，全部 best-effort（未注册 warn 一次，match 返回 []），triage 不再 import knowledge（原 act() 动态 import 躲循环临时招随之退役） |
 
 ### 依赖关系
 
-**上游依赖**：modules/knowledge（ARCH-06 起 triage.service 经 `knowledgePorts.produce/resolve`）、core（store/proc-probes/exec-async）、modules/notifications（incident-notification 经公共面取 getNotificationService，#684 包下沉）
+**上游依赖**：core（store/proc-probes/exec-async）、modules/notifications（incident-notification 经公共面取 getNotificationService，#684 包下沉）；modules/knowledge 自 M4 T2（2026-12）起不再直依——四路知识调用改经本模块 triage-knowledge-port.ts 出口缝，bootstrap 装配期注入实现
 **下游依赖**：
 - apps/api/src/modules/ops/*（monitor-alerts/monitor-system-probes 告警升级，走 barrel；P2-d 刀6 后归 modules/agent-monitor，#683 起并入 modules/ops）
 - apps/api/tests/b2-unit.test.ts（测试模块）

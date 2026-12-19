@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { ChannelMessageService } from '../channel-message.service.js';
+import { getChannelConfigStore, getChannelMessageStore, initStore } from '../../../core/store.js';
 
 let channelId: string;
 let tmpDir: string;
@@ -15,17 +16,16 @@ describe('ChannelMessageService', () => {
   beforeAll(async () => {
     // Temporary directory for FileStore
     tmpDir = path.join(os.tmpdir(), `channel-msg-test-${Date.now()}`);
-    fileStore = new FileStore(tmpDir);
+    fileStore = initStore(tmpDir);
     service = new ChannelMessageService(fileStore);
 
     // Create a dedicated test channel in FileStore
     channelId = `test-channel-${Date.now()}`;
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: channelId,
       name: `#test-service-${Date.now()}`,
       type: 'rnd',
-      defaultWorkspaceId: null,
-      defaultPath: null,
+       defaultPath: null,
       discordChannelId: null,
       discordWebhookUrl: null,
       members: '[]',
@@ -130,7 +130,7 @@ describe('ChannelMessageService', () => {
     expect(updated.meta).toMatchObject({ status: 'error' });
   });
 
-  // ── #311：channel.message_updated 负载带全量 message 本体（ADR 2026-08-24 D1/D2）──
+  // ── #742：channel.message_updated 双发只带全量 message 本体 ──
 
   it('updateMessageMeta: payload carries full shaped message body', async () => {
     const msg = await service.createAgentMessage(
@@ -146,19 +146,18 @@ describe('ChannelMessageService', () => {
 
     expect(events.length).toBe(1);
     const p = events[0];
+    expect(Object.keys(p).sort()).toEqual(['channelId', 'message', 'messageId']);
     expect(p.channelId).toBe(channelId);
     expect(p.messageId).toBe(msg.id);
-    // 新增 message 字段 = 落库后完整 shaped message（meta 为合并后全量、content 原样）
-    expect(p.message).toBeDefined();
+    // message = 落库后完整 shaped message（meta 为合并后全量、content 原样）
     expect(p.message.id).toBe(msg.id);
+    expect(p.messageId).toBe(p.message.id);
     expect(p.message.channelId).toBe(channelId);
     expect(p.message.content).toBe('Card body');
     expect(p.message.meta).toMatchObject({ cardType: 'auditor_suggestion', status: 'confirmed' });
-    // D2：既有顶层字段语义不变（meta 仍是合并后全量）
-    expect(p.meta).toMatchObject({ cardType: 'auditor_suggestion', status: 'confirmed' });
   });
 
-  it('updateMessage: payload carries full shaped body for content-only / meta-only / both', async () => {
+  it('updateMessage: payload carries only full shaped body for content-only / meta-only / both', async () => {
     const base = await service.createAgentMessage(
       channelId, 'Analyst', 'Thinking...', { meta: { status: 'thinking', goalId: 'g1' } }
     );
@@ -167,33 +166,28 @@ describe('ChannelMessageService', () => {
     const handler = (payload: any) => events.push(payload);
     eventBus.subscribe('channel.message_updated', handler);
 
-    await service.updateMessage(base.id, { content: 'Half done' });
+    await service.updateMessage(base.id, { content: '  Half done  ' });
     await service.updateMessage(base.id, { meta: { status: 'error' } });
-    await service.updateMessage(base.id, { content: 'Final', meta: { status: 'done' } });
+    await service.updateMessage(base.id, { content: '  Final  ', meta: { status: 'done' } });
     eventBus.unsubscribe('channel.message_updated', handler);
 
     expect(events.length).toBe(3);
+    for (const p of events) {
+      expect(Object.keys(p).sort()).toEqual(['channelId', 'message', 'messageId']);
+      expect(p.messageId).toBe(p.message.id);
+    }
 
-    // content-only：message 为 patch 后全量；顶层 content/meta 仍是增量（D2 不动）
     expect(events[0].message.content).toBe('Half done');
     expect(events[0].message.meta).toMatchObject({ status: 'thinking', goalId: 'g1' });
-    expect(events[0].content).toBe('Half done');
-    expect(events[0].meta).toBeUndefined();
 
-    // meta-only：message.meta 为合并后全量（后端真值）；顶层 meta 仍是增量
     expect(events[1].message.content).toBe('Half done');
     expect(events[1].message.meta).toMatchObject({ goalId: 'g1', status: 'error' });
-    expect(events[1].content).toBeUndefined();
-    expect(events[1].meta).toEqual({ status: 'error' });
 
-    // both
     expect(events[2].message.content).toBe('Final');
     expect(events[2].message.meta).toMatchObject({ goalId: 'g1', status: 'done' });
-    expect(events[2].content).toBe('Final');
-    expect(events[2].meta).toEqual({ status: 'done' });
   });
 
-  it('SSE channel.message_updated payload carries the same message body', async () => {
+  it('updateMessageMeta SSE payload carries only the full message body', async () => {
     const spy = vi.spyOn(eventBus, 'publish').mockImplementation(() => {});
     try {
       const msg = await service.createHumanMessage(channelId, 'SSE body');
@@ -203,12 +197,36 @@ describe('ChannelMessageService', () => {
 
       const call = spy.mock.calls.find(([channel]) => channel === 'events');
       expect(call).toBeDefined();
-      const envelope = call![1] as { event_type: string; data: { message: Record<string, unknown> } };
+      const envelope = call![1] as { event_type: string; data: { channelId: string; messageId: string; message: Record<string, unknown> } };
       expect(envelope.event_type).toBe('channel.message_updated');
-      expect(envelope.data.message).toBeDefined();
+      expect(Object.keys(envelope.data).sort()).toEqual(['channelId', 'message', 'messageId']);
       expect(envelope.data.message.id).toBe(msg.id);
+      expect(envelope.data.messageId).toBe(envelope.data.message.id);
       expect(envelope.data.message.content).toBe('SSE body');
       expect(envelope.data.message.meta).toMatchObject({ status: 'done' });
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('updateMessage SSE payload carries only the trimmed content and merged meta in the full body', async () => {
+    const spy = vi.spyOn(eventBus, 'publish').mockImplementation(() => {});
+    try {
+      const msg = await service.createAgentMessage(
+        channelId, 'Analyst', 'SSE body', { meta: { goalId: 'g1', status: 'thinking' } },
+      );
+      spy.mockClear();
+
+      await service.updateMessage(msg.id, { content: '  Updated  ', meta: { status: 'done' } });
+
+      const call = spy.mock.calls.find(([channel]) => channel === 'events');
+      expect(call).toBeDefined();
+      const envelope = call![1] as { event_type: string; data: { channelId: string; messageId: string; message: Record<string, unknown> } };
+      expect(envelope.event_type).toBe('channel.message_updated');
+      expect(Object.keys(envelope.data).sort()).toEqual(['channelId', 'message', 'messageId']);
+      expect(envelope.data.messageId).toBe(envelope.data.message.id);
+      expect(envelope.data.message.content).toBe('Updated');
+      expect(envelope.data.message.meta).toMatchObject({ goalId: 'g1', status: 'done' });
     } finally {
       spy.mockRestore();
     }
@@ -227,7 +245,7 @@ describe('ChannelMessageService', () => {
 
       expect(updated.createdAt.toISOString()).toBe('2026-08-24T08:00:00.000Z');
       // 落库行同样保留原值（REST 刷新路径读到的是它）
-      const stored = await fileStore.getMessageById(msg.id);
+      const stored = await getChannelMessageStore().getMessageById(msg.id);
       expect(stored!.message.createdAt).toBe('2026-08-24T08:00:00.000Z');
     } finally {
       vi.useRealTimers();
@@ -249,7 +267,7 @@ describe('ChannelMessageService', () => {
       });
 
       expect(updated.createdAt.toISOString()).toBe('2026-08-24T08:00:00.000Z');
-      const stored = await fileStore.getMessageById(msg.id);
+      const stored = await getChannelMessageStore().getMessageById(msg.id);
       expect(stored!.message.createdAt).toBe('2026-08-24T08:00:00.000Z');
     } finally {
       vi.useRealTimers();
@@ -290,20 +308,18 @@ describe('ChannelMessageService', () => {
     expect(updated.workUnitId).toBe('WU-333');
     expect(events.length).toBe(1);
     const p = events[0];
+    expect(Object.keys(p).sort()).toEqual(['channelId', 'message', 'messageId']);
     expect(p.channelId).toBe(channelId);
     expect(p.messageId).toBe(msg.id);
-    expect(p.workUnitId).toBe('WU-333');
-    // #311 口径：additive 挂全量 shaped message 本体
-    expect(p.message).toBeDefined();
-    expect(p.message.id).toBe(msg.id);
+    expect(p.messageId).toBe(p.message.id);
     expect(p.message.workUnitId).toBe('WU-333');
     expect(p.message.content).toBe('Link me');
     // 落库行同样挂上
-    const stored = await fileStore.getMessageById(msg.id);
+    const stored = await getChannelMessageStore().getMessageById(msg.id);
     expect(stored!.message.workUnitId).toBe('WU-333');
   });
 
-  it('linkWorkUnit SSE payload carries the same message body', async () => {
+  it('linkWorkUnit SSE payload carries only the full message body', async () => {
     const spy = vi.spyOn(eventBus, 'publish').mockImplementation(() => {});
     try {
       const msg = await service.createHumanMessage(channelId, 'SSE link');
@@ -313,10 +329,10 @@ describe('ChannelMessageService', () => {
 
       const call = spy.mock.calls.find(([channel]) => channel === 'events');
       expect(call).toBeDefined();
-      const envelope = call![1] as { event_type: string; data: { message: Record<string, unknown> } };
+      const envelope = call![1] as { event_type: string; data: { channelId: string; messageId: string; message: Record<string, unknown> } };
       expect(envelope.event_type).toBe('channel.message_updated');
-      expect(envelope.data.message).toBeDefined();
-      expect(envelope.data.message.id).toBe(msg.id);
+      expect(Object.keys(envelope.data).sort()).toEqual(['channelId', 'message', 'messageId']);
+      expect(envelope.data.messageId).toBe(envelope.data.message.id);
       expect(envelope.data.message.workUnitId).toBe('WU-333');
     } finally {
       spy.mockRestore();
@@ -333,7 +349,7 @@ describe('ChannelMessageService', () => {
       const updated = await service.linkWorkUnit(msg.id, 'WU-333', channelId);
 
       expect(updated.createdAt.toISOString()).toBe('2026-08-24T08:00:00.000Z');
-      const stored = await fileStore.getMessageById(msg.id);
+      const stored = await getChannelMessageStore().getMessageById(msg.id);
       expect(stored!.message.createdAt).toBe('2026-08-24T08:00:00.000Z');
     } finally {
       vi.useRealTimers();
@@ -365,14 +381,13 @@ describe('#529 listByWorkUnitId channelId 直查', () => {
 
   beforeAll(async () => {
     dir529 = path.join(os.tmpdir(), `channel-msg-529-${Date.now()}`);
-    fs529 = new FileStore(dir529);
+    fs529 = initStore(dir529);
     svc529 = new ChannelMessageService(fs529);
-    const mk = async (id: string) => fs529.createChannel({
+    const mk = async (id: string) => getChannelConfigStore().create({
       id,
       name: `#${id}`,
       type: 'rnd',
-      defaultWorkspaceId: null,
-      defaultPath: null,
+       defaultPath: null,
       discordChannelId: null,
       discordWebhookUrl: null,
       members: '[]',
@@ -394,8 +409,8 @@ describe('#529 listByWorkUnitId channelId 直查', () => {
     await svc529.createHumanMessage(chB, 'unrelated other WU', undefined, 'wu-other');
     await svc529.createHumanMessage(chB, 'no WU');
 
-    const spyQuery = vi.spyOn(fs529, 'queryMessages');
-    const spyListChannels = vi.spyOn(fs529, 'listChannels');
+    const spyQuery = vi.spyOn(getChannelMessageStore(), 'queryMessages');
+    const spyListChannels = vi.spyOn(getChannelConfigStore(), 'list');
     try {
       const result = await svc529.listByWorkUnitId('wu-529', { channelId: chA });
       expect(result.data.map(m => m.id)).toEqual([mA.id]);
@@ -431,15 +446,14 @@ describe('#576 listByWorkUnitId limit 下推（命中 B5 谓词倒扫快径）',
 
   beforeAll(async () => {
     dir576 = path.join(os.tmpdir(), `channel-msg-576-${Date.now()}`);
-    fs576 = new FileStore(dir576);
+    fs576 = initStore(dir576);
     svc576 = new ChannelMessageService(fs576);
     ch576 = `ch-576-${Date.now()}`;
-    await fs576.createChannel({
+    await getChannelConfigStore().create({
       id: ch576,
       name: `#${ch576}`,
       type: 'rnd',
-      defaultWorkspaceId: null,
-      defaultPath: null,
+       defaultPath: null,
       discordChannelId: null,
       discordWebhookUrl: null,
       members: '[]',
@@ -454,7 +468,7 @@ describe('#576 listByWorkUnitId limit 下推（命中 B5 谓词倒扫快径）',
 
   it('limit 下推为 limit+1（取最新 N 条 + 判 hasMore），before 透传为 ISO 字符串', async () => {
     await svc576.createHumanMessage(ch576, 'shape', undefined, 'wu-576-shape');
-    const spyQuery = vi.spyOn(fs576, 'queryMessages');
+    const spyQuery = vi.spyOn(getChannelMessageStore(), 'queryMessages');
     try {
       await svc576.listByWorkUnitId('wu-576-shape', {
         channelId: ch576,
@@ -534,12 +548,11 @@ describe('#576 listByWorkUnitId limit 下推（命中 B5 谓词倒扫快径）',
 
   it('3000 行热文件：直查不走 readJsonl 全量读口（倒扫行数上界由 studio-shared 热扫测试断言）', async () => {
     const big = `ch-576-big-${Date.now()}`;
-    await fs576.createChannel({
+    await getChannelConfigStore().create({
       id: big,
       name: `#${big}`,
       type: 'rnd',
-      defaultWorkspaceId: null,
-      defaultPath: null,
+       defaultPath: null,
       discordChannelId: null,
       discordWebhookUrl: null,
       members: '[]',

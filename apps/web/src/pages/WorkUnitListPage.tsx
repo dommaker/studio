@@ -8,16 +8,16 @@ import { StaleSleepBadge } from '../components/workunit/StaleSleepBadge';
 import { DeliveryBadge } from '../components/workunit/DeliveryBadge';
 import { WuGateActions } from '../components/workunit/WuGateActions';
 import type { WorkUnit } from '../api/workunit';
-import { parseBlockedBy } from '../utils/mapUtils';
 import { Select, Button, SkeletonText } from '../components/ui';
 import { IconClipboard } from '../components/ui/icons';
 import { formatShortTime } from '../utils/datetime';
 import { serverErrorMessage } from '../utils/errorMessage';
 import '../styles/workunits.css';
 
-/** F6：WU 展示状态唯一派生口径（铁律：禁止各自读 metadata.attestations 解释） */
-const deriveWu = (wu: { status: string; metadata?: string | null }): DerivedWuState =>
-  deriveDisplayState({ status: wu.status, metadata: wu.metadata });
+/** F6：WU 展示状态唯一派生口径（铁律：禁止各自读 attestations 解释）。
+ *  M2：typed approval/delivery 读模型输入，不再解析原始 metadata。 */
+const deriveWu = (wu: { status: string; approval?: WorkUnit['approval']; delivery?: WorkUnit['delivery'] }): DerivedWuState =>
+  deriveDisplayState({ status: wu.status, approval: wu.approval, delivery: wu.delivery });
 
 const STATUS_OPTIONS = ['all', 'pending', 'unassigned', 'active', 'in_review', 'done', 'closed', 'blocked'] as const;
 
@@ -94,8 +94,9 @@ export function WorkUnitListPage() {
     void loadAllCount();
   }, [loadWorkUnits, loadUnattributedCount, loadAllCount]);
 
-  // #549（B5 收口）：SSE 路由（status_changed 直替/移除、created 插头部 + fresh 标记、
-  // workunit:removed 删行）与重连兜底全在 App 级 useWorkUnitStoreSync——本页退回订阅者，
+  // #549（B5 收口）+ M4：SSE 路由（status_changed 存量行就地直替/移出过滤就移除、created 不猜插入、
+  // workunit:removed 删行）与重连兜底全在 App 级 useWorkUnitStoreSync——成员/计数变化经 store
+  // 失效重拉（500ms 防抖 + single-flight）由服务端查询校准；本页退回订阅者，
   // fresh 渐隐高亮集合直接读 store（机制 = utils/freshIds 共享件，per-id 2s 自清）
   const freshWuIds = useWorkUnitStore(s => s.freshWuIds);
 
@@ -320,9 +321,10 @@ function WorkUnitRow({
   // 因为服务端状态机以存储为准；done 缺 l3 时"确认"调同一端点幂等补写）
   const derived = deriveWu(wu);
   // #116：依赖未了结的待分配单 → 置灰 + 被阻塞徽标。
-  // 注意服务端对非 unassigned 行 claimable 恒 false（workunit.routes.ts 口径），必须叠加存储状态判定
+  // 注意服务端对非 unassigned 行 claimable 恒 false（workunit.routes.ts 口径），必须叠加存储状态判定。
+  // M2：依赖清单走 typed 读模型 task.blockedBy，不再解析原始 metadata。
   const depBlocked = wu.status === 'unassigned' && wu.claimable === false;
-  const depIds = depBlocked ? parseBlockedBy(wu.metadata) : [];
+  const depIds = depBlocked ? (wu.task?.blockedBy ?? []) : [];
 
   return (
     <div

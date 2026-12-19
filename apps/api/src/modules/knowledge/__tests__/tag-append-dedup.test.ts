@@ -31,10 +31,14 @@ vi.mock('@dommaker/studio-shared/node', async (importOriginal) => {
   return { ...actual, logger: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() } };
 });
 
-vi.mock('@dommaker/studio-shared', () => ({
-  logger: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
-  FileStore: class {},
-}));
+vi.mock('@dommaker/studio-shared', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@dommaker/studio-shared')>();
+  return {
+    ...actual,
+    logger: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    FileStore: class {},
+  };
+});
 
 import { ruleScanner } from '../producers/rule-scanner.js';
 import { PatternMiner } from '../producers/pattern-miner.js';

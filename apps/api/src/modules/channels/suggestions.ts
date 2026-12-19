@@ -3,7 +3,7 @@
  *
  * 派生端点 GET /channels/:id/suggestions 的数据源；不落库，每次按当前事实现算。
  * 推导输入 = 自动化的同一批事实：
- *   - 频道 WU 快照（FileStore.getIndex：review 子工单存在性/租约活性、updatedAt）
+ *   - 频道 WU 快照（workUnitSnapshotReader().list：review 子工单存在性/租约活性、updatedAt）
  *   - loop 活跃度：复用既有心跳聚合 summarizeRoleStates（INSTANCE_ALIVE_TIMEOUT_MS 单源，不另设）
  *   - 频道 members（parseChannels）
  * 状态列口径复用 shared 包 deriveDisplayState；「频道当前工单」拣选（原前端 wuSuggestions
@@ -19,13 +19,15 @@
  * 顶层容错：任何一步失败 → 空结果 + warn + degraded=true（#490：失败被吞 ≠ 无建议，
  * 标志透出给前端做可观测区分，fail-closed 语义不变），派生绝不抛出（同 current-pmo 原则）。
  */
-import { parseChannels, deriveDisplayState, FileStore, type WorkUnitSnapshot } from '@dommaker/studio-shared';
+import { deriveDisplayState, FileStore } from '@dommaker/studio-shared';
+import { parseChannels } from '../../core/persistence/string-array-codec.js';
 // P2-c 拆环：summarizeRoleStates 转函数内动态 import（channels→agents 静态边清零）
-import { MANUAL_GATE_TYPES } from '../workunit/index.js';
-import { parseWuMetadata } from '../workunit/index.js';
+import { MANUAL_GATE_TYPES, workUnitSnapshotReader, type WorkUnitSnapshot } from '../workunit/index.js';
+import { parseSnapshotMetadata, projectSnapshotMetadata, publicDelivery } from '../workunit/index.js';
 import { summarizeBlockReason } from '../workunit/index.js';
-import { getStore } from '../../core/store.js';
+import { getChannelConfigStore, getStore } from '../../core/store.js';
 import { logger } from '@dommaker/studio-shared/node';
+import type { ChannelConfigStore } from './persistence.js';
 
 /**
  * 宽限期阈值集中配置（#441 决议：断链/无接管判定带宽限期，阈值集中一处，
@@ -74,6 +76,7 @@ export interface ChannelSuggestionsResult {
 
 export interface ChannelSuggestionsDeps {
   fileStore?: FileStore;
+  configStore?: ChannelConfigStore;
   /** 测试注入：推导「现在」时刻（宽限/租约判定锚点） */
   now?: Date;
 }
@@ -166,8 +169,8 @@ function displayBlockReason(blockReason?: string): string {
 async function hasOnlineMemberLoop(fileStore: FileStore, memberIds: string[]): Promise<boolean> {
   if (memberIds.length === 0) return false;
   // P2-c 拆环：channels→agents 静态边转函数内动态 import
-  const { summarizeRoleStates } = await import('../agents/index.js');
-  const { onlineRoleIds } = await summarizeRoleStates(fileStore, memberIds);
+  const { agentStateReadPort, summarizeRoleStates } = await import('../agents/index.js');
+  const { onlineRoleIds } = await summarizeRoleStates(await agentStateReadPort(), memberIds);
   return onlineRoleIds.size > 0;
 }
 
@@ -194,13 +197,14 @@ async function deriveChannelSuggestionsInner(
   deps: ChannelSuggestionsDeps,
 ): Promise<DeriveInner> {
   const fileStore = deps.fileStore ?? getStore();
+  const configStore = deps.configStore ?? getChannelConfigStore();
   const now = deps.now ?? new Date();
   {
-    const channel = await fileStore.getChannel(channelId);
+    const channel = await configStore.get(channelId);
     if (!channel) return EMPTY;
 
-    // B2：channelId 过滤下推 getIndex（缓存命中只克隆命中行，不再全量快照后手 filter）
-    const channelWus = await fileStore.getIndex({ channelId });
+    // B2：channelId 过滤下推 WU snapshot reader（不再全量快照后手 filter）
+    const channelWus = await (await workUnitSnapshotReader()).list({ channelId });
     const current = pickCurrentWuSnapshot(channelWus, channelId);
     const memberIds = parseChannels(channel.members);
     if (!current) {
@@ -213,7 +217,7 @@ async function deriveChannelSuggestionsInner(
       return EMPTY;
     }
 
-    const meta = parseWuMetadata(current.metadata);
+    const meta = parseSnapshotMetadata(current);
     const wuTitle = meta.title ?? current.scope ?? current.id;
 
     // #445（spec #441 动作形态第二种）：当前工单 unassigned → 「认领」动作片，
@@ -238,7 +242,7 @@ async function deriveChannelSuggestionsInner(
       };
     }
 
-    const { column, delivery, evidence } = deriveDisplayState({ status: current.status, metadata: current.metadata });
+    const { column, delivery, evidence } = deriveDisplayState({ status: current.status, delivery: publicDelivery(current), metadata: projectSnapshotMetadata(current) });
 
     // #446（spec #441 prompt 形态第一种）：blocked → 「诊断阻塞」prompt 片，
     // 点击预填进输入框、人可编辑后发送，走既有 @mention 消息路由（不建确定性接口）。

@@ -20,11 +20,13 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { FileStore, eventBus } from '@dommaker/studio-shared';
+import { ExecutionJournal, workUnitSnapshotReader } from '../../workunit/index.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
 import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
 import type { WorkUnitData } from '../../workunit/workunit-crud.js';
 import { projectService, PROJECT_STATUS, type ProjectData } from '../project.service.js';
 import { MapOpening } from '../map-opening.js';
+import { getChannelConfigStore, initStore } from '../../../core/store.js';
 
 let tmpDir: string;
 let fileStore: FileStore;
@@ -85,7 +87,7 @@ async function emitDone(wu: WorkUnitData) {
 }
 
 async function decisionWus(): Promise<Array<{ id: string; status: string; metadata: WorkUnitMetadata }>> {
-  return (await fileStore.getIndex())
+  return (await (await workUnitSnapshotReader()).list())
     .filter(s => s.type === 'decision')
     .map(s => ({ id: s.id, status: s.status, metadata: metaOf(s.metadata) }));
 }
@@ -98,18 +100,17 @@ async function mapReady(projectId: string, fogCount: number): Promise<boolean> {
 
 beforeEach(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'map-opening-'));
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   wuService = new WorkUnitService(fileStore);
   eventBus.unsubscribeAll?.('workunit.status_changed');
   opening = new MapOpening(fileStore, wuService);
   opening.subscribeToEvents();
 
-  await fileStore.createChannel({
+  await getChannelConfigStore().create({
     id: 'ch-test',
     name: '#test',
     type: 'rnd',
-    defaultWorkspaceId: null,
-    defaultPath: null,
+     defaultPath: null,
     discordChannelId: null,
     discordWebhookUrl: null,
     members: '[]',
@@ -227,8 +228,11 @@ describe('MapOpening（#112 开图机制；#471 台账化）', () => {
     // F6-b：done 后人工补确认（l3 覆写）仍发 status_changed(done) —— 补填清单应能开图
     const fresh = (await wuService.getById(wu.id))!;
     const meta = metaOf(fresh.metadata);
-    await wuService.update(wu.id, {
-      metadata: { ...meta, attestations: l3('FOG: 存储选型？') },
+    await new ExecutionJournal().recordStepResult({
+      wu: fresh, metadata: {}, action: 'progress',
+      result: { action: 'progress', summary: 'seed l3', metadataUpdates: { attestations: l3('FOG: 存储选型？') } },
+      guardUpdates: {}, freshnessUpdates: {},
+      bookkeeping: { stepCount: 1, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
     });
     await emitDone((await wuService.getById(wu.id))!);
 

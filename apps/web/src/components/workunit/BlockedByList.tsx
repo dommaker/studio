@@ -1,11 +1,12 @@
-// #116: 依赖（metadata.blockedBy）清单共享组件 — WorkUnitListPage 被阻塞行展开 / WorkUnitDetailPage「依赖与验收」卡复用。
+// #116: 依赖（task.blockedBy）清单共享组件 — WorkUnitListPage 被阻塞行展开 / WorkUnitDetailPage「依赖与验收」卡复用。
 // 文案不用行话（#53/#74 偏好）：blockedBy = 依赖。了结口径 = done/closed（#109，与服务端 wu-dependencies 同口径）；
-// 拉不到的依赖（已删/笔误）显示「找不到这张单」并按未了结样式展示（保守阻塞口径，人工修正 metadata 即解锁）。
+// 拉不到的依赖（已删/笔误）显示「找不到这张单」并按未了结样式展示（保守阻塞口径，人工修正依赖即解锁）。
+// M2：blockedBy 改吃 typed 公开读模型 task 分区（REST/SSE 统一投影），不再解析原始 metadata。
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { workunitApi } from '../../api/workunit';
 import { fanOut } from '../../utils/fanOut';
-import { DEP_STATUS_LABEL, parseBlockedBy } from '../../utils/mapUtils';
+import { DEP_STATUS_LABEL } from '../../utils/mapUtils';
 
 /** 了结口径（#109）：done/closed 终态才算了结；其余（含拉取失败）一律未了结 */
 const FINISHED = new Set(['done', 'closed']);
@@ -17,19 +18,21 @@ interface DepRow {
   status: string | null;
 }
 
-export function BlockedByList({ metadata }: { metadata: string | null }) {
-  const ids = parseBlockedBy(metadata);
+export function BlockedByList({ blockedBy }: { blockedBy: string[] }) {
+  const ids = blockedBy;
   const [deps, setDeps] = useState<DepRow[]>([]);
 
-  // metadata 切换时在渲染期同步清空旧行（同 WorkUnitDetailPage prevId 模式），避免残留至新拉取落定
-  const [prevMetadata, setPrevMetadata] = useState(metadata);
-  if (prevMetadata !== metadata) {
-    setPrevMetadata(metadata);
+  // 依赖清单切换时在渲染期同步清空旧行（同 WorkUnitDetailPage prevId 模式），避免残留至新拉取落定；
+  // 依赖键 = join 串（父级 inline 数组每渲染新建引用，不能直接进 effect deps，否则每渲染重拉）
+  const key = ids.join(',');
+  const [prevKey, setPrevKey] = useState(key);
+  if (prevKey !== key) {
+    setPrevKey(key);
     setDeps([]);
   }
 
   useEffect(() => {
-    const depIds = parseBlockedBy(metadata);
+    const depIds = key ? key.split(',') : [];
     if (depIds.length === 0) return;
     let alive = true;
     // 依赖状态逐个 best-effort 拉取（后端无批量接口；数量受 blockedBy 清单约束，实践为个位数）
@@ -38,16 +41,13 @@ export function BlockedByList({ metadata }: { metadata: string | null }) {
       setDeps(results.map((r, i) => {
         if (!r.ok) return { id: depIds[i], title: depIds[i], status: null };
         const wu = r.value.data.data;
-        let title = wu.scope;
-        try {
-          const m = JSON.parse(wu.metadata || '{}') as { title?: unknown };
-          if (typeof m.title === 'string' && m.title) title = m.title;
-        } catch { /* 坏 JSON 回退 scope */ }
+        // 标题走 typed 读模型 task.title（服务端缺省回退 scope），不再解析 metadata
+        const title = wu.task?.title || wu.scope;
         return { id: depIds[i], title, status: typeof wu.status === 'string' ? wu.status : null };
       }));
     });
     return () => { alive = false; };
-  }, [metadata]);
+  }, [key]);
 
   if (ids.length === 0) return null;
 

@@ -13,10 +13,12 @@
 
 import { describe, test, expect, vi, beforeEach } from 'vitest';
 
-const { mockAppendJsonl, mockIngestEntry, mockEventBusPublish } = vi.hoisted(() => ({
+const { mockAppendJsonl, mockIngestEntry, mockEventBusPublish, mockExecFile, mockExecFileSync } = vi.hoisted(() => ({
   mockAppendJsonl: vi.fn().mockResolvedValue(undefined),
   mockIngestEntry: vi.fn().mockReturnValue({ id: 'entry-1', lastReferenced: null, contributors: ['test'] }),
   mockEventBusPublish: vi.fn(),
+  mockExecFile: vi.fn(),
+  mockExecFileSync: vi.fn(),
 }));
 
 vi.mock('@dommaker/studio-shared/node', async (importOriginal) => {
@@ -51,8 +53,8 @@ vi.mock('@dommaker/harness', () => {
   return { FileKnowledgeStore, KnowledgeLifecycle, KnowledgeIngest, KnowledgeQuery, estimateTokens, EXTERNAL_SOURCE_MARKER };
 });
 
-// scheduleVectorDbSync / startup pkill 不真正起进程
-vi.mock('child_process', () => ({ execFile: vi.fn(), execFileSync: vi.fn() }));
+// 成功知识写入不得启动任何外部索引进程。
+vi.mock('child_process', () => ({ execFile: mockExecFile, execFileSync: mockExecFileSync }));
 
 import { ingestWithQualityGate } from '../knowledge-singletons.js';
 
@@ -84,19 +86,27 @@ describe('ingestWithQualityGate event emission', () => {
     expect(event!.payload.reason).toContain('Title too short');
   });
 
-  test('emits knowledge:entry_created on successful ingest', () => {
-    mockIngestEntry.mockReturnValue({ status: 'accepted', entry: { id: 'new-1', lastReferenced: null, contributors: ['test'] } });
+  test('successful ingest emits entry_created without execFile/execFileSync side effects', () => {
+    vi.useFakeTimers();
+    try {
+      mockIngestEntry.mockReturnValue({ status: 'accepted', entry: { id: 'new-1', lastReferenced: null, contributors: ['test'] } });
 
-    const saved = ingestWithQualityGate(
-      { ingest: { ingestEntry: mockIngestEntry } as any },
-      { type: 'guideline', title: 'Good pattern', content: 'This is a valid entry with enough content', tags: ['pattern'], source: 'monitor', entryType: 'pattern' },
-    );
+      const saved = ingestWithQualityGate(
+        { ingest: { ingestEntry: mockIngestEntry } as any },
+        { type: 'guideline', title: 'Good pattern', content: 'This is a valid entry with enough content', tags: ['pattern'], source: 'monitor', entryType: 'pattern' },
+      );
+      vi.runOnlyPendingTimers(); // 旧向量同步在 5s 防抖后启动子进程，必须推进计时器才算验证。
 
-    expect(saved).not.toBeNull();
-    const event = findEvent('knowledge:entry_created');
-    expect(event).toBeDefined();
-    expect(event!.payload.entryType).toBe('pattern');
-    expect(event!.payload.title).toBe('Good pattern');
+      expect(saved).not.toBeNull();
+      const event = findEvent('knowledge:entry_created');
+      expect(event).toBeDefined();
+      expect(event!.payload.entryType).toBe('pattern');
+      expect(event!.payload.title).toBe('Good pattern');
+      expect(mockExecFile).not.toHaveBeenCalled();
+      expect(mockExecFileSync).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test('does not emit entry_created when quality gate rejects', () => {

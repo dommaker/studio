@@ -10,17 +10,19 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { FileStore } from '@dommaker/studio-shared';
+import { createFileStoreCore } from '@dommaker/studio-shared/file-io';
 import { deriveChannelReqPmo, listChannelReqPmoProjects } from '../channel-req-pmo.js';
+import { RequirementStore } from '../persistence.js';
+import type { RequirementData } from '../persistence-types.js';
 
 let tmpDir: string;
-let fileStore: FileStore;
+let requirementStore: RequirementStore;
 const channelId = 'ch-derive';
 const now = () => new Date().toISOString();
 
 beforeEach(() => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'channel-req-pmo-test-'));
-  fileStore = new FileStore(tmpDir);
+  requirementStore = new RequirementStore(createFileStoreCore(tmpDir));
 });
 
 afterEach(() => {
@@ -28,11 +30,11 @@ afterEach(() => {
 });
 
 async function createReq(id: string, seq: number, projectId: string | null) {
-  await fileStore.createRequirement({
+  await requirementStore.create({
     id, seq, title: id, status: 'open',
     channelId, createdAt: now(), createdBy: 'mention',
     ...(projectId ? { projectId } : {}),
-  } as Parameters<FileStore['createRequirement']>[0]);
+  } as RequirementData);
 }
 
 describe('deriveChannelReqPmo（#636 第一级派生）', () => {
@@ -44,24 +46,24 @@ describe('deriveChannelReqPmo（#636 第一级派生）', () => {
       'proj-b': { id: 'proj-b', title: '项目 B' },
     };
     const derived = await deriveChannelReqPmo(channelId, {
-      fileStore,
+      requirementStore,
       getProject: async (id: string) => projects[id] ?? null,
     });
     expect(derived?.id).toBe('proj-b');
   });
 
   it('无挂接 REQ / 项目已不存在 → null', async () => {
-    expect(await deriveChannelReqPmo(channelId, { fileStore, getProject: async () => null })).toBeNull();
+    expect(await deriveChannelReqPmo(channelId, { requirementStore, getProject: async () => null })).toBeNull();
     await createReq('REQ-0001', 1, null); // 无 projectId 不参与
     await createReq('REQ-0002', 2, 'proj-gone');
-    expect(await deriveChannelReqPmo(channelId, { fileStore, getProject: async () => null })).toBeNull();
+    expect(await deriveChannelReqPmo(channelId, { requirementStore, getProject: async () => null })).toBeNull();
   });
 
   it('最近挂接项目解析失败 → 顺延到次近挂接（单条坏数据不拖垮整体）', async () => {
     await createReq('REQ-0001', 1, 'proj-a');
     await createReq('REQ-0002', 2, 'proj-bad');
     const derived = await deriveChannelReqPmo(channelId, {
-      fileStore,
+      requirementStore,
       getProject: async (id: string) => {
         if (id === 'proj-bad') throw new Error('boom');
         return { id, title: id };
@@ -71,14 +73,14 @@ describe('deriveChannelReqPmo（#636 第一级派生）', () => {
   });
 
   it('REQ 列表读取失败 → null（绝不抛出）', async () => {
-    const broken = { listRequirements: async () => { throw new Error('store down'); } } as unknown as FileStore;
-    await expect(deriveChannelReqPmo(channelId, { fileStore: broken })).resolves.toBeNull();
+    const broken = { list: async () => { throw new Error('store down'); } } as unknown as RequirementStore;
+    await expect(deriveChannelReqPmo(channelId, { requirementStore: broken })).resolves.toBeNull();
   });
 
   it('只查不建：不产生任何写副作用', async () => {
     await createReq('REQ-0001', 1, 'proj-a');
-    await deriveChannelReqPmo(channelId, { fileStore, getProject: async id => ({ id, title: id }) });
-    expect((await fileStore.listRequirements()).length).toBe(1);
+    await deriveChannelReqPmo(channelId, { requirementStore, getProject: async id => ({ id, title: id }) });
+    expect((await requirementStore.list()).length).toBe(1);
   });
 
   it('B2：按 seq 降序惰性解析——首个命中即停，更早挂接不再解析', async () => {
@@ -87,7 +89,7 @@ describe('deriveChannelReqPmo（#636 第一级派生）', () => {
     await createReq('REQ-0003', 3, 'proj-c');
     const calls: string[] = [];
     const derived = await deriveChannelReqPmo(channelId, {
-      fileStore,
+      requirementStore,
       getProject: async (id: string) => { calls.push(id); return { id, title: id }; },
     });
     expect(derived?.id).toBe('proj-c');
@@ -99,7 +101,7 @@ describe('deriveChannelReqPmo（#636 第一级派生）', () => {
     await createReq('REQ-0002', 2, 'proj-gone');
     const calls: string[] = [];
     const derived = await deriveChannelReqPmo(channelId, {
-      fileStore,
+      requirementStore,
       getProject: async (id: string) => { calls.push(id); return id === 'proj-gone' ? null : { id, title: id }; },
     });
     expect(derived?.id).toBe('proj-a');
@@ -113,7 +115,7 @@ describe('listChannelReqPmoProjects（下沉后原语义保持）', () => {
     await createReq('REQ-0002', 2, null);
     await createReq('REQ-0003', 3, 'proj-missing');
     const links = await listChannelReqPmoProjects(channelId, {
-      fileStore,
+      requirementStore,
       getProject: async (id: string) => (id === 'proj-a' ? { id, title: id } : null),
     });
     expect(links.map(l => l.reqId)).toEqual(['REQ-0001']);

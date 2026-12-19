@@ -4,7 +4,7 @@
  * `TASK: 标题 | AC: .. | BLOCKEDBY: .. | LEG: ..` 行格式是确认载荷生产方
  * （workunit/confirm-payload 序列化进 l3.summary）与消费方（pmo/spec-materialization
  * 物化、pmo/progress-rollup 完结判定、agents/completion-harvest 解析）的跨域共享契约——
- * 挂任一域模块都会拉成互耦边，正本放 shared 同源（同 channels-codec 先例）。
+ * 挂任一域模块都会拉成互耦边，因此 wire codec 正本放 shared 同源。
  * 人永远不接触魔法行：序列化/解析都走本正本，禁止手写复刻。
  */
 

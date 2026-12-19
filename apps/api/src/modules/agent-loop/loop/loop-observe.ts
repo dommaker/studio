@@ -7,28 +7,31 @@
  * ARCH-05：回复水位与唤醒闩锁由本类独占，实例/存活经窄 getter 读取。
  * PERF-03：WU/channel 全局观察移交共享协调器，本类只保留角色视图与回复水位。
  */
-import type { ChannelMessageData } from '@dommaker/studio-shared';
+import { channelMessageReadPort, type CoreChannelMessageData as ChannelMessageData } from '../../../core/channel-message-read-port.js';
+import { assignmentMatchesInstance, workUnitObservationReader } from '../../workunit/index.js';
 import type { Observations } from '../agent-loop.types.js';
 import type { ObserverDeps } from './loop-deps.js';
 import { getLoopObservationCoordinator, type LoopObservationCoordinator } from './loop-observation-coordinator.js';
+import type { RoleFairnessSnapshot } from './fairness.js';
 
 export class LoopObserver {
   private readonly replyScanWatermarks = new Map<string, number>();
-  private readonly coordinator: LoopObservationCoordinator;
+  private readonly coordinator: Promise<LoopObservationCoordinator>;
   private pendingWake = false;
   private wakeIdle: (() => void) | null = null;
 
   constructor(private readonly deps: ObserverDeps) {
-    this.coordinator = getLoopObservationCoordinator(deps.fileStore);
+    this.coordinator = workUnitObservationReader().then(getLoopObservationCoordinator);
   }
 
   /** Observe: collect state from DB (zero token) */
   async observe(): Promise<Observations> {
     const deps = this.deps;
-    // PERF-03：WU/channel 的读取、fold、排序按 FileStore + index version 共享；
+    // PERF-03：WU/channel 的读取、fold、排序按 observation reader + version 共享；
     // 这里只取角色过滤视图，回复水位仍按 observer 独立维护。
-    const shared = await this.coordinator.observe();
-    const { myActive, unassigned } = this.coordinator.viewFor(shared, deps.role, deps.getInstance()?.id);
+    const coordinator = await this.coordinator;
+    const shared = await coordinator.observe();
+    const { myActive, unassigned } = await coordinator.viewFor(shared, deps.role, deps.getInstance()?.id);
     const activeWuIds = myActive.map(wu => wu.id);
     // #330 扫描裁剪：只扫活跃 WU 所在频道（通常 1-2 个，原来是全频道无差别全扫）。
     // 任一活跃 WU 无 channelId 时退全扫（该 WU 回复可能落在任意频道）。
@@ -48,14 +51,15 @@ export class LoopObserver {
     if (activeWuIds.length > 0) {
       const boundaryMs = shared.activeBoundaryMs;
       const channelSet = channelFilter ? new Set(channelFilter) : null;
-      const scanChannelIds = (await deps.fileStore.listMessageChannelIds())
+      const messageReader = await channelMessageReadPort();
+      const scanChannelIds = (await messageReader.listMessageChannelIds())
         .filter(id => !channelSet || channelSet.has(id));
       const perChannel = await Promise.all(scanChannelIds.map(async cid => {
         try {
           const wm = this.replyScanWatermarks.get(cid) ?? 0;
-          let delta = await deps.fileStore.readChannelMessagesDelta(cid, wm, { boundarySinceMs: boundaryMs });
+          let delta = await messageReader.readChannelMessagesDelta(cid, wm, { boundarySinceMs: boundaryMs });
           if (!delta.valid && wm !== 0) {
-            delta = await deps.fileStore.readChannelMessagesDelta(cid, 0, { boundarySinceMs: boundaryMs });
+            delta = await messageReader.readChannelMessagesDelta(cid, 0, { boundarySinceMs: boundaryMs });
           }
           if (delta.valid) this.replyScanWatermarks.set(cid, delta.newOffset);
           return delta.messages;
@@ -80,6 +84,21 @@ export class LoopObserver {
     this.wakeIdle?.();
   }
 
+  /** 共同候选认领成功后推进共享公平游标（失败路径不调用）。 */
+  recordCommonClaimed(roleId: string = this.deps.role.id): void {
+    void this.coordinator.then(coordinator => coordinator.recordCommonClaimed(roleId)).catch(() => {});
+  }
+
+  /** 测试/诊断：当前进程内共享公平游标快照（仅内存，不落盘）。 */
+  fairnessSnapshot(roleId: string = this.deps.role.id): Promise<RoleFairnessSnapshot | null> {
+    return this.coordinator.then(coordinator => coordinator.fairnessSnapshot(roleId));
+  }
+
+  /** claim 失败后失效共享观察，下一轮重新读取候选（不刷屏、不写状态）。 */
+  invalidateObservation(): void {
+    void this.coordinator.then(coordinator => coordinator.invalidate()).catch(() => {});
+  }
+
   /** #330/#493 + 2026-09-16 放宽：channel.message_sent 唤醒过滤 + 闩锁（独立方法供测试 seam 直驱）。
    *  只放行不裁决：人类消息且带 workUnitId 即醒（负载原始字段）；不再用 lastActiveWuIds
    *  派生缓存否决（认领后首个 sleep 窗口缓存必 stale，回复唤醒 100% 被滤掉，实测白等 30s）。 */
@@ -99,11 +118,12 @@ export class LoopObserver {
    *  旧口径只放 claimable，复活被排除，实测回复后白等满 30s dynamicInterval）。
    *  归属/可见性的最终裁决归 observe（幂等零 token），唤醒宁可误醒不可漏醒。 */
   onWorkUnitClaimable(payload: unknown): void {
-    const wu = (payload as { workunit?: { claimable?: boolean; assigneeId?: string | null } } | null)?.workunit;
+    const wu = (payload as { workunit?: { claimable?: boolean; assigneeId?: string | null; assigneeRoleId?: string | null; assigneeInstanceId?: string | null } } | null)?.workunit;
     if (!wu) return;
-    const mine = wu.assigneeId != null && wu.assigneeId === this.deps.getInstance()?.id;
+    const instanceId = this.deps.getInstance()?.id;
+    const mine = instanceId != null && assignmentMatchesInstance(wu, instanceId);
     if (wu.claimable !== true && !mine) return;
-    this.coordinator.invalidate();
+    void this.coordinator.then(coordinator => coordinator.invalidate());
     this.pendingWake = true;
     this.wakeIdle?.();
   }

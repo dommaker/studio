@@ -7,11 +7,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { v4 as uuidv4 } from 'uuid';
-import { FileStore, type ChannelMessageData } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
+import type { ChannelMessageData } from '../persistence-types.js';
 import { routeMessage } from '../message-routing.js';
 import { getMergeWindowMs, resolveMergeTarget } from '../merge-target.js';
 import { getChannelMessageService } from '../channel-message.service.js';
+import { ExecutionJournal, parseSnapshotMetadata, workUnitSnapshotReader } from '../../workunit/index.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { getChannelConfigStore, getChannelMessageStore, getWorkUnitStore, initStore } from '../../../core/store.js';
 
 let channelId: string;
 let tmpDir: string;
@@ -19,12 +22,12 @@ let fileStore: FileStore;
 let workUnitService: WorkUnitService;
 
 async function findWu(id: string) {
-  const snapshots = await fileStore.getIndex();
+  const snapshots = await (await workUnitSnapshotReader()).list();
   return snapshots.find(s => s.id === id) ?? null;
 }
 
 async function countWu(channelId: string): Promise<number> {
-  return (await fileStore.getIndex()).filter(s => s.channelId === channelId).length;
+  return (await (await workUnitSnapshotReader()).list()).filter(s => s.channelId === channelId).length;
 }
 
 function parseMeta(raw: unknown): Record<string, unknown> {
@@ -45,14 +48,14 @@ async function seedInFlightWuWithMessage(
     content: `关于「${scope}」的消息`, replyToId: null, meta: '{}', workUnitId: wu.id,
     createdAt: new Date(Date.now() - (opts.minutesAgo ?? 0) * 60_000).toISOString(),
   };
-  await fileStore.appendMessage(channelId, human);
+  await getChannelMessageStore().appendMessage(channelId, human);
   return wu;
 }
 
 describe('#632: 合并窗口解耦 + 歧义守卫 + 显式意图', () => {
   beforeAll(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'msg-routing-merge-test-'));
-    fileStore = new FileStore(tmpDir);
+    fileStore = initStore(tmpDir);
     channelId = `test-merge-${Date.now()}`;
   });
 
@@ -63,17 +66,17 @@ describe('#632: 合并窗口解耦 + 歧义守卫 + 显式意图', () => {
   beforeEach(async () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
     fs.mkdirSync(tmpDir, { recursive: true });
-    fileStore = new FileStore(tmpDir);
+    fileStore = initStore(tmpDir);
     workUnitService = new WorkUnitService(fileStore);
     // #632：无需任何频道配置——合并窗口对所有无 @ 无 replyTo 消息生效
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: channelId, name: `#test-merge`, type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: '[]',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     });
-    getChannelMessageService().setFileStore(fileStore);
+    getChannelMessageService().setFileStore(fileStore, getChannelConfigStore(), getChannelMessageStore());
   });
 
   afterEach(() => {
@@ -88,7 +91,7 @@ describe('#632: 合并窗口解耦 + 歧义守卫 + 显式意图', () => {
 
     expect(await countWu(channelId)).toBe(1);
     expect(merged.workUnitId).toBe(wu.id);
-    expect(parseMeta((await findWu(wu.id))!.metadata).pendingReplies).toEqual(['日志在这里']);
+    expect(parseSnapshotMetadata((await findWu(wu.id))!).pendingReplies).toEqual(['日志在这里']);
   });
 
   it('连发 3 条 → 仍只 1 张 WU（滑动窗口：合并消息刷新窗口锚点）', async () => {
@@ -99,14 +102,17 @@ describe('#632: 合并窗口解耦 + 歧义守卫 + 显式意图', () => {
 
     expect(await countWu(channelId)).toBe(1);
     expect(third.workUnitId).toBe(wu.id);
-    expect(parseMeta((await findWu(wu.id))!.metadata).pendingReplies).toEqual(['第二条', '第三条']);
+    expect(parseSnapshotMetadata((await findWu(wu.id))!).pendingReplies).toEqual(['第二条', '第三条']);
   });
 
   it('在途 WU 为 blocked（挂起等输入）→ 窗口内合并 = 复活 + 回复注入', async () => {
     const wu = await seedInFlightWuWithMessage('卡住的任务');
     await workUnitService.transitionStatus(wu.id, 'blocked');
-    await workUnitService.update(wu.id, {
-      metadata: { waitingForInput: true, waitingQuestion: '继续吗？', waitingSince: new Date().toISOString() },
+    await new ExecutionJournal().recordStepResult({
+      wu, metadata: {}, action: 'need_input',
+      result: { action: 'need_input', summary: '继续吗？' },
+      guardUpdates: {}, freshnessUpdates: {},
+      bookkeeping: { stepCount: 1, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
     });
 
     const merged = await routeMessage(channelId, '继续，用方案 B', undefined, { fs: fileStore });
@@ -115,7 +121,7 @@ describe('#632: 合并窗口解耦 + 歧义守卫 + 显式意图', () => {
     expect(merged.workUnitId).toBe(wu.id);
     const after = await findWu(wu.id);
     expect(after!.status).toBe('active');
-    expect(parseMeta(after!.metadata).pendingReplies).toEqual(['继续，用方案 B']);
+    expect(parseSnapshotMetadata(after!).pendingReplies).toEqual(['继续，用方案 B']);
   });
 
   it('窗口外（上轮人类消息超过阈值）→ 纯存储（#632：不再有任何自动建单路径）', async () => {
@@ -146,8 +152,8 @@ describe('#632: 合并窗口解耦 + 歧义守卫 + 显式意图', () => {
 
     expect(result.workUnitId).toBeNull();
     expect(await countWu(channelId)).toBe(2); // 两张种子单原样，不建第三张
-    expect(parseMeta((await findWu(wuA.id))!.metadata).pendingReplies).toBeUndefined();
-    expect(parseMeta((await findWu(wuB.id))!.metadata).pendingReplies).toBeUndefined();
+    expect(parseSnapshotMetadata((await findWu(wuA.id))!).pendingReplies).toBeUndefined();
+    expect(parseSnapshotMetadata((await findWu(wuB.id))!).pendingReplies).toBeUndefined();
   });
 
   it('歧义守卫不计窗口外/终态 WU：一在途一终态 → 并入在途那张', async () => {
@@ -167,12 +173,12 @@ describe('#632: 合并窗口解耦 + 歧义守卫 + 显式意图', () => {
     const result = await routeMessage(channelId, '@Somebody 显式派单', undefined, { fs: fileStore });
 
     expect(await countWu(channelId)).toBe(2);
-    expect(parseMeta((await findWu(result.workUnitId!))!.metadata).creationMode).toBe('mention');
+    expect(parseSnapshotMetadata((await findWu(result.workUnitId!))!).creationMode).toBe('mention');
   });
 
   it('intent=new-task：有归属时即便有唯一合并目标也建未指派 WU（creationMode=channel-new-task，涌现认领）', async () => {
     const wu = await seedInFlightWuWithMessage('在途任务', { status: 'unassigned' });
-    await fileStore.updateChannel(channelId, { defaultPath: tmpDir });
+    await getChannelConfigStore().update(channelId, { defaultPath: tmpDir });
 
     const result = await routeMessage(channelId, '这是一件新事', undefined, { fs: fileStore, intent: 'new-task' });
 
@@ -181,7 +187,7 @@ describe('#632: 合并窗口解耦 + 歧义守卫 + 显式意图', () => {
     const created = await findWu(result.workUnitId!);
     expect(created!.status).toBe('unassigned');
     expect(created!.assigneeId).toBeNull();
-    const meta = parseMeta(created!.metadata);
+    const meta = parseSnapshotMetadata(created!);
     expect(meta.creationMode).toBe('channel-new-task');
     expect(meta.anchorMessageId).toBe(result.id); // 认领播报线程锚点（#494 同口径）
   });
@@ -193,7 +199,7 @@ describe('#632: 合并窗口解耦 + 歧义守卫 + 显式意图', () => {
 
     expect(result.workUnitId).toBeNull();
     expect(await countWu(channelId)).toBe(1);
-    expect(parseMeta((await findWu(wu.id))!.metadata).pendingReplies).toBeUndefined();
+    expect(parseSnapshotMetadata((await findWu(wu.id))!).pendingReplies).toBeUndefined();
   });
 
   it('resolveMergeTarget 返回三态：唯一目标带 anchorMessageId / 歧义 / 无目标', async () => {
@@ -214,7 +220,7 @@ describe('#632: 合并窗口解耦 + 歧义守卫 + 显式意图', () => {
   it('在途 WU metadata 为畸形 JSON → 合并不抛错，照章并入（parseWuMetadata 容错口径）', async () => {
     const wu = await seedInFlightWuWithMessage('畸形元数据任务');
     const snap = await findWu(wu.id);
-    await fileStore.upsertSnapshot({ ...snap!, metadata: '{corrupted-json' });
+    await getWorkUnitStore().upsertSnapshot({ ...snap!, metadata: '{corrupted-json' });
 
     const merged = await routeMessage(channelId, '继续补充', undefined, { fs: fileStore });
 

@@ -14,7 +14,7 @@ import * as os from 'os';
 import { studioPath } from '@dommaker/studio-shared/studio-dir';
 
 import type { FileStore } from '@dommaker/studio-shared';
-import { knowledgePorts } from '../knowledge/index.js';
+import { knowledgeService } from '../knowledge/index.js';
 import { skillStore } from '../skills/index.js';
 import { WorkUnitService } from '../workunit/index.js';
 import { resolveStudioEventsFile, getStudioEventTime } from '@dommaker/studio-shared';
@@ -63,7 +63,7 @@ export function classifyError(errorMsg: string): string {
 export async function analyzeCircuitHealth(fileStore: FileStore): Promise<Suggestion[]> {
   const suggestions: Suggestion[] = [];
   try {
-    const stats = knowledgePorts.measure.getStats();
+    const stats = knowledgeService.getStats();
     const total = stats.total || 0;
 
     // Circuit 1: 冷电路 — 知识总线为空
@@ -229,7 +229,7 @@ export async function analyzeCircuitHealth(fileStore: FileStore): Promise<Sugges
             // create 完整承接 type/metadata、无 channelId 无 projectPath；id 用 service 生成
             // （create 不支持指定 id，无消费方依赖旧 okr- 前缀格式）
             try {
-              const wuService = new WorkUnitService(fileStore);
+              const wuService = new WorkUnitService();
               await wuService.create({
                 type: 'okr_proposal',
                 scope: `[OKR优化] ${kr.title}: 达成率 ${Math.round(ratio * 100)}% (${latest.value}/${kr.target}${kr.unit || ''})`,

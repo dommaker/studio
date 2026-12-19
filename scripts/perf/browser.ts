@@ -96,7 +96,25 @@ function metric(name: string, values: number[], minSamples: number, p50: number,
   return { name, n: summary.n, minSamples, p50: summary.p50, p95: summary.p95, max: summary.max, budgetP50Ms: p50, budgetP95Ms: p95 };
 }
 
-function seedBrowserData(home: string, matrix: BrowserMatrix): void {
+async function seedBrowserData(home: string, matrix: BrowserMatrix): Promise<void> {
+  // M6 起 fail-closed 迁移闸门：先在新空数据区建链落 manifest，再经标准 WorkUnitStore 写路径落种子，
+  // 不再手写已退役的 workunits/index.json + events.jsonl 旧布局。
+  const { runMigrations } = await import('../../packages/studio-shared/src/migrations/index.js');
+  const { createFileStoreCore } = await import('../../packages/studio-shared/src/file-io.js');
+  const { WorkUnitStore } = await import('../../apps/api/src/modules/workunit/persistence.js');
+  const { issueMandate } = await import('../../apps/api/src/modules/workunit/mandate.js');
+  // 同一次 gate 进程里 scale 会把 STUDIO_DATA_DIR 指到自己的临时区；manifest 必须落在本次 home，
+  // 否则服务端启动时按 v0 重跑迁移会删掉无 v11 来源的种子 Run。
+  const prevHome = process.env.STUDIO_HOME;
+  const prevDataDir = process.env.STUDIO_DATA_DIR;
+  process.env.STUDIO_HOME = home;
+  process.env.STUDIO_DATA_DIR = path.join(home, 'data');
+  try {
+    await runMigrations(home);
+  } finally {
+    if (prevHome === undefined) delete process.env.STUDIO_HOME; else process.env.STUDIO_HOME = prevHome;
+    if (prevDataDir === undefined) delete process.env.STUDIO_DATA_DIR; else process.env.STUDIO_DATA_DIR = prevDataDir;
+  }
   const dataDir = path.join(home, 'data');
   const channelDir = path.join(dataDir, 'channels');
   fs.mkdirSync(channelDir, { recursive: true });
@@ -106,7 +124,7 @@ function seedBrowserData(home: string, matrix: BrowserMatrix): void {
     const dir = path.join(channelDir, id);
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({
-      id, name: `#${id}`, type: 'rnd', defaultWorkspaceId: null, defaultPath: null,
+      id, name: `#${id}`, type: 'rnd',  defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]', createdAt: new Date(now).toISOString(), updatedAt: new Date(now).toISOString(),
     }));
     if (id === 'perf-long') {
@@ -118,16 +136,21 @@ function seedBrowserData(home: string, matrix: BrowserMatrix): void {
       fs.writeFileSync(path.join(dir, 'messages.jsonl'), `${messages.map(row => JSON.stringify(row)).join('\n')}\n`);
     }
   }
-  const wuDir = path.join(dataDir, 'workunits');
-  fs.mkdirSync(wuDir, { recursive: true });
-  const snapshots = Array.from({ length: matrix.detailVisits }, (_, i) => ({
-    id: `browser-wu-${i}`, parentId: null, type: 'task', scope: `浏览器长会话 ${i}`, assigneeId: null,
-    status: 'unassigned', failureType: null, retryCount: 0, timeoutAt: null, channelId: 'perf-long',
-    projectPath: null, workspaceId: null, metadata: '{}', createdAt: new Date(now - i * 1000).toISOString(),
-    updatedAt: new Date(now - i * 1000).toISOString(), claimedAt: null, completedAt: null,
-  }));
-  fs.writeFileSync(path.join(wuDir, 'index.json'), `${snapshots.map(row => JSON.stringify(row)).join('\n')}\n`);
-  fs.writeFileSync(path.join(wuDir, 'events.jsonl'), `${snapshots.map(row => JSON.stringify({ type: 'created', wuId: row.id, timestamp: row.createdAt, data: row })).join('\n')}\n`);
+  const workUnitStore = new WorkUnitStore(createFileStoreCore(dataDir), { leaseFlushIntervalMs: 0 });
+  for (let i = 0; i < matrix.detailVisits; i++) {
+    const id = `browser-wu-${i}`;
+    const at = new Date(now - i * 1000).toISOString();
+    const snapshot = {
+      id, parentId: null, type: 'task', scope: `浏览器长会话 ${i}`, assigneeId: null,
+      status: 'unassigned', failureType: null, retryCount: 0, timeoutAt: null, channelId: 'perf-long',
+      projectPath: null, metadata: '{}', createdAt: at, updatedAt: at, claimedAt: null, completedAt: null,
+      mandate: issueMandate({ workUnitId: id, metadata: {} }),
+    };
+    await workUnitStore.commitSnapshot(
+      { type: 'created', wuId: id, timestamp: at, data: snapshot },
+      snapshot,
+    );
+  }
 }
 
 interface RoundResult {
@@ -329,7 +352,7 @@ export async function runBrowser(opts: BrowserOptions): Promise<BrowserReport> {
   let failed = false;
   const log = (message: string) => { if (!opts.quiet) console.error(`[perf-browser] ${message}`); };
   try {
-    seedBrowserData(home, opts.matrix);
+    await seedBrowserData(home, opts.matrix);
     api = await startServer({ studioHome: home, extraEnv: { REGISTER_ENABLED: 'true', STUDIO_AGENT_LOOP_ENABLED: 'false' } });
     await waitReady(api);
     const auth = await registerUser(api.baseUrl);

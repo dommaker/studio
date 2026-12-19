@@ -5,7 +5,7 @@
  * - 本地分支（缺 id 的 show / 未知子命令 / upsert 缺参）不发请求直接输出；
  * - 需要请求的分支在 API 不可达（ECONNREFUSED）时输出 "API server not running"。
  * 导入前将 PORT 指到端口 19141（API 常量在模块加载时计算），
- * HOME 指向临时目录避免读取真实 ~/.studio session-token。
+ * HOME 指向临时目录隔离测试文件。
  * 注意：文件末尾的 happy-path describe 会在 19141 起 stub server，
  * 依赖执行顺序——ECONNREFUSED 用例必须排在它之前。
  */
@@ -13,6 +13,17 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } 
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { EventEmitter } from 'node:events';
+
+const { mockSpawn, mockExecSync, mockGenerateCandidates } = vi.hoisted(() => ({
+  mockSpawn: vi.fn(),
+  mockExecSync: vi.fn(),
+  mockGenerateCandidates: vi.fn(),
+}));
+vi.mock('child_process', () => ({ spawn: mockSpawn, execSync: mockExecSync }));
+vi.mock('../../modules/knowledge/retrieval-eval/candidate-generator.js', () => ({
+  generateRetrievalEvalCandidates: mockGenerateCandidates,
+}));
 
 let tmpHome: string;
 let prevHome: string | undefined;
@@ -51,13 +62,13 @@ afterEach(() => {
 
 describe('apiCommand 本地分支（不发请求）', () => {
   it('show 缺 id → usage 错误', async () => {
-    await data.apiCommand('knowledge', ['show']);
-    expect(errs.join('\n')).toContain('Usage: studio knowledge show <id>');
+    await data.apiCommand('channels', ['show']);
+    expect(errs.join('\n')).toContain('Usage: studio channels show <id>');
   });
 
   it('未知子命令 → 默认用法行', async () => {
-    await data.apiCommand('tasks', []);
-    expect(logs.join('\n')).toContain('studio tasks <list|show|search>');
+    await data.apiCommand('channels', []);
+    expect(logs.join('\n')).toContain('studio channels <list|show|search>');
   });
 });
 
@@ -79,9 +90,34 @@ describe('studioKnowledge 本地分支（不发请求）', () => {
     expect(errs.join('\n')).toContain('Failed to read file');
   });
 
-  it('list/show/search 委托 apiCommand（未知子命令 → 用法行）', async () => {
-    await data.studioKnowledge([]);
-    expect(logs.join('\n')).toContain('studio knowledge <list|show|search');
+  it('旧 list/show/search 不再委托，只展示现行 knowledge 用法', async () => {
+    await data.studioKnowledge(['search', 'keyword']);
+    const out = logs.join('\n');
+    expect(out).toContain('studio knowledge <upsert|sync-status|eval|eval-candidates>');
+    expect(out).not.toContain('list|show|search');
+  });
+
+  it('eval-candidates 拒绝未知参数与非正整数预算', async () => {
+    process.exitCode = undefined;
+    mockGenerateCandidates.mockClear();
+
+    await data.studioKnowledge(['eval-candidates', '--max-candidates', '0']);
+    await data.studioKnowledge(['eval-candidates', '--bogus', '2']);
+
+    expect(mockGenerateCandidates).not.toHaveBeenCalled();
+    expect(errs.join('\n')).toContain('Usage: studio knowledge eval-candidates');
+    expect(process.exitCode).toBe(1);
+  });
+
+  it('eval-candidates 传递预算并输出独立生成结果', async () => {
+    process.exitCode = undefined;
+    mockGenerateCandidates.mockReset().mockResolvedValue({ status: 'succeeded', candidateCount: 2 });
+
+    await data.studioKnowledge(['eval-candidates', '--max-candidates', '3', '--token-budget', '50']);
+
+    expect(mockGenerateCandidates).toHaveBeenCalledWith({ maxCandidates: 3, maxLlmTokens: 50 });
+    expect(JSON.parse(logs[0])).toEqual({ status: 'succeeded', candidateCount: 2 });
+    expect(process.exitCode).toBe(0);
   });
 });
 
@@ -111,6 +147,24 @@ describe('studioEnv / studioMcp', () => {
   it('studioMcp 默认 tools 在 API 不可达时 → ECONNREFUSED 提示', async () => {
     await data.studioMcp([]);
     expect(errs.join('\n')).toContain('API server not running. Run: studio up');
+  });
+});
+
+describe('studioHarnessCli (#658)', () => {
+  it('用本地 harness bin 异步透传参数，不经 npx 或 execSync', async () => {
+    const child = new EventEmitter();
+    mockSpawn.mockReturnValue(child);
+
+    const pending = data.studioHarnessCli(['constraints', '--json']);
+
+    expect(mockSpawn).toHaveBeenCalledWith(
+      process.execPath,
+      [expect.stringMatching(/bin\/harness\.js$/), 'constraints', '--json'],
+      { stdio: 'inherit' },
+    );
+    expect(mockExecSync).not.toHaveBeenCalled();
+    child.emit('close', 0);
+    await pending;
   });
 });
 

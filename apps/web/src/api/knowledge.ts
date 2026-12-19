@@ -29,7 +29,6 @@ import type {
   CreateUnifiedEntryResult,
   ReviewProposalApproveResult,
   ReviewProposalStatusResult,
-  ReviewProposalStatusValue,
   KnowledgeSuccessResult,
 } from '@dommaker/studio-contract';
 import { api } from './index';
@@ -39,8 +38,6 @@ export type { KnowledgeEntryItem, KnowledgeGapType, UnifiedKnowledgeEntry, Knowl
 export type ResolutionItem = Resolution;
 /** 统一知识条目（GET /knowledge/unified 的 entries 元素） */
 export type UnifiedEntry = UnifiedKnowledgeEntry;
-/** 提案状态（与 review-proposal 正本状态词表对齐；unknown = 查无此提案） */
-export type KnowledgeProposalStatus = ReviewProposalStatusValue;
 
 export const knowledgeApi = {
   /** proposal 待审列表（maturity=draft，按服务端默认排序） */
@@ -62,6 +59,16 @@ export const knowledgeApi = {
   proposalStatus: (proposalId: string) =>
     api.get<{ data: ReviewProposalStatusResult }>(
       `/review-proposals/knowledge/${encodeURIComponent(proposalId)}/status`,
+    ),
+  approveRetrievalEvalProposal: (proposalId: string) =>
+    api.post<{ data: ReviewProposalApproveResult & { added?: number; skipped?: number } }>(
+      `/review-proposals/knowledge-retrieval-eval/${encodeURIComponent(proposalId)}/approve`,
+    ),
+  rejectRetrievalEvalProposal: (proposalId: string) =>
+    api.post(`/review-proposals/knowledge-retrieval-eval/${encodeURIComponent(proposalId)}/reject`),
+  retrievalEvalProposalStatus: (proposalId: string) =>
+    api.get<{ data: ReviewProposalStatusResult }>(
+      `/review-proposals/knowledge-retrieval-eval/${encodeURIComponent(proposalId)}/status`,
     ),
 
   /** 解法库浏览（KnowledgePage 解法库 tab；draft + proven 口径） */

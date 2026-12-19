@@ -21,7 +21,10 @@ import http from 'node:http';
 import path from 'node:path';
 import os from 'node:os';
 import { performance } from 'node:perf_hooks';
-import { FileStore, parseWorkUnitIndexContent } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
+import { createFileStoreCore } from '@dommaker/studio-shared/file-io';
+import { parseWorkUnitIndexContent, WorkUnitStore } from '../src/modules/workunit/persistence.js';
+import { AgentStore } from '../src/modules/agents/persistence.js';
 // 子路径 exports（studio-dir 先例）；与 file-store/index.ts 的 '../read-metrics' 解析到同一文件 → 同一模块实例（sink 生效前提）
 import { setReadMetricsSink, setSegmentMetricsSink, runWithLoopLabel } from '@dommaker/studio-shared/read-metrics';
 import { scanTimedOutWorkUnits } from '../src/modules/workunit/timeout-release.js';
@@ -32,21 +35,11 @@ import { MonitorService } from '../src/modules/ops/monitor.service.js';
 import { OpsService } from '../src/modules/ops/ops.service.js';
 import { AuditorService } from '../src/modules/agent-auditor/auditor.service.js';
 import { loadWindowSignals, resolveEvolutionPaths } from '../src/modules/evolution/signals.js';
-import { triageService } from '../src/modules/triage/triage.service.js';
+import { getTriageService } from '../src/modules/triage/triage.service.js';
 import { dailyReflection, type ReportState } from '../src/modules/ops/monitor-reports.js';
 import { dataLifecycle, type LifecycleState } from '../src/modules/ops/monitor-lifecycle.js';
 import { checkKnowledgeHealth } from '../src/modules/ops/monitor-system-probes.js';
 import type { BenchReadEvent, BenchRound, WorkerResult } from './read-metrics-aggregate.js';
-
-// ── 向量库同步桩（第二道）──
-// knowledge 任何写入（recordPattern/ingest/resolution 等）都会 scheduleVectorDbSync →
-// execFile('systemd-run', …) 起 mcp-local-rag ingest（写共享生产 lancedb + 30min 子进程
-// 吊住事件 loop）。第一道隔离在父进程（PATH 前置假 systemd-run，模块内部直线调用也能拦住）；
-// 此处再桩 exports（覆盖模块间调用点），双保险。bench 绝不触碰共享向量库。
-import * as knowledgeSingletons from '../src/modules/knowledge/knowledge-singletons.js';
-// tsx(CJS interop) 下 exports 可变、桩生效；vitest(ESM) 下 namespace 只读 → 跳过
-// （bench 测试只测 bucketOfFor 纯函数；运行期隔离由父进程假 systemd-run 保证）
-try { (knowledgeSingletons as any).scheduleVectorDbSync = () => {}; } catch { /* ESM readonly */ }
 
 const HOME = process.env.STUDIO_HOME!;
 const OUT = process.env.STUDIO_BENCH_OUT!;
@@ -90,18 +83,20 @@ setSegmentMetricsSink(e => {
 
 // ── Triage 安全闸（见文件头注释）──
 const triageCalls: unknown[] = [];
-(triageService as any).handleAlert = async (input: unknown) => {
+(getTriageService() as any).handleAlert = async (input: unknown) => {
   triageCalls.push(input);
   return { incidentId: 'bench-stub', actions: [], findings: [] };
 };
 
 async function main(): Promise<void> {
   const dataDir = path.join(HOME, 'data');
-  const fileStore = new FileStore(dataDir);
+  const core = createFileStoreCore(dataDir);
+  const fileStore = new FileStore(dataDir, core);
+  const workUnitStore = new WorkUnitStore(core);
 
   // #363：模拟 API 启动时的一次性存量清扫——合成数据集继承模板的历史空实例目录，
   // 清扫后才测得出目录闭环的读口收益（生产同路径在 index.ts 启动段）。
-  await fileStore.sweepEmptyAgentDirs();
+  await new AgentStore(core).sweepEmptyAgentDirs();
 
   // ops getStatus 探活 stub：/api/v1/channels → 200（apiResponding=true，避开重启/退出分支）
   const stub = http.createServer((_req, res) => { res.statusCode = 200; res.end('[]'); });
@@ -126,9 +121,9 @@ async function main(): Promise<void> {
   const evolutionPaths = resolveEvolutionPaths({ repoRoot: benchRepo });
 
   const loops: Array<{ label: string; run: () => Promise<unknown> }> = [
-    { label: 'wu-timeout', run: () => scanTimedOutWorkUnits(fileStore) },
+    { label: 'wu-timeout', run: () => scanTimedOutWorkUnits(workUnitStore) },
     { label: 'agent-timeout', run: () => scanStaleAgentInstances(fileStore) },
-    { label: 'workunit-input-reminder', run: () => scanWaitingForInputReminders(fileStore) },
+    { label: 'workunit-input-reminder', run: () => scanWaitingForInputReminders(workUnitStore) },
     { label: 'dispatch-reconciliation', run: () => reconcileDispatchBreaks(fileStore) },
     { label: 'monitor-round', run: () => (monitor as any).check() },
     { label: 'ops-round', run: () => (ops as any).healthCheck() },

@@ -2,7 +2,8 @@
  * ARCH-02 WorkUnit 跨域端口。接口归调用方，bootstrap/module-sinks 装配实现；
  * 本文件不得 import channels/pmo/requirements/agent-loop/agents/ops/audit-logs。
  */
-import type { FileStore, WorkUnitSnapshot } from '@dommaker/studio-shared';
+import type { FileStore } from '@dommaker/studio-shared';
+import type { WorkUnitSnapshot } from './persistence-types.js';
 import type { WuVerifyOutcome } from '../../core/wu-verification.js';
 import type { WorkUnitData } from './workunit-crud.js';
 import type { WorkUnitMetadata } from './workunit.types.js';
@@ -41,6 +42,15 @@ export interface WorkUnitMessagePort {
   listByWorkUnitId(input: {
     fileStore: FileStore; workUnitId: string; channelId?: string; before?: Date; limit?: number;
   }): Promise<{ data: WorkUnitMessageRecord[]; total: number }>;
+  getMessageById(input: {
+    fileStore: FileStore; messageId: string; channelId?: string;
+  }): Promise<{
+    channelId: string;
+    message: { content: string; workUnitId: string | null };
+  } | null>;
+  findAnchorMessage(input: {
+    fileStore: FileStore; workUnitId: string; channelId: string;
+  }): Promise<{ id: string } | null>;
   linkWorkUnit(input: { fileStore: FileStore; messageId: string; workUnitId: string; channelId: string }): Promise<unknown>;
   resolveRouting(input: {
     fileStore: FileStore; channelId: string; stage: 'implement'; notConfiguredText: string;
@@ -48,6 +58,9 @@ export interface WorkUnitMessagePort {
     resolution: { profileId: string | null; fallback?: string; profileName?: string };
     notice: string | null;
   }>;
+  thawWorkUnitMessages(input: {
+    fileStore: FileStore; workUnitId: string;
+  }): Promise<{ thawedMessages: number }>;
 }
 
 export interface WorkUnitAuditActor { id: string; type: 'human' | 'agent' }
@@ -62,8 +75,16 @@ export interface WorkUnitAuditRecord {
 }
 export type WorkUnitAuditPort = (entry: WorkUnitAuditRecord) => void;
 
+export interface WorkUnitPmoTarget {
+  projectId: string;
+  branch: string;
+  repo: string | null;
+}
+
 export interface WorkUnitProjectReadPort {
   resolvePmoId(wu: { reqId?: string | null; metadata?: string | null }, fileStore: FileStore): Promise<string | null>;
+  resolvePmoBranch(wu: { reqId?: string | null; metadata?: string | null }, fileStore: FileStore): Promise<WorkUnitPmoTarget | null>;
+  resolveVerificationPolicy?(wu: { reqId?: string | null; metadata?: string | null }, fileStore: FileStore): Promise<unknown>;
   selectProjectSnapshots(projectId: string, fileStore: FileStore, snapshots: WorkUnitSnapshot[]): Promise<WorkUnitSnapshot[]>;
   bindRequirementToProject(reqId: string, project: { name: string; path: string }, fileStore: FileStore): Promise<void>;
 }
@@ -71,25 +92,17 @@ export interface WorkUnitProjectReadPort {
 export interface WorkUnitVerificationPort {
   isCodeWorktreeType(type: string): boolean;
   resolveCommands(wu: WorkUnitData, metadata: WorkUnitMetadata, cwd: string): Promise<{ commands: string[]; source: 'override' | 'convention' }>;
-  run(wu: WorkUnitData, metadata: WorkUnitMetadata, cwd: string, options?: { cwdProvenance: 'merge-target' }): Promise<WuVerifyOutcome>;
+  run(wu: WorkUnitData, metadata: WorkUnitMetadata, cwd: string, options?: { cwdProvenance?: 'merge-target'; requiredChecks?: import('../../core/host-execution-policy.js').HostCheckName[] }): Promise<WuVerifyOutcome>;
 }
 
-export interface WorkUnitPlanRulingItem { question: string; action: 'accept' | 'reopen'; conclusion?: string }
-export interface WorkUnitPlanDirectionPick { choice: string; note?: string }
 export interface WorkUnitReviewPort {
   dispatchReviewNow(workUnitId: string): Promise<{ id: string }>;
   validatePlanConfirm(workUnit: WorkUnitData, tasks: NonNullable<WorkUnitMetadata['analysisTaskDetails']>): Promise<unknown>;
   isPlanTaskLegError(error: unknown): boolean;
-  validateRulingItems(raw: unknown): WorkUnitPlanRulingItem[];
-  applyPlanRuling(workUnitId: string, items: WorkUnitPlanRulingItem[], fileStore: FileStore): Promise<WorkUnitData>;
-  isPlanRulingError(error: unknown): boolean;
-  validateDirectionPick(raw: unknown, directions: NonNullable<WorkUnitMetadata['planDirections']>): WorkUnitPlanDirectionPick;
-  applyPlanDirection(workUnitId: string, pick: WorkUnitPlanDirectionPick, fileStore: FileStore): Promise<WorkUnitData>;
-  isPlanDirectionError(error: unknown): boolean;
 }
 
 export interface WorkUnitExecutionPort {
-  run(prompt: string, options: { systemPrompt: string; cwd: string; gitCommonDir?: string; eventSource: 'merge-conflict-resolution' }): Promise<{ output: string; durationMs: number }>;
+  run(prompt: string, options: { systemPrompt: string; cwd: string; gitCommonDir?: string; eventSource: 'merge-conflict-resolution'; sandboxProfile?: 'conflict-resolution' }): Promise<{ output: string; durationMs: number }>;
 }
 
 export interface WorkUnitReadPort {
@@ -104,6 +117,40 @@ export interface WorkUnitAlertPort {
   >): void;
 }
 
+/** WorkUnit caller-owned 局部投影；禁止 import Agents（含 type-only）。 */
+export interface WorkUnitAgentProfile {
+  id: string;
+  name: string;
+  acceptedTypes?: string[];
+}
+
+export interface WorkUnitAgentProfileReadPort {
+  get(id: string): Promise<WorkUnitAgentProfile | null>;
+  list(filter?: { status?: string }): Promise<WorkUnitAgentProfile[]>;
+}
+
+export interface WorkUnitAgentState {
+  roleId: string;
+  startedAt: string;
+  pid?: number;
+}
+
+export interface WorkUnitAgentStateReadPort {
+  get(id: string): Promise<WorkUnitAgentState | null>;
+}
+
+/** WorkUnit caller-owned 频道局部投影；禁止 import Channels（含 type-only）。 */
+export interface WorkUnitChannel {
+  id: string;
+  name: string;
+  members: string;
+}
+
+export interface WorkUnitChannelConfigPort {
+  get(id: string): Promise<WorkUnitChannel | null>;
+  list(filter?: { name?: string; type?: string; excludeArchived?: boolean }): Promise<WorkUnitChannel[]>;
+}
+
 export interface WorkUnitPorts {
   message: WorkUnitMessagePort;
   audit: WorkUnitAuditPort;
@@ -113,6 +160,9 @@ export interface WorkUnitPorts {
   execution: WorkUnitExecutionPort;
   read: WorkUnitReadPort;
   alert: WorkUnitAlertPort;
+  agentProfiles: WorkUnitAgentProfileReadPort;
+  agentStates: WorkUnitAgentStateReadPort;
+  channel: WorkUnitChannelConfigPort;
 }
 
 const ports: Partial<WorkUnitPorts> = {};

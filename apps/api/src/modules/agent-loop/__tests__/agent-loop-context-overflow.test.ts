@@ -10,6 +10,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { getChannelConfigStore, initStore } from '../../../core/store.js';
 import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
 import type { AgentTask } from '@dommaker/studio-agent';
 
@@ -31,7 +32,6 @@ vi.mock('../../knowledge/knowledge-service', () => {
   };
   return {
     knowledgeService,
-    knowledgePorts: { consume: knowledgeService, produce: knowledgeService, track: knowledgeService },
   };
 });
 
@@ -79,12 +79,12 @@ describe('#96: CLI 上下文溢出纯反应式策略', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-loop-overflow-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
     wuService = new WorkUnitService(fileStore);
     channelId = `ch-overflow-${Date.now()}`;
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: channelId, name: '#overflow-test', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     });
@@ -130,7 +130,8 @@ describe('#96: CLI 上下文溢出纯反应式策略', () => {
     expect(taskAt(1).prompt).toContain('完成数据层');
     expect(step.action).toBe('progress');
     expect(step.metadataUpdates?.sessionCount).toBe(2);
-    expect(step.metadataUpdates?.sessionSummary).toContain('实现登录功能');
+    expect(step.metadataUpdates).not.toHaveProperty('sessionSummary');
+    expect(step.sessionSummary).toContain('实现登录功能');
   });
 
   it('新建会话（首步后）溢出 → 同样落盘摘要并重试一次', async () => {
@@ -145,8 +146,19 @@ describe('#96: CLI 上下文溢出纯反应式策略', () => {
     expect(mockExecuteLightweight).toHaveBeenCalledTimes(2);
     expect(step.action).toBe('progress');
     expect(step.metadataUpdates?.sessionCount).toBe(2);
-    expect(typeof step.metadataUpdates?.sessionSummary).toBe('string');
+    expect(step.metadataUpdates).not.toHaveProperty('sessionSummary');
+    expect(typeof step.sessionSummary).toBe('string');
     expect(taskAt(1).prompt).toContain('## 会话摘要（上下文溢出）');
+  });
+
+  it('溢出终止步 fire-and-forget 事件在数据目录清理后不产生未处理拒绝', async () => {
+    const wu = await setupWorkUnit({ sessionId: 'sess-overflow', sessionCount: 1 });
+    mockExecuteLightweight.mockResolvedValue({ ...OVERFLOW_FAILURE });
+
+    const step = await (agentLoop).agentStep({ workUnit: wu });
+    expect(step.action).toBe('need_input');
+    fs.rmSync(path.join(testDir, 'workunits', 'runs', wu.id), { recursive: true, force: true });
+    await new Promise(resolve => setTimeout(resolve, 30));
   });
 
   it('溢出重试仍失败 → NEED_INPUT（接线冒烟；簿记重置/摘要保留/记账细节见 loop/__tests__/step-retry-policy 直测）', async () => {
@@ -178,7 +190,7 @@ describe('#96: CLI 上下文溢出纯反应式策略', () => {
     expect(mockExecuteLightweight).toHaveBeenCalledTimes(1);
     expect(step.action).toBe('need_input');
     expect(step.summary).toContain('会话重建已达上限');
-    expect(typeof step.metadataUpdates?.sessionSummary).toBe('string');
+    expect(typeof step.sessionSummary).toBe('string');
     expect(step.metadataUpdates).not.toHaveProperty('sessionCount');
   });
 
@@ -193,6 +205,7 @@ describe('#96: CLI 上下文溢出纯反应式策略', () => {
     expect(mockExecuteLightweight).toHaveBeenCalledTimes(1);
     expect(step.action).toBe('failed');
     expect(step.metadataUpdates).not.toHaveProperty('sessionSummary');
+    expect(step.sessionSummary).toBeUndefined();
   });
 
   it('#95 收口：续用降级（会话不存在）且会话配额已满 → 直接 NEED_INPUT，不再绕过 MAX 起新会话', async () => {

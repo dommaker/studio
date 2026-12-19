@@ -1,11 +1,9 @@
 /**
- * knowledge-measure — Measure 能力实现（flywheel metrics / health / audit / accuracy）
+ * knowledge-measure — Measure 能力实现（flywheel metrics / health / audit）
  *
  * 自 knowledge-service.ts 整块抽出（#669 刀2，纯代码移动不改行为）：
- * KnowledgeService.getFlywheelMetrics / getHealthReport / getAuditReport /
- * getAnalystAccuracy / getStats 的实现体（实算内核本就在 knowledge-metrics.ts，
- * 本模块是 store/事件流数据装配层）。
- * 模块级函数（不占 KnowledgeService prototype 方法数，knowledge-service.test.ts 锁定 33），
+ * KnowledgeService.getFlywheelMetrics / getHealthReport / getAuditReport / getStats
+ * 的实现体（实算内核本就在 knowledge-metrics.ts，本模块是 store/事件流数据装配层）。
  * 门面方法为薄封装。
  */
 
@@ -18,9 +16,8 @@ import {
   computeAuditStorePartition,
   deriveOutcomeTrend,
   buildAuditFindings,
-  unavailableAnalystAccuracyReport,
 } from './knowledge-metrics.js';
-import type { FlywheelMetrics, HealthReport, AuditReport, AccuracyReport } from './knowledge-metrics.js';
+import type { FlywheelMetrics, HealthReport, AuditReport } from './knowledge-metrics.js';
 import type { KnowledgeServiceDeps } from './knowledge-types.js';
 
 export async function getFlywheelMetricsImpl(deps: KnowledgeServiceDeps, opts?: { eventsFile?: string; windowDays?: number }): Promise<FlywheelMetrics> {
@@ -31,7 +28,7 @@ export async function getFlywheelMetricsImpl(deps: KnowledgeServiceDeps, opts?: 
     const { quality, freshness } = computeFlywheelStoreMetrics(entries);
 
     // R1: hitRate / improvement 从 outcome 事件实算（断点 A 修复，此前硬编码 0）
-    // 模块级纯函数（不依赖 this），保持 KnowledgeService 公共方法面不变
+    // 模块级纯函数；createKnowledgeService 保持原公共方法签名。
     const outcomeMetrics = await computeOutcomeMetrics(opts);
 
     return { quality, freshness, timestamp, ...outcomeMetrics };
@@ -94,14 +91,6 @@ export async function getAuditReportImpl(deps: KnowledgeServiceDeps, opts?: { ev
   };
 }
 
-/**
- * M1 诚实实现：系统中不存在 analyst 预测 vs 实际结果的结构化数据源。
- * recordAnalystAccuracy() 把数据写成 data/trends/ 的 markdown 文本，且生产代码无任何调用方
- * （仅 @deprecated KnowledgeBus 壳与测试引用）——没有可计算的输入，返回不可用标记而非假空 stub。
- */
-export async function getAnalystAccuracyImpl(_deps: KnowledgeServiceDeps): Promise<AccuracyReport> {
-  return unavailableAnalystAccuracyReport();
-}
 
 /**
  * 知识统计概览 — absorbed from KnowledgeBus.getStats()

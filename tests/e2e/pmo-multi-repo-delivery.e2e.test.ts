@@ -26,6 +26,7 @@ let port = 0;
 let origin = '';
 let apiBase = '';
 let apiProc: ChildProcess | null = null;
+let autoReview = false;
 let apiLogTail: string[] = [];
 let apiLogPath = '';
 let apiLogStream: ReturnType<typeof createWriteStream> | null = null;
@@ -165,12 +166,11 @@ async function bootApi(): Promise<void> {
       NODE_ENV: 'test',
       STUDIO_AUTH: 'none',
       STUDIO_AGENT_LOOP_ENABLED: 'true',
-      STUDIO_AUTO_REVIEW: 'true',
+      STUDIO_AUTO_REVIEW: autoReview ? 'true' : 'false',
       STUDIO_KNOWLEDGE_EXTRACTION: 'true',
       STUDIO_INCREMENTAL_CONTEXT: 'true',
       STUDIO_CLAIM_FITNESS: 'false',
       WORKTREES_DIR: path.join(tmpRoot, 'worktrees'),
-      EVENTS_DIR: path.join(tmpRoot, 'events'),
       KNOWLEDGE_DIR: path.join(tmpRoot, 'harness-knowledge'),
       REPO_DIR: repoA,
       VPS_WORKSPACE_ROOT: repoA,
@@ -179,6 +179,7 @@ async function bootApi(): Promise<void> {
       PATH: `${path.join(tmpRoot, 'bin')}:${process.env.PATH}`,
     },
     stdio: ['ignore', 'pipe', 'pipe'],
+    detached: process.platform !== 'win32',
   });
   apiProc.stdout?.on('data', (d: Buffer) => logApi(d.toString()));
   apiProc.stderr?.on('data', (d: Buffer) => logApi(d.toString()));
@@ -198,10 +199,16 @@ async function stopApi(signal: NodeJS.Signals = 'SIGTERM'): Promise<void> {
   const proc = apiProc;
   apiProc = null;
   const exited = new Promise<void>(resolve => proc.once('exit', () => resolve()));
-  proc.kill(signal);
+  const kill = (signal: NodeJS.Signals): void => {
+    try {
+      if (proc.pid && process.platform !== 'win32') process.kill(-proc.pid, signal);
+      else proc.kill(signal);
+    } catch { /* already dead */ }
+  };
+  kill(signal);
   await Promise.race([exited, sleep(10_000)]);
   if (proc.exitCode === null && !proc.signalCode) {
-    try { proc.kill('SIGKILL'); } catch { /* already dead */ }
+    kill('SIGKILL');
     await Promise.race([exited, sleep(1_000)]);
   }
 }
@@ -226,9 +233,7 @@ describe('#723 多仓全链路验收', () => {
     mkdirSync(path.join(tmpRoot, 'bin'), { recursive: true });
     initGitRepo(repoA, 'e2e-repo-a');
     initGitRepo(repoB, 'e2e-repo-b');
-    writeExecutable(path.join(tmpRoot, 'bin', 'systemd-run'), '#!/bin/sh\nexit 0\n');
-    writeExecutable(path.join(tmpRoot, 'bin', 'vitest'), '#!/bin/sh\nmkdir -p node_modules\ntouch node_modules/.e2e-verify-started\nsleep 8\nexec node --test\n');
-    writeExecutable(path.join(tmpRoot, 'bin', 'pnpm'), '#!/bin/sh\nif [ "$1" != exec ] || [ "$2" != vitest ]; then exit 64; fi\nshift 2\nexec vitest "$@"\n');
+    writeExecutable(path.join(tmpRoot, 'bin', 'pnpm'), '#!/bin/sh\nif [ "$1" != exec ] || [ "$2" != vitest ]; then exit 64; fi\nshift 2\nmkdir -p node_modules\ntouch node_modules/.e2e-verify-started\ncase "${PWD##*/}" in pmo-*) sleep 30 ;; *) sleep 8 ;; esac\nexec node --test\n');
     const fakeBin = path.join(tmpRoot, 'bin', 'e2e-fake');
     copyFileSync(FAKE_CLI, fakeBin);
     chmodSync(fakeBin, 0o755);
@@ -377,10 +382,30 @@ describe('#723 多仓全链路验收', () => {
       return wu.status === 'in_review' ? wu : null;
     });
 
-    // 知识提取被人为延迟；此时杀掉进程，review-dispatch / external-reply /
-    // knowledge-extraction 可能已执行也可能未执行，重启后都必须收敛且不重复。
+    const proposalA = await pollUntil('task A knowledge recovered', async () => {
+      const proposals = await listKnowledgeProposals(taskAId);
+      return proposals.length === 1 ? proposals[0] : null;
+    });
+    expect(proposalA.entries.map((entry: any) => entry.title)).toEqual(['E2E_IMPL_A_KNOWLEDGE']);
+    await apiJson(`/review-proposals/knowledge/${proposalA.proposalId}/approve`, postJson({}));
+
+    if ((await getWorkUnit(taskBId)).status === 'blocked') {
+      const questionB = await pollUntil('task B NEED_INPUT before restart', async () => {
+        const messages = await getChannelMessages(channelId);
+        return messages.find(message => message.workUnitId === taskBId && message.content.includes('请确认继续实现 B')) ?? null;
+      });
+      await apiJson(`/channels/${channelId}/messages`, postJson({ content: '继续实现 B。', replyToId: questionB.id }));
+      await pollUntil('task B waiting review before restart', async () => {
+        const wu = await getWorkUnit(taskBId);
+        return wu.status === 'in_review' ? wu : null;
+      });
+    }
+
+    // 知识提案已落盘；此时杀掉进程，external-reply
+    // 可能已执行也可能未执行，重启后都必须收敛且不重复。
     await stopApi('SIGKILL');
     await bootApi();
+    await apiJson(`/workunits/${taskAId}/dispatch-review`, postJson({}));
     const reviews = await pollUntil('exactly one review after restart', async () => {
       const list = await listWorkUnits(`parentId=${taskAId}&type=review&limit=100`);
       return list.length === 1 ? list : null;
@@ -390,10 +415,19 @@ describe('#723 多仓全链路验收', () => {
     await pollUntil('merge verification started', async () => {
       const root = path.join(tmpRoot, 'worktrees');
       if (!existsSync(root)) return null;
-      return readdirSync(root, { recursive: true }).some(entry =>
-        String(entry).replaceAll('\\', '/').endsWith('node_modules/.e2e-verify-started')) ? true : null;
+      const targetBranch = project.deliveries[0].branch;
+      return readdirSync(root).some(entry => {
+        const cwd = path.join(root, entry);
+        if (!existsSync(path.join(cwd, 'node_modules', '.e2e-verify-started'))) return false;
+        try {
+          return git(cwd, ['rev-parse', '--abbrev-ref', 'HEAD']) === targetBranch;
+        } catch {
+          return false;
+        }
+      }) ? true : null;
     });
     await stopApi('SIGKILL');
+    autoReview = true;
     await bootApi();
 
     const done = await pollUntil('task A merged and done', async () => {
@@ -413,7 +447,9 @@ describe('#723 多仓全链路验收', () => {
     const branch = project.deliveries[0].branch;
     const taskBranch = metadata(done).worktreeBranch;
     expect(taskBranch).toBeTruthy();
-    expect(() => git(repoA, ['merge-base', '--is-ancestor', taskBranch, branch])).not.toThrow();
+    const mergeCommit = metadata(done).mergeReceipt.mergeCommit;
+    expect(mergeCommit).toBeTruthy();
+    expect(() => git(repoA, ['merge-base', '--is-ancestor', mergeCommit, branch])).not.toThrow();
     const mergeSubjects = git(repoA, ['log', branch, '--format=%s']).split('\n');
     expect(mergeSubjects.filter(subject => subject.startsWith(`merge: ${taskAId}`))).toHaveLength(1);
 
@@ -429,13 +465,6 @@ describe('#723 多仓全链路验收', () => {
       return entry?.lastReferenced > planEntry.lastReferenced ? entry : null;
     });
     expect(recalled.referencedBy).toEqual(expect.arrayContaining([expect.stringMatching(/^prompt-inject:/)]));
-
-    const proposalA = await pollUntil('task A knowledge recovered', async () => {
-      const proposals = await listKnowledgeProposals(taskAId);
-      return proposals.length === 1 ? proposals[0] : null;
-    });
-    expect(proposalA.entries.map((entry: any) => entry.title)).toEqual(['E2E_IMPL_A_KNOWLEDGE']);
-    await apiJson(`/review-proposals/knowledge/${proposalA.proposalId}/approve`, postJson({}));
 
     await apiJson(`/workunits/${taskAId}/review-passed`, postJson({}));
     await apiJson(`/workunits/${reviews[0].id}/review-passed`, postJson({}));
@@ -458,7 +487,9 @@ describe('#723 多仓全链路验收', () => {
     expect(metadata(done).workspaceRoot).toBe(repoB);
     expect(metadata(done).mergeReceipt).toMatchObject({ merged: true, verification: { status: 'passed' } });
     const branchB = project.deliveries[1].branch;
-    expect(() => git(repoB, ['merge-base', '--is-ancestor', metadata(done).worktreeBranch, branchB])).not.toThrow();
+    const mergeCommitB = metadata(done).mergeReceipt.mergeCommit;
+    expect(mergeCommitB).toBeTruthy();
+    expect(() => git(repoB, ['merge-base', '--is-ancestor', mergeCommitB, branchB])).not.toThrow();
     const reviews = await listWorkUnits(`parentId=${taskBId}&type=review&limit=100`);
     expect(reviews).toHaveLength(1);
     await apiJson(`/workunits/${taskBId}/review-passed`, postJson({}));

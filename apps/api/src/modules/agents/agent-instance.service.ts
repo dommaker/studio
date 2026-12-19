@@ -2,7 +2,7 @@
  * AgentInstance Service — RuntimeInstance 生命周期 + 实例态聚合查询
  *
  * AS-026: AC-1 CRUD API
- * Storage: FileStore (迁移步骤 3)
+ * Storage: AgentStore（RuntimeState）+ FileStore（WorkUnit，待 Phase 2 归域）
  *
  * terminate 编排（unclaim + blockForManualRelease）有两个生产调用方：
  * agent-instance.routes（管理端强制停止）与 instance-timeout-scan（心跳超时回收）。
@@ -11,9 +11,12 @@
  * instance-timeout-scan 的 AGENT_TIMEOUT_MS 与之同源。
  */
 
-import { FileStore, type RuntimeStateData } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
+import type { RuntimeStateData } from './persistence-types.js';
+import type { AgentStore } from './persistence.js';
+import type { AgentStateReadPort } from './agent-read-ports.js';
 import { WorkUnitService } from '../workunit/index.js';
-import { getStore } from '../../core/store.js';
+import { getAgentStore, getStore } from '../../core/store.js';
 
 
 const VALID_STATUSES = ['idle', 'active', 'terminated'] as const;
@@ -38,12 +41,12 @@ export interface RoleInstanceStateSummary {
  * 调用方（agent-profile list）不再自己全量扫描、自己复制 5min 阈值。
  */
 export async function summarizeRoleStates(
-  fileStore: FileStore,
+  states: Pick<AgentStore, 'listStates'> | Pick<AgentStateReadPort, 'list'>,
   roleIds: string[],
 ): Promise<RoleInstanceStateSummary> {
   const onlineThreshold = Date.now() - INSTANCE_ALIVE_TIMEOUT_MS;
   const wanted = new Set(roleIds);
-  const allStates = await fileStore.listStates();
+  const allStates = 'list' in states ? await states.list() : await states.listStates();
 
   const onlineRoleIds = new Set<string>();
   const latestErrorByRole = new Map<string, RoleInstanceError>();
@@ -84,11 +87,13 @@ export interface UpdateInstanceInput {
 
 export class AgentInstanceService {
   private fileStore: FileStore;
+  private agentStore: AgentStore;
   private workUnitService: WorkUnitService;
 
-  constructor(fileStore?: FileStore) {
+  constructor(fileStore?: FileStore, agentStore: AgentStore = getAgentStore()) {
     this.fileStore = fileStore ?? getStore();
-    this.workUnitService = new WorkUnitService(this.fileStore);
+    this.agentStore = agentStore;
+    this.workUnitService = new WorkUnitService();
   }
 
   async create(input: CreateInstanceInput): Promise<RuntimeStateData> {
@@ -104,12 +109,12 @@ export class AgentInstanceService {
       lastHeartbeat: null,
       metadata: input.metadata ?? null,
     };
-    await this.fileStore.createState(data.id, data);
+    await this.agentStore.createState(data.id, data);
     return data;
   }
 
   async getById(id: string): Promise<RuntimeStateData | null> {
-    return this.fileStore.getState(id);
+    return this.agentStore.getState(id);
   }
 
   async list(options?: { status?: string; page?: number; limit?: number }): Promise<{
@@ -117,7 +122,7 @@ export class AgentInstanceService {
     total: number;
   }> {
     const { status, page = 1, limit = 20 } = options ?? {};
-    let states = await this.fileStore.listStates();
+    let states = await this.agentStore.listStates();
 
     if (status) {
       states = states.filter(s => s.status === status);
@@ -142,7 +147,7 @@ export class AgentInstanceService {
    * WU 侧操作为 best-effort（WU 缺失/读写失败不阻断实例终止）。
    */
   async terminate(id: string): Promise<RuntimeStateData> {
-    const instance = await this.fileStore.getState(id);
+    const instance = await this.agentStore.getState(id);
     if (!instance) throw new Error('Instance not found');
 
     // Unclaim current WorkUnit if any, then block it for manual handling (best-effort)
@@ -154,13 +159,13 @@ export class AgentInstanceService {
     }
 
     const now = new Date().toISOString();
-    await this.fileStore.updateState(id, {
+    await this.agentStore.updateState(id, {
       status: 'terminated',
       terminatedAt: now,
       currentWorkUnitId: null,
     });
 
-    const updated = await this.fileStore.getState(id);
+    const updated = await this.agentStore.getState(id);
     if (!updated) throw new Error('Instance not found after update');
     return updated;
   }
@@ -176,8 +181,8 @@ export class AgentInstanceService {
     if (input.sessionId !== undefined) patch.sessionId = input.sessionId;
     if (input.metadata !== undefined) patch.metadata = input.metadata;
 
-    await this.fileStore.updateState(id, patch);
-    const updated = await this.fileStore.getState(id);
+    await this.agentStore.updateState(id, patch);
+    const updated = await this.agentStore.getState(id);
     if (!updated) throw new Error(`Instance not found: ${id}`);
     return updated;
   }

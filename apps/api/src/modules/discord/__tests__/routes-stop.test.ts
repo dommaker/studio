@@ -7,9 +7,10 @@ import express from 'express';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
-const { mockAgentRunnerStop, mockGetIndex } = vi.hoisted(() => ({
+const { mockAgentRunnerStop, mockGetIndex, mockClose } = vi.hoisted(() => ({
   mockAgentRunnerStop: vi.fn(),
   mockGetIndex: vi.fn(),
+  mockClose: vi.fn(),
 }));
 
 vi.mock('@dommaker/studio-agent', () => ({
@@ -32,6 +33,15 @@ vi.mock('@dommaker/studio-shared', async (importOriginal) => {
   return { ...orig, FileStore: MockFileStore };
 });
 
+vi.mock('../../workunit/index.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../workunit/index.js')>(),
+  WorkUnitService: vi.fn(function () { return { close: mockClose }; }),
+  workUnitSnapshotReader: async () => ({
+    list: mockGetIndex,
+    listCurrent: vi.fn().mockResolvedValue([]),
+  }),
+}));
+
 vi.mock('../../../daemon/studio-daemon.js', () => ({
   daemon: { getStatus: () => [], stop: vi.fn(), start: vi.fn() },
 }));
@@ -40,6 +50,7 @@ vi.mock('../../../daemon/studio-daemon.js', () => ({
 const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
 const publicKeyHex = publicKey.export({ format: 'der', type: 'spki' }).subarray(-32).toString('hex');
 process.env.DISCORD_PUBLIC_KEY = publicKeyHex;
+process.env.DISCORD_ALLOWED_CHANNEL_IDS = 'private-channel';
 
 import discordRoutes from '../routes.js';
 
@@ -65,6 +76,7 @@ function stopCommand(executionId: string) {
   return {
     id: `interaction-stop-${executionId}`,
     type: 2, // APPLICATION_COMMAND
+    channel_id: 'private-channel',
     data: {
       name: 'studio',
       options: [{ name: 'stop', options: [{ name: 'execution_id', value: executionId }] }],

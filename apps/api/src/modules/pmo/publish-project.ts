@@ -1,8 +1,8 @@
 /** PMO 发布用例：频道消息 + plan WorkUnit + 项目激活的唯一编排入口。 */
-import { PLAN_TASK_CONTRACT, type MandatePrincipal } from '@dommaker/studio-shared';
+import { PLAN_TASK_CONTRACT } from '@dommaker/studio-shared';
 import { logger } from '../../utils/logger.js';
 import { getChannelMessageService, resolveOrNotice } from '../channels/index.js';
-import { WorkUnitService } from '../workunit/index.js';
+import { WorkUnitService, type MandatePrincipal } from '../workunit/index.js';
 import { getStore } from '../../core/store.js';
 import { resolveDeliveries } from './model.js';
 import { projectRepository } from './project-repository.js';

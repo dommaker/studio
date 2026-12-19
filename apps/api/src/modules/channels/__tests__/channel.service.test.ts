@@ -20,7 +20,8 @@ vi.mock('../../../middleware/api-cache.js', async (importActual) => {
 });
 
 import { clearCache } from '../../../middleware/api-cache.js';
-import { ChannelService, ChannelError, validateDefaultWorkspaceId } from '../channel.service.js';
+import { ChannelService, ChannelError } from '../channel.service.js';
+import { getAgentStore, getChannelConfigStore, initStore } from '../../../core/store.js';
 
 const clearCacheMock = vi.mocked(clearCache);
 
@@ -28,7 +29,7 @@ let fileStore: FileStore;
 let service: ChannelService;
 
 beforeEach(() => {
-  fileStore = new FileStore();
+  fileStore = initStore(process.env.STUDIO_DATA_DIR);
   service = new ChannelService(fileStore);
   clearCacheMock.mockClear();
 });
@@ -36,9 +37,9 @@ beforeEach(() => {
 async function seedChannel(suffix: string, extra?: Partial<{ name: string; members: string }>): Promise<string> {
   const id = `ch-svc-${suffix}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
   const now = new Date().toISOString();
-  await fileStore.createChannel({
+  await getChannelConfigStore().create({
     id, name: extra?.name ?? `#svc-${suffix}`, type: 'rnd',
-    defaultWorkspaceId: null, defaultPath: null,
+     defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null,
     members: extra?.members ?? '[]', createdAt: now, updatedAt: now,
   });
@@ -127,14 +128,14 @@ describe('写路径内部失效缓存', () => {
   it('deleteWithFallback → 删除 + 返回兜底频道 + 失效', async () => {
     // 独立数据根：共享根里有其他用例的 rnd 频道，fallback 拣选前提不成立
     const dir = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'ch-svc-del-'));
-    const store = new FileStore(dir);
+    const store = initStore(dir);
     const isolated = new ChannelService(store);
     const id = `ch-svc-del-${Date.now()}`;
     const fallbackId = `ch-svc-del-fb-${Date.now()}`;
     const now = new Date().toISOString();
     for (const [cid, name] of [[id, '#svc-del'], [fallbackId, '#svc-del-fallback']] as const) {
-      await store.createChannel({
-        id: cid, name, type: 'rnd', defaultWorkspaceId: null, defaultPath: null,
+      await getChannelConfigStore().create({
+        id: cid, name, type: 'rnd',  defaultPath: null,
         discordChannelId: null, discordWebhookUrl: null, members: '[]', createdAt: now, updatedAt: now,
       });
     }
@@ -148,12 +149,12 @@ describe('写路径内部失效缓存', () => {
 
   it('deleteWithFallback 无其他 rnd 频道 → 自建 #研发 兜底', async () => {
     const dir = fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'ch-svc-alone-'));
-    const store = new FileStore(dir);
+    const store = initStore(dir);
     const isolated = new ChannelService(store);
     const id = `ch-svc-del-alone-${Date.now()}`;
     const now = new Date().toISOString();
-    await store.createChannel({
-      id, name: '#svc-del-alone', type: 'rnd', defaultWorkspaceId: null, defaultPath: null,
+    await getChannelConfigStore().create({
+      id, name: '#svc-del-alone', type: 'rnd',  defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]', createdAt: now, updatedAt: now,
     });
     const result = await isolated.deleteWithFallback(id);
@@ -165,9 +166,9 @@ describe('写路径内部失效缓存', () => {
   it('updateMembers → 合并写回 + 失效', async () => {
     const id = await seedChannel('members');
     // updateMembers 校验 add 的 profile 存在性——先确保 agent-a 存在
-    if (!(await fileStore.getProfile('agent-a'))) {
+    if (!(await getAgentStore().getProfile('agent-a'))) {
       const now = new Date().toISOString();
-      await fileStore.createProfile({ id: 'agent-a', name: 'agent-a', description: null, channels: '[]', status: 'active', createdAt: now, updatedAt: now });
+      await getAgentStore().createProfile({ id: 'agent-a', name: 'agent-a', description: null, channels: '[]', status: 'active', createdAt: now, updatedAt: now });
     }
     const members = await service.updateMembers(id, { add: ['agent-a'] });
     expect(members).toEqual(['agent-a']);
@@ -179,19 +180,5 @@ describe('写路径内部失效缓存', () => {
     expect(err).toBeInstanceOf(ChannelError);
     expect((err as ChannelError).status).toBe(404);
     expect((err as ChannelError).message).toBe('Channel ch-gone not found');
-  });
-});
-
-describe('validateDefaultWorkspaceId（自 routes 搬入）', () => {
-  it("'' / null / 非字符串 → null（清除默认工程）", async () => {
-    expect((await validateDefaultWorkspaceId('')).value).toBeNull();
-    expect((await validateDefaultWorkspaceId(null)).value).toBeNull();
-    expect((await validateDefaultWorkspaceId(123)).value).toBeNull();
-  });
-
-  it('未注册 workspace → ok:false 含 id', async () => {
-    const result = await validateDefaultWorkspaceId('ws-never-registered-532');
-    expect(result.ok).toBe(false);
-    expect(result.error).toContain('ws-never-registered-532');
   });
 });

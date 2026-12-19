@@ -20,7 +20,6 @@ import { SpecApproveDialog } from '../pmo/SpecApproveDialog';
 import { buildAnalysisConfirmPrefill, buildDecisionConfirmPrefill, buildSpecConfirmPrefill } from '../../utils/mapUtils';
 import { createGateWriter, type GateUpdateSink } from '../../utils/gateWriter';
 import { errorMessage } from '../../utils/errorMessage';
-import { parseWuMeta } from '../../utils/wuMeta';
 import { toast } from '../../utils/toast';
 import { Modal } from '../ui';
 
@@ -38,11 +37,10 @@ export function WuGateActions({ wu, onUpdated, autoApprove = false }: WuGateActi
   const [showApproveModal, setShowApproveModal] = useState(false);
   const [showRejectModal, setShowRejectModal] = useState(false);
   const [rejectReason, setRejectReason] = useState('');
-  // F6 派生（铁律：needsHuman 判断一律过 deriveDisplayState，不自行读 attestations）
-  const derived = deriveDisplayState({ status: wu.status, metadata: wu.metadata });
+  // F6 派生（铁律：needsHuman 判断一律过 deriveDisplayState，typed approval/delivery 读模型）
+  const derived = deriveDisplayState({ status: wu.status, approval: wu.approval, delivery: wu.delivery });
   const mergeInFlight = derived.delivery === 'merge-queued' || derived.delivery === 'merge-running';
-  const meta = parseWuMeta<{ worktreePath?: unknown }>(wu.metadata);
-  const codeWorktree = ['task', 'bug', 'feature', 'refactor'].includes(wu.type) && typeof meta.worktreePath === 'string' && meta.worktreePath.length > 0;
+  const codeWorktree = ['task', 'bug', 'feature', 'refactor'].includes(wu.type) && wu.execution?.hasWorktree === true;
   // #545：写路径唯一正本（API 调用 + store 双写 + onUpdated 回调全在 gateWriter）
   const gateWriter = createGateWriter(onUpdated);
 
@@ -167,7 +165,7 @@ export function WuGateActions({ wu, onUpdated, autoApprove = false }: WuGateActi
 
       {showApproveModal && (wu.type === 'analysis' || wu.type === 'plan') && (
         <AnalysisApproveDialog
-          prefill={buildAnalysisConfirmPrefill(wu.metadata)}
+          prefill={buildAnalysisConfirmPrefill(wu.analysis)}
           channelId={wu.channelId}
           confirmKind={wu.type === 'plan' ? 'plan' : 'analysis'}
           onConfirm={async (confirm, assigneeId) => {
@@ -184,7 +182,7 @@ export function WuGateActions({ wu, onUpdated, autoApprove = false }: WuGateActi
       {showApproveModal && wu.type === 'decision' && (
         <DecisionApproveDialog
           question={(wu.scope ?? '').split('\n')[0] ?? ''}
-          suggestion={buildDecisionConfirmPrefill(wu.metadata)}
+          suggestion={buildDecisionConfirmPrefill(wu.analysis)}
           onConfirm={async confirm => {
             await run(() => gateWriter.reviewPassed(wu.id, undefined, undefined, confirm));
             toast.success(approveFollowUp()); // #468
@@ -197,7 +195,7 @@ export function WuGateActions({ wu, onUpdated, autoApprove = false }: WuGateActi
 
       {showApproveModal && wu.type === 'spec' && (
         <SpecApproveDialog
-          prefill={buildSpecConfirmPrefill(wu.metadata)}
+          prefill={buildSpecConfirmPrefill(wu.analysis)}
           onConfirm={async confirm => {
             await run(() => gateWriter.reviewPassed(wu.id, undefined, undefined, confirm));
             toast.success(approveFollowUp()); // #468

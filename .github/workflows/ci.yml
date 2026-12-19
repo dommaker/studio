@@ -24,6 +24,14 @@ jobs:
           node-version: '22'
       - name: Enable the packageManager-pinned pnpm
         run: corepack enable
+      # runner 镜像的 AppArmor 强制 bwrap//&unpriv_bwrap profile，拒绝 capability setuid/setgid →
+      # 沙箱内 setpriv 降权 setresuid/setgroups EPERM（attr/current 实测 enforce；本机旧版 apparmor 无此 profile）。
+      # 本仓沙箱自持安全语义（root 起、mounts/egress 自管）。-R 裸名被按文件名解析（实测 File not found），
+      # 用空 profile 定义按名移除（parser 从 stdin 提取 profile 名执行删除）。
+      - name: Unload runner bwrap AppArmor profile
+        run: |
+          printf 'profile bwrap { }\nprofile unpriv_bwrap { }\n' | sudo apparmor_parser -R || true
+          sudo aa-status 2>&1 | grep -i bwrap || true
       - run: pnpm install --frozen-lockfile
       # 生产依赖 high/critical 漏洞门；使用带公告数据的官方 registry，fail fast。
       - name: Security (dependency audit)
@@ -45,24 +53,28 @@ jobs:
       # 确定性断言（同 lockfile 同代码 size 稳定），进日常 CI 不拖慢（毫秒级）；超预算即红。
       - name: Bundle budget gate
         run: pnpm perf:bundle
-      - run: pnpm test
+      # retrieval-eval 测试直连真实 rg（recordRgCalls 用 which rg 断言），runner 镜像不带 ripgrep → 环境性失败。
+      # bubblewrap 是验证沙箱的 namespace 载体，runner 镜像不保证预装，一并装上。
+      - name: Install ripgrep + sandbox deps (bubblewrap)
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ripgrep bubblewrap
+      # 验证沙箱要求 root（agent-sandbox assertSupported uid==0）；开发/生产均为 root 环境。
+      # runner 用户非 root → Delivery 合并后验证 unavailable → WU 按设计停 in_review，M5 全组环境性失败。
+      # sudo 对齐生产。sudo 按 secure_path 解析命令，pnpm 在 hostedtoolcache 里找不到，
+      # 故经 /usr/bin/env 显式透传 PATH；HOME 保留 runner 的（node、pnpm、corepack 缓存可复用）。
+      # 验证沙箱拒绝 corepack shim 入口（resolvePnpmEntrypoint 实测 cannot resolve），
+      # 装独立真 pnpm 前置 PATH：非 /usr 前缀会被 mount 进沙箱（/usr 整体 ro-bind 已覆盖）。
+      - name: Install standalone pnpm (verification sandbox rejects corepack shim)
+        run: sudo npm install -g --prefix /opt/pnpm-global pnpm@11.19.0
+      - name: Test (root; verification sandbox requires uid 0)
+        run: sudo --preserve-env=HOME,SKIP_E2E_SERVER,CI,GITHUB_TOKEN env "PATH=/opt/pnpm-global/bin:$PATH" pnpm test
       # 顺序约束：本步骤必须在 pnpm test 之后串行执行（不可提前或并行）。
       # 历史原因：旧版 sync-docs 在 AGENTS.md 写入知识库条数（harness ≤0.16.5），测试写知识库导致计数抖动误报；
       # 0.16.6 起条数已移除、测试也已隔离，但保留串行作为防御（2026-07-27 治理共识，见 docs/plans/2026-07-27-agents-md-skill-governance.md）。
       # 步骤内顺序：sync-docs 必须在 check 之前——≥0.16.8 的 sync-docs 会主动剔除 CAPABILITIES.md 幽灵条目（含 basename 碰撞），
       # 先 sync 自愈再 check，最后 --check 验证收敛；check 若跑在 sync 前，幽灵会先撞 check，自愈永远轮不到（2026-08-08）。
       - name: Governance
-        run: npx harness sync-docs --agents && npx harness check && npx harness sync-docs --check --agents
+        run: pnpm exec harness sync-docs --gate --agents && pnpm exec harness check && pnpm exec harness sync-docs --check --agents
       # required_dirs 漂移门（#694）：清单由 scripts/gen-required-dirs.mjs 自动发现生成，
       # 新增模块/包未重跑生成器即红。
       - name: Gate on stale required_dirs
         run: node scripts/gen-required-dirs.mjs --check
-      # 仓库级漏登门（harness#120 方案 A）：上一步 sync-docs 写入会给缺登记自动补行但不回提，
-      # --check 因此永远查不到漏登。写入后 CAPABILITIES.md 有 diff = HEAD 文档过期，据此失败；
-      # diff 新增行即缺登记文件名单。自愈顺序不变（写入仍在校验之前，2026-08-08 结论不回退）。
-      - name: Gate on stale CAPABILITIES.md
-        run: |
-          if ! git diff --exit-code CAPABILITIES.md; then
-            echo "::error::CAPABILITIES.md 已过期：上方 diff 的新增/删除行即未同步的登记变更。请本地跑 npx harness sync-docs 并提交结果。"
-            exit 1
-          fi

@@ -67,9 +67,10 @@ import {
   summarizeEvidence,
   partitionSnapshotsByLeg,
   buildReqProjectMap,
+  matchWuToLeg,
   type EvidenceWuInput,
 } from './evidence-summary.js';
-import { parseWuMetadata } from '../workunit/index.js';
+import { parseSnapshotMetadata, projectSnapshotMetadata, workUnitSnapshotReader } from '../workunit/index.js';
 import { parseSpecTasks } from './spec-materialization.js';
 import { postProjectMilestone } from './delivery-notify.js';
 import { createKeyedEnqueue } from './keyed-enqueue.js';
@@ -225,10 +226,10 @@ async function resourceMemo(projectId: string, fileStore?: FileStore): Promise<P
   const reqService = new RequirementService(fs);
   const requirements = await reqService.list();
   reqProjectByStore.set(storeKey(fs), buildReqProjectMap(requirements));
-  const index = await fs.getIndex();
+  const index = await (await workUnitSnapshotReader()).list();
   const wus = new Map<string, EvidenceWuInput>();
   for (const s of selectProjectSnapshots(projectId, requirements, index)) {
-    wus.set(s.id, { id: s.id, status: s.status, type: s.type, metadata: s.metadata });
+    wus.set(s.id, { id: s.id, status: s.status, type: s.type, metadata: projectSnapshotMetadata(s) });
     wuProject.set(s.id, projectId);
   }
   const memo: ProjectRollupMemo = { wus, cold: false };
@@ -307,7 +308,7 @@ export function derivationPending(project: ProjectData, snapshots: EvidenceWuInp
   if (project.map && !project.map.specSpawnedAt && project.map.fog.some(f => !!f.wuId)) return true;
   return snapshots.some(s => {
     if (!TERMINAL_WORKUNIT_STATUSES.includes(s.status)) return false;
-    const meta = parseWuMetadata(s.metadata);
+    const meta = parseSnapshotMetadata(s);
     // ② analysis/plan 接力/开图未处理（analysis-handoff 对 done 恒落哨兵；#471 起 plan 同口径）
     if ((s.type === 'analysis' || s.type === 'plan') && !meta.analysisTasksSpawnedAt) return true;
     // ③ spec 交稿物化未处理。#463 起 spec-materialization 哨兵改「无 TASK 行不落档」：
@@ -364,7 +365,8 @@ async function doSyncProjectProgress(projectId: string, fileStore: FileStore | u
   }
 
   if (done === snapshots.length) {
-    const summary = summarizeEvidence(snapshots);
+    // #768：单腿项目按当前腿分支复核 receipt 目标（branch 为空 = 无当前腿信息，回落任务记录校验）
+    const summary = summarizeEvidence(snapshots, () => legs[0]?.branch, project.verificationPolicy);
     if (summary.deliverable) {
       // 证据齐 → completed（skipValidation 系统汇总直写，自动带 completedAt 与 progress=100）
       await projectService.updateStatus(projectId, PROJECT_STATUS.COMPLETED, true);
@@ -438,7 +440,10 @@ async function doSyncMultiLegProgress(
     if (leg.status === LEG_STATUS.DELIVERED || snaps.length === 0) return leg;
     let next = leg.status;
     if (snaps.every(isTerminalWu)) {
-      next = summarizeEvidence(snaps).deliverable ? LEG_STATUS.COMPLETED : LEG_STATUS.IN_REVIEW;
+      // #768：本腿命中 WU 按当前腿分支复核 receipt 目标；公共 WU 回落任务记录校验
+      next = summarizeEvidence(snaps, wu => matchWuToLeg(projectSnapshotMetadata(wu), leg) ? leg.branch : undefined, project.verificationPolicy).deliverable
+        ? LEG_STATUS.COMPLETED
+        : LEG_STATUS.IN_REVIEW;
     } else {
       // 有在途即 active——含 completed/in_review 回退（#115：派生物化/人工补单会让
       // 已完结腿出现在途 WU，腿状态随真实工作量回摆；delivered 终态已在上面提前 return）

@@ -19,7 +19,7 @@ import * as os from 'node:os';
 import express from 'express';
 import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { FileStore } from '@dommaker/studio-shared';
+import { getChannelConfigStore, initStore } from '../../../core/store.js';
 
 const { mockDeriveCurrentPmo, mockGetVocabulary } = vi.hoisted(() => ({
   mockDeriveCurrentPmo: vi.fn(async () => null),
@@ -52,11 +52,11 @@ beforeAll(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-derived-routes-'));
   prevDataDir = process.env.STUDIO_DATA_DIR;
   process.env.STUDIO_DATA_DIR = tmpDir;
-  const fileStore = new FileStore(tmpDir);
+  initStore(tmpDir);
   const now = new Date().toISOString();
-  await fileStore.createChannel({
+  await getChannelConfigStore().create({
     id: CH, name: '#derived-cache', type: 'rnd',
-    defaultWorkspaceId: null, defaultPath: null,
+     defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null,
     members: '[]', createdAt: now, updatedAt: now,
   });

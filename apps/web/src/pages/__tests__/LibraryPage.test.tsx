@@ -85,6 +85,14 @@ describe('LibraryPage（#155 T5 阅览室）', () => {
     expect(await screen.findByText('规格甲')).toBeTruthy();
   });
 
+  it('显式勾选「含历史归档」后带 includeArchived 重新拉取', async () => {
+    renderPage();
+
+    fireEvent.click(screen.getByRole('checkbox', { name: '含历史归档' }));
+
+    await waitFor(() => expect(mockLibraryList).toHaveBeenCalledWith({ includeArchived: true }));
+  });
+
   it('legacy 文档打「遗产」徽标并展示 PMO 号', async () => {
     renderPage();
 

@@ -45,7 +45,6 @@ const channelRow: Channel = {
   id: 'ch-1',
   name: '#研发',
   type: 'rnd',
-  defaultWorkspaceId: null,
   defaultPath: null,
   discordChannelId: null,
   discordWebhookUrl: null,
@@ -78,6 +77,10 @@ describe('channelSchema', () => {
     const { members: _m, ...noMembers } = channelRow;
     expect(channelSchema.safeParse(noMembers).success).toBe(false);
     expect(channelSchema.safeParse({ ...channelRow, defaultPath: undefined }).success).toBe(false);
+  });
+
+  it('#759：不再声明 defaultWorkspaceId', () => {
+    expect(channelSchema.shape).not.toHaveProperty('defaultWorkspaceId');
   });
 });
 
@@ -128,8 +131,7 @@ describe('请求 schema', () => {
       .toEqual({ plan: 'p-1', review: null });
     expect(updateChannelBodySchema.safeParse({ defaultPath: 123 }).success).toBe(false);
     expect(updateChannelBodySchema.parse({ defaultPath: null }).defaultPath).toBeNull();
-    // defaultWorkspaceId 保持 z.unknown：'' / null / 非字符串的归一在 validateDefaultWorkspaceId（旧行为不变）
-    expect(updateChannelBodySchema.parse({ defaultWorkspaceId: '' }).defaultWorkspaceId).toBe('');
+    expect(updateChannelBodySchema.shape).not.toHaveProperty('defaultWorkspaceId');
   });
 
   it('members body：add/remove 为字符串数组（非数组 → 400 收紧，旧代码会把字符串摊开成字符）', () => {

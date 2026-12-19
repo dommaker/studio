@@ -29,14 +29,14 @@ import {
 import { AgentProfileService, listRolePresets, type CreateAgentProfileInput, type UpdateAgentProfileInput } from './agent-profile.service.js';
 import { parsePagination } from '../../utils/pagination.js';
 import { defineRoute, HttpError, paginated, makePagination } from '../../core/http.js';
-import { getStore } from '../../core/store.js';
+import { getAgentStore, getStore } from '../../core/store.js';
 import { createLazyService } from '../../utils/services.js';
 
 
 // P2-e 鉴权声明式统一：open（GET 读）/ write（registry 挂 authNotGuest）拆 router，路由内不再挂鉴权。
 const openRoutes = Router();
 const writeRoutes = Router();
-const getService = createLazyService(() => new AgentProfileService(getStore()));
+const getService = createLazyService(() => new AgentProfileService(getStore(), getAgentStore()));
 
 /** GET / — list AgentProfiles */
 openRoutes.get('/', defineRoute({ query: agentProfileListQuerySchema, response: agentProfileListResponseSchema }, async (req, _res, { query }) => {

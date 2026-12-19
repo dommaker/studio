@@ -30,6 +30,7 @@ import { parseMessageMeta } from '../../utils/message-meta.js';
 import { getErrorMessage } from '../../utils/errors.js';
 import type { Suggestion } from './auditor-rules.js';
 import { logger } from '@dommaker/studio-shared/node';
+import { channelMessageReadPort } from '../../core/channel-message-read-port.js';
 
 /** 审核闭环：提案卡投放的目标频道（同旧 pushConfirmationCards / 正本 card.ts 口径） */
 const SYSTEM_CHANNEL_NAME = '#系统';
@@ -63,11 +64,11 @@ function renderAuditorCard(p: AuditorReviewProposal): { content: string; cardDat
  * 消费方：executeAuditorApproval（原卡链接）+ pushConfirmationCards 通知 link 消息粒度（#439）。
  */
 export async function findAuditorCardMessageId(
-  fileStore: FileStore,
+  _fileStore: FileStore,
   channelId: string,
   proposalId: string,
 ): Promise<string | null> {
-  const cardMessage = (await fileStore.queryMessages(channelId)).find(m => {
+  const cardMessage = (await (await channelMessageReadPort()).queryMessages(channelId)).find(m => {
     const cardData = parseMessageMeta(m.meta).cardData as { proposalId?: unknown } | undefined;
     return cardData?.proposalId === proposalId;
   });
@@ -87,7 +88,7 @@ async function executeAuditorApproval(
   p: ReviewProposalRecord<AuditorReviewProposal>,
 ): Promise<ApproveOutcome> {
   try {
-    const channel = (await fileStore.listChannels({ name: SYSTEM_CHANNEL_NAME }))[0] ?? null;
+    const channel = (await (await (await import('../../core/channel-config-read-port.js')).channelConfigReadPort()).list({ name: SYSTEM_CHANNEL_NAME }))[0] ?? null;
     if (!channel) return { status: 'aborted', error: 'system-channel-missing' };
 
     // 反查卡消息（取原卡链接用）；查不到不阻断（见 docstring 根因说明）
@@ -107,13 +108,12 @@ async function executeAuditorApproval(
     const scopeSource = detailLines.map(l => l.replace(/^- \[[^\]]*\]\s*/, '')).join('；');
 
     const { WorkUnitService } = await import('../workunit/index.js');
-    const workUnit = await new WorkUnitService(fileStore).create({
+    const workUnit = await new WorkUnitService().create({
       scope: `审计建议：${scopeSource}`.slice(0, 500),
       channelId: channel.id,
       type: 'task',
       status: 'unassigned',
       assigneeId: undefined,
-      workspaceId: channel.defaultWorkspaceId ?? null,
       metadata: {
         creationMode: 'card-decision',
         ...(cardMessageId ? { originalMessageId: cardMessageId } : {}),

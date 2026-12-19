@@ -5,12 +5,11 @@
   "scripts": {
     "dev": "STUDIO_HOME=${STUDIO_HOME:-$HOME/.studio-dev} tsx watch src/index.ts",
     "build": "tsc",
-    "start": "node dist/index.js",
     "test": "vitest run",
     "test:watch": "vitest"
   },
   "dependencies": {
-    "@dommaker/harness": "^4.0.2",
+    "@dommaker/harness": "6.0.0",
     "@dommaker/studio-agent": "workspace:*",
     "@dommaker/studio-contract": "workspace:*",
     "@dommaker/studio-shared": "workspace:*",

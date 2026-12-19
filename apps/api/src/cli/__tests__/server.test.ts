@@ -2,14 +2,13 @@
  * server.ts 单元测试（T3 拆分新增，pre-commit TDD 门禁）。
  *
  * 覆盖服务管理域的离线安全路径：
- * - studioDb：固定输出 FileStore 提示；
  * - studioStop：端口无监听时输出 "No server found"（PORT/VITE_PORT 指向
  *   未占用端口，确保不会误杀本机真实进程）；
- * - studioStatus：API 不可达时输出 not reachable 并提前返回；
+ * - studioStatus：API 不可达时提前返回；在线时只探测现存端点；
  * - checkPrerequisites：冒烟（不抛错；scanAllProviders 已 mock 隔离真机扫描，见 #577）。
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { checkPrerequisites, studioDb, studioStatus, studioStop } from '../server.js';
+import { checkPrerequisites, studioStatus, studioStop } from '../server.js';
 
 // #577：mock scanAllProviders 隔离真机全量扫描——#573 挂注册表扫描、#574 挂模型探测
 // （kimi ~4s / opencode ~7s）后真扫描在复审环境实测 43-55s，两次上调超时（#565 → 30s）
@@ -40,17 +39,11 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   if (prevPort === undefined) delete process.env.PORT;
   else process.env.PORT = prevPort;
   if (prevVitePort === undefined) delete process.env.VITE_PORT;
   else process.env.VITE_PORT = prevVitePort;
-});
-
-describe('studioDb', () => {
-  it('输出 FileStore 提示', async () => {
-    await studioDb();
-    expect(logs.join('\n')).toContain('DB commands removed — all data is stored in ~/.studio/ via FileStore.');
-  });
 });
 
 describe('studioStop', () => {
@@ -73,6 +66,31 @@ describe('studioStatus', () => {
     expect(out).toContain('  Start with: studio up');
     // 提前返回：不输出后续检查段
     expect(out).not.toContain('Channels:');
+  });
+
+  it('在线时只请求 health 与 channels 等现存检查，不探测死端点', async () => {
+    process.env.PORT = '19114';
+    const fetchMock = vi.fn(async (input: string | URL | Request) => {
+      const url = String(input);
+      if (url.endsWith('/health')) {
+        return new Response(JSON.stringify({ status: 'ok' }), { status: 200 });
+      }
+      if (url.endsWith('/channels')) {
+        return new Response(JSON.stringify({ data: [] }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ error: 'not found' }), { status: 404 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await studioStatus();
+
+    const urls = fetchMock.mock.calls.map(([input]) => String(input));
+    expect(urls).toEqual([
+      'http://localhost:19114/api/v1/health',
+      'http://localhost:19114/api/v1/channels',
+    ]);
+    expect(logs.join('\n')).not.toContain('Agents:');
+    expect(logs.join('\n')).not.toContain('Routing:');
   });
 });
 

@@ -4,7 +4,7 @@
  * 验证 CLI 共享助手：
  * - extractConfigFlag：--config 旗标抽取（有值 / 无值 / 无旗标）；
  * - ensureDir：递归创建目录；
- * - getCompanyId / getToken：基于 ~/.studio 文件读取与降级路径。
+ * - getCompanyId：基于 ~/.studio 文件读取与降级路径。
  * HOME 指向临时目录隔离（os.homedir 在 POSIX 下读取 $HOME）。
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
@@ -83,18 +83,5 @@ describe('getCompanyId', () => {
   it('company.json 非法 JSON 时返回空串', () => {
     fs.writeFileSync(path.join(tmpHome, '.studio', 'company.json'), '{broken');
     expect(shared.getCompanyId()).toBe('');
-  });
-});
-
-describe('getToken', () => {
-  it('无 session-token 文件时返回空串', async () => {
-    expect(await shared.getToken()).toBe('');
-  });
-
-  it('读取 .daemon/session-token 并 trim', async () => {
-    const daemonDir = path.join(tmpHome, '.studio', '.daemon');
-    fs.mkdirSync(daemonDir, { recursive: true });
-    fs.writeFileSync(path.join(daemonDir, 'session-token'), ' tok-abc\n');
-    expect(await shared.getToken()).toBe('tok-abc');
   });
 });

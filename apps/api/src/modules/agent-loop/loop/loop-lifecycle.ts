@@ -7,7 +7,9 @@
  * selfTerminateOnHeartbeatFailure（#179 心跳连败自裁）。
  * ARCH-05：实例、存活、订阅与心跳连败状态由本类独占，外部仅见 LifecycleDeps。
  */
-import { eventBus, type RuntimeStateData } from '@dommaker/studio-shared';
+import { eventBus } from '@dommaker/studio-shared';
+import { agentStateReadPort, type RuntimeStateData } from '../../agents/index.js';
+import { agentStateWritePort } from '../agent-state-write-port.js';
 import { logger, resolveProviderDefinition, buildHealthProbeCommand } from '@dommaker/studio-shared/node';
 import { randomUUID } from 'crypto';
 import { execAsync } from '../../../core/exec-async.js';
@@ -70,14 +72,14 @@ export class LoopLifecycle {
         return false;
       }
 
-      const allStates = await deps.fileStore.listStates();
+      const allStates = await (await agentStateReadPort()).list();
 
       // #363：terminated 历史实例的回收已从此处拆除（原 2026-07-30 同角色启动清理），
       // 统一由 instance-timeout-scan 承担（跨角色，每 5min，连带判空删目录闭环）。
 
       // F2: recovery — a successful probe clears previous error states for this role
       for (const s of allStates.filter(s => s.roleId === deps.role.id && s.status === 'error')) {
-        await deps.fileStore.updateState(s.id, {
+        await (await agentStateWritePort()).updateState(s.id, {
           status: 'terminated',
           terminatedAt: new Date().toISOString(),
           lastError: null,
@@ -89,7 +91,7 @@ export class LoopLifecycle {
       const stalePrev = allStates.find(s => s.roleId === deps.role.id && s.status !== 'error' && s.status !== 'terminated' && s.pid && !isProcessAlive(s.pid));
       if (stalePrev) {
         logger.info(`[AgentLoop] Cleaning up stale instance ${stalePrev.id} (PID ${stalePrev.pid})`);
-        await deps.fileStore.updateState(stalePrev.id, { status: 'terminated' }).catch(() => {});
+        await (await agentStateWritePort()).updateState(stalePrev.id, { status: 'terminated' }).catch(() => {});
       }
 
       // 同角色单活实例守卫（2026-07-30 走查修复）：另一进程持有的活实例存在时 standby。
@@ -125,7 +127,7 @@ export class LoopLifecycle {
         metadata: null,
         pid: process.pid,
       };
-      await deps.fileStore.createState(instanceId, state);
+      await (await agentStateWritePort()).createState(instanceId, state);
       this.instance = state;
 
       this.alive = true;
@@ -204,17 +206,18 @@ export class LoopLifecycle {
     }
     deps.wakeIdle?.();
     if (this.instance) {
-      this.terminateWrite = deps.fileStore.updateState(this.instance.id, {
-        status: 'terminated',
-        terminatedAt: new Date().toISOString(),
-      }).catch(err => logger.error(`[AgentLoop] Failed to terminate instance: ${err.message}`));
+      this.terminateWrite = agentStateWritePort()
+        .then(port => port.updateState(this.instance!.id, {
+          status: 'terminated',
+          terminatedAt: new Date().toISOString(),
+        }))
+        .catch(err => logger.error(`[AgentLoop] Failed to terminate instance: ${err.message}`));
     }
   }
 
   /** Wait for the runLoop promise to fully settle (for test cleanup).
    *  #634: 连带等 stop() 的 terminated 落盘写——重挂方据此确认旧实例完全退出 */
   async waitForStop(): Promise<void> {
-    const deps = this.deps;
     if (this.loopPromise) {
       try { await this.loopPromise; } catch { /* loop errors already logged */ }
     }
@@ -230,10 +233,10 @@ export class LoopLifecycle {
     let errorStateId: string | null = null;
     try {
       // Reuse this role's existing error state if any (avoid one record per retry)
-      const allStates = await deps.fileStore.listStates();
+      const allStates = await (await agentStateReadPort()).list();
       const existing = allStates.find(s => s.roleId === deps.role.id && s.status === 'error');
       if (existing) {
-        await deps.fileStore.updateState(existing.id, { lastError: message, lastErrorAt: now });
+        await (await agentStateWritePort()).updateState(existing.id, { lastError: message, lastErrorAt: now });
         errorStateId = existing.id;
       } else {
         const instanceId = randomUUID();
@@ -251,7 +254,7 @@ export class LoopLifecycle {
           lastError: message,
           lastErrorAt: now,
         };
-        await deps.fileStore.createState(instanceId, state);
+        await (await agentStateWritePort()).createState(instanceId, state);
         errorStateId = instanceId;
       }
     } catch (err) {
@@ -322,10 +325,9 @@ export class LoopLifecycle {
    * 返回是否仍存活（调用方据此中止本次迭代，不再开新 step）。
    */
   async updateStateWithHeartbeatWatch(update: Partial<RuntimeStateData>): Promise<boolean> {
-    const deps = this.deps;
     if (!this.instance) return this.alive;
     try {
-      await deps.fileStore.updateState(this.instance.id, update);
+      await (await agentStateWritePort()).updateState(this.instance.id, update);
       this.consecutiveHeartbeatFailures = 0;
     } catch (err) {
       this.consecutiveHeartbeatFailures++;
@@ -367,7 +369,6 @@ export class LoopLifecycle {
    * 空闲 >5min 的实例标记 terminated（内存 loop 仍在跑，监控却显示已终止）。
    */
   async updateIdleState(): Promise<void> {
-    const deps = this.deps;
     if (!this.instance) return;
     const update: { status: string; currentWorkUnitId: null; lastHeartbeat?: string } = {
       status: 'idle',

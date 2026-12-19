@@ -2,8 +2,7 @@
  * trend-data — 趋势数据层（~/.studio/data/trends/ 目录写入）。
  *
  * 从 knowledge-service.ts 抽出（工单 29，纯搬运不改逻辑）。
- * 被 knowledgeService.recordTrend/recordAnalystAccuracy、
- * monitorService.precipitateRouting、signalAggregator.upsertTrend 共用。
+ * 生产消费方是 producers/conversation-extractor。
  */
 
 import * as fs from 'fs';
@@ -14,9 +13,7 @@ const DATA_TRENDS_DIR = studioPath('data', 'trends');
 
 /**
  * 写入趋势数据到 data/trends/ 目录。
- * 替代原 recordTrend 写入 knowledge/ 的行为。
- * 被 knowledgeService.recordTrend/recordAnalystAccuracy、
- * monitorService.precipitateRouting、signalAggregator.upsertTrend 共用。
+ * 生产消费方是 producers/conversation-extractor。
  */
 export function writeTrendData(filename: string, content: string): void {
   fs.mkdirSync(DATA_TRENDS_DIR, { recursive: true });

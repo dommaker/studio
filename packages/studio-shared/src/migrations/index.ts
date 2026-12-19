@@ -15,11 +15,29 @@
  *      备份命名 `.bak-<YYYYMMDD-HHMMSS>`（沿用数据区既有先例）。
  * - 骨架先行：首个迁移 = 空迁移 v0→v1（只写 manifest）；真实迁移随首次布局变更进，
  *   且按契约 §4 与契约修订同 commit 落地。
+ * - M6 最低版本闸门（契约 §5）：正常运行只接受 MIN_SUPPORTED_SCHEMA_VERSION（= 当前版本）；
+ *   兼容断面是「v11 只能显式迁移」——已有旧版本 manifest（schema < 12，无论是否有 WU 数据）
+ *   正常路径一律 fail-closed 拒启并指向显式迁移；仅全新数据区（无 manifest 且无 v11 文件）自动建链。
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { studioDir } from '../config/studio-dir';
+import type { AtomicWriteHooks } from '../file-io';
+import { createFileStoreCore } from '../file-io';
+import { applyV12RunStateMigration, type MigrationHooks } from './v12-run-state';
+import { applyV13BoundedRunStateMigration } from './v13-bounded-run-state';
+import { applyV14ActivityHistoryMigration } from './v14-activity-history';
+import { applyV15AssignmentIdentityMigration } from './v15-assignment-identity';
+import { applyV16AttemptHotDataMigration } from './v16-attempt-hot-data';
+import { applyV17MergeLifecycleMigration } from './v17-merge-lifecycle';
+export { applyV13BoundedRunStateMigration } from './v13-bounded-run-state';
+export { applyV14ActivityHistoryMigration } from './v14-activity-history';
+export { applyV15AssignmentIdentityMigration } from './v15-assignment-identity';
+export { applyV16AttemptHotDataMigration } from './v16-attempt-hot-data';
+export { applyV17MergeLifecycleMigration } from './v17-merge-lifecycle';
+
+export type { MigrationHooks } from './v12-run-state';
 
 export interface DataManifest {
   schemaVersion: number;
@@ -33,7 +51,11 @@ export interface Migration {
   name: string;
   /** 幂等探针：迁移效果已落盘（含中断残留）返回 true，runner 跳过 apply 只抬版本 */
   isApplied(rootDir: string): boolean | Promise<boolean>;
-  apply(rootDir: string): Promise<void>;
+  apply(rootDir: string, context?: MigrationContext): Promise<void>;
+}
+
+export interface MigrationContext {
+  hooks?: MigrationHooks;
 }
 
 export interface MigrationResult {
@@ -89,15 +111,11 @@ export async function readSchemaVersion(rootDir: string): Promise<number> {
   return v;
 }
 
-/** manifest 原子写：临时文件 + rename（可重入性质的正身示范）。 */
-async function writeManifestAtomic(rootDir: string, version: number): Promise<void> {
+/** manifest 原子写：同目录临时文件 + 文件 fsync + rename + 目录 fsync（可重入性质的正身示范）。 */
+async function writeManifestAtomic(rootDir: string, version: number, hooks?: AtomicWriteHooks): Promise<void> {
   const dir = dataDir(rootDir);
-  await fs.promises.mkdir(dir, { recursive: true });
-  const target = manifestPath(rootDir);
-  const tmp = `${target}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}`;
   const manifest: DataManifest = { schemaVersion: version, updatedAt: new Date().toISOString() };
-  await fs.promises.writeFile(tmp, JSON.stringify(manifest, null, 2) + '\n', 'utf-8');
-  await fs.promises.rename(tmp, target);
+  await createFileStoreCore(dir).base.writeJsonAtomic(manifestPath(rootDir), manifest, { hooks });
 }
 
 /** 备份时间戳：.bak-<YYYYMMDD-HHMMSS>（沿用数据区既有备份命名先例，本地时区）。 */
@@ -244,19 +262,130 @@ const v9KnowledgeOutcomes: Migration = {
   apply: async () => {},
 };
 
-/** 迁移链（升序）。真实迁移随首次布局变更进，与契约修订同 commit（契约 §4）。 */
-export const MIGRATIONS: Migration[] = [v1EmptyManifest, v2WebhookReplayLedger, v3WorkUnitCurrentProjection, v4ReadModelProjections, v5DeliveryLegLocks, v6EffectReceipts, v7RoleMemoryMaintenance, v8PmoCandidateReview, v9KnowledgeOutcomes];
+/** #613：检索评测考卷与成绩目录；考卷由维护者提供，成绩首次运行时懒追加。 */
+const v10RetrievalEvals: Migration = {
+  version: 10,
+  name: 'v10-retrieval-evals',
+  isApplied: async (rootDir) => fs.existsSync(path.join(rootDir, 'retrieval-evals')),
+  apply: async (rootDir) => {
+    const dir = path.join(rootDir, 'retrieval-evals');
+    await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
+    await fs.promises.chmod(dir, 0o700);
+  },
+};
 
-export const CURRENT_SCHEMA_VERSION = 9;
+/** #775：检索评测提案、生成记录与考卷锁均懒创建；既有考卷和成绩不重写。 */
+const v11RetrievalEvalProposals: Migration = {
+  version: 11,
+  name: 'v11-retrieval-eval-proposals',
+  isApplied: async (rootDir) => (await readSchemaVersion(rootDir)) >= 11,
+  apply: async () => {},
+};
+
+/** v12（M2）：每个 Run 独立写 runs/<runId>/state.json 并对账通过后才抬版；旧 events/index/current 保留只读。 */
+const v12WorkUnitRunState: Migration = {
+  version: 12,
+  name: 'v12-workunit-run-state',
+  isApplied: async (rootDir) => (await readSchemaVersion(rootDir)) >= 12,
+  apply: async (rootDir, context) => applyV12RunStateMigration(rootDir, context?.hooks),
+};
+
+/** v13（M2）：存量 v12 无界 RunState 拆为有界当前态 + attempts/steps/receipts JSONL，逐项对账后抬版。 */
+const v13BoundedRunState: Migration = {
+  version: 13,
+  name: 'v13-bounded-run-state',
+  isApplied: async (rootDir) => (await readSchemaVersion(rootDir)) >= 13,
+  apply: async (rootDir, context) => applyV13BoundedRunStateMigration(rootDir, context?.hooks),
+};
+
+/** v14（greenfield M1）：已处理 outbox activity 搬入 activities.jsonl 第四类历史水位，逐项对账后抬版。 */
+const v14ActivityHistory: Migration = {
+  version: 14,
+  name: 'v14-activity-history',
+  isApplied: async (rootDir) => (await readSchemaVersion(rootDir)) >= 14,
+  apply: async (rootDir, context) => applyV14ActivityHistoryMigration(rootDir, context?.hooks),
+};
+
+/** v15（greenfield M5-1）：归属字段去双语义显式迁移：按 agents 登记表把旧 assigneeId 映射为角色/实例三字段，冲突或无法判定拒绝抬版。 */
+const v15AssignmentIdentity: Migration = {
+  version: 15,
+  name: 'v15-assignment-identity',
+  isApplied: async (rootDir) => (await readSchemaVersion(rootDir)) >= 15,
+  apply: async (rootDir, context) => applyV15AssignmentIdentityMigration(rootDir, context?.hooks),
+};
+
+/** v16（greenfield M5-2）：当前 Attempt 热数据正本收敛：legacy execution/metadata 的 session/worktree 字段搬到当前 AssignmentRecord，归属不明保留旧键只读回退。 */
+const v16AttemptHotData: Migration = {
+  version: 16,
+  name: 'v16-attempt-hot-data',
+  isApplied: async (rootDir) => (await readSchemaVersion(rootDir)) >= 16,
+  apply: async (rootDir, context) => applyV16AttemptHotDataMigration(rootDir, context?.hooks),
+};
+
+/** v17（greenfield M5-4）：merge 生命周期正本收敛：旧 mergeIntent.state 转成 merge Effect/Receipt，intent 只留交付意图元数据。 */
+const v17MergeLifecycle: Migration = {
+  version: 17,
+  name: 'v17-merge-lifecycle',
+  isApplied: async (rootDir) => (await readSchemaVersion(rootDir)) >= 17,
+  apply: async (rootDir, context) => applyV17MergeLifecycleMigration(rootDir, context?.hooks),
+};
+
+/** 迁移链（升序）。真实迁移随首次布局变更进，与契约修订同 commit（契约 §4）。 */
+export const MIGRATIONS: Migration[] = [v1EmptyManifest, v2WebhookReplayLedger, v3WorkUnitCurrentProjection, v4ReadModelProjections, v5DeliveryLegLocks, v6EffectReceipts, v7RoleMemoryMaintenance, v8PmoCandidateReview, v9KnowledgeOutcomes, v10RetrievalEvals, v11RetrievalEvalProposals, v12WorkUnitRunState, v13BoundedRunState, v14ActivityHistory, v15AssignmentIdentity, v16AttemptHotData, v17MergeLifecycle];
+
+export const CURRENT_SCHEMA_VERSION = 17;
+
+/**
+ * 最低支持数据区版本（M6）：正常运行（启动链）只接受本版本；v11 代数据区
+ * 必须经显式迁移（`studio migrate` / runMigrationsExplicitly）升级——兼容断面是
+ * 「v11 只能显式迁移」：低于本版本且已有旧 manifest 的数据区无论是否有 WU 数据都拒启。
+ */
+export const MIN_SUPPORTED_SCHEMA_VERSION = CURRENT_SCHEMA_VERSION;
+
+/**
+ * 是否含 v11 代 WorkUnit 数据（events.jsonl / index.json / current 投影或 legacy-pending）。
+ * 只用于 M6 最低版本闸门的「无 manifest（v0）」分支：v0 代数据区若有 v11 文件说明不是全新区，
+ * 同样只能走显式迁移；有 manifest 的旧数据区由版本号直接判。注意 current/ 目录本身由 v3 迁移
+ * 对任何数据区都创建，不作为判据；只看其中有内容的投影/pending 文件。
+ */
+async function hasLegacyV11WorkUnitData(rootDir: string): Promise<boolean> {
+  const wuDir = path.join(dataDir(rootDir), 'workunits');
+  const eventsPath = path.join(wuDir, 'events.jsonl');
+  try {
+    if (fs.statSync(eventsPath).size > 0) return true;
+  } catch { /* ENOENT = 无遗产事件流 */ }
+  if (fs.existsSync(path.join(wuDir, 'index.json'))) return true;
+  const currentDir = path.join(wuDir, 'current');
+  if (fs.existsSync(path.join(currentDir, 'legacy-pending.json'))) return true;
+  try {
+    for (const entry of await fs.promises.readdir(currentDir)) {
+      if (entry === 'manifest.json') continue;
+      if (entry.endsWith('.json')) return true;
+    }
+  } catch { /* ENOENT = 无 current 目录 */ }
+  return false;
+}
 
 export interface RunMigrationsOptions {
   /** 测试注入用；缺省 = MIGRATIONS */
   migrations?: Migration[];
+  /** 故障注入钩子：逐 Run state 原子写与 manifest 原子写 */
+  hooks?: MigrationHooks;
+  /**
+   * M6 显式迁移模式：允许含 v11 代数据的数据区升级到最低支持版本。
+   * 仅 `studio migrate` 与迁移测试可开启；正常启动（缺省 false）一律 fail-closed。
+   */
+  allowLegacyUpgrade?: boolean;
 }
 
 /**
  * 迁移 runner：幂等（探针）/ 可重入（逐条原子抬版）/ 失败拒启（先备份，失败抛 MigrationError）。
  * 接入点 = apps/api 启动链 reconcileIndex() 之前。
+ *
+ * M6 最低版本闸门（兼容断面：v11 只能显式迁移）：低于 MIN_SUPPORTED_SCHEMA_VERSION 且
+ * 已有旧版本 manifest 的数据区，正常路径（allowLegacyUpgrade 缺省）一律拒绝启动并指向显式迁移——
+ * 无论是否探测到 v11 WU 数据文件（旧 manifest 本身即「非全新区」判据）；仅无 manifest 且无
+ * v11 文件的全新数据区自动建链。显式路径见 runMigrationsExplicitly。
  */
 export async function runMigrations(
   rootDir: string = studioDir(),
@@ -264,6 +393,19 @@ export async function runMigrations(
 ): Promise<MigrationResult> {
   const chain = (opts.migrations ?? MIGRATIONS).slice().sort((a, b) => a.version - b.version);
   const fromVersion = await readSchemaVersion(rootDir);
+
+  if (!opts.allowLegacyUpgrade && fromVersion < MIN_SUPPORTED_SCHEMA_VERSION) {
+    // 已有旧 manifest（fromVersion > 0）= 存量数据区，v11 只能显式迁移；v0 无 manifest 时
+    // 用 v11 数据文件探针区分「全新区（放行自动建链）」与「无标记的旧区（拒启）」。
+    const legacyArea = fromVersion > 0 || await hasLegacyV11WorkUnitData(rootDir);
+    if (legacyArea) {
+      throw new MigrationError(
+        `[Migration] 数据区 schema 版本 v${fromVersion} 低于最低支持版本 v${MIN_SUPPORTED_SCHEMA_VERSION}（旧版本数据区只能显式迁移升级），拒绝启动。\n`
+        + '请先执行显式迁移：停服后运行 `studio migrate`（迁移前自动备份，逐 Run 迁移并对账）。\n'
+        + '迁移完成后再正常启动；若显式迁移失败，按 MigrationError 中的备份路径与回滚指引还原。',
+      );
+    }
+  }
 
   const applied: string[] = [];
   const skipped: string[] = [];
@@ -283,7 +425,7 @@ export async function runMigrations(
 
   if (todo.length === 0) {
     // 纯探针命中（中断续跑）：把 manifest 抬到探针确认的版本，收尾中断现场
-    if (toVersion > fromVersion) await writeManifestAtomic(rootDir, toVersion);
+    if (toVersion > fromVersion) await writeManifestAtomic(rootDir, toVersion, opts.hooks?.manifest);
     return { fromVersion, toVersion, applied, skipped, backupPaths };
   }
 
@@ -291,8 +433,8 @@ export async function runMigrations(
 
   for (const m of todo) {
     try {
-      await m.apply(rootDir);
-      await writeManifestAtomic(rootDir, m.version);
+      await m.apply(rootDir, { hooks: opts.hooks });
+      await writeManifestAtomic(rootDir, m.version, opts.hooks?.manifest);
     } catch (e) {
       throw new MigrationError(
         `[Migration] 迁移 ${m.name}（v${m.version}）失败，已拒绝启动：${e instanceof Error ? e.message : String(e)}\n`
@@ -306,4 +448,15 @@ export async function runMigrations(
   }
 
   return { fromVersion, toVersion, applied, skipped, backupPaths };
+}
+
+/**
+ * 显式迁移入口（M6，`studio migrate`）：允许含 v11 代数据的数据区升级，
+ * 备份 / 幂等 / 可重入 / 对账 / 失败拒启全套语义与正常 runner 一致。
+ */
+export async function runMigrationsExplicitly(
+  rootDir: string = studioDir(),
+  opts: RunMigrationsOptions = {},
+): Promise<MigrationResult> {
+  return runMigrations(rootDir, { ...opts, allowLegacyUpgrade: true });
 }

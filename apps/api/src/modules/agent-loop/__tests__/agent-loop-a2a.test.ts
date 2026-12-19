@@ -6,7 +6,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { v4 as uuidv4 } from 'uuid';
-import { FileStore, stringifyChannels, type ChannelMessageData, type AgentProfileData } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
+import { stringifyChannels } from '../../../core/persistence/string-array-codec.js';
+import type { ChannelMessageData } from '../../channels/persistence-types.js';
+import type { AgentProfileData } from '../../agents/persistence-types.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
 import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
 
@@ -18,6 +21,10 @@ vi.mock('child_process', () => ({
     if (typeof callback === 'function') callback(null, '', '');
   }),
   execSync: mockExecSync,
+  execFile: vi.fn((_cmd: any, _args: any, opts: any, cb: any) => {
+    const callback = typeof opts === 'function' ? opts : cb;
+    if (typeof callback === 'function') callback(null, '', '');
+  }),
 }));
 
 // 决策 7：skill 匹配挪到 step 时后会读真实 skill 库 —— 隔离为不存在目录（manifest 为空），
@@ -43,13 +50,13 @@ vi.mock('../../knowledge/knowledge-service', () => {
   };
   return {
     knowledgeService,
-    knowledgePorts: { consume: knowledgeService, produce: knowledgeService, track: knowledgeService },
   };
 });
 
 import { AgentLoop } from '../agent-loop';
 import { SECTION_QUOTAS } from '../prompt-composer';
 import { parseAgentOutput } from '../agent-loop-parsers';
+import { getAgentStore, getChannelConfigStore, getChannelMessageStore, initStore } from '../../../core/store.js';
 
 function makeProfile(id: string, name: string): AgentProfileData {
   return {
@@ -89,15 +96,15 @@ describe('A2A P1: DELEGATE / complete 守卫 / 新鲜度检查 / 花名册', () 
   beforeEach(async () => {
     vi.clearAllMocks();
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-loop-a2a-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
     wuService = new WorkUnitService(fileStore);
     channelId = `ch-a2a-${Date.now()}`;
     for (const p of [profileA, profileB, profileC]) {
-      await fileStore.createProfile(p);
+      await getAgentStore().createProfile(p);
     }
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: channelId, name: '#a2a-test', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: stringifyChannels([profileA.id, profileB.id, profileC.id]),
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
@@ -118,7 +125,7 @@ describe('A2A P1: DELEGATE / complete 守卫 / 新鲜度检查 / 花名册', () 
     const wu = await wuService.create({
       scope: '实现登录功能', channelId, type: 'task',
       status: 'active', assigneeId: 'instance-a',
-      workspaceId: 'ws-1', reqId: 'REQ-0001',
+      reqId: 'REQ-0001',
       ...(metadata ? { metadata } : {}),
     });
     const anchor: ChannelMessageData = {
@@ -126,7 +133,7 @@ describe('A2A P1: DELEGATE / complete 守卫 / 新鲜度检查 / 花名册', () 
       content: '@AgentA 实现登录功能', replyToId: null, meta: '{}',
       workUnitId: wu.id, createdAt: new Date().toISOString(),
     };
-    await fileStore.appendMessage(channelId, anchor);
+    await getChannelMessageStore().appendMessage(channelId, anchor);
     return (await wuService.getById(wu.id))!;
   }
 
@@ -136,7 +143,7 @@ describe('A2A P1: DELEGATE / complete 守卫 / 新鲜度检查 / 花名册', () 
   }
 
   async function channelMessages(): Promise<ChannelMessageData[]> {
-    return fileStore.queryMessages(channelId);
+    return getChannelMessageStore().queryMessages(channelId);
   }
 
   describe('parseAgentOutput DELEGATE 协议（§4.1 机制 1）', () => {
@@ -186,7 +193,7 @@ describe('A2A P1: DELEGATE / complete 守卫 / 新鲜度检查 / 花名册', () 
         rootId: parent.id, depth: 0, chain: [profileA.id], delegationCount: 1,
       });
 
-      // 子 WU：parentId/assigneeId=profileId/继承 channelId+reqId+workspaceId/unassigned/collab
+      // 子 WU：parentId/assigneeId=profileId/继承 channelId+reqId/unassigned/collab
       const children = (await wuService.list({ parentId: parent.id })).data;
       expect(children).toHaveLength(1);
       const child = children[0];
@@ -194,7 +201,7 @@ describe('A2A P1: DELEGATE / complete 守卫 / 新鲜度检查 / 花名册', () 
       expect(child.status).toBe('unassigned');
       expect(child.channelId).toBe(channelId);
       expect(child.reqId).toBe('REQ-0001');
-      expect(child.workspaceId).toBe('ws-1');
+      expect(child).not.toHaveProperty('workspaceId');
       expect(child.scope).toBe('审查 /repo/studio/src/login.ts 的实现');
       const childMeta = JSON.parse(child.metadata!) as WorkUnitMetadata;
       expect(childMeta.creationMode).toBe('agent-delegate');
@@ -310,12 +317,12 @@ describe('A2A P1: DELEGATE / complete 守卫 / 新鲜度检查 / 花名册', () 
         content, replyToId: null, meta: '{}', workUnitId: wuId,
         createdAt: new Date().toISOString(),
       };
-      await fileStore.appendMessage(channelId, msg);
+      await getChannelMessageStore().appendMessage(channelId, msg);
     }
 
     it('step 期间房间有新消息 → 结果不发帖，注入 pendingReplies，计 1 次拦截', async () => {
       const parent = await setupParent();
-      const v0 = await fileStore.getChannelVersion(channelId);
+      const v0 = await getChannelMessageStore().getChannelVersion(channelId);
       await appendHuman('等一下，需求变了', parent.id);
 
       await loop.recordResult({ workUnit: parent }, {
@@ -335,20 +342,20 @@ describe('A2A P1: DELEGATE / complete 守卫 / 新鲜度检查 / 花名册', () 
       const parent = await setupParent();
 
       // 第 1 次拦截
-      let version = await fileStore.getChannelVersion(channelId);
+      let version = await getChannelMessageStore().getChannelVersion(channelId);
       await appendHuman('新消息 1', parent.id);
       await loop.recordResult({ workUnit: parent }, { action: 'complete', summary: '做完了', channelVersion: version });
       expect((await metaOf(parent.id)).freshnessInterrupts).toBe(1);
 
       // 第 2 次拦截
-      version = await fileStore.getChannelVersion(channelId);
+      version = await getChannelMessageStore().getChannelVersion(channelId);
       await appendHuman('新消息 2', parent.id);
       await loop.recordResult({ workUnit: parent }, { action: 'complete', summary: '做完了', channelVersion: version });
       expect((await metaOf(parent.id)).freshnessInterrupts).toBe(2);
       expect((await wuService.getById(parent.id))!.status).toBe('active');
 
       // 第 3 次：照发 + 注明 + 归零 + 正常状态迁移
-      version = await fileStore.getChannelVersion(channelId);
+      version = await getChannelMessageStore().getChannelVersion(channelId);
       await appendHuman('新消息 3', parent.id);
       await loop.recordResult({ workUnit: parent }, { action: 'complete', summary: '做完了', channelVersion: version });
       expect((await wuService.getById(parent.id))!.status).toBe('in_review');
@@ -361,14 +368,14 @@ describe('A2A P1: DELEGATE / complete 守卫 / 新鲜度检查 / 花名册', () 
 
     it('房间无变化 → 正常发帖；本 agent 自己的消息不算「房间已变」', async () => {
       const parent = await setupParent();
-      const v0 = await fileStore.getChannelVersion(channelId);
+      const v0 = await getChannelMessageStore().getChannelVersion(channelId);
       // 本 loop 自己的 agent 消息（如 delegate 卡片）不触发拦截
       const own: ChannelMessageData = {
         id: uuidv4(), channelId, authorType: 'agent', agentName: 'AgentA',
         content: '@AgentA 委派 @AgentB：分工（深度 1/2）', replyToId: null, meta: '{}',
         workUnitId: parent.id, createdAt: new Date().toISOString(),
       };
-      await fileStore.appendMessage(channelId, own);
+      await getChannelMessageStore().appendMessage(channelId, own);
 
       await loop.recordResult({ workUnit: parent }, { action: 'complete', summary: '做完了', channelVersion: v0 });
 
@@ -424,7 +431,7 @@ describe('A2A P1: DELEGATE / complete 守卫 / 新鲜度检查 / 花名册', () 
     });
 
     it('#699: members 为空 → 无花名册段，不回退到全部 active profile', async () => {
-      await fileStore.updateChannel(channelId, { members: '[]' });
+      await getChannelConfigStore().update(channelId, { members: '[]' });
       const parent = await setupParent();
       await runStep(parent.id);
 

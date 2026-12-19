@@ -10,14 +10,17 @@
  * 心跳本体在 lease-heartbeat.ts（同族模块）。#635：deps 增 heartbeatIntervalMs 测试 seam
  * （生产 undefined = 30s 缺省）；AgentLoop.stop() 不再调 stop()——租约收尾移到 runLoop 退出点。
  */
-import { WorkUnitSnapshotConflictError, type FileStore } from '@dommaker/studio-shared';
-import type { WorkUnitData } from '../workunit/index.js';
+import {
+  WorkUnitSnapshotConflictError,
+  assignmentMatchesInstance,
+  workUnitSnapshotReader,
+  type WorkUnitData,
+} from '../workunit/index.js';
 import { startLeaseHeartbeat } from './lease-heartbeat.js';
 import { getErrorMessage } from '../../utils/errors.js';
 import { logger } from '@dommaker/studio-shared/node';
 
 export interface WuLeaseDeps {
-  fileStore: FileStore;
   /** 持有方实例 id 的实时取值（AgentLoop 的 instance 启动后才存在） */
   getAssigneeId: () => string | null;
   /** 当前在飞 execution id（易主时杀自身进程组用） */
@@ -48,7 +51,7 @@ export class WuLeaseTracker {
     const assigneeId = this.deps.getAssigneeId();
     const claimedAt = wu.claimedAt?.toISOString();
     const assignmentId = expectedAssignmentId ?? wu.execution?.current?.id;
-    if (!assigneeId || !claimedAt || wu.assigneeId !== assigneeId) return;
+    if (!assigneeId || !claimedAt || !assignmentMatchesInstance(wu, assigneeId)) return;
     if (this.lease && this.lease.wuId === wu.id && this.lease.claimedAt === claimedAt
       && this.lease.assignmentId === assignmentId) return;
     this.stop();
@@ -57,7 +60,6 @@ export class WuLeaseTracker {
       claimedAt,
       assignmentId,
       stop: startLeaseHeartbeat({
-        fileStore: this.deps.fileStore,
         wuId: wu.id,
         claimedAt,
         assigneeId,
@@ -83,8 +85,8 @@ export class WuLeaseTracker {
   async stillHolds(wuId: string): Promise<boolean> {
     const assigneeId = this.deps.getAssigneeId();
     if (!this.lease || this.lease.wuId !== wuId || !assigneeId) return true;
-    const snap = (await this.deps.fileStore.getIndex({ id: wuId }))[0];
-    return !!snap && snap.assigneeId === assigneeId && snap.claimedAt === this.lease.claimedAt
+    const snap = (await (await workUnitSnapshotReader()).list({ id: wuId }))[0];
+    return !!snap && assignmentMatchesInstance(snap, assigneeId) && snap.claimedAt === this.lease.claimedAt
       && (this.lease.assignmentId === undefined || snap.currentAssignmentId === this.lease.assignmentId);
   }
 
@@ -124,7 +126,7 @@ export class WuLeaseTracker {
   /** WU 离开 active 或已易主 -> 停租约心跳（recordResult 后调用） */
   async releaseIfForfeited(wuId: string): Promise<void> {
     if (!this.lease || this.lease.wuId !== wuId) return;
-    const snap = (await this.deps.fileStore.getIndex({ id: wuId }))[0];
+    const snap = (await (await workUnitSnapshotReader()).list({ id: wuId }))[0];
     if (!snap || snap.status !== 'active' || !(await this.stillHolds(wuId))) {
       this.stop();
     }

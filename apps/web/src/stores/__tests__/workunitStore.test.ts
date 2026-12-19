@@ -10,8 +10,13 @@ vi.mock('../../api/workunit', () => ({
   },
 }));
 
-import { useWorkUnitStore, WORKUNIT_DETAIL_CACHE_STATS } from '../workunitStore';
+import { useWorkUnitStore, WORKUNIT_DETAIL_CACHE_STATS, WU_LIST_INVALIDATE_DEBOUNCE_MS } from '../workunitStore';
 import { workunitApi } from '../../api/workunit';
+
+// M4：每个用例前清理失效防抖定时器/在途簿记（模块级，不进 zustand state），防跨用例悬挂触发
+beforeEach(() => {
+  useWorkUnitStore.getState().__resetForTests();
+});
 
 // #545：闸门三动作（reviewPassed/reviewRejected/confirmPending）已从 store 删除——
 // 写路径唯一正本为 utils/gateWriter（WuGateActions 直消费），其契约由 gateWriter.test.ts 单点覆盖
@@ -64,8 +69,9 @@ describe('workunitStore loadWorkUnits - pagination.total 解析（#280）', () =
   });
 });
 
-// #318：SSE 负载驱动行更新——status_changed 直替/移除、created 插入，total 近似维护（本地 ±1，
-// 页边界不追齐，靠兜底轮询与重连 refetch 自愈；取舍记录见 docs/plans/2026-08-24-wu-events-payload-consumers.md）
+// #318：SSE 负载驱动行更新——M4 修订：存量行就地直替/移出过滤就移除；created 与未知行
+// 不本地猜插入，成员与 total/allTotal 一律由 invalidateListPage 失效重拉的服务端响应校准
+// （±1 近似已移除；greenfield-opposition-remediation M4）
 describe('workunitStore applyWorkunitEvent — SSE 负载驱动行更新（#318）', () => {
   const row = (id: string, overrides: Record<string, unknown> = {}) =>
     ({ id, scope: `scope-${id}`, type: 'task', status: 'active', metadata: null, ...overrides }) as unknown as import('../../api/workunit').WorkUnit;
@@ -102,26 +108,26 @@ describe('workunitStore applyWorkunitEvent — SSE 负载驱动行更新（#318�
     expect(s.workunits[0].claimable).toBe(false);
   });
 
-  it('行变更后不符 statusFilter -> 移除且 total-1', () => {
+  it('行变更后不符 statusFilter → 就地移除；total 不本地近似（校准交失效重拉）', () => {
     useWorkUnitStore.setState({ statusFilter: 'active', workunits: [row('wu-1'), row('wu-2')], total: 5 });
     useWorkUnitStore.getState().applyWorkunitEvent(row('wu-1', { status: 'done' }), { insertIfMissing: false });
     const s = useWorkUnitStore.getState();
     expect(s.workunits.map(w => w.id)).toEqual(['wu-2']);
-    expect(s.total).toBe(4);
+    expect(s.total).toBe(5); // M4：本地不动计数——由 invalidateListPage 重拉 pagination.total 校准
   });
 
-  it('created -> 新行插入头部且 total+1；status_changed 未知行不插入（防跨页重复）', () => {
+  it('created / 未知行 status_changed → 一律不本地插入（M4 不猜插入位置），成员交失效重拉校准', () => {
     useWorkUnitStore.setState({ workunits: [row('wu-1')], total: 1 });
     useWorkUnitStore.getState().applyWorkunitEvent(row('wu-9'), { insertIfMissing: false });
     expect(useWorkUnitStore.getState().workunits).toHaveLength(1);
     expect(useWorkUnitStore.getState().total).toBe(1);
     useWorkUnitStore.getState().applyWorkunitEvent(row('wu-2'), { insertIfMissing: true });
     const s = useWorkUnitStore.getState();
-    expect(s.workunits.map(w => w.id)).toEqual(['wu-2', 'wu-1']);
-    expect(s.total).toBe(2);
+    expect(s.workunits.map(w => w.id)).toEqual(['wu-1']); // created 也不再插头部
+    expect(s.total).toBe(1);
   });
 
-  it('created 不符 statusFilter / typeFilter 不插入', () => {
+  it('created 不符 statusFilter / typeFilter 同样不插入（成员由失效重拉校准）', () => {
     useWorkUnitStore.setState({ statusFilter: 'active', workunits: [], total: 0 });
     useWorkUnitStore.getState().applyWorkunitEvent(row('wu-1', { status: 'pending' }), { insertIfMissing: true });
     expect(useWorkUnitStore.getState().workunits).toHaveLength(0);
@@ -152,27 +158,63 @@ describe('workunitStore removeWorkunit — workunit:removed 删行（#538）', (
     });
   });
 
-  it('已知行：移除且 total/allTotal 各 -1', () => {
+  it('已知行：即时移除（删除是确定事实）；计数不动，徽标由失效重拉校准', () => {
     useWorkUnitStore.getState().removeWorkunit('wu-1');
     const s = useWorkUnitStore.getState();
     expect(s.workunits.map(w => w.id)).toEqual(['wu-2']);
-    expect(s.total).toBe(1);
-    expect(s.allTotal).toBe(9);
-  });
-
-  it('未知行 / 空 id：no-op（计数不动）', () => {
-    useWorkUnitStore.getState().removeWorkunit('wu-404');
-    useWorkUnitStore.getState().removeWorkunit('');
-    const s = useWorkUnitStore.getState();
-    expect(s.workunits).toHaveLength(2);
-    expect(s.total).toBe(2);
+    expect(s.total).toBe(2); // M4：不再本地 -1 近似
     expect(s.allTotal).toBe(10);
   });
 
-  it('allTotal 未拉取（null）时不编造', () => {
-    useWorkUnitStore.setState({ allTotal: null });
+  it('已打开的 detail 置 notFound 友好态（M4：整页详情即时反映清理）', () => {
+    useWorkUnitStore.setState({
+      detailById: { 'wu-1': { wu: row('wu-1'), notFound: false, error: null } },
+    });
     useWorkUnitStore.getState().removeWorkunit('wu-1');
-    expect(useWorkUnitStore.getState().allTotal).toBeNull();
+    const d = useWorkUnitStore.getState().detailById['wu-1'];
+    expect(d.wu).toBeNull();
+    expect(d.notFound).toBe(true);
+    expect(d.error).toBeNull();
+  });
+
+  it('未知行也失效重拉：被删 WU 位于未加载页时由服务端响应校准 total/allTotal', async () => {
+    useWorkUnitStore.setState({ listOnScreen: true, total: 5 });
+    (workunitApi.list as unknown as ReturnType<typeof vi.fn>).mockImplementation(({ limit }: { limit: number }) =>
+      limit === 1
+        ? Promise.resolve({ data: { data: [], pagination: { total: 9, page: 1, limit: 1, totalPages: 9 } } })
+        : Promise.resolve({
+            data: { data: [row('wu-1')], pagination: { total: 1, page: 1, limit: 20, totalPages: 1 } },
+          }));
+    vi.useFakeTimers();
+    try {
+      useWorkUnitStore.getState().removeWorkunit('wu-404');
+      // 防抖 window 内不发请求，到期后恰重拉一轮
+      expect(workunitApi.list).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(WU_LIST_INVALIDATE_DEBOUNCE_MS);
+      expect(workunitApi.list).toHaveBeenCalledWith(expect.objectContaining({ page: 1, limit: 20 }));
+      const s = useWorkUnitStore.getState();
+      expect(s.workunits.map(w => w.id)).toEqual(['wu-1']);
+      expect(s.total).toBe(1);
+      expect(s.allTotal).toBe(9);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('空 id：no-op（不失效重拉）', async () => {
+    useWorkUnitStore.setState({ listOnScreen: true });
+    vi.useFakeTimers();
+    try {
+      useWorkUnitStore.getState().removeWorkunit('');
+      await vi.advanceTimersByTimeAsync(WU_LIST_INVALIDATE_DEBOUNCE_MS);
+      expect(workunitApi.list).not.toHaveBeenCalled();
+      const s = useWorkUnitStore.getState();
+      expect(s.workunits).toHaveLength(2);
+      expect(s.total).toBe(2);
+      expect(s.allTotal).toBe(10);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -307,37 +349,34 @@ describe('workunitStore 未归属过滤（#405）', () => {
     expect(useWorkUnitStore.getState().unattributedTotal).toBe(42);
   });
 
-  it('unattributedOnly 时 SSE created：有 reqId / 有戳的行不插入，未归属行插入', () => {
+  it('unattributedOnly 时 SSE created：不本地插入（未归属判定归服务端失效重拉校准）', () => {
     useWorkUnitStore.setState({ unattributedOnly: true, workunits: [], total: 0 });
 
     useWorkUnitStore.getState().applyWorkunitEvent(row('wu-a', { reqId: 'REQ-1' }), { insertIfMissing: true });
-    useWorkUnitStore.getState().applyWorkunitEvent(row('wu-b', { metadata: JSON.stringify({ pmoId: 'PMO-1' }) }), { insertIfMissing: true });
-    expect(useWorkUnitStore.getState().workunits).toHaveLength(0);
-
+    useWorkUnitStore.getState().applyWorkunitEvent(row('wu-b', { task: { title: 't', pmoId: 'PMO-1', fogId: null } }), { insertIfMissing: true });
     useWorkUnitStore.getState().applyWorkunitEvent(row('wu-d'), { insertIfMissing: true });
-    const s = useWorkUnitStore.getState();
-    expect(s.workunits.map(w => w.id)).toEqual(['wu-d']);
-    expect(s.total).toBe(1);
+    expect(useWorkUnitStore.getState().workunits).toHaveLength(0);
+    expect(useWorkUnitStore.getState().total).toBe(0);
   });
 
-  it('unattributedOnly 时行变更后获得归属 -> 移除且 total-1', () => {
+  it('unattributedOnly 时行变更后获得归属 → 就地移除；total 不本地近似', () => {
     useWorkUnitStore.setState({ unattributedOnly: true, workunits: [row('wu-1')], total: 5 });
 
     useWorkUnitStore.getState().applyWorkunitEvent(row('wu-1', { reqId: 'REQ-9' }), { insertIfMissing: false });
 
     const s = useWorkUnitStore.getState();
     expect(s.workunits).toHaveLength(0);
-    expect(s.total).toBe(4);
+    expect(s.total).toBe(5); // 校准交失效重拉
   });
 
-  it('unattributedOnly 与 statusFilter 组合（交集语义）', () => {
+  it('unattributedOnly 与 statusFilter 组合：未知行不插入（交集判定归服务端）', () => {
     useWorkUnitStore.setState({ unattributedOnly: true, statusFilter: 'active', workunits: [], total: 0 });
 
     useWorkUnitStore.getState().applyWorkunitEvent(row('wu-1', { status: 'done' }), { insertIfMissing: true });
     expect(useWorkUnitStore.getState().workunits).toHaveLength(0);
 
     useWorkUnitStore.getState().applyWorkunitEvent(row('wu-2', { status: 'active' }), { insertIfMissing: true });
-    expect(useWorkUnitStore.getState().workunits.map(w => w.id)).toEqual(['wu-2']);
+    expect(useWorkUnitStore.getState().workunits).toHaveLength(0);
   });
 
   it('组合过滤下徽标不被交集计数污染（code-review 回归：徽标 = 未归属总数，非 未归属∩状态）', async () => {
@@ -419,26 +458,24 @@ describe('workunitStore 标题搜索（批次 D-2 项4）', () => {
     expect(workunitApi.list).toHaveBeenCalledWith(expect.objectContaining({ q: 'login', page: 2 }));
   });
 
-  it('搜索态下 SSE created：不匹配 q 的行不插入，匹配（大小写不敏感）的插入', () => {
+  it('搜索态下 SSE created：不本地插入（q 匹配判定归服务端失效重拉校准）', () => {
     useWorkUnitStore.setState({ searchQuery: 'login', workunits: [], total: 0 });
 
     useWorkUnitStore.getState().applyWorkunitEvent(row('wu-a', { scope: '实现登录功能' }), { insertIfMissing: true });
-    expect(useWorkUnitStore.getState().workunits).toHaveLength(0);
-
     useWorkUnitStore.getState().applyWorkunitEvent(row('wu-b', { scope: 'Fix Login redirect' }), { insertIfMissing: true });
     const s = useWorkUnitStore.getState();
-    expect(s.workunits.map(w => w.id)).toEqual(['wu-b']);
-    expect(s.total).toBe(1);
+    expect(s.workunits).toHaveLength(0);
+    expect(s.total).toBe(0);
   });
 
-  it('搜索态下行 scope 变更后不再匹配 q -> 移除且 total-1', () => {
+  it('搜索态下行 scope 变更后不再匹配 q → 就地移除；total 不本地近似', () => {
     useWorkUnitStore.setState({ searchQuery: '登录', workunits: [row('wu-1', { scope: '登录功能' })], total: 5 });
 
     useWorkUnitStore.getState().applyWorkunitEvent(row('wu-1', { scope: '登出功能' }), { insertIfMissing: false });
 
     const s = useWorkUnitStore.getState();
     expect(s.workunits).toHaveLength(0);
-    expect(s.total).toBe(4);
+    expect(s.total).toBe(5); // 校准交失效重拉
   });
 
   it('搜索态下未归属徽标不被交集计数污染（同 #405 组合口径）', async () => {
@@ -461,7 +498,8 @@ describe('workunitStore 标题搜索（批次 D-2 项4）', () => {
 });
 
 // 全量总数徽标 allTotal（「总数」chip 专用）：total 是过滤态计数，切 tab 后不得冒充全量——
-// 无过滤 loadWorkUnits 顺带同步；过滤态由 loadAllCount（limit=1）补齐；SSE created 全局 +1
+// 无过滤 loadWorkUnits 顺带同步；过滤态由 loadAllCount（limit=1）补齐；
+// M4：SSE created/removed 不再本地 ±1，徽标由失效重拉的服务端响应统一校准
 describe('workunitStore 全量总数徽标 allTotal', () => {
   const row = (id: string, overrides: Record<string, unknown> = {}) =>
     ({ id, scope: `scope-${id}`, type: 'task', status: 'active', metadata: null, ...overrides }) as unknown as import('../../api/workunit').WorkUnit;
@@ -515,35 +553,188 @@ describe('workunitStore 全量总数徽标 allTotal', () => {
     expect(useWorkUnitStore.getState().allTotal).toBe(47); // 留旧值
   });
 
-  it('SSE created：全局新增 allTotal+1（不符当前过滤也计）；status_changed 移出列表不影响 allTotal', () => {
+  it('M4：SSE created 不本地动 allTotal（null 保持 null，有值保持原值）——校准归失效重拉', () => {
     useWorkUnitStore.setState({ statusFilter: 'active', workunits: [row('wu-1')], total: 5, allTotal: 47 });
 
-    // created 不符过滤：不插入列表，但全局总数仍 +1
     useWorkUnitStore.getState().applyWorkunitEvent(row('wu-9', { status: 'pending' }), { insertIfMissing: true });
-    expect(useWorkUnitStore.getState().workunits).toHaveLength(1);
-    expect(useWorkUnitStore.getState().allTotal).toBe(48);
-
-    // created 符合过滤：插头部 + total/allTotal 各 +1
     useWorkUnitStore.getState().applyWorkunitEvent(row('wu-2'), { insertIfMissing: true });
-    expect(useWorkUnitStore.getState().total).toBe(6);
-    expect(useWorkUnitStore.getState().allTotal).toBe(49);
-
-    // 状态迁移移出过滤集：total-1，allTotal 不变（全局总量未变）
     useWorkUnitStore.getState().applyWorkunitEvent(row('wu-1', { status: 'done' }), { insertIfMissing: false });
     const s = useWorkUnitStore.getState();
-    expect(s.workunits.map(w => w.id)).toEqual(['wu-2']);
+    expect(s.workunits).toHaveLength(0); // wu-1 行已迁移出 active 过滤 → 就地移除；未知行不插入
+    expect(s.allTotal).toBe(47); // 不本地 ±1
     expect(s.total).toBe(5);
-    expect(s.allTotal).toBe(49);
-  });
 
-  it('SSE created 时 allTotal 未拉取（null）保持 null（不凭空造数）', () => {
-    useWorkUnitStore.getState().applyWorkunitEvent(row('wu-1'), { insertIfMissing: true });
-    expect(useWorkUnitStore.getState().allTotal).toBeNull();
+    useWorkUnitStore.setState({ allTotal: null });
+    useWorkUnitStore.getState().applyWorkunitEvent(row('wu-3'), { insertIfMissing: true });
+    expect(useWorkUnitStore.getState().allTotal).toBeNull(); // 不凭空造数
   });
 });
 
+// M4（greenfield-opposition-remediation）：列表成员失效重拉——SSE created/status_changed/removed
+// 可能影响当前查询成员时失效并重拉（trailing 防抖合并事件风暴 + single-flight 收敛在途），
+// total/allTotal/unattributedTotal 一律由服务端响应校准（±1 近似已移除）。
+describe('workunitStore M4 — 列表成员失效重拉（去抖 / single-flight / 服务端校准）', () => {
+  const row = (id: string, overrides: Record<string, unknown> = {}) =>
+    ({ id, scope: `scope-${id}`, type: 'task', status: 'active', metadata: null, ...overrides }) as unknown as import('../../api/workunit').WorkUnit;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    useWorkUnitStore.setState({
+      workunits: [row('wu-1'), row('wu-2')],
+      total: 2,
+      allTotal: 2,
+      page: 1,
+      limit: 20,
+      statusFilter: null,
+      typeFilter: null,
+      unattributedOnly: false,
+      unattributedTotal: null,
+      searchQuery: null,
+      loading: false,
+      error: null,
+      listOnScreen: true,
+    });
+  });
+
+  it('事件风暴 → 500ms trailing 防抖合并为一次重刷；成员与计数全由服务端响应校准', async () => {
+    (workunitApi.list as unknown as ReturnType<typeof vi.fn>).mockImplementation(({ limit }: { limit: number }) =>
+      limit === 1
+        ? Promise.resolve({ data: { data: [], pagination: { total: 42, page: 1, limit: 1, totalPages: 42 } } })
+        : Promise.resolve({
+            data: {
+              data: [row('wu-a'), row('wu-b'), row('wu-c'), row('wu-1')],
+              pagination: { total: 42, page: 1, limit: 20, totalPages: 3 },
+            },
+          }));
+    vi.useFakeTimers();
+    try {
+      // 连发：created ×2 + 未知行 status_changed + 存量行迁移 + removed——合并为一轮
+      useWorkUnitStore.getState().applyWorkunitEvent(row('wu-a'), { insertIfMissing: true });
+      useWorkUnitStore.getState().applyWorkunitEvent(row('wu-b'), { insertIfMissing: true });
+      useWorkUnitStore.getState().applyWorkunitEvent(row('wu-c'), { insertIfMissing: false });
+      useWorkUnitStore.getState().applyWorkunitEvent(row('wu-1', { status: 'done' }), { insertIfMissing: false });
+      useWorkUnitStore.getState().removeWorkunit('wu-2');
+      expect(workunitApi.list).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(WU_LIST_INVALIDATE_DEBOUNCE_MS);
+      // 一轮 = 当前查询页 + 全量徽标 + 未归属徽标（limit=1 ×2）
+      expect(workunitApi.list).toHaveBeenCalledTimes(3);
+      expect(workunitApi.list).toHaveBeenCalledWith(expect.objectContaining({ page: 1, limit: 20 }));
+
+      const s = useWorkUnitStore.getState();
+      // 服务端口径：新建成员 wu-a/b/c 在列、被删的 wu-2 不在列、total/allTotal/unattributedTotal = 42
+      expect(s.workunits.map(w => w.id)).toEqual(['wu-a', 'wu-b', 'wu-c', 'wu-1']);
+      expect(s.total).toBe(42);
+      expect(s.allTotal).toBe(42);
+      expect(s.unattributedTotal).toBe(42);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('single-flight：重刷在途时新失效挂 pending，在途结束后恰补一轮', async () => {
+    let resolveMain: ((v: unknown) => void) | undefined;
+    (workunitApi.list as unknown as ReturnType<typeof vi.fn>).mockImplementation(({ limit }: { limit: number }) =>
+      limit === 1
+        ? Promise.resolve({ data: { data: [], pagination: { total: 7, page: 1, limit: 1, totalPages: 7 } } })
+        : new Promise((r) => { resolveMain = r; }));
+    vi.useFakeTimers();
+    try {
+      useWorkUnitStore.getState().applyWorkunitEvent(row('wu-a'), { insertIfMissing: true });
+      await vi.advanceTimersByTimeAsync(WU_LIST_INVALIDATE_DEBOUNCE_MS);
+      expect(workunitApi.list).toHaveBeenCalledTimes(3); // 一轮在途（主查询挂起，两个徽标查询已解）
+
+      // 在途期间再来事件：single-flight 挂 pending，不并发起新一轮
+      useWorkUnitStore.getState().applyWorkunitEvent(row('wu-b'), { insertIfMissing: true });
+      await vi.advanceTimersByTimeAsync(WU_LIST_INVALIDATE_DEBOUNCE_MS);
+      expect(workunitApi.list).toHaveBeenCalledTimes(3);
+
+      resolveMain!({
+        data: { data: [row('wu-b')], pagination: { total: 7, page: 1, limit: 20, totalPages: 1 } },
+      });
+      await vi.advanceTimersByTimeAsync(0); // pending 补轮发起（主查询再次挂起）
+      expect(workunitApi.list).toHaveBeenCalledTimes(6);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('列表页不在屏（listOnScreen=false）→ 失效整体跳过（进页挂载首拉兜底）', async () => {
+    useWorkUnitStore.setState({ listOnScreen: false });
+    vi.useFakeTimers();
+    try {
+      useWorkUnitStore.getState().applyWorkunitEvent(row('wu-a'), { insertIfMissing: true });
+      useWorkUnitStore.getState().removeWorkunit('wu-1');
+      await vi.advanceTimersByTimeAsync(WU_LIST_INVALIDATE_DEBOUNCE_MS);
+      expect(workunitApi.list).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('存量行就地直替（无成员变化）→ 不失效重拉', async () => {
+    vi.useFakeTimers();
+    try {
+      useWorkUnitStore.getState().applyWorkunitEvent(row('wu-1', { status: 'in_review' }), { insertIfMissing: false });
+      await vi.advanceTimersByTimeAsync(WU_LIST_INVALIDATE_DEBOUNCE_MS);
+      expect(useWorkUnitStore.getState().workunits[0].status).toBe('in_review');
+      expect(workunitApi.list).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('refreshCurrentQuery 整窗重拉：page>1 时按 page 1 + limit×页数拉取，保住已加载行', async () => {
+    useWorkUnitStore.setState({ page: 3, limit: 20, workunits: [], total: 60 });
+    const window = Array.from({ length: 55 }, (_, i) => row(`wu-w${i}`));
+    (workunitApi.list as unknown as ReturnType<typeof vi.fn>).mockResolvedValue({
+      data: { data: window, pagination: { total: 55, page: 1, limit: 60, totalPages: 1 } },
+    });
+    await useWorkUnitStore.getState().refreshCurrentQuery();
+    expect(workunitApi.list).toHaveBeenCalledWith(expect.objectContaining({ page: 1, limit: 60 }));
+    const s = useWorkUnitStore.getState();
+    expect(s.workunits).toHaveLength(55);
+    expect(s.page).toBe(3); // ceil(55/20) = 3：loadMore 从第 4 页续
+    expect(s.total).toBe(55);
+  });
+
+  it('refreshCurrentQuery 已加载窗口 >100：按 100 分块拉全，不丢已翻页行、page 按原 limit 折算', async () => {
+    const all = Array.from({ length: 130 }, (_, i) => row(`wu-p${i + 1}`));
+    useWorkUnitStore.setState({ page: 6, limit: 20, workunits: all.slice(0, 120), total: 130 });
+    const list = workunitApi.list as unknown as ReturnType<typeof vi.fn>;
+    list.mockImplementation(({ page: p, limit: l }: { page: number; limit: number }) => ({
+      data: {
+        data: all.slice((p - 1) * l, p * l),
+        pagination: { total: 130, page: p, limit: l, totalPages: Math.ceil(130 / l) },
+      },
+    }));
+    await useWorkUnitStore.getState().refreshCurrentQuery();
+    const calls = list.mock.calls as Array<[{ page: number; limit: number }]>;
+    expect(calls.map(([args]) => ({ page: args.page, limit: args.limit }))).toEqual([
+      { page: 1, limit: 100 },
+      { page: 2, limit: 100 },
+    ]);
+    const s = useWorkUnitStore.getState();
+    expect(s.workunits).toHaveLength(120);
+    expect(s.workunits[0].id).toBe('wu-p1');
+    expect(s.workunits[119].id).toBe('wu-p120');
+    expect(s.page).toBe(6); // ceil(120/20) = 6：loadMore 从第 7 页续
+    expect(s.total).toBe(130);
+  });
+
+  it('refreshCurrentQuery 失败 → error 置位、loading 复位，原列表不动（下次失效/进页重试）', async () => {
+    (workunitApi.list as unknown as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('boom'));
+    await useWorkUnitStore.getState().refreshCurrentQuery();
+    const s = useWorkUnitStore.getState();
+    expect(s.error).toBe('boom');
+    expect(s.loading).toBe(false);
+    expect(s.workunits.map(w => w.id)).toEqual(['wu-1', 'wu-2']); // 旧数据保留
+  });
+});
+
+
 // #549（B5 收口）：detail slice（byId 快照区）——drawer 打开即 REST 打底（不做 TTL 门禁），
 // status_changed 经 applyWorkunitEvent 就地 upsert；未打开过的 WU 事件 no-op（ADR 决策 2 口径）。
+// M4：整页详情与抽屉同消费这份 detailById（REST 打底 + 全量 SSE 快照一条缝）。
 describe('workunitStore detail slice（#549）', () => {
   const row = (id: string, overrides: Record<string, unknown> = {}) =>
     ({ id, scope: `scope-${id}`, type: 'task', status: 'active', metadata: null, ...overrides }) as unknown as import('../../api/workunit').WorkUnit;

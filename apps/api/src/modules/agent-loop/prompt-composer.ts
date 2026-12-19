@@ -14,17 +14,18 @@
  *     调 composeStepPrompt → 会话管理 → worktree 准备 → 执行与簿记。
  *
  * 可测试性：role/acceptedTypes/fileStore/事件文件路径全部经 deps 注入；
- * knowledgePorts.consume 为模块级窄口直接 import（现有测试以 vi.mock 工厂替换
+ * knowledgeService 为模块级统一入口（现有测试以 vi.mock 工厂替换
  * knowledge barrel，同一模块 ID 解析到同一绝对路径，mock 照常生效）。
  */
 
 import { createHash } from 'node:crypto';
-import { FileStore, type AgentProfileData, type PresentedContextCursor } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
+import type { AgentProfileData } from '../agents/index.js';
 import { estimateTokens } from '@dommaker/harness';
-import { knowledgePorts } from '../knowledge/index.js';
-import { loadRecoveryPacket, postWuSystemMessage } from '../workunit/index.js';
+import { knowledgeService } from '../knowledge/index.js';
+import { currentWorktree, loadRecoveryPacket, postWuSystemMessage, workUnitSnapshotReader } from '../workunit/index.js';
 import { projectReadPort, resolvePmoProjectIdForWU } from '../requirements/index.js';
-import type { WorkUnitData, WorkUnitMetadata } from '../workunit/index.js';
+import type { PresentedContextCursor, ProgressLogEntry, WorkUnitData, WorkUnitMetadata } from '../workunit/index.js';
 import { buildContinuePrompt, buildReplyPrompt } from './agent-loop-parsers.js';
 import { metricsFileStore } from './agent-loop-events.js';
 import { getErrorMessage } from '../../utils/errors.js';
@@ -61,6 +62,8 @@ export interface PromptComposerCtx {
   isNewSession?: boolean;
   /** #714：调用方只在同一真实 CLI session 续用时传入已呈现游标。 */
   presentedCursor?: PresentedContextCursor;
+  /** M5-3：公开进度视图（由 progress-projection 从 StepRecord 派生；prompt 不读旧 metadata.progressLog）。 */
+  progressLog?: readonly ProgressLogEntry[];
 }
 
 /** prompt 组装外部依赖（loop 绑定状态下传；度量事件路径惰性解析，测试可改 env 生效）。 */
@@ -100,10 +103,11 @@ export interface ComposedStepPrompt {
 
 /** #713：评审 diff 在组装时从真实 worktree 读取；失败只保留 base/head 定位，不伪造空 diff。 */
 async function readReviewDiff(metadata: WorkUnitMetadata): Promise<string | null> {
-  const root = metadata.worktreePath ?? metadata.workspaceRoot;
-  const base = metadata.worktreeBaseBranch;
+  const worktree = currentWorktree(metadata);
+  const root = worktree.worktreePath ?? metadata.workspaceRoot;
+  const base = worktree.worktreeBaseBranch;
   if (!root || !base) return null;
-  const head = metadata.worktreeBranch ?? 'HEAD';
+  const head = worktree.worktreeBranch ?? 'HEAD';
   try {
     return await withDirectoryCapability(root, cwd => execFileAsync(
       'git', ['diff', '--no-ext-diff', `${base}...${head}`, '--'],
@@ -293,7 +297,7 @@ export async function composeStepPrompt(
   const companyId = projectId
     ? await projectReadPort().then(port => port.get(projectId)).then(project => project?.companyId).catch(() => null)
     : null;
-  const repo = metadata.worktreeBaseRepo ?? metadata.workspaceRoot ?? wu.projectPath
+  const repo = currentWorktree(metadata).worktreeBaseRepo ?? metadata.workspaceRoot ?? wu.projectPath
     ?? wu.mandate?.repositories[0]?.repo ?? undefined;
   const learningScope = { roleId: deps.role.id, companyId: companyId ?? undefined, projectId: projectId ?? undefined, repo };
 
@@ -307,7 +311,7 @@ export async function composeStepPrompt(
   let injectedKnowledgeIds: string[] = [];
   const knowledge = await runSection('knowledge', async budget => {
     if (!includeSharedKnowledge) return { section: '', tokens: 0, originalTokens: 0 };
-    const injected = await knowledgePorts.consume.injectContext(wu.type, {
+    const injected = await knowledgeService.injectContext(wu.type, {
       tags: [wu.type],
       maxTokens: budget,
       scope: learningScope,
@@ -351,7 +355,7 @@ export async function composeStepPrompt(
   // #711：有 StepRecord 的新会话注入结构化恢复包；旧单保留 #95 前序进展回退。
   const handoff = await runSection('handoff', async budget => {
     const [recovery, diff] = await Promise.all([
-      ctx.isNewSession === true ? loadRecoveryPacket(deps.fileStore, wu) : null,
+      ctx.isNewSession === true ? loadRecoveryPacket(await workUnitSnapshotReader(), wu) : null,
       purpose === 'review' ? readReviewDiff(metadata) : null,
     ]);
     const committedRecovery = recovery && recovery.steps.length > 0 ? recovery : null;
@@ -359,6 +363,7 @@ export async function composeStepPrompt(
       metadata, ctx.isNewSession === true, budget,
       committedRecovery,
       { purpose: committedRecovery && purpose === 'implementation' ? 'recovery' : purpose, wu, diff },
+      ctx.progressLog ?? [],
     );
   });
 

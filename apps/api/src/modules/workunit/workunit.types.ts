@@ -8,12 +8,13 @@
 import { parseAttestations, type WuAttestations } from '@dommaker/studio-shared';
 
 export interface WorkUnitMergeIntent {
+  /** attempt 关联键 / merge Effect 幂等键稳定来源（重试生成新 id 与 `merge:<wuId>:attempt:N`）。 */
   id: string;
-  state: 'queued' | 'running';
   requestedAt: string;
-  startedAt?: string;
   sourceBranch: string;
   targetBranch: string;
+  /** M5：首次 merge 冲突后由 Delivery 在腿锁内确定性 rebase 得到的新来源提交（仅 rebase 重试路径记录）。 */
+  rebasedSourceHead?: string;
 }
 
 export interface WorkUnitMergeReceipt {
@@ -23,10 +24,16 @@ export interface WorkUnitMergeReceipt {
   legacy?: boolean;
   mergedAt?: string;
   mergeCommit?: string;
+  /** M5：实际合入的来源提交；缺省为任务分支 HEAD，确定性 rebase 重试时为 rebasedSourceHead。 */
+  sourceCommit?: string;
   targetBranch: string;
   verification: {
     status: 'not-run' | 'passed' | 'failed' | 'unavailable';
     ran: string[];
+    /** additive 对账明细：缺脚本未执行项 / 环境或配置不可用项 / 不可用原因。旧回执可缺省。 */
+    missing?: string[];
+    unavailable?: string[];
+    reason?: string;
     failure?: { command: string; tail: string };
   };
   failure?: {
@@ -69,26 +76,52 @@ export function hasCompleteMergeReceipt(metadata: unknown): boolean {
     && (parts.verification?.status === 'passed' || parts.verification?.status === 'unavailable');
 }
 
-/** 代码 WU 完成唯一接受口径：完整回执 + passed，或 unavailable + 人工 L3。 */
-export function isAcceptedMergeReceipt(metadata: unknown): boolean {
+/** 代码 WU 完成唯一接受口径：完整回执 + passed（覆盖最低检查集），或 unavailable + 人工 L3（不豁免缺失/失败项）。 */
+export function isAcceptedMergeReceipt(metadata: unknown, requiredChecks?: readonly string[]): boolean {
   const parts = mergeReceiptParts(metadata);
   if (!parts || !hasCompleteMergeReceipt(metadata)) return false;
-  return parts.verification?.status === 'passed'
-    || parseAttestations(parts.meta)?.l3?.verdict === 'approved';
+  const verification = parts.verification!;
+  const ran = Array.isArray(verification.ran) ? verification.ran : [];
+  if (verification.status === 'passed') {
+    return !requiredChecks || requiredChecks.every(check => ran.includes(check));
+  }
+  if (parseAttestations(parts.meta)?.l3?.verdict !== 'approved') return false;
+  if (Array.isArray(verification.missing) && verification.missing.length > 0) return false;
+  if (!requiredChecks) return true;
+  const unavailable = Array.isArray(verification.unavailable) ? verification.unavailable : undefined;
+  // 旧无明细 unavailable 回执兼容：未 ran 项均视为 unavailable；新回执必须逐项明确 ran 或 unavailable。
+  if (!unavailable && verification.missing === undefined) return true;
+  return requiredChecks.every(check => ran.includes(check) || unavailable?.includes(check));
 }
 
-/** 恢复与最终交付共用：merge intent 未结束，或已合并但验证/最终 settle 尚未完成。 */
-export function hasUnsettledMergeEffect(metadata: unknown): boolean {
-  const meta = parseMetadataRecord(metadata);
-  const intent = asRecord(meta?.mergeIntent)?.state;
-  if (intent === 'queued' || intent === 'running') return true;
-  const receipt = asRecord(meta?.mergeReceipt);
-  const verification = asRecord(receipt?.verification)?.status;
-  return receipt?.merged === true && (verification === 'not-run' || verification === 'passed');
+export interface DocUpdateDocument {
+  path: string;
+  currentClaim: string;
+  codeActual: string;
+  evidence: string[];
+}
+
+export interface DocUpdateIssue {
+  repository: string;
+  directory: string;
+  problem: string;
+  mode?: 'update' | 'review';
+  documents: DocUpdateDocument[];
+  exclusions: string[];
+}
+
+/** #767：频道申请与执行授权共用同一份持久化范围。 */
+export interface DocUpdateRequestMetadata extends DocUpdateIssue {
+  key: string;
+  fingerprint: string;
+  mode: 'update' | 'review';
+  sourceWorkUnitId?: string;
 }
 
 /** Metadata JSON schema — fields that don't warrant first-class columns */
 export interface WorkUnitMetadata {
+  docUpdateRequest?: DocUpdateRequestMetadata;
+  docIssues?: DocUpdateIssue[];
   files?: string[];              // 文件路径列表（文件冲突检查用）
   priority?: 'low' | 'normal' | 'high' | 'critical';
   createdBy?: string;
@@ -125,6 +158,7 @@ export interface WorkUnitMetadata {
   stepCount?: number;         // 已执行步骤数
   startedAt?: string;         // 首次执行时间
   consecutiveStuck?: number;  // 连续无进展步数
+  malformedOutputCount?: number; // M3：连续畸形输出计数（含 ACTION 意图行但无法解析、或空白输出；合法 ACTION/实质裸文本/人工回复复活即复位，达 malformedOutputLimit 默认 3 转 NEED_INPUT，见 agent-loop-parsers）
   sessionResumes?: number;    // session 恢复次数
   sessionCount?: number;      // B5（2026-08-03 token-burn issue）：本 WU 已建立的独立会话数（≥2 转人工，防全文重放烧钱）
   lastSessionResumed?: boolean; // #94: 本步会话续用(true)/新建(false) 标记（内部状态，不上频道）
@@ -215,9 +249,6 @@ export interface WorkUnitMetadata {
   // PMO-b（决策 3）：WU 归属 PMO 的集成分支（agent-loop 首 step 落档；
   // 非空时 merge-on-review-pass 合到 PMO 分支的集成交合 worktree，而非 baseRepo 当前分支）
   pmoBranch?: string;
-  // @deprecated 2026-08 归因统一：pmoProjectId 已移出解析链、agent-loop 不再落档
-  // （原为 pmoBranch 同批的冗余缓存，生产存量为零）；归属项目 id 经 resolvePmoProjectIdForWU 重解析
-  pmoProjectId?: string;
   // B3b-i COMPLETE 前自动验证（SEC-01 起只执行服务端固定模板）
   /** @deprecated 遗留数据字段；不再作为执行定义，REST 也禁止写入。 */
   verifyCommands?: string[];
@@ -229,8 +260,9 @@ export interface WorkUnitMetadata {
   verifyFailCount?: number;   // 自动验证连续失败计数（≥3 → blocked）
   verifyFailHint?: string;    // 验证失败提示（失败命令+输出尾部，注入下一轮 prompt 后清除）
   // B3b-ii 评审通过后自动合并（决策 D1/D3 后半，merge-on-review-pass.ts）
-  mergeIntent?: WorkUnitMergeIntent;   // 评审接受后的持久合并意图；queued/running 时 WU 保持 in_review
-  mergeReceipt?: WorkUnitMergeReceipt; // 真实 Git 合并与目标验证回执；代码 WU 的完成/交付证据
+  mergeIntent?: WorkUnitMergeIntent;   // 评审接受后的持久合并意图；queued/running 待执行，succeeded/failed 为本轮终态
+  mergeReceipt?: WorkUnitMergeReceipt; // 当前轮真实 Git 合并与目标验证回执；代码 WU 的完成/交付证据
+  mergeReceiptHistory?: WorkUnitMergeReceipt[]; // 已失败轮次的只追加历史，新轮不得改写
   /** #710：历史 done 的补证状态；unverified 永不等于严格交付证据。 */
   legacyEvidence?: {
     status: 'legacy-unverified' | 'reconciled';
@@ -243,19 +275,24 @@ export interface WorkUnitMetadata {
   mergedAt?: string;          // task 分支合并回 base 分支完成时间；#704 起仅作 Git 事实，不再代表 verify/cleanup 已完成
   mergeCommit?: string;       // 本任务真实 merge commit 全哈希
   mergeCleanedAt?: string;    // worktree/task 分支幂等清理完成时间；done 后崩溃恢复哨兵
-  mergeConflict?: boolean;    // 自动合并（含 rebase 重试）仍冲突，已转人工（WU 置 blocked）
+  mergeConflict?: boolean;    // 自动合并冲突且提案未通过确定性核验，已转人工（WU 置 blocked）
   conflictFiles?: string[];   // 合并冲突文件清单（diff-filter=U）
-  mergeResolution?: {         // 合并冲突 LLM 解审计（merge/rebase 冲突现场交 LLM 解时落档，仿 distill runs 审计思路）
+  mergeResolution?: {         // 合并冲突 LLM 提案审计（一次性冲突工作区交 LLM 解时落档，仿 distill runs 审计思路）
     attemptedAt: string;      // 尝试开始时间 ISO 8601
-    ok: boolean;              // 是否解完（确定性校验：冲突标记清零；rebase 现场含重放 merge 成功）
-    state: 'merge' | 'rebase';// 冲突现场类型（merge = 合并目标目录；rebase = worktree）
-    cwd: string;              // 冲突现场目录（LLM 会话 cwd）
-    conflictFiles: string[];  // 交给 LLM 时的冲突文件清单
+    ok: boolean;              // 是否解完且经 Delivery 核验（冲突标记清零、tree/父提交/任务身份匹配）
+    state: 'merge' | 'rebase';// 冲突现场类型（M5 起恒为一次性 detached worktree 内的 merge）
+    cwd: string;              // 一次性冲突工作区目录（LLM 会话 cwd；验证/清理完成后移除）
+    conflictFiles: string[];  // 交给 LLM 时的冲突文件清单（同时作为允许修改的路径边界）
     durationMs: number;       // LLM 会话耗时
     summary?: string;         // LLM 输出摘要（截断，成功时落）
-    error?: string;           // 失败原因（spawn 失败/超时/仍有残留冲突/重放 merge 失败）
+    error?: string;           // 失败原因（spawn 失败/超时/仍有残留冲突/目标前进/tree 或父提交不符）
+    intentId?: string;        // 绑定的本轮 mergeIntent.id（拒绝跨任务/跨轮次提案）
+    expectedTargetHead?: string; // LLM 启动前的目标分支 HEAD（返回后必须未前进）
+    expectedSourceHead?: string; // LLM 启动前的来源分支 HEAD（返回后必须未变化）
+    proposalCommit?: string;  // LLM 在一次性工作区产出的 merge commit（父提交为 expectedSourceHead + expectedTargetHead）
+    ownerPid?: number;        // 启动锁外 LLM 的进程 pid；用于区分真实在途会话与进程死亡后的陈旧现场
+    ownerStartedAt?: string;  // 属主进程启动时间（ISO 8601，结合 /proc starttime 防 pid 复用）
   };
-  knowledgeExtractedAt?: string; // legacy 触达哨兵；#716 起不再写入或作为成功/去重依据，成功看 knowledge-extraction Effect/Receipt
   memoryExtractedAt?: string;    // #99: WU 收尾角色记忆批量提取成功时间戳（区别于 legacy knowledgeExtractedAt）
   matchedSkills?: string[];   // 决策 7: step 时域匹配命中并实际注入的 skill 名（agent-loop 落盘，度量用）
   lastCommitHash?: string;    // §10.5: PROGRESS 无提交监视 — 上次观察到的 worktree HEAD
@@ -296,6 +333,8 @@ export interface WorkUnitMetadata {
   manualReleaseReason?: string; // 强制释放原因（如 terminate instance <id>）
   /** AC-4.5: reviewer 角色 complete 时写入，ReviewDispatcher 据此调 reviewPassed/reviewRejected */
   reviewReport?: {
+    /** M3：严格 verdict 词表（缺省 = 旧数据二态，approved 字段自证） */
+    verdict?: 'pass' | 'reject' | 'needs-info';
     approved: boolean;
     reason?: string;
     issues?: Array<{ severity: string; message: string; leg?: string }>;

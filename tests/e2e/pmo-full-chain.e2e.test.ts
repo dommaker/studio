@@ -140,7 +140,6 @@ async function bootApi(): Promise<void> {
       STUDIO_AUTH: 'none',
       STUDIO_CONFIG_DIR: studioDir,
       WORKTREES_DIR: path.join(tmpRoot, 'worktrees'),
-      EVENTS_DIR: path.join(tmpRoot, 'events'),
       KNOWLEDGE_DIR: path.join(tmpRoot, 'knowledge'),
       REPO_DIR: workspaceRepo,
       VPS_WORKSPACE_ROOT: workspaceRepo,

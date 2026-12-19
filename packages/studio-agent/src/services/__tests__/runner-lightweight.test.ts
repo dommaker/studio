@@ -133,6 +133,22 @@ describe('executeLightweightSession', () => {
     expect(state.runningProcesses.size).toBe(0);
   });
 
+  test('沙箱接收运行时解析的 knowledgeDir', async () => {
+    const studioHome = path.join(wsRoot, 'studio-home');
+    const previousStudioHome = process.env.STUDIO_HOME;
+    process.env.STUDIO_HOME = studioHome;
+    try {
+      const result = await executeLightweightSession(state, makeTask());
+      expect(result.success).toBe(true);
+      expect(mockPrepareAgentSandbox).toHaveBeenCalledWith(expect.objectContaining({
+        knowledgeDir: path.join(studioHome, 'knowledge'),
+      }));
+    } finally {
+      if (previousStudioHome === undefined) delete process.env.STUDIO_HOME;
+      else process.env.STUDIO_HOME = previousStudioHome;
+    }
+  });
+
   test('capability/链接工作区在构造 CLI 命令前解析为真实路径', async () => {
     const alias = path.join(os.tmpdir(), `lw-workspace-alias-${process.pid}-${Date.now()}`);
     fs.symlinkSync(wsRoot, alias, 'dir');

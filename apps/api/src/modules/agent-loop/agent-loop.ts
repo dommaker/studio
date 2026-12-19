@@ -23,8 +23,9 @@
 // 本文件 = 门面：构造接线 + runLoop 主循环编排 + 全部对外/测试 seam 的薄委托；
 // 导出面 = AgentLoop + StepResult（#544 拆除 re-export 门面，
 // 测试 import 已迁真属主 agent-loop-parsers / agent-loop-events / agent-loop-guards）。
-import { type FileStore, type AgentProfileData, WorkUnitMetadataRepository } from '@dommaker/studio-shared';
-import { WorkUnitService, ExecutionJournal, type WorkUnitData } from '../workunit/index.js';
+import { type FileStore } from '@dommaker/studio-shared';
+import type { AgentProfileData } from '../agents/index.js';
+import { WorkUnitService, ExecutionJournal, type WorkQueue, type WorkUnitData } from '../workunit/index.js';
 import type { MessageMeta } from '../channels/index.js';
 import { getErrorMessage } from '../../utils/errors.js';
 import { getStore } from '../../core/store.js';
@@ -49,6 +50,8 @@ export interface AgentLoopOptions {
   /** 执行与心跳依赖的构造注入；生产缺省保持 LocalExecutor / 30s。 */
   executor?: Executor;
   leaseHeartbeatIntervalMs?: number;
+  /** M6-2：认领权威入口注入（缺省 getWorkQueue，测试可注入错误码/小上限）。 */
+  workQueue?: Pick<WorkQueue, 'claim'>;
 }
 
 export class AgentLoop {
@@ -69,7 +72,7 @@ export class AgentLoop {
     this.role = role;
     this.fileStore = fileStore ?? getStore();
     this.workUnitService = new WorkUnitService(this.fileStore);
-    this.executionJournal = new ExecutionJournal(new WorkUnitMetadataRepository(this.fileStore));
+    this.executionJournal = new ExecutionJournal();
     this.acceptedTypes = role.acceptedTypes ?? [];
     this.executor = options.executor ?? new LocalExecutor();
 
@@ -84,7 +87,6 @@ export class AgentLoop {
       onAssignment: (assignmentId, wu) => this.wuLease.ensure(wu, assignmentId),
     });
     this.wuLease = new WuLeaseTracker({
-      fileStore: this.fileStore,
       getAssigneeId: () => this.currentInstance?.id ?? null,
       getCurrentExecutionId: () => this.stepRunner.getCurrentExecutionId() ?? undefined,
       heartbeatIntervalMs: options.leaseHeartbeatIntervalMs,
@@ -113,7 +115,7 @@ export class AgentLoop {
       workUnits: this.workUnitService,
       getInstance: () => this.currentInstance,
       discussion: this.recorder,
-    });
+    }, options.workQueue, () => this.observer.recordCommonClaimed());
     this.lifecycle = new LoopLifecycle({
       role: this.role,
       fileStore: this.fileStore,
@@ -182,9 +184,16 @@ export class AgentLoop {
           if (!(await this.ensureClaimFit(target.workUnit))) {
             continue;
           }
-          const claimed = await this.claimAndAnnounce(target.workUnit);
-          if (!claimed) {
-            await sleep(1_000);
+          const claimOutcome = await this.claim.claimAndAnnounceResult(target.workUnit);
+          if (!claimOutcome.ok) {
+            // M6-2 统一错误码：FULL 不重试/不刷屏（退避等容量释放）；MISMATCH/ALREADY_CLAIMED/
+            // NOT_CLAIMABLE 跳过；VERSION_CONFLICT 失效观察、下一轮重取。认领失败不发公告。
+            this.observer.invalidateObservation();
+            if (claimOutcome.code === 'WORK_QUEUE_FULL') {
+              await this.idleSleep(15_000);
+            } else {
+              await sleep(1_000);
+            }
             continue;
           }
           const afterClaim = await this.workUnitService.getById(target.workUnit.id);
@@ -243,18 +252,6 @@ export class AgentLoop {
     this.wuLease.stop();
   }
 
-  /** #178（#63 决议 2）：fencing 校验 —— 步结果回写前 / 状态迁移前比对 claimedAt 代际令牌
-   *  （「每次心跳前」校验由 refreshWorkUnitLease 快速路完成，落盘时锁内复核）。无租约轨道
-   *  （未 start 的测试直调等）不拦，保持既有行为。 */
-  stillHoldsLease(wuId: string): Promise<boolean> {
-    return this.wuLease.stillHolds(wuId);
-  }
-
-  /** #178（#63 决议 2）：易主善后 —— 停止心跳、杀自身 CLI 进程组（best-effort）、
-   *  静默退出该 WU（不发频道消息、不写回：fencing 语义就是「旧 holder 一字不再写」）。 */
-  handleLeaseLost(wuId: string, reason: 'lost' | 'missing'): Promise<void> {
-    return this.wuLease.handleLost(wuId, reason);
-  }
 
   /** #178（#63 决议 2）：状态迁移前 fencing —— 易主即善后并返回 false（调用方立即静默退出），
    *  持有有效才执行真实迁移。 */
@@ -291,6 +288,10 @@ export class AgentLoop {
 
   claimAndAnnounce(workUnit: WorkUnitData): Promise<boolean> {
     return this.claim.claimAndAnnounce(workUnit);
+  }
+
+  claimAndAnnounceResult(workUnit: WorkUnitData) {
+    return this.claim.claimAndAnnounceResult(workUnit);
   }
 
   ensureClaimFit(wu: WorkUnitData): Promise<boolean> {

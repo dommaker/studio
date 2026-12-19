@@ -8,28 +8,31 @@
  * PMO-b（决策 3，2026-07-28 分析文档 §4.5）：metadata.pmoBranch 落档的 WU，
  *   目标 = PMO 腿分支——在按 project+repo+leg 键控的集成交合 worktree 上执行
  *   （不动 baseRepo 当前 checkout；冲突集中在单一合并点；分支名 = PMO id）。
- *   projectId 合并时经 resolvePmoProjectIdForWU 重解析（2026-08 归因统一：不再读
- *   metadata.pmoProjectId 缓存）；解析不出 → 转人工，不静默回落错误目标。
+ *   合并时经 resolvePmoBranchForWU 重解析 project+repo+branch（2026-08 归因统一：
+ *   不再读 metadata.pmoProjectId 缓存）；解析不出或与任务记录不一致 → 转人工，
+ *   不静默回落错误目标。
  *   未落档 → 维持现状：合 baseRepo 当前分支（git -C baseRepo merge）。
  *
  * 流程：
  *   0. 数据防丢闸：worktree 有未提交改动（或 git status 失败）→ 不合并不强删，
  *      WU 置 blocked + 频道列清单转人工（worktree/分支保留）
- *   1. git merge --no-ff task/<wuId>（baseRepo 或 PMO 集成交合）
- *   2. 失败 → abort 首次 merge 现场，重试一次：先在 worktree 把 task 分支 rebase 到
- *      baseBranch，成功则回合并目标再 merge
- *   3. 仍失败 → **保留冲突现场**（不再先 abort），spawn 一次性 LLM 会话解冲突
- *      （复用 system-executor，skill = resolving-merge-conflicts；prompt 带 mergeContext
- *      + verify 命令来源说明）；LLM 失败/超时/解完仍有残留冲突 → 回退现有 abort +
- *      blockForMergeFailure 转人工（兜底不变）。审计落 metadata.mergeResolution
- *   4. 合并成功（含 LLM 解完）→ 先落真实 mergeReceipt/HEAD，再在合并目标目录重跑 verify；
+ *   1. 腿锁内尝试确定性 git merge --no-ff task/<wuId>（baseRepo 或 PMO 集成交合）
+ *   2. 冲突 → 立即 abort 真实目标现场，由 Delivery 在一次性 detached 工作区先做一次确定性
+ *      rebase 重试（成功则无需 LLM 直接合入并记录新来源 HEAD）；仍冲突则中止 rebase、
+ *      在同一工作区复现冲突并释放腿锁，LLM 经 conflict-resolution 沙箱 profile 只写该一次性
+ *      工作区（共享 refs 只读）产出候选 merge commit；LLM 失败/超时 → blockForMergeFailure 转人工
+ *   3. LLM 返回后重新获取腿锁并重读 WU/Mandate/mergeIntent：核验目标 HEAD 未前进、来源未变化、
+ *      提案双父提交与 tree 可复现（改动仅限冲突文件）后，由 Delivery 在真实目标执行最终 merge；
+ *      核验失败一律 fail-closed 转人工，不冒认后续 HEAD
+ *   4. 合并成功 → 先落真实 mergeReceipt/HEAD，再在合并目标目录按项目/WU 验证政策对账重跑 verify；
+ *      既有 passed 回执的 ran 未覆盖最低检查集时不信任并重跑；
  *      红 → blocked 且保留 merged/commit 事实（不标 mergeConflict、不删 worktree/分支）；
- *      无命令 → verification=unavailable，仅人工 L3 可接受，不伪装自动通过
+ *      缺脚本 not-run → 保持 in_review（人工 L3 不可豁免）；坏配置/沙箱 unavailable → 保持 in_review，仅人工 L3 可接受，不伪装自动通过
  *   5. passed 或 unavailable+L3 → done/completedAt 后移除 worktree、删除已合并 task 分支，
  *      频道发一条简短系统消息；其余情况保留现场
  *
  * 防重与恢复（#704）：同腿锁内重读 WU；mergedAt 仅作 Git 事实，not-run/passed 按阶段续跑，
- * 崩溃后先核查 source ancestry，receipt 只接受锁内真实 HEAD，避免重复 merge 与假回执。
+ * 崩溃后先核查 source ancestry 与提案第二父提交，receipt 只接受锁内真实 HEAD，避免重复 merge 与假回执。
  * 无 worktree 落档的 WU 直接旁路，行为与改造前完全一致。
  * #157（T6）：analysis 按类型硬旁路——原型单虽有 worktree 落档，但 prototype/<wuId>
  * 分支永不合并；其 reviewPassed 收尾（删 worktree 目录、留分支）见
@@ -43,45 +46,55 @@ import { LockTimeoutError, type FileStore } from '@dommaker/studio-shared';
 import { isValidGitBranch } from '@dommaker/studio-contract';
 import { logger } from '@dommaker/studio-shared/node';
 import { studioPath } from '@dommaker/studio-shared/studio-dir';
-import { execFileAsync } from '../../core/exec-async.js';
+import { execTrustedAgentGitAsync } from '../../core/exec-async.js';
+import type { HostCheckName } from '../../core/host-execution-policy.js';
+import {
+  describeVerificationGap,
+  reconcileWuVerification,
+  resolveRequiredChecks,
+} from '../../core/wu-verification-policy.js';
+import { getWorkUnitStore } from '../../core/store.js';
 import { withDeliveryLegLock } from '../../core/delivery-leg-lock.js';
-import { ensurePmoIntegrationWorktree } from '@dommaker/studio-agent';
+import { ensurePmoIntegrationWorktree, removePmoIntegrationWorktree } from '@dommaker/studio-agent';
 import type { WorkUnitReview } from './workunit-review.js';
 import type { WorkUnitQuery } from './workunit-query.js';
-import { hasUnsettledMergeEffect, type WorkUnitMetadata, type WorkUnitMergeIntent, type WorkUnitMergeReceipt } from './workunit.types.js';
-import { snapshotToData, type WorkUnitData, type WorkUnitRepository } from './workunit-crud.js';
+import { isAcceptedMergeReceipt, type WorkUnitMetadata, type WorkUnitMergeIntent, type WorkUnitMergeReceipt } from './workunit.types.js';
+import { hasUnsettledMergeEffect } from './merge-projection.js';
+import { snapshotToData, type WorkUnitData } from './workunit-crud.js';
 import { postWuSystemMessage } from './wu-messenger.js';
+import { parseSnapshotMetadata, projectSnapshotMetadata } from './run-partitions.js';
+import { currentWorktree } from './current-attempt.js';
 import { parseWuMetadata } from './wu-metadata.js';
 import { assertMandateAllows } from './mandate.js';
-import { workUnitPort } from './workunit-ports.js';
+import { workUnitPort, type WorkUnitPmoTarget } from './workunit-ports.js';
+import { resolveWuRequiredChecks } from './wu-required-checks.js';
 import { getErrorMessage } from '../../utils/errors.js';
 import { withExecutionRepo } from '../../utils/execution-repo-policy.js';
 import { EffectService, isMergeCleanupEffect, mergeCleanupIdempotencyKey, type EffectHandlerContext } from './effects.js';
+import {
+  isConflictResolutionWorktreePath,
+  prepareConflictResolutionWorktree,
+  removeConflictResolutionWorktree,
+  verifyConflictProposal,
+  type PreparedConflictWorktree,
+} from './merge-conflict-proposal.js';
 
-export type WorkUnitReviewMergePort = Pick<WorkUnitReview, 'blockForMergeFailure' | 'recordMergeProgress' | 'settleMerge'>
-  & Pick<WorkUnitQuery, 'getById'>
-  & Pick<WorkUnitRepository, 'update'>;
+export type WorkUnitReviewMergePort = Pick<WorkUnitReview, 'blockForMergeFailure' | 'recordMergeProgress' | 'settleMerge' | 'markMergeCleaned' | 'recordMergeResolution'>
+  & Pick<WorkUnitQuery, 'getById'>;
 
 /** worktrees 根目录（与 agent-loop.resolveWorktreesDir 同口径：WORKTREES_DIR > studioPath('worktrees')，契约 §8 双口径收编） */
 function resolveWorktreesDir(): string {
   return process.env.WORKTREES_DIR || studioPath('worktrees');
 }
 
-/** git 操作超时：merge 60s / rebase 120s / 其余轻量命令 15s */
+/** git 操作超时：merge 60s / 其余轻量命令 15s */
 const MERGE_TIMEOUT_MS = 60_000;
-const REBASE_TIMEOUT_MS = 120_000;
 const GIT_OP_TIMEOUT_MS = 15_000;
 
 export type MergeOnReviewPassOutcome =
   | { attempted: false; reason: 'no-worktree' | 'already-merged' | 'analysis-bypass' | 'lock-busy' | 'mandate-rejected' }
   | { attempted: true; merged: true; mergeCommit: string }
   | { attempted: true; merged: false; conflictFiles: string[]; reason?: 'conflict' | 'uncommitted-changes' | 'merge-verify-failed' };
-
-/** 冲突现场（保留给 LLM 解，不再先 abort）：merge = 合并目标目录；rebase = worktree */
-interface ConflictScene {
-  cwd: string;
-  state: 'merge' | 'rebase';
-}
 
 /** LLM 解冲突审计（落 metadata.mergeResolution；类型正本在 workunit.types.ts） */
 export type MergeResolutionAudit = NonNullable<WorkUnitMetadata['mergeResolution']>;
@@ -92,7 +105,7 @@ const MERGE_LLM_SUMMARY_CHARS = 500;
 /** worktree 是否有未提交改动（git 失败按 dirty 处理——宁可转人工也不丢数据） */
 async function listDirtyFiles(worktreePath: string, cwd: string): Promise<string[] | null> {
   try {
-    const stdout = await execFileAsync('git', ['-C', worktreePath, 'status', '--porcelain'], {
+    const stdout = await execTrustedAgentGitAsync(['-C', worktreePath, 'status', '--porcelain'], {
       cwd, timeout: GIT_OP_TIMEOUT_MS,
     });
     return stdout.split('\n').map(l => l.trim()).filter(Boolean);
@@ -104,7 +117,7 @@ async function listDirtyFiles(worktreePath: string, cwd: string): Promise<string
 /** 取冲突文件清单（merge/rebase 冲突现场，diff-filter=U；失败返回 []） */
 async function listConflictFiles(dir: string, cwd: string): Promise<string[]> {
   try {
-    const stdout = await execFileAsync('git', ['-C', dir, 'diff', '--name-only', '--diff-filter=U'], {
+    const stdout = await execTrustedAgentGitAsync(['-C', dir, 'diff', '--name-only', '--diff-filter=U'], {
       cwd, timeout: GIT_OP_TIMEOUT_MS,
     });
     return stdout.split('\n').map(l => l.trim()).filter(Boolean);
@@ -116,17 +129,51 @@ async function listConflictFiles(dir: string, cwd: string): Promise<string[]> {
 /** best-effort 清理 merge/rebase 现场（无现场时命令失败，吞掉） */
 async function abortMergeAndRebase(baseRepo: string, worktreePath?: string): Promise<void> {
   try {
-    await execFileAsync('git', ['-C', baseRepo, 'merge', '--abort'], {
+    await execTrustedAgentGitAsync(['-C', baseRepo, 'merge', '--abort'], {
       cwd: baseRepo, timeout: GIT_OP_TIMEOUT_MS,
     });
   } catch { /* best-effort */ }
   if (worktreePath) {
     try {
-      await execFileAsync('git', ['-C', worktreePath, 'rebase', '--abort'], {
+      await execTrustedAgentGitAsync(['-C', worktreePath, 'rebase', '--abort'], {
         cwd: baseRepo, timeout: GIT_OP_TIMEOUT_MS,
       });
     } catch { /* best-effort */ }
   }
+}
+
+async function pmoIntegrationCleanupReady(
+  fileStore: FileStore,
+  currentWuId: string,
+  target: WorkUnitPmoTarget,
+): Promise<boolean> {
+  const projectRead = await workUnitPort('projectRead');
+  const snapshots = await getWorkUnitStore().listBoundedSnapshots();
+  for (const snapshot of snapshots) {
+    if (snapshot.id === currentWuId || !['task', 'bug', 'feature', 'refactor'].includes(snapshot.type)) continue;
+    const metadata = parseSnapshotMetadata(snapshot);
+    const worktree = currentWorktree(snapshot);
+    const projectId = await projectRead.resolvePmoId(
+      { reqId: snapshot.reqId ?? null, metadata: projectSnapshotMetadata(snapshot) }, fileStore,
+    ).catch(() => null);
+    if (projectId !== target.projectId) continue;
+    const resolved = await projectRead.resolvePmoBranch(
+      { reqId: snapshot.reqId ?? null, metadata: projectSnapshotMetadata(snapshot) }, fileStore,
+    ).catch(() => null);
+    const sameLeg = resolved?.projectId === target.projectId
+      && resolved.branch === target.branch && resolved.repo === target.repo;
+    if (!sameLeg) {
+      if (worktree.worktreeBaseRepo === target.repo && metadata.pmoBranch === target.branch) return false;
+      continue;
+    }
+    if (!['done', 'closed'].includes(snapshot.status) || !metadata.mergeCleanedAt
+      || metadata.mergeReceipt?.targetBranch !== target.branch) {
+      return false;
+    }
+    const requiredChecks = await resolveWuRequiredChecks(snapshot, fileStore);
+    if (!isAcceptedMergeReceipt(parseSnapshotMetadata(snapshot), requiredChecks)) return false;
+  }
+  return true;
 }
 
 /** 同腿锁内幂等清理；mergeCleanedAt 防止启动/周期恢复反复删除与播报。 */
@@ -136,11 +183,14 @@ async function cleanupMergedWorktree(
   baseRepo: string,
   worktreePath: string | undefined,
   branch: string,
+  fileStore: FileStore,
+  pmoTarget: WorkUnitPmoTarget | null,
+  mergedSourceCommit?: string,
 ): Promise<void> {
   let cleaned = true;
   if (worktreePath) {
     try {
-      await execFileAsync('git', ['-C', baseRepo, 'worktree', 'remove', '--force', '--', worktreePath], {
+      await execTrustedAgentGitAsync(['-C', baseRepo, 'worktree', 'remove', '--force', '--', worktreePath], {
         cwd: baseRepo, timeout: GIT_OP_TIMEOUT_MS,
       });
     } catch (err) {
@@ -148,13 +198,24 @@ async function cleanupMergedWorktree(
       logger.warn('[MergeOnReviewPass] worktree remove failed (non-blocking)', { wuId, worktreePath, error: String(err) });
     }
   }
+  let deleteFlag = pmoTarget ? '-D' : '-d';
+  if (!pmoTarget && mergedSourceCommit) {
+    try {
+      await execTrustedAgentGitAsync(['-C', baseRepo, 'merge-base', '--is-ancestor', branch, 'HEAD'], {
+        cwd: baseRepo, timeout: GIT_OP_TIMEOUT_MS,
+      });
+    } catch {
+      // 原分支 tip 未直接合入（确定性 rebase 重试），仅在已核验新来源提交进入 HEAD 时才强删分支。
+      deleteFlag = '-D';
+    }
+  }
   try {
-    await execFileAsync('git', ['-C', baseRepo, 'branch', '-d', '--', branch], {
+    await execTrustedAgentGitAsync(['-C', baseRepo, 'branch', deleteFlag, '--', branch], {
       cwd: baseRepo, timeout: GIT_OP_TIMEOUT_MS,
     });
   } catch (err) {
     try {
-      await execFileAsync('git', ['-C', baseRepo, 'show-ref', '--verify', '--quiet', `refs/heads/${branch}`], {
+      await execTrustedAgentGitAsync(['-C', baseRepo, 'show-ref', '--verify', '--quiet', `refs/heads/${branch}`], {
         cwd: baseRepo, timeout: GIT_OP_TIMEOUT_MS,
       });
       cleaned = false;
@@ -162,10 +223,25 @@ async function cleanupMergedWorktree(
     logger.warn('[MergeOnReviewPass] branch delete failed (non-blocking)', { wuId, branch, error: String(err) });
   }
   if (!cleaned) return;
-  const fresh = await wuService.getById(wuId);
-  await wuService.update(wuId, {
-    metadata: { ...parseWuMetadata(fresh?.metadata), mergeCleanedAt: new Date().toISOString() },
-  });
+  if (pmoTarget) {
+    try {
+      const ready = await pmoIntegrationCleanupReady(fileStore, wuId, pmoTarget);
+      if (ready) {
+        await removePmoIntegrationWorktree({
+          repoDir: baseRepo,
+          worktreesDir: resolveWorktreesDir(),
+          projectId: pmoTarget.projectId,
+          branch: pmoTarget.branch,
+        });
+      }
+    } catch (error) {
+      logger.warn('[MergeOnReviewPass] PMO integration cleanup incomplete; left for recovery', {
+        wuId, projectId: pmoTarget.projectId, branch: pmoTarget.branch, error: String(error),
+      });
+      return;
+    }
+  }
+  await wuService.markMergeCleaned(wuId, new Date().toISOString());
 }
 
 /** 向 WU 所在频道发 Studio 系统消息（经 wu-messenger 统一出口：eventBus + SSE）。
@@ -179,20 +255,22 @@ async function postSystemMessage(
 }
 
 /** 崩溃后从真实 Git 历史定位本 WU 的 merge commit；不能把后续 WU 的 HEAD 冒充本单回执。 */
-async function findMergeCommitFromHistory(mergeCwd: string, wuId: string, sourceBranch: string): Promise<string | null> {
-  const sourceOutput = await execFileAsync('git', ['-C', mergeCwd, 'rev-parse', sourceBranch], {
-    cwd: mergeCwd, timeout: GIT_OP_TIMEOUT_MS,
-  });
-  const sourceCommit = sourceOutput.trim();
-  const log = await execFileAsync('git', [
-    '-C', mergeCwd, 'log', '--merges', '--format=%H%x20%P%x20%s', '--ancestry-path', `${sourceCommit}..HEAD`,
+async function findMergeCommitFromHistory(
+  mergeCwd: string,
+  wuId: string,
+  expectedSecondParent: string,
+): Promise<string | null> {
+  const log = await execTrustedAgentGitAsync([
+    '-C', mergeCwd, 'log', '--merges', '--format=%H%x20%P%x20%s', `${expectedSecondParent}..HEAD`,
   ], { cwd: mergeCwd, timeout: GIT_OP_TIMEOUT_MS });
-  const matches = log.split('\n').filter(line => {
-    const [commit, ...rest] = line.trim().split(/\s+/);
-    const subject = rest.join(' ');
-    return Boolean(commit) && subject.includes(`merge: ${wuId} `) && rest.includes(sourceCommit);
-  });
-  return matches.length === 1 ? matches[0].trim().split(/\s+/, 1)[0] : null;
+  for (const line of log.split('\n')) {
+    const [commit, firstParent, secondParent, ...subjectParts] = line.trim().split(/\s+/);
+    const subject = subjectParts.join(' ');
+    if (commit && firstParent && secondParent === expectedSecondParent && subject.includes(`merge: ${wuId} `)) {
+      return commit;
+    }
+  }
+  return null;
 }
 
 async function rejectMergeForMandate(
@@ -207,6 +285,341 @@ async function rejectMergeForMandate(
   return { attempted: false, reason: 'mandate-rejected' };
 }
 
+interface LockedMergeState {
+  wu: WorkUnitData;
+  meta: WorkUnitMetadata;
+  pmoTarget: WorkUnitPmoTarget | null;
+  mergeContext: { args: string[]; cwd: string; targetBranch: string };
+}
+
+interface ProposalApplyContext {
+  wuService: WorkUnitReviewMergePort;
+  fileStore: FileStore;
+  wu: WorkUnitData;
+  meta: WorkUnitMetadata;
+  baseRepo: string;
+  mergeContext: LockedMergeState['mergeContext'];
+  intent: WorkUnitMergeIntent;
+  scopeSummary: string;
+  worktreePath?: string;
+  branch: string;
+  pmoTarget: WorkUnitPmoTarget | null;
+}
+
+/** 当前进程真实启动时刻（ISO 8601），与 /proc/<pid>/stat starttime 对齐，供冲突工作区属主判活。 */
+function currentProcessStartedAt(): string {
+  return new Date(Date.now() - process.uptime() * 1000).toISOString();
+}
+
+/** 区分真实在途的锁外 LLM 会话与进程已死/属主缺失的陈旧现场；/proc 启动时间防 pid 复用。 */
+async function isConflictProposalOwnerAlive(pid?: number, startedAt?: string): Promise<boolean> {
+  if (!pid || !Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+  if (!startedAt) return true;
+  try {
+    const stat = await fs.promises.readFile(`/proc/${pid}/stat`, 'utf-8');
+    const rest = stat.slice(stat.lastIndexOf(')') + 2).split(' ');
+    const startTicks = Number(rest[19]);
+    const btimeLine = (await fs.promises.readFile('/proc/stat', 'utf-8'))
+      .split('\n').find(line => line.startsWith('btime '));
+    if (!btimeLine || !Number.isFinite(startTicks)) return true;
+    const procStartMs = Number(btimeLine.slice('btime '.length)) * 1000 + (startTicks / 100) * 1000;
+    return Math.abs(procStartMs - new Date(startedAt).getTime()) <= 60_000;
+  } catch {
+    return false;
+  }
+}
+
+type LockedLoadResult = LockedMergeState | { outcome: MergeOnReviewPassOutcome };
+
+async function loadLockedMergeState(
+  wuService: WorkUnitReviewMergePort,
+  fileStore: FileStore,
+  wuId: string,
+  baseRepo: string,
+  expected: {
+    repo: string;
+    targetBranch: string;
+    baseBranch: string;
+    branch: string;
+    worktreePath?: string;
+    pmoTarget: WorkUnitPmoTarget | null;
+  },
+  recoverCleanup: boolean,
+): Promise<LockedLoadResult> {
+  const { repo: configuredBaseRepo, targetBranch, baseBranch, branch, worktreePath } = expected;
+  let { pmoTarget } = expected;
+  // 等待腿锁期间另一个进程可能已完成同一 WU；必须以锁内最新快照为准。
+  const fresh = await wuService.getById(wuId);
+  if (!fresh) return { outcome: { attempted: false, reason: 'already-merged' } };
+  const freshMeta = parseWuMetadata(fresh.metadata);
+  const freshWorktree = currentWorktree(fresh);
+  const freshTarget = {
+    repo: freshWorktree.worktreeBaseRepo ?? '',
+    leg: freshMeta.pmoBranch ?? freshWorktree.worktreeBaseBranch ?? null,
+  };
+  try {
+    // 锁身份、授权范围和实际目标必须来自同一 fresh 快照；变化需回到新腿重新授权/排队。
+    if (freshTarget.repo !== configuredBaseRepo || freshTarget.leg !== targetBranch
+      || freshWorktree.worktreeBranch !== branch) {
+      throw new Error('Mandate target changed while acquiring delivery-leg lock');
+    }
+    if (pmoTarget) {
+      const freshPmoTarget = await (await workUnitPort('projectRead')).resolvePmoBranch(
+        { reqId: fresh.reqId ?? null, metadata: fresh.metadata }, fileStore,
+      );
+      if (!freshPmoTarget || freshPmoTarget.projectId !== pmoTarget.projectId
+        || freshPmoTarget.branch !== targetBranch || freshPmoTarget.repo !== configuredBaseRepo) {
+        throw new Error('Resolved PMO target changed while acquiring delivery-leg lock');
+      }
+      pmoTarget = freshPmoTarget;
+    }
+    assertMandateAllows(fresh, 'merge', freshTarget);
+  } catch (error) {
+    return { outcome: await rejectMergeForMandate(wuService, fresh, error) };
+  }
+  if (fresh.status === 'done') {
+    if (recoverCleanup) await cleanupMergedWorktree(wuService, wuId, baseRepo, worktreePath, branch, fileStore, pmoTarget);
+    return { outcome: { attempted: false, reason: 'already-merged' } };
+  }
+  if (fresh.status !== 'in_review') return { outcome: { attempted: false, reason: 'already-merged' } };
+  const freshVerification = freshMeta.mergeReceipt?.verification.status;
+  if (freshMeta.mergeReceipt?.merged === true && (freshVerification === 'unavailable' || freshVerification === 'failed')) {
+    return { outcome: { attempted: false, reason: 'already-merged' } };
+  }
+
+  const title = String(freshMeta.title ?? fresh.scope ?? '').slice(0, 50);
+  const scopeSummary = (fresh.scope ?? '').replace(/\s+/g, ' ').trim().slice(0, 50);
+
+  if (pmoTarget && worktreePath) {
+    let identity: { sourceCommonDir: string; sourceBranch: string; baseCommonDir: string } | null = null;
+    try {
+      const [sourceCommonDir, sourceBranch, baseCommonDir] = await Promise.all([
+        execTrustedAgentGitAsync(['-C', worktreePath, 'rev-parse', '--path-format=absolute', '--git-common-dir'], {
+          cwd: baseRepo, timeout: GIT_OP_TIMEOUT_MS,
+        }),
+        execTrustedAgentGitAsync(['-C', worktreePath, 'rev-parse', '--abbrev-ref', 'HEAD'], {
+          cwd: baseRepo, timeout: GIT_OP_TIMEOUT_MS,
+        }),
+        execTrustedAgentGitAsync(['-C', baseRepo, 'rev-parse', '--path-format=absolute', '--git-common-dir'], {
+          cwd: baseRepo, timeout: GIT_OP_TIMEOUT_MS,
+        }),
+      ]);
+      identity = {
+        sourceCommonDir: sourceCommonDir.trim(), sourceBranch: sourceBranch.trim(), baseCommonDir: baseCommonDir.trim(),
+      };
+    } catch { /* 身份无法证明时按不匹配处理 */ }
+    if (!identity || identity.sourceCommonDir !== identity.baseCommonDir || identity.sourceBranch !== branch) {
+      await wuService.blockForMergeFailure(wuId, [], {
+        blockReason: 'merge-source-mismatch: 任务 worktree 的真实仓库或检出分支与记录不一致',
+      });
+      await postSystemMessage(
+        fileStore, fresh,
+        `任务「${title}」的 worktree 真实仓库或检出分支与记录不一致，未执行自动合并，已转人工处理`,
+      ).catch(error => logger.warn('[MergeOnReviewPass] post source-mismatch message failed', { wuId, error: String(error) }));
+      return { outcome: { attempted: true, merged: false, conflictFiles: [], reason: 'conflict' } };
+    }
+  }
+
+  // 数据防丢闸：worktree 有未提交改动时绝不合并/强删，转人工并保留现场。
+  if (worktreePath) {
+    const dirtyFiles = await listDirtyFiles(worktreePath, baseRepo);
+    if (dirtyFiles === null || dirtyFiles.length > 0) {
+      await wuService.blockForMergeFailure(wuId, dirtyFiles ?? []);
+      const fileList = dirtyFiles?.length
+        ? `\n未提交文件：\n${dirtyFiles.map(f => `- ${f}`).join('\n')}`
+        : '（git status 调用失败，按有改动处理）';
+      await postSystemMessage(
+        fileStore,
+        fresh,
+        `任务「${title}」的 worktree 仍有未提交改动，未执行自动合并，已转人工处理${fileList}`,
+      ).catch(err => logger.warn('[MergeOnReviewPass] post dirty message failed', { wuId, error: String(err) }));
+      logger.warn('[MergeOnReviewPass] dirty worktree escalated to human (merge skipped)', {
+        wuId, branch, worktreePath, dirtyCount: dirtyFiles?.length ?? -1,
+      });
+      return { outcome: { attempted: true, merged: false, conflictFiles: dirtyFiles ?? [], reason: 'uncommitted-changes' } };
+    }
+  }
+
+  let mergeContext: LockedMergeState['mergeContext'];
+  if (pmoTarget) {
+    let integration: { worktreePath: string };
+    try {
+      integration = await ensurePmoIntegrationWorktree({
+        repoDir: baseRepo,
+        worktreesDir: resolveWorktreesDir(),
+        projectId: pmoTarget.projectId,
+        branch: targetBranch,
+        baseBranch,
+      });
+    } catch (err) {
+      const message = getErrorMessage(err);
+      await wuService.blockForMergeFailure(wuId, []);
+      await postSystemMessage(
+        fileStore,
+        fresh,
+        `任务「${title}」的 PMO 集成分支 ${freshMeta.pmoBranch} 准备失败（${message.slice(0, 200)}），已转人工处理`,
+      ).catch(e => logger.warn('[MergeOnReviewPass] post pmo-setup message failed', { wuId, error: String(e) }));
+      logger.warn('[MergeOnReviewPass] pmo integration worktree setup failed', { wuId, pmoBranch: freshMeta.pmoBranch, error: message });
+      return { outcome: { attempted: true, merged: false, conflictFiles: [], reason: 'conflict' } };
+    }
+    mergeContext = {
+      args: ['-C', integration.worktreePath, 'merge', '--no-ff', '-m', `merge: ${wuId} ${scopeSummary}`, '--', branch],
+      cwd: integration.worktreePath,
+      targetBranch,
+    };
+  } else {
+    // #701：普通合并直接落在主 checkout，必须先证明它仍是创建 WU worktree 时记录的 base。
+    let currentBranch: string | null = null;
+    try {
+      const stdout = await execTrustedAgentGitAsync(['-C', baseRepo, 'rev-parse', '--abbrev-ref', 'HEAD'], {
+        cwd: baseRepo, timeout: GIT_OP_TIMEOUT_MS,
+      });
+      currentBranch = stdout.trim();
+    } catch { /* 探测失败同样 fail-closed */ }
+    if (currentBranch !== baseBranch) {
+      await wuService.blockForMergeFailure(wuId, []);
+      await postSystemMessage(
+        fileStore,
+        fresh,
+        `任务「${title}」的合并目标已变化：记录 baseBranch=${baseBranch}，当前 checkout=${currentBranch || '未知'}，未执行自动合并，已转人工处理`,
+      ).catch(e => logger.warn('[MergeOnReviewPass] post base-mismatch message failed', { wuId, error: String(e) }));
+      logger.warn('[MergeOnReviewPass] base branch mismatch (merge skipped)', { wuId, baseBranch, currentBranch });
+      return { outcome: { attempted: true, merged: false, conflictFiles: [], reason: 'conflict' } };
+    }
+    mergeContext = {
+      args: ['-C', baseRepo, 'merge', '--no-ff', '-m', `merge: ${wuId} ${scopeSummary}`, '--', branch],
+      cwd: baseRepo,
+      targetBranch: baseBranch,
+    };
+  }
+
+  return { wu: fresh, meta: freshMeta, pmoTarget, mergeContext };
+}
+
+async function cleanupConflictWorktree(
+  baseRepo: string,
+  worktreePath: string | undefined,
+): Promise<void> {
+  if (!worktreePath || !isConflictResolutionWorktreePath(worktreePath, resolveWorktreesDir())) return;
+  await removeConflictResolutionWorktree({
+    baseRepo, worktreePath, worktreesDir: resolveWorktreesDir(),
+  }).catch(error => logger.warn('[MergeOnReviewPass] conflict worktree cleanup incomplete', {
+    worktreePath, error: String(error),
+  }));
+}
+
+async function verifyAndSettleMergedReceipt(
+  wuService: WorkUnitReviewMergePort,
+  fileStore: FileStore,
+  input: {
+    wu: WorkUnitData;
+    meta: WorkUnitMetadata;
+    baseReceipt: WorkUnitMergeReceipt;
+    mergeCommit: string;
+    mergeContext: LockedMergeState['mergeContext'];
+    baseRepo: string;
+    worktreePath?: string;
+    branch: string;
+    pmoTarget: WorkUnitPmoTarget | null;
+    checkPersistedAncestry: boolean;
+  },
+): Promise<MergeOnReviewPassOutcome> {
+  const { wu, meta, baseReceipt, mergeCommit, mergeContext, baseRepo, worktreePath, branch, pmoTarget, checkPersistedAncestry } = input;
+  const title = String(meta.title ?? wu.scope ?? '').slice(0, 50);
+
+  try {
+    if (checkPersistedAncestry) {
+      const mergedSource = baseReceipt.sourceCommit ?? branch;
+      await execTrustedAgentGitAsync(['-C', mergeContext.cwd, 'merge-base', '--is-ancestor', mergedSource, mergeCommit], {
+        cwd: mergeContext.cwd, timeout: GIT_OP_TIMEOUT_MS,
+      });
+      await execTrustedAgentGitAsync(['-C', mergeContext.cwd, 'merge-base', '--is-ancestor', mergeCommit, 'HEAD'], {
+        cwd: mergeContext.cwd, timeout: GIT_OP_TIMEOUT_MS,
+      });
+      await execTrustedAgentGitAsync(['-C', mergeContext.cwd, 'merge-base', '--is-ancestor', mergedSource, 'HEAD'], {
+        cwd: mergeContext.cwd, timeout: GIT_OP_TIMEOUT_MS,
+      });
+    } else {
+      const targetHead = (await execTrustedAgentGitAsync(['-C', mergeContext.cwd, 'rev-parse', `refs/heads/${mergeContext.targetBranch}`], {
+        cwd: mergeContext.cwd, timeout: GIT_OP_TIMEOUT_MS,
+      })).trim();
+      if (targetHead !== mergeCommit) throw new Error('target ref does not match merge commit');
+    }
+  } catch {
+    await wuService.settleMerge(wu.id, {
+      receipt: { ...baseReceipt, failure: { kind: 'merge-error', detail: 'merge receipt diverged from target HEAD' } },
+      outcome: 'blocked',
+      blockReason: 'merge-receipt-failed: 回执与当前目标历史不一致',
+    });
+    return { attempted: true, merged: false, conflictFiles: [], reason: 'conflict' };
+  }
+
+  let receipt = baseReceipt;
+  const requiredChecks = await resolveWuRequiredChecks({ type: wu.type, reqId: wu.reqId, metadata: wu.metadata }, fileStore);
+  const alreadyPassed = receipt.verification.status === 'passed'
+    && reconcileWuVerification({ required: requiredChecks, ran: receipt.verification.ran }).status === 'passed';
+  if (!alreadyPassed) {
+    const verify = await runMergeVerification(wu, meta, mergeContext.cwd, requiredChecks);
+    const reconciliation = reconcileWuVerification({ required: requiredChecks, ...verify });
+    if (reconciliation.status === 'failed') {
+      const failure = reconciliation.failed!;
+      const verification: WorkUnitMergeReceipt['verification'] = { status: 'failed', ran: verify.ran, failure };
+      await wuService.settleMerge(wu.id, {
+        receipt: { ...baseReceipt, verification, failure: { kind: 'verification', detail: failure.command } },
+        outcome: 'blocked',
+        blockReason: `merge-verify-failed: 合并后验证失败（${failure.command}）`.slice(0, 300),
+      });
+      await postSystemMessage(
+        fileStore,
+        wu,
+        `任务「${title}」已合并到 ${mergeContext.targetBranch}，但合并后验证失败（${failure.command}），已转人工处理\n失败输出尾部：\n${failure.tail.slice(0, 1000)}`,
+      ).catch(err => logger.warn('[MergeOnReviewPass] post verify-failed message failed', { wuId: wu.id, error: String(err) }));
+      logger.warn('[MergeOnReviewPass] post-merge verification failed, escalated to human', {
+        wuId: wu.id, branch, targetBranch: mergeContext.targetBranch,
+        failedCommand: failure.command, ran: verify.ran,
+      });
+      return { attempted: true, merged: false, conflictFiles: [], reason: 'merge-verify-failed' };
+    }
+    if (reconciliation.status === 'not_run' || reconciliation.status === 'unavailable') {
+      const verification: WorkUnitMergeReceipt['verification'] = {
+        status: reconciliation.status === 'not_run' ? 'not-run' : 'unavailable',
+        ran: verify.ran,
+        missing: reconciliation.missing,
+        unavailable: reconciliation.unavailable,
+        ...(reconciliation.reason ? { reason: reconciliation.reason } : {}),
+      };
+      await wuService.settleMerge(wu.id, { receipt: { ...baseReceipt, verification }, outcome: 'in_review' });
+      await postSystemMessage(
+        fileStore,
+        wu,
+        `任务「${title}」已合并到 ${mergeContext.targetBranch}，但合并后验证未完整通过（${reconciliation.status}），保持待验收\n${describeVerificationGap(reconciliation)}`,
+      ).catch(err => logger.warn('[MergeOnReviewPass] post verify-incomplete message failed', { wuId: wu.id, error: String(err) }));
+      logger.info('[MergeOnReviewPass] post-merge verification incomplete; awaiting human', {
+        wuId: wu.id, targetBranch: mergeContext.targetBranch, status: reconciliation.status, ran: verify.ran,
+      });
+      return { attempted: true, merged: true, mergeCommit };
+    }
+    receipt = { ...baseReceipt, verification: { status: 'passed', ran: verify.ran } };
+  }
+
+  const settled = await wuService.settleMerge(wu.id, { receipt, outcome: 'done' });
+  if (settled.status === 'done') {
+    await cleanupMergedWorktree(wuService, wu.id, baseRepo, worktreePath, branch, fileStore, pmoTarget, baseReceipt.sourceCommit);
+    await postSystemMessage(
+      fileStore,
+      wu,
+      `任务「${title}」已合并到 ${mergeContext.targetBranch}（merge commit ${mergeCommit.slice(0, 7)}）`,
+    ).catch(err => logger.warn('[MergeOnReviewPass] post merged message failed', { wuId: wu.id, error: String(err) }));
+  }
+  logger.info('[MergeOnReviewPass] branch merged', { wuId: wu.id, branch, targetBranch: mergeContext.targetBranch, mergeCommit, verification: receipt.verification.status });
+  return { attempted: true, merged: true, mergeCommit };
+}
+
 /**
  * 评审通过后的自动合并入口。best-effort：内部错误均转 outcome/日志，不向调用方抛错；
  * 评审证据不回滚，代码 WU 在 receipt 接受前始终保持 in_review。
@@ -217,11 +630,12 @@ export async function mergeWorktreeBranchOnReviewPass(
   fileStore: FileStore,
   options: { recovery?: boolean } = {},
 ): Promise<MergeOnReviewPassOutcome> {
-  let meta = parseWuMetadata(wu.metadata);
-  const branch = meta.worktreeBranch;
-  const configuredBaseRepo = meta.worktreeBaseRepo;
-  const baseBranch = meta.worktreeBaseBranch;
-  const worktreePath = meta.worktreePath;
+  const meta = parseWuMetadata(wu.metadata);
+  const worktree = currentWorktree(wu);
+  const branch = worktree.worktreeBranch;
+  const configuredBaseRepo = worktree.worktreeBaseRepo;
+  const baseBranch = worktree.worktreeBaseBranch;
+  const worktreePath = worktree.worktreePath;
 
   // #157（T6）：analysis 按类型硬旁路（类型硬编码，不再只看 metadata 三字段）——
   // 原型单有 worktree 落档，但 prototype/<wuId> 分支永不合并；
@@ -238,8 +652,36 @@ export async function mergeWorktreeBranchOnReviewPass(
     ).catch(err => logger.warn('[MergeOnReviewPass] post review-passed message failed', { wuId: wu.id, error: String(err) }));
     return { attempted: false, reason: 'no-worktree' };
   }
+  let pmoTarget: WorkUnitPmoTarget | null = null;
+  if (meta.pmoBranch) {
+    try {
+      pmoTarget = await (await workUnitPort('projectRead')).resolvePmoBranch(
+        { reqId: wu.reqId ?? null, metadata: wu.metadata }, fileStore,
+      );
+    } catch {
+      pmoTarget = null;
+    }
+    if (!pmoTarget || pmoTarget.branch !== meta.pmoBranch || pmoTarget.repo !== configuredBaseRepo
+      || branch !== `task/${wu.id}`) {
+      await wuService.blockForMergeFailure(wu.id, [], {
+        blockReason: 'merge-target-mismatch: 当前 PMO、仓库或任务来源分支与记录不一致',
+      });
+      await postSystemMessage(
+        fileStore, wu,
+        `任务「${String(meta.title ?? wu.scope ?? '').slice(0, 50)}」的 PMO 归属项目解析失败或需求分支、任务来源分支核对失败，未执行自动合并，已转人工处理`,
+      ).catch(error => logger.warn('[MergeOnReviewPass] post target-mismatch message failed', { wuId: wu.id, error: String(error) }));
+      return { attempted: true, merged: false, conflictFiles: [], reason: 'conflict' };
+    }
+  }
+  const targetBranch = pmoTarget?.branch ?? baseBranch;
+  if (meta.mergeReceipt && meta.mergeReceipt.targetBranch !== targetBranch) {
+    await wuService.blockForMergeFailure(wu.id, [], {
+      blockReason: `merge-target-mismatch: 回执目标 ${meta.mergeReceipt.targetBranch} 不等于当前目标 ${targetBranch}`,
+    });
+    return { attempted: true, merged: false, conflictFiles: [], reason: 'conflict' };
+  }
   try {
-    assertMandateAllows(wu, 'merge', { repo: configuredBaseRepo, leg: meta.pmoBranch ?? baseBranch });
+    assertMandateAllows(wu, 'merge', { repo: configuredBaseRepo, leg: targetBranch });
   } catch (error) {
     return rejectMergeForMandate(wuService, wu, error);
   }
@@ -253,13 +695,12 @@ export async function mergeWorktreeBranchOnReviewPass(
   }
 
   const now = new Date().toISOString();
-  const intent: WorkUnitMergeIntent = {
+  let intent: WorkUnitMergeIntent = {
     id: meta.mergeIntent?.id ?? `merge:${wu.id}`,
-    state: 'running',
     requestedAt: meta.mergeIntent?.requestedAt ?? now,
-    startedAt: now,
     sourceBranch: branch,
-    targetBranch: meta.pmoBranch ?? baseBranch,
+    targetBranch,
+    ...(meta.mergeIntent?.rebasedSourceHead ? { rebasedSourceHead: meta.mergeIntent.rebasedSourceHead } : {}),
   };
   await wuService.recordMergeProgress(wu.id, intent);
 
@@ -273,297 +714,317 @@ export async function mergeWorktreeBranchOnReviewPass(
     return { attempted: true, merged: false, conflictFiles: [], reason: 'conflict' };
   }
 
-  try {
-  return await withExecutionRepo(configuredBaseRepo, async baseRepo => withDeliveryLegLock({
-    fileStore,
-    repo: baseRepo,
-    branch: meta.pmoBranch ?? baseBranch,
-  }, async () => {
-  // 等待腿锁期间另一个进程可能已完成同一 WU；必须以锁内最新快照为准。
-  const fresh = await wuService.getById(wu.id);
-  if (!fresh) return { attempted: false, reason: 'already-merged' };
-  const freshMeta = parseWuMetadata(fresh.metadata);
-  const freshTarget = {
-    repo: freshMeta.worktreeBaseRepo ?? '',
-    leg: freshMeta.pmoBranch ?? freshMeta.worktreeBaseBranch ?? null,
+  const expected = { repo: configuredBaseRepo, targetBranch, baseBranch, branch, worktreePath, pmoTarget };
+  const shouldRecoverCleanup = Boolean(recoverCleanup);
+  const withLegLock = <T>(baseRepo: string, fn: () => Promise<T>): Promise<T> => withDeliveryLegLock({
+    fileStore, repo: baseRepo, branch: targetBranch,
+  }, fn);
+
+  const failConflict = async (
+    currentWu: WorkUnitData,
+    conflictFiles: string[],
+    blockReason: string,
+    audit?: MergeResolutionAudit,
+  ): Promise<MergeOnReviewPassOutcome> => {
+    if (audit) await recordMergeResolution(wuService, currentWu.id, audit);
+    await wuService.blockForMergeFailure(currentWu.id, conflictFiles, { blockReason });
+    const title = String(meta.title ?? currentWu.scope ?? '').slice(0, 50);
+    const fileList = conflictFiles.length > 0
+      ? `\n冲突文件：\n${conflictFiles.map(f => `- ${f}`).join('\n')}`
+      : '';
+    await postSystemMessage(
+      fileStore,
+      currentWu,
+      `任务「${title}」自动合并到 ${targetBranch} 失败（${blockReason}），已转人工处理${fileList}`,
+    ).catch(err => logger.warn('[MergeOnReviewPass] post conflict message failed', { wuId: wu.id, error: String(err) }));
+    return { attempted: true, merged: false, conflictFiles, reason: 'conflict' };
   };
+
   try {
-    // 锁身份、授权范围和实际目标必须来自同一 fresh 快照；变化需回到新腿重新授权/排队。
-    if (freshTarget.repo !== configuredBaseRepo || freshTarget.leg !== (meta.pmoBranch ?? baseBranch)) {
-      throw new Error('Mandate target changed while acquiring delivery-leg lock');
-    }
-    assertMandateAllows(fresh, 'merge', freshTarget);
-  } catch (error) {
-    return rejectMergeForMandate(wuService, fresh, error);
-  }
-  if (fresh.status === 'done') {
-    if (recoverCleanup) await cleanupMergedWorktree(wuService, wu.id, baseRepo, worktreePath, branch);
-    return { attempted: false, reason: 'already-merged' };
-  }
-  if (fresh.status !== 'in_review') return { attempted: false, reason: 'already-merged' };
-  const freshVerification = freshMeta.mergeReceipt?.verification.status;
-  if (freshMeta.mergeReceipt?.merged === true && (freshVerification === 'unavailable' || freshVerification === 'failed')) {
-    return { attempted: false, reason: 'already-merged' };
-  }
-  wu = fresh;
-  meta = freshMeta;
+    type Phase1Result =
+      | { finished: MergeOnReviewPassOutcome }
+      | { proposal: PreparedConflictWorktree & { conflictFiles: string[] }; scopeSummary: string };
+    return await withExecutionRepo(configuredBaseRepo, async (baseRepo): Promise<MergeOnReviewPassOutcome> => {
+      // 第一阶段（腿锁内）：尝试确定性 merge；冲突则先做一次确定性 rebase 重试，仍冲突才释放锁交 LLM 提案。
+      const phase1 = await withLegLock(baseRepo, async (): Promise<Phase1Result> => {
+        const loaded = await loadLockedMergeState(wuService, fileStore, wu.id, baseRepo, expected, shouldRecoverCleanup);
+        if ('outcome' in loaded) return { finished: loaded.outcome };
+        const { wu: fresh, meta: freshMeta, pmoTarget: freshPmoTarget, mergeContext } = loaded;
+        const scopeSummary = (fresh.scope ?? '').replace(/\s+/g, ' ').trim().slice(0, 50);
+        const applyContext: ProposalApplyContext = {
+          wuService, fileStore, wu: fresh, meta: freshMeta, baseRepo, mergeContext, intent, scopeSummary,
+          worktreePath, branch, pmoTarget: freshPmoTarget,
+        };
 
-  const title = String(meta.title ?? wu.scope ?? '').slice(0, 50);
-  const scopeSummary = (wu.scope ?? '').replace(/\s+/g, ' ').trim().slice(0, 50);
-
-  // 数据防丢闸：worktree 有未提交改动时绝不合并/强删（下方清理是
-  // `git worktree remove --force`，会静默丢弃未提交工作——e2e 实测发生过一次：
-  // dev 改了未提交、合并 "Already up to date" 假成功、--force 删除丢弃改动）。
-  // 转人工：WU 置 blocked + 频道列改动清单，worktree 与分支保留。
-  if (worktreePath) {
-    const dirtyFiles = await listDirtyFiles(worktreePath, baseRepo);
-    if (dirtyFiles === null || dirtyFiles.length > 0) {
-      await wuService.blockForMergeFailure(wu.id, dirtyFiles ?? []);
-      const fileList = dirtyFiles?.length
-        ? `\n未提交文件：\n${dirtyFiles.map(f => `- ${f}`).join('\n')}`
-        : '（git status 调用失败，按有改动处理）';
-      await postSystemMessage(
-        fileStore,
-        wu,
-        `任务「${title}」的 worktree 仍有未提交改动，未执行自动合并，已转人工处理${fileList}`,
-      ).catch(err => logger.warn('[MergeOnReviewPass] post dirty message failed', { wuId: wu.id, error: String(err) }));
-      logger.warn('[MergeOnReviewPass] dirty worktree escalated to human (merge skipped)', {
-        wuId: wu.id, branch, worktreePath, dirtyCount: dirtyFiles?.length ?? -1,
-      });
-      return { attempted: true, merged: false, conflictFiles: dirtyFiles ?? [], reason: 'uncommitted-changes' };
-    }
-  }
-
-  // PMO-b（决策 3）：落档 pmoBranch 的 WU 合到 PMO 分支的集成交合 worktree
-  // （不动 baseRepo 当前 checkout；冲突集中在单一合并点）。无落档 → 现状（合 baseRepo 当前分支）。
-  // 2026-08 归因统一：agent-loop 不再随 pmoBranch 缓存落档 pmoProjectId；
-  // ARCH-02 起经 project-read 端口从创建期戳（metadata.pmoId / reqId）重解析。
-  let pmoProjectId: string | null = null;
-  if (meta.pmoBranch) {
-    try {
-      pmoProjectId = await (await workUnitPort('projectRead')).resolvePmoId(
-        { reqId: wu.reqId ?? null, metadata: wu.metadata },
-        fileStore,
-      ).catch(() => null); // best-effort：解析失败按无归属处理（下方转人工）
-    } catch {
-      pmoProjectId = null;
-    }
-  }
-
-  let mergeContext: { args: string[]; cwd: string; targetBranch: string };
-  if (meta.pmoBranch && !pmoProjectId) {
-    // pmoBranch 落档但归属项目解析不出（项目被删等）→ 转人工，不静默回落错误目标
-    await wuService.blockForMergeFailure(wu.id, []);
-    await postSystemMessage(
-      fileStore,
-      wu,
-      `任务「${title}」的 PMO 集成分支 ${meta.pmoBranch} 归属项目解析失败，已转人工处理`,
-    ).catch(e => logger.warn('[MergeOnReviewPass] post pmo-resolve message failed', { wuId: wu.id, error: String(e) }));
-    logger.warn('[MergeOnReviewPass] pmo attribution resolve failed', { wuId: wu.id, pmoBranch: meta.pmoBranch });
-    return { attempted: true, merged: false, conflictFiles: [], reason: 'conflict' };
-  }
-  if (meta.pmoBranch && pmoProjectId) {
-    let integration: { worktreePath: string };
-    try {
-      integration = await ensurePmoIntegrationWorktree({
-        repoDir: baseRepo,
-        worktreesDir: resolveWorktreesDir(),
-        projectId: pmoProjectId,
-        branch: meta.pmoBranch,
-        baseBranch,
-      });
-    } catch (err) {
-      // 集成交合建不起来（如 PMO 分支被意外检出）→ 转人工，不静默回落错目标
-      const message = getErrorMessage(err);
-      await wuService.blockForMergeFailure(wu.id, []);
-      await postSystemMessage(
-        fileStore,
-        wu,
-        `任务「${title}」的 PMO 集成分支 ${meta.pmoBranch} 准备失败（${message.slice(0, 200)}），已转人工处理`,
-      ).catch(e => logger.warn('[MergeOnReviewPass] post pmo-setup message failed', { wuId: wu.id, error: String(e) }));
-      logger.warn('[MergeOnReviewPass] pmo integration worktree setup failed', { wuId: wu.id, pmoBranch: meta.pmoBranch, error: message });
-      return { attempted: true, merged: false, conflictFiles: [], reason: 'conflict' };
-    }
-    mergeContext = {
-      args: ['-C', integration.worktreePath, 'merge', '--no-ff', '-m', `merge: ${wu.id} ${scopeSummary}`, '--', branch],
-      cwd: integration.worktreePath,
-      targetBranch: meta.pmoBranch,
-    };
-  } else {
-    // #701：普通合并直接落在主 checkout，必须先证明它仍是创建 WU worktree 时记录的 base。
-    let currentBranch: string | null = null;
-    try {
-      const stdout = await execFileAsync('git', ['-C', baseRepo, 'rev-parse', '--abbrev-ref', 'HEAD'], {
-        cwd: baseRepo, timeout: GIT_OP_TIMEOUT_MS,
-      });
-      currentBranch = stdout.trim();
-    } catch { /* 探测失败同样 fail-closed */ }
-    if (currentBranch !== baseBranch) {
-      await wuService.blockForMergeFailure(wu.id, []);
-      await postSystemMessage(
-        fileStore,
-        wu,
-        `任务「${title}」的合并目标已变化：记录 baseBranch=${baseBranch}，当前 checkout=${currentBranch || '未知'}，未执行自动合并，已转人工处理`,
-      ).catch(e => logger.warn('[MergeOnReviewPass] post base-mismatch message failed', { wuId: wu.id, error: String(e) }));
-      logger.warn('[MergeOnReviewPass] base branch mismatch (merge skipped)', { wuId: wu.id, baseBranch, currentBranch });
-      return { attempted: true, merged: false, conflictFiles: [], reason: 'conflict' };
-    }
-    mergeContext = {
-      args: ['-C', baseRepo, 'merge', '--no-ff', '-m', `merge: ${wu.id} ${scopeSummary}`, '--', branch],
-      cwd: baseRepo,
-      targetBranch: baseBranch,
-    };
-  }
-
-  let baseReceipt = meta.mergeReceipt?.merged === true && meta.mergeReceipt.mergeCommit
-    ? meta.mergeReceipt
-    : null;
-  let mergeCommit = baseReceipt?.mergeCommit ?? '';
-  if (!baseReceipt) {
-    let sourceAlreadyMerged = false;
-    if (options.recovery) {
-      try {
-        await execFileAsync('git', ['-C', mergeContext.cwd, 'merge-base', '--is-ancestor', branch, 'HEAD'], {
-          cwd: mergeContext.cwd, timeout: GIT_OP_TIMEOUT_MS,
-        });
-        sourceAlreadyMerged = true;
-      } catch { /* 未合并则走正常 merge */ }
-    }
-
-    if (!sourceAlreadyMerged) {
-      const merged = await tryMergeWithRebaseRetry(mergeContext.args, mergeContext.cwd, mergeContext.targetBranch, branch, worktreePath);
-      // 注：本包 tsconfig 未开 strict，真值判断不收窄可辨识联合，须用 === false 字面量比较
-      if (merged.ok === false) {
-        const { audit, resolved } = await resolveConflictSceneWithLlm({
-          wu,
-          meta,
-          scene: merged.scene,
-          conflictFiles: merged.conflictFiles,
-          mergeArgs: mergeContext.args,
-          mergeCwd: mergeContext.cwd,
-          sourceBranch: branch,
-          targetBranch: mergeContext.targetBranch,
-          scopeSummary,
-          gitCommonDir: `${baseRepo}/.git`,
-        });
-        await recordMergeResolution(wuService, wu.id, audit);
-        if (!resolved) {
-          await abortMergeAndRebase(mergeContext.cwd, merged.scene.state === 'rebase' ? worktreePath : undefined);
-          await wuService.blockForMergeFailure(wu.id, merged.conflictFiles);
-          const fileList = merged.conflictFiles.length > 0
-            ? `\n冲突文件：\n${merged.conflictFiles.map(f => `- ${f}`).join('\n')}`
-            : '（未能获取冲突文件清单）';
-          await postSystemMessage(
-            fileStore,
-            wu,
-            `任务「${title}」自动合并到 ${mergeContext.targetBranch} 失败（重试后仍冲突），已转人工处理${fileList}`,
-          ).catch(err => logger.warn('[MergeOnReviewPass] post conflict message failed', { wuId: wu.id, error: String(err) }));
-          logger.warn('[MergeOnReviewPass] merge conflict escalated to human (LLM resolution failed)', {
-            wuId: wu.id, branch, targetBranch: mergeContext.targetBranch, conflictFiles: merged.conflictFiles,
-            llmError: audit.error,
-          });
-          return { attempted: true, merged: false, conflictFiles: merged.conflictFiles };
+        let baseReceipt = freshMeta.mergeReceipt?.merged === true && freshMeta.mergeReceipt.mergeCommit
+          ? freshMeta.mergeReceipt
+          : null;
+        if (baseReceipt && baseReceipt.id !== intent.id) {
+          const reason = `merge-receipt-mismatch: 回执 ${baseReceipt.id} 不属于当前合并意图 ${intent.id}`;
+          return { finished: await failConflict(fresh, [], reason) };
         }
-        logger.info('[MergeOnReviewPass] conflict resolved by LLM', {
-          wuId: wu.id, state: merged.scene.state, durationMs: audit.durationMs,
-        });
-      }
-    }
 
-    // 本次 merge 可读锁内 HEAD；恢复已发生 merge 必须从历史定位本 WU 的真实 merge commit。
-    try {
-      if (sourceAlreadyMerged) {
-        mergeCommit = await findMergeCommitFromHistory(mergeContext.cwd, wu.id, branch) ?? '';
-      } else {
-        const stdout = await execFileAsync('git', ['-C', mergeContext.cwd, 'rev-parse', 'HEAD'], {
+        let mergeCommit = baseReceipt?.mergeCommit ?? '';
+        let justMergedNow = false;
+        if (!baseReceipt) {
+          let sourceAlreadyMerged = false;
+          const rebasedHead = freshMeta.mergeIntent?.rebasedSourceHead;
+          if (options.recovery) {
+            try {
+              await execTrustedAgentGitAsync(['-C', mergeContext.cwd, 'merge-base', '--is-ancestor', rebasedHead ?? branch, 'HEAD'], {
+                cwd: mergeContext.cwd, timeout: GIT_OP_TIMEOUT_MS,
+              });
+              sourceAlreadyMerged = true;
+            } catch { /* 未合并则走正常 merge */ }
+          }
+
+          if (!sourceAlreadyMerged) {
+            const targetHead = (await execTrustedAgentGitAsync([
+              '-C', mergeContext.cwd, 'rev-parse', `refs/heads/${targetBranch}`,
+            ], { cwd: mergeContext.cwd, timeout: GIT_OP_TIMEOUT_MS })).trim();
+            const sourceHead = (await execTrustedAgentGitAsync([
+              '-C', mergeContext.cwd, 'rev-parse', `refs/heads/${branch}`,
+            ], { cwd: mergeContext.cwd, timeout: GIT_OP_TIMEOUT_MS })).trim();
+            const dirtyTarget = await listDirtyFiles(mergeContext.cwd, baseRepo);
+            if (dirtyTarget === null || dirtyTarget.length > 0) {
+              await wuService.blockForMergeFailure(wu.id, dirtyTarget ?? [], {
+                blockReason: 'merge-target-dirty: 合并目标存在未提交改动，未执行自动合并',
+              });
+              return { finished: { attempted: true, merged: false, conflictFiles: dirtyTarget ?? [], reason: 'uncommitted-changes' } satisfies MergeOnReviewPassOutcome };
+            }
+
+            try {
+              await execTrustedAgentGitAsync(mergeContext.args, { cwd: mergeContext.cwd, timeout: MERGE_TIMEOUT_MS });
+            } catch {
+              const initialConflicts = await listConflictFiles(mergeContext.cwd, baseRepo);
+              await abortMergeAndRebase(mergeContext.cwd);
+
+              const prior = freshMeta.mergeResolution;
+              if (prior?.intentId === intent.id
+                && prior.expectedTargetHead === targetHead && prior.expectedSourceHead === sourceHead
+                && isConflictResolutionWorktreePath(prior.cwd, resolveWorktreesDir())
+                && fs.existsSync(prior.cwd)) {
+                const ownerAlive = !prior.ok && !prior.proposalCommit && !options.recovery
+                  && await isConflictProposalOwnerAlive(prior.ownerPid, prior.ownerStartedAt);
+                if (ownerAlive) {
+                  // 属主进程仍存活：不清理在用现场、不重复起会话，交 Effect 稍后重试。
+                  return { finished: { attempted: false, reason: 'lock-busy' } satisfies MergeOnReviewPassOutcome };
+                }
+                // 恢复或属主已死亡：已有合规提案直接认养复用；否则清理陈旧现场后重建。
+                const resumed = await verifyConflictProposal({
+                  worktreePath: prior.cwd,
+                  expectedSourceHead: sourceHead,
+                  expectedTargetHead: targetHead,
+                  conflictFiles: prior.conflictFiles,
+                });
+                if (resumed.ok) {
+                  await recordMergeResolution(wuService, wu.id, {
+                    ...prior, ok: true, proposalCommit: resumed.proposalCommit, ownerPid: undefined, ownerStartedAt: undefined,
+                  });
+                  return {
+                    finished: await applyAndSettleProposal(applyContext, {
+                      commit: resumed.proposalCommit, tree: resumed.proposalTree, worktreePath: prior.cwd,
+                    }),
+                  };
+                }
+              }
+
+              await cleanupConflictWorktree(baseRepo, prior?.cwd);
+              const prepared = await prepareConflictResolutionWorktree({
+                baseRepo,
+                worktreesDir: resolveWorktreesDir(),
+                wuId: wu.id,
+                expectedSourceHead: sourceHead,
+                expectedTargetHead: targetHead,
+              });
+              if (prepared.kind === 'rebased') {
+                intent = { ...intent, rebasedSourceHead: prepared.rebasedHead };
+                applyContext.intent = intent;
+                await wuService.recordMergeProgress(wu.id, intent);
+                await recordMergeResolution(wuService, wu.id, {
+                  attemptedAt: new Date().toISOString(),
+                  ok: true,
+                  state: 'rebase',
+                  cwd: prepared.worktreePath,
+                  conflictFiles: initialConflicts,
+                  durationMs: 0,
+                  intentId: intent.id,
+                  expectedTargetHead: targetHead,
+                  expectedSourceHead: sourceHead,
+                  proposalCommit: prepared.rebasedHead,
+                });
+                return {
+                  finished: await applyAndSettleProposal(applyContext, {
+                    commit: prepared.rebasedHead,
+                    tree: prepared.rebasedTree,
+                    worktreePath: prepared.worktreePath,
+                    sourceCommit: prepared.rebasedHead,
+                  }),
+                };
+              }
+
+              const conflictFiles = prepared.conflictFiles.length > 0 ? prepared.conflictFiles : initialConflicts;
+              await recordMergeResolution(wuService, wu.id, {
+                attemptedAt: new Date().toISOString(),
+                ok: false,
+                state: 'merge',
+                cwd: prepared.worktreePath,
+                conflictFiles,
+                durationMs: 0,
+                intentId: intent.id,
+                expectedTargetHead: targetHead,
+                expectedSourceHead: sourceHead,
+                ownerPid: process.pid,
+                ownerStartedAt: currentProcessStartedAt(),
+              });
+              return { proposal: { ...prepared, conflictFiles }, scopeSummary };
+            }
+          }
+
+          // 本次 merge 可读锁内 HEAD；恢复已发生 merge 必须从历史定位本 WU 的真实 merge commit。
+          try {
+            if (sourceAlreadyMerged) {
+              const expectedSecondParent = freshMeta.mergeResolution?.proposalCommit ?? rebasedHead
+                ?? (await execTrustedAgentGitAsync(['-C', mergeContext.cwd, 'rev-parse', branch], {
+                  cwd: mergeContext.cwd, timeout: GIT_OP_TIMEOUT_MS,
+                })).trim();
+              mergeCommit = await findMergeCommitFromHistory(mergeContext.cwd, wu.id, expectedSecondParent) ?? '';
+            } else {
+              const stdout = await execTrustedAgentGitAsync(['-C', mergeContext.cwd, 'rev-parse', 'HEAD'], {
+                cwd: mergeContext.cwd, timeout: GIT_OP_TIMEOUT_MS,
+              });
+              mergeCommit = stdout.trim();
+              justMergedNow = true;
+            }
+          } catch (err) {
+            logger.warn('[MergeOnReviewPass] resolve merge commit failed', { wuId: wu.id, error: String(err) });
+          }
+          baseReceipt = {
+            id: intent.id,
+            merged: true,
+            mergedAt: new Date().toISOString(),
+            ...(mergeCommit ? { mergeCommit } : {}),
+            ...(rebasedHead ? { sourceCommit: rebasedHead } : {}),
+            targetBranch: mergeContext.targetBranch,
+            verification: { status: 'not-run', ran: [] },
+          };
+          if (!mergeCommit) {
+            await wuService.settleMerge(wu.id, {
+              receipt: { ...baseReceipt, failure: { kind: 'merge-error', detail: 'resolve merge commit failed' } },
+              outcome: 'blocked',
+              blockReason: 'merge-receipt-failed: 无法确定本任务的真实 merge commit',
+            });
+            return { finished: { attempted: true, merged: false, conflictFiles: [], reason: 'conflict' } satisfies MergeOnReviewPassOutcome };
+          }
+          await wuService.settleMerge(wu.id, { receipt: baseReceipt, outcome: 'in_review' });
+        } else {
+          await cleanupConflictWorktree(baseRepo, freshMeta.mergeResolution?.cwd);
+        }
+
+        return {
+          finished: await verifyAndSettleMergedReceipt(wuService, fileStore, {
+            wu: fresh, meta: freshMeta, baseReceipt, mergeCommit, mergeContext, baseRepo,
+            worktreePath, branch, pmoTarget: freshPmoTarget,
+            checkPersistedAncestry: !justMergedNow,
+          }),
+        };
+      });
+
+      if ('finished' in phase1) return phase1.finished;
+
+      // 锁外阶段：LLM 只在一次性冲突工作区提出候选 merge commit，不持有最终目标分支写权限。
+      const { proposal, scopeSummary } = phase1;
+      let llmAudit: MergeResolutionAudit | null = null;
+      let llmError: string | null = null;
+      let llmSummary = '';
+      if (proposal.conflictFiles.length > 0) {
+        const result = await proposeConflictResolutionWithLlm({
+          wu, meta, prepared: proposal, sourceBranch: branch, targetBranch, scopeSummary, gitCommonDir: `${baseRepo}/.git`,
+        });
+        llmAudit = result.audit;
+        llmError = result.ok ? null : result.audit.error ?? 'LLM 解冲突失败';
+        llmSummary = result.ok ? result.audit.summary ?? '' : '';
+      }
+
+      // 第二阶段：重新获取腿锁并重读全部 Git/WU 事实，核验通过后才由 Delivery 执行最终 merge。
+      return await withLegLock(baseRepo, async () => {
+        const loaded = await loadLockedMergeState(wuService, fileStore, wu.id, baseRepo, expected, false);
+        if ('outcome' in loaded) {
+          await cleanupConflictWorktree(baseRepo, proposal.worktreePath);
+          return loaded.outcome;
+        }
+        const { wu: fresh, meta: freshMeta, pmoTarget: freshPmoTarget, mergeContext } = loaded;
+        if (freshMeta.mergeIntent?.id !== intent.id || freshMeta.mergeResolution?.cwd !== proposal.worktreePath) {
+          await cleanupConflictWorktree(baseRepo, proposal.worktreePath);
+          return failConflict(fresh, proposal.conflictFiles, 'merge-conflict-proposal-stale: 冲突提案不属于当前合并轮次');
+        }
+
+        const currentTargetHead = (await execTrustedAgentGitAsync(['-C', mergeContext.cwd, 'rev-parse', `refs/heads/${targetBranch}`], {
           cwd: mergeContext.cwd, timeout: GIT_OP_TIMEOUT_MS,
+        })).trim();
+        const currentSourceHead = (await execTrustedAgentGitAsync(['-C', mergeContext.cwd, 'rev-parse', `refs/heads/${branch}`], {
+          cwd: mergeContext.cwd, timeout: GIT_OP_TIMEOUT_MS,
+        })).trim();
+        const baseAudit: MergeResolutionAudit = {
+          ...(freshMeta.mergeResolution ?? {
+            attemptedAt: new Date().toISOString(), state: 'merge', cwd: proposal.worktreePath, durationMs: 0,
+          }),
+          ...(llmAudit ?? {}),
+          intentId: intent.id,
+          expectedTargetHead: proposal.expectedTargetHead,
+          expectedSourceHead: proposal.expectedSourceHead,
+          ownerPid: undefined,
+          ownerStartedAt: undefined,
+        };
+        if (currentTargetHead !== proposal.expectedTargetHead || currentSourceHead !== proposal.expectedSourceHead) {
+          await cleanupConflictWorktree(baseRepo, proposal.worktreePath);
+          const detail = currentTargetHead !== proposal.expectedTargetHead
+            ? `merge-target-advanced: 目标分支 ${targetBranch} 在冲突解决期间已前进，未合并到后续 HEAD`
+            : `merge-source-changed: 来源分支 ${branch} 在冲突解决期间已变化`;
+          return failConflict(fresh, proposal.conflictFiles, detail, { ...baseAudit, ok: false, error: detail });
+        }
+
+        if (llmError) {
+          await cleanupConflictWorktree(baseRepo, proposal.worktreePath);
+          return failConflict(fresh, proposal.conflictFiles, llmError, baseAudit);
+        }
+
+        const targetHeadNow = (await execTrustedAgentGitAsync(['-C', mergeContext.cwd, 'rev-parse', 'HEAD'], {
+          cwd: mergeContext.cwd, timeout: GIT_OP_TIMEOUT_MS,
+        })).trim();
+        const dirtyTargetNow = await listDirtyFiles(mergeContext.cwd, baseRepo);
+        if (targetHeadNow !== proposal.expectedTargetHead || dirtyTargetNow === null || dirtyTargetNow.length > 0) {
+          await cleanupConflictWorktree(baseRepo, proposal.worktreePath);
+          return failConflict(fresh, proposal.conflictFiles, 'merge-target-dirty: 合并目标 checkout 在冲突解决期间被改动', {
+            ...baseAudit, ok: false, error: 'merge-target-dirty',
+          });
+        }
+
+        const checked = await verifyConflictProposal({
+          worktreePath: proposal.worktreePath,
+          expectedSourceHead: proposal.expectedSourceHead,
+          expectedTargetHead: proposal.expectedTargetHead,
+          conflictFiles: proposal.conflictFiles,
         });
-        mergeCommit = stdout.trim();
-      }
-    } catch (err) {
-      logger.warn('[MergeOnReviewPass] resolve merge commit failed', { wuId: wu.id, error: String(err) });
-    }
-    baseReceipt = {
-      id: intent.id,
-      merged: true,
-      mergedAt: new Date().toISOString(),
-      ...(mergeCommit ? { mergeCommit } : {}),
-      targetBranch: mergeContext.targetBranch,
-      verification: { status: 'not-run', ran: [] },
-    };
-    if (!mergeCommit) {
-      await wuService.settleMerge(wu.id, {
-        receipt: { ...baseReceipt, failure: { kind: 'merge-error', detail: 'resolve merge commit failed' } },
-        outcome: 'blocked',
-        blockReason: 'merge-receipt-failed: 无法确定本任务的真实 merge commit',
-      });
-      return { attempted: true, merged: false, conflictFiles: [], reason: 'conflict' };
-    }
-    await wuService.settleMerge(wu.id, { receipt: baseReceipt, outcome: 'in_review' });
-  }
+        if (checked.ok === false) {
+          await cleanupConflictWorktree(baseRepo, proposal.worktreePath);
+          return failConflict(fresh, proposal.conflictFiles, `merge-conflict-proposal-invalid: ${checked.error}`, {
+            ...baseAudit, ok: false, error: checked.error,
+          });
+        }
 
-  if (options.recovery) {
-    try {
-      await execFileAsync('git', ['-C', mergeContext.cwd, 'merge-base', '--is-ancestor', branch, mergeCommit], {
-        cwd: mergeContext.cwd, timeout: GIT_OP_TIMEOUT_MS,
+        await recordMergeResolution(wuService, wu.id, {
+          ...baseAudit, ok: true, proposalCommit: checked.proposalCommit,
+          ...(llmSummary ? { summary: llmSummary } : {}),
+        });
+        return applyAndSettleProposal({
+          wuService, fileStore, wu: fresh, meta: freshMeta, baseRepo, mergeContext, intent, scopeSummary,
+          worktreePath, branch, pmoTarget: freshPmoTarget,
+        }, {
+          commit: checked.proposalCommit, tree: checked.proposalTree, worktreePath: proposal.worktreePath,
+        });
       });
-      await execFileAsync('git', ['-C', mergeContext.cwd, 'merge-base', '--is-ancestor', mergeCommit, 'HEAD'], {
-        cwd: mergeContext.cwd, timeout: GIT_OP_TIMEOUT_MS,
-      });
-      await execFileAsync('git', ['-C', mergeContext.cwd, 'merge-base', '--is-ancestor', branch, 'HEAD'], {
-        cwd: mergeContext.cwd, timeout: GIT_OP_TIMEOUT_MS,
-      });
-    } catch {
-      await wuService.settleMerge(wu.id, {
-        receipt: { ...baseReceipt, failure: { kind: 'merge-error', detail: 'merge receipt diverged from target HEAD' } },
-        outcome: 'blocked',
-        blockReason: 'merge-receipt-failed: 回执与当前目标历史不一致',
-      });
-      return { attempted: true, merged: false, conflictFiles: [], reason: 'conflict' };
-    }
-  }
-
-  let receipt = baseReceipt;
-  if (receipt.verification.status !== 'passed') {
-    const verify = await runMergeVerification(wu, meta, mergeContext.cwd);
-    const verification: WorkUnitMergeReceipt['verification'] = verify.failure
-      ? { status: 'failed', ran: verify.ran, failure: verify.failure }
-      : verify.ran.length === 0
-        ? { status: 'unavailable', ran: [] }
-        : { status: 'passed', ran: verify.ran };
-    receipt = { ...baseReceipt, verification };
-    if (verify.failure) {
-      await wuService.settleMerge(wu.id, {
-        receipt: { ...receipt, failure: { kind: 'verification', detail: verify.failure.command } },
-        outcome: 'blocked',
-        blockReason: `merge-verify-failed: 合并后验证失败（${verify.failure.command}）`.slice(0, 300),
-      });
-      await postSystemMessage(
-        fileStore,
-        wu,
-        `任务「${title}」已合并到 ${mergeContext.targetBranch}，但合并后验证失败（${verify.failure.command}），已转人工处理\n失败输出尾部：\n${verify.failure.tail.slice(0, 1000)}`,
-      ).catch(err => logger.warn('[MergeOnReviewPass] post verify-failed message failed', { wuId: wu.id, error: String(err) }));
-      logger.warn('[MergeOnReviewPass] post-merge verification failed, escalated to human', {
-        wuId: wu.id, branch, targetBranch: mergeContext.targetBranch,
-        failedCommand: verify.failure.command, ran: verify.ran,
-      });
-      return { attempted: true, merged: false, conflictFiles: [], reason: 'merge-verify-failed' };
-    }
-  }
-
-  const settled = await wuService.settleMerge(wu.id, { receipt, outcome: 'done' });
-  if (settled.status === 'done') {
-    await cleanupMergedWorktree(wuService, wu.id, baseRepo, worktreePath, branch);
-
-    await postSystemMessage(
-      fileStore,
-      wu,
-      `任务「${title}」已合并到 ${mergeContext.targetBranch}（merge commit ${mergeCommit.slice(0, 7)}）`,
-    ).catch(err => logger.warn('[MergeOnReviewPass] post merged message failed', { wuId: wu.id, error: String(err) }));
-  }
-  logger.info('[MergeOnReviewPass] branch merged', { wuId: wu.id, branch, targetBranch: mergeContext.targetBranch, mergeCommit, verification: receipt.verification.status });
-  return { attempted: true, merged: true, mergeCommit };
-  }));
+    });
   } catch (err) {
     if (err instanceof LockTimeoutError) {
       logger.warn('[MergeOnReviewPass] delivery leg lock busy; merge left queued for recovery', { wuId: wu.id, branch });
@@ -573,159 +1034,131 @@ export async function mergeWorktreeBranchOnReviewPass(
   }
 }
 
-/**
- * merge 一次；失败则 abort 首次现场后在 worktree rebase 到 baseBranch，再 merge 一次。
- * 终态失败**保留冲突现场**（不 abort）交 LLM 解——scene 指明现场目录与 merge/rebase 状态；
- * 兜底清理由调用方在 LLM 解失败后做（abortMergeAndRebase）。
- */
-async function tryMergeWithRebaseRetry(
-  mergeArgs: string[],
-  mergeCwd: string,
-  baseBranch: string,
-  branch: string,
-  worktreePath?: string,
-): Promise<{ ok: true } | { ok: false; conflictFiles: string[]; scene: ConflictScene }> {
+async function applyAndSettleProposal(
+  context: ProposalApplyContext,
+  proposal: { commit: string; tree: string; worktreePath: string; sourceCommit?: string },
+): Promise<MergeOnReviewPassOutcome> {
+  const {
+    wuService, fileStore, wu, meta, baseRepo, mergeContext, intent, scopeSummary,
+    worktreePath, branch, pmoTarget,
+  } = context;
+  let mergeCommit = '';
   try {
-    await execFileAsync('git', mergeArgs, { cwd: mergeCwd, timeout: MERGE_TIMEOUT_MS });
-    return { ok: true };
-  } catch { /* 进入重试 */ }
-
-  // 无 worktree 无法 rebase：保留 merge 冲突现场（合并目标目录）交 LLM 解
-  if (!worktreePath) {
-    const conflictFiles = await listConflictFiles(mergeCwd, mergeCwd);
-    return { ok: false, conflictFiles, scene: { cwd: mergeCwd, state: 'merge' } };
+    await execTrustedAgentGitAsync([
+      '-C', mergeContext.cwd, 'merge', '--no-ff', '-m', `merge: ${wu.id} ${scopeSummary}`, '--', proposal.commit,
+    ], { cwd: mergeContext.cwd, timeout: MERGE_TIMEOUT_MS });
+    mergeCommit = (await execTrustedAgentGitAsync(['-C', mergeContext.cwd, 'rev-parse', 'HEAD'], {
+      cwd: mergeContext.cwd, timeout: GIT_OP_TIMEOUT_MS,
+    })).trim();
+    const mergedTree = (await execTrustedAgentGitAsync(['-C', mergeContext.cwd, 'rev-parse', `${mergeCommit}^{tree}`], {
+      cwd: mergeContext.cwd, timeout: GIT_OP_TIMEOUT_MS,
+    })).trim();
+    if (mergedTree !== proposal.tree) throw new Error('最终 merge tree 与已核验提案不一致');
+  } catch (error) {
+    if (mergeCommit) throw error;
+    await abortMergeAndRebase(mergeContext.cwd);
+    await cleanupConflictWorktree(baseRepo, proposal.worktreePath);
+    const detail = `merge-conflict-apply-failed: ${getErrorMessage(error).slice(0, 200)}`;
+    await wuService.blockForMergeFailure(wu.id, [], { blockReason: detail });
+    return { attempted: true, merged: false, conflictFiles: [], reason: 'conflict' };
   }
 
-  // 清理首次 merge 现场（rebase 重试的前提；终态失败现场在下方保留）
-  await abortMergeAndRebase(mergeCwd);
-  try {
-    await execFileAsync('git', ['-C', worktreePath, 'rebase', '--', baseBranch], {
-      cwd: mergeCwd, timeout: REBASE_TIMEOUT_MS,
-    });
-  } catch {
-    // rebase 冲突：取清单后保留现场（worktree）交 LLM 解，不再 abort
-    const conflictFiles = await listConflictFiles(worktreePath, mergeCwd);
-    logger.warn('[MergeOnReviewPass] rebase onto base failed (scene kept for LLM)', { branch, baseBranch, conflictFiles });
-    return { ok: false, conflictFiles, scene: { cwd: worktreePath, state: 'rebase' } };
-  }
-
-  try {
-    await execFileAsync('git', mergeArgs, { cwd: mergeCwd, timeout: MERGE_TIMEOUT_MS });
-    return { ok: true };
-  } catch {
-    // 二次 merge 冲突：取清单后保留现场（合并目标目录）交 LLM 解，不再 abort
-    const conflictFiles = await listConflictFiles(mergeCwd, mergeCwd);
-    logger.warn('[MergeOnReviewPass] merge after rebase still failed (scene kept for LLM)', { branch, baseBranch, conflictFiles });
-    return { ok: false, conflictFiles, scene: { cwd: mergeCwd, state: 'merge' } };
-  }
+  const baseReceipt: WorkUnitMergeReceipt = {
+    id: intent.id,
+    merged: true,
+    mergedAt: new Date().toISOString(),
+    mergeCommit,
+    ...(proposal.sourceCommit ? { sourceCommit: proposal.sourceCommit } : {}),
+    targetBranch: mergeContext.targetBranch,
+    verification: { status: 'not-run', ran: [] },
+  };
+  await wuService.settleMerge(wu.id, { receipt: baseReceipt, outcome: 'in_review' });
+  await cleanupConflictWorktree(baseRepo, proposal.worktreePath);
+  return verifyAndSettleMergedReceipt(wuService, fileStore, {
+    wu, meta, baseReceipt, mergeCommit, mergeContext, baseRepo,
+    worktreePath, branch, pmoTarget, checkPersistedAncestry: false,
+  });
 }
 
 /**
- * 冲突现场交 LLM 解（对齐 resolving-merge-conflicts skill：保留双方意图、永不 --abort、
- * 解完跑项目验证命令全绿才算完成）。spawn 复用蒸馏管线同款 system-executor 一次性会话
- * （skill 全文作 systemPrompt，mergeContext + verify 命令来源作 prompt，cwd = 冲突现场）。
- * 确定性校验收尾（不信 LLM 自报）：冲突标记清零 + 源分支确为目标 HEAD 祖先才算解完；
- * rebase 现场解完后重放 merge。
+ * 锁外 LLM 冲突提案：在一次性冲突工作区完成编辑、暂存、提交与本地验证。
+ * 沙箱使用 conflict-resolution profile，共享 refs 只读；返回值仅供 Delivery 二次核验，不直接写目标分支。
  */
-async function resolveConflictSceneWithLlm(args: {
+async function proposeConflictResolutionWithLlm(args: {
   wu: WorkUnitData;
   meta: WorkUnitMetadata;
-  scene: ConflictScene;
-  conflictFiles: string[];
-  mergeArgs: string[];
-  mergeCwd: string;
+  prepared: PreparedConflictWorktree;
   sourceBranch: string;
   targetBranch: string;
   scopeSummary: string;
   gitCommonDir: string;
-}): Promise<{ audit: MergeResolutionAudit; resolved: boolean }> {
-  const { wu, meta, scene, conflictFiles, mergeArgs, mergeCwd, sourceBranch, targetBranch, scopeSummary, gitCommonDir } = args;
+}): Promise<{ ok: true; audit: MergeResolutionAudit } | { ok: false; audit: MergeResolutionAudit }> {
+  const { wu, meta, prepared, sourceBranch, targetBranch, scopeSummary, gitCommonDir } = args;
   const startMs = Date.now();
   const base = {
     attemptedAt: new Date().toISOString(),
-    state: scene.state,
-    cwd: scene.cwd,
-    conflictFiles,
+    state: 'merge' as const,
+    cwd: prepared.worktreePath,
+    conflictFiles: prepared.conflictFiles,
+    intentId: meta.mergeIntent?.id,
+    expectedTargetHead: prepared.expectedTargetHead,
+    expectedSourceHead: prepared.expectedSourceHead,
   };
-  const fail = (error: string): { audit: MergeResolutionAudit; resolved: false } => ({
-    audit: { ...base, ok: false, durationMs: Date.now() - startMs, error },
-    resolved: false,
+  const fail = (error: string, durationMs = Date.now() - startMs): { ok: false; audit: MergeResolutionAudit } => ({
+    ok: false,
+    audit: { ...base, ok: false, durationMs, error },
   });
 
-  // skill 全文作 systemPrompt（lazy import 同下方循环依赖规避口径）；拿不到不乱来——
-  // 无流程卡约束 LLM 可能 --abort 毁现场，直接回退人工
   const { skillLoader } = await import('@dommaker/studio-skill');
   const skill = skillLoader.loadSingle('resolving-merge-conflicts');
-  if (!skill?.prompt) return fail('skill resolving-merge-conflicts 不可用（未 seed？）');
+  if (!skill?.prompt) return fail('skill resolving-merge-conflicts 不可用（未 seed？）', 0);
 
-  // verify 命令与解冲突执行均经 ARCH-02 端口，安全策略仍由 core/Agents 实现持有。
-  const { commands: verifyCommands, source: verifySource } = await (await workUnitPort('verification')).resolveCommands(wu, meta, scene.cwd);
+  const { commands: verifyCommands, source: verifySource } = await (await workUnitPort('verification')).resolveCommands(wu, meta, prepared.worktreePath);
 
-  let output: string;
-  let durationMs: number;
   try {
     const result = await (await workUnitPort('execution')).run(
-      buildMergeConflictPrompt({ scene, conflictFiles, sourceBranch, targetBranch, scopeSummary, verifyCommands, verifySource }),
-      { systemPrompt: skill.prompt, cwd: scene.cwd, gitCommonDir, eventSource: 'merge-conflict-resolution' },
+      buildMergeConflictPrompt({ prepared, sourceBranch, targetBranch, scopeSummary, verifyCommands, verifySource }),
+      {
+        systemPrompt: skill.prompt,
+        cwd: prepared.worktreePath,
+        gitCommonDir,
+        eventSource: 'merge-conflict-resolution',
+        sandboxProfile: 'conflict-resolution',
+      },
     );
-    output = result.output;
-    durationMs = result.durationMs;
+    return {
+      ok: true,
+      audit: {
+        ...base, ok: true, durationMs: result.durationMs,
+        summary: result.output.slice(-MERGE_LLM_SUMMARY_CHARS),
+      },
+    };
   } catch (err) {
     return fail(`LLM 解冲突失败/超时: ${getErrorMessage(err).slice(0, 200)}`);
   }
-
-  // 确定性校验：冲突标记清零才算解完（不信 LLM 自报）
-  const remaining = await listConflictFiles(scene.cwd, scene.cwd);
-  if (remaining.length > 0) {
-    return fail(`LLM 解完仍有 ${remaining.length} 个冲突文件: ${remaining.join(', ').slice(0, 200)}`);
-  }
-
-  // rebase 现场：LLM 完成 rebase（--continue 直到落完）后重放 merge（rebase 后应为干净合并）
-  if (scene.state === 'rebase') {
-    try {
-      await execFileAsync('git', mergeArgs, { cwd: mergeCwd, timeout: MERGE_TIMEOUT_MS });
-    } catch (err) {
-      return fail(`rebase 解完后重放 merge 仍失败: ${getErrorMessage(err).slice(0, 200)}`);
-    }
-  }
-
-  // 无冲突文件 ≠ 已合并：源分支必须真实进入目标 HEAD，否则不能把当前 HEAD 写成 merge receipt。
-  try {
-    await execFileAsync('git', ['-C', mergeCwd, 'merge-base', '--is-ancestor', sourceBranch, 'HEAD'], {
-      cwd: mergeCwd, timeout: GIT_OP_TIMEOUT_MS,
-    });
-  } catch (err) {
-    return fail(`LLM 解完后源分支仍未进入目标 HEAD: ${getErrorMessage(err).slice(0, 200)}`);
-  }
-
-  return {
-    audit: { ...base, ok: true, durationMs, summary: output.slice(-MERGE_LLM_SUMMARY_CHARS) },
-    resolved: true,
-  };
 }
 
-/** LLM 解冲突 prompt：mergeContext + verify 命令来源说明（skill 全文走 systemPrompt） */
+/** LLM 解冲突 prompt：一次性冲突工作区上下文 + verify 命令来源说明（skill 全文走 systemPrompt） */
 function buildMergeConflictPrompt(args: {
-  scene: ConflictScene;
-  conflictFiles: string[];
+  prepared: PreparedConflictWorktree;
   sourceBranch: string;
   targetBranch: string;
   scopeSummary: string;
   verifyCommands: string[];
   verifySource: 'override' | 'convention';
 }): string {
-  const { scene, conflictFiles, sourceBranch, targetBranch, scopeSummary, verifyCommands, verifySource } = args;
+  const { prepared, sourceBranch, targetBranch, scopeSummary, verifyCommands, verifySource } = args;
   return [
-    '自动合并产生冲突，请按系统提示词中的流程在现场解冲突并完成合并。',
+    '自动合并产生冲突，请按系统提示词中的流程在一次性冲突工作区解冲突并完成候选 merge commit。',
     '',
     '## mergeContext',
-    `- cwd: ${scene.cwd}（冲突现场目录，在此工作）`,
-    `- 现场状态: ${scene.state === 'merge' ? 'merge 进行中（git merge 冲突）' : 'rebase 进行中（git rebase 冲突，解完后 rebase --continue 直到全部 commit 落完）'}`,
-    `- 目标分支: ${targetBranch}`,
-    `- 来源分支: ${sourceBranch}`,
+    `- cwd: ${prepared.worktreePath}（一次性冲突工作区，在此工作）`,
+    '- 现场状态: merge 进行中（detached HEAD 停在任务来源提交，MERGE_HEAD 为目标提交）',
+    `- 目标分支: ${targetBranch}（目标提交 ${prepared.expectedTargetHead}）`,
+    `- 来源分支: ${sourceBranch}（来源提交 ${prepared.expectedSourceHead}）`,
     `- 任务: ${scopeSummary}`,
-    '- 冲突文件:',
-    ...(conflictFiles.length > 0 ? conflictFiles.map(f => `  - ${f}`) : ['  （未能获取清单，用 git status 确认）']),
+    '- 冲突文件（仅允许修改这些路径）:',
+    ...prepared.conflictFiles.map(f => `  - ${f}`),
     '',
     '## 验证命令（解完后在 cwd 依次跑，全绿才算完成）',
     ...(verifyCommands.length > 0
@@ -742,17 +1175,15 @@ async function recordMergeResolution(
   audit: MergeResolutionAudit,
 ): Promise<void> {
   try {
-    const fresh = await wuService.getById(wuId);
-    const freshMeta = parseWuMetadata(fresh?.metadata);
-    await wuService.update(wuId, { metadata: { ...freshMeta, mergeResolution: audit } });
+    await wuService.recordMergeResolution(wuId, audit);
   } catch (err) {
     logger.warn('[MergeOnReviewPass] record mergeResolution failed (non-blocking)', { wuId, error: String(err) });
   }
 }
 
 /** 合并后 verify：实现由 verification 端口注入，cwdProvenance 语义不变。 */
-async function runMergeVerification(wu: WorkUnitData, meta: WorkUnitMetadata, mergeCwd: string) {
-  return (await workUnitPort('verification')).run(wu, meta, mergeCwd, { cwdProvenance: 'merge-target' });
+async function runMergeVerification(wu: WorkUnitData, meta: WorkUnitMetadata, mergeCwd: string, requiredChecks: HostCheckName[]) {
+  return (await workUnitPort('verification')).run(wu, meta, mergeCwd, { cwdProvenance: 'merge-target', requiredChecks });
 }
 
 /** 持久 merge Effect 的唯一 handler：重试与重启都先核查真实 Git，再续跑领域回执。 */
@@ -808,14 +1239,20 @@ export async function recoverWorktreeMerges(
   wuService: WorkUnitReviewMergePort,
   fileStore: FileStore,
 ): Promise<{ attempted: number; failed: number }> {
-  const effects = new EffectService(fileStore);
-  const snapshots = await fileStore.getIndex();
+  const workUnitStore = getWorkUnitStore();
+  const effects = new EffectService(workUnitStore);
+  const snapshots = await workUnitStore.listBoundedSnapshots();
   let failed = 0;
   for (const snapshot of snapshots) {
-    const metadata = parseWuMetadata(snapshot.metadata);
-    if (!metadata.worktreeBranch || !metadata.worktreeBaseRepo || !metadata.worktreeBaseBranch) continue;
-    const mergeNeeded = snapshot.status === 'in_review' && hasUnsettledMergeEffect(snapshot.metadata);
-    const cleanupNeeded = snapshot.status === 'done' && metadata.mergeReceipt?.merged === true && !metadata.mergeCleanedAt;
+    const metadata = parseSnapshotMetadata(snapshot);
+    const worktree = currentWorktree(snapshot);
+    if (!worktree.worktreeBranch || !worktree.worktreeBaseRepo || !worktree.worktreeBaseBranch) continue;
+    const mergeNeeded = snapshot.status === 'in_review' && hasUnsettledMergeEffect(snapshot);
+    const verification = metadata.mergeReceipt?.verification.status;
+    const cleanupNeeded = snapshot.status === 'done'
+      && metadata.mergeReceipt?.merged === true
+      && (verification === 'not-run' || verification === 'passed')
+      && !metadata.mergeCleanedAt;
     if (!mergeNeeded && !cleanupNeeded) continue;
     const mergeKey = metadata.mergeIntent?.id ?? `merge:${snapshot.id}`;
     const mergeEffect = (snapshot.effects ?? []).find(effect => effect.idempotencyKey === mergeKey);
@@ -854,9 +1291,9 @@ export async function cleanupPrototypeWorktreeOnReviewPass(
   wu: WorkUnitData,
 ): Promise<PrototypeWorktreeCleanupOutcome> {
   if (wu.type !== 'analysis') return { attempted: false, reason: 'not-analysis-prototype' };
-  const meta = parseWuMetadata(wu.metadata);
-  const worktreePath = meta.worktreePath;
-  const baseRepo = meta.worktreeBaseRepo;
+  const worktree = currentWorktree(wu);
+  const worktreePath = worktree.worktreePath;
+  const baseRepo = worktree.worktreeBaseRepo;
   if (!worktreePath || !baseRepo) return { attempted: false, reason: 'not-analysis-prototype' };
 
   try {
@@ -864,15 +1301,15 @@ export async function cleanupPrototypeWorktreeOnReviewPass(
       const dirtyFiles = await listDirtyFiles(worktreePath, capabilityRepo);
       if (dirtyFiles === null || dirtyFiles.length > 0) {
         logger.warn('[MergeOnReviewPass] prototype worktree dirty at review-pass cleanup — kept for human', {
-          wuId: wu.id, worktreePath, branch: meta.worktreeBranch, dirtyCount: dirtyFiles?.length ?? -1,
+          wuId: wu.id, worktreePath, branch: worktree.worktreeBranch, dirtyCount: dirtyFiles?.length ?? -1,
         });
         return { attempted: true as const, removed: false };
       }
-      await execFileAsync('git', ['-C', capabilityRepo, 'worktree', 'remove', '--force', '--', worktreePath], {
+      await execTrustedAgentGitAsync(['-C', capabilityRepo, 'worktree', 'remove', '--force', '--', worktreePath], {
         cwd: capabilityRepo, timeout: GIT_OP_TIMEOUT_MS,
       });
       logger.info('[MergeOnReviewPass] prototype worktree removed (branch kept)', {
-        wuId: wu.id, worktreePath, branch: meta.worktreeBranch,
+        wuId: wu.id, worktreePath, branch: worktree.worktreeBranch,
       });
       return { attempted: true as const, removed: true };
     });
