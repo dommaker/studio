@@ -24,17 +24,6 @@ jobs:
           node-version: '22'
       - name: Enable the packageManager-pinned pnpm
         run: corepack enable
-      # 诊断探针（沙箱降权在 runner 上 EPERM 的定位；输出仅供日志，不阻断）：
-      - name: Probe sandbox privilege drop
-        run: |
-          echo "== bwrap version =="
-          bwrap --version || true
-          echo "== sudo setpriv direct (with NNP) =="
-          sudo setpriv --reuid=65534 --regid=65534 --groups=65534 --no-new-privs id -u || true
-          echo "== inside bwrap (full launcher flags) =="
-          sudo bwrap --unshare-net --unshare-pid --unshare-ipc --unshare-uts --unshare-cgroup-try --die-with-parent --new-session --ro-bind /usr /usr --ro-bind /bin /bin --dir /etc --chmod 755 /etc --ro-bind-try /etc/ssl /etc/ssl --ro-bind-try /lib /lib --ro-bind-try /lib64 /lib64 --proc /proc --dev /dev --tmpfs /tmp --chmod 1777 /tmp -- /bin/sh -c 'grep CapBnd /proc/self/status; id -u; setpriv --reuid=65534 --regid=65534 --groups=65534 --no-new-privs id -u; echo inside_rc=$?' || true
-          echo "== setpriv file caps =="
-          getcap /usr/bin/setpriv || true
       - run: pnpm install --frozen-lockfile
       # 生产依赖 high/critical 漏洞门；使用带公告数据的官方 registry，fail fast。
       - name: Security (dependency audit)
@@ -60,9 +49,6 @@ jobs:
       # bubblewrap 是验证沙箱的 namespace 载体，runner 镜像不保证预装，一并装上。
       - name: Install ripgrep + sandbox deps (bubblewrap)
         run: sudo apt-get update -qq && sudo apt-get install -y -qq ripgrep bubblewrap
-      # bwrap 沙箱内 setpriv 降权拿不到 CAP_SETUID（实测 setresuid EPERM）；给文件能力授权。
-      - name: Grant setpriv identity-drop capabilities
-        run: sudo setcap cap_setuid,cap_setgid+ep /usr/bin/setpriv
       # 验证沙箱要求 root（agent-sandbox assertSupported uid==0）；开发/生产均为 root 环境。
       # runner 用户非 root → Delivery 合并后验证 unavailable → WU 按设计停 in_review，M5 全组环境性失败。
       # sudo 对齐生产。sudo 按 secure_path 解析命令，pnpm 在 hostedtoolcache 里找不到，
