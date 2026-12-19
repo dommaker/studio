@@ -49,6 +49,9 @@ jobs:
       # bubblewrap 是验证沙箱的 namespace 载体，runner 镜像不保证预装，一并装上。
       - name: Install ripgrep + sandbox deps (bubblewrap)
         run: sudo apt-get update -qq && sudo apt-get install -y -qq ripgrep bubblewrap
+      # bwrap 沙箱内 setpriv 降权拿不到 CAP_SETUID（实测 setresuid EPERM）；给文件能力授权。
+      - name: Grant setpriv identity-drop capabilities
+        run: sudo setcap cap_setuid,cap_setgid+ep /usr/bin/setpriv
       # 验证沙箱要求 root（agent-sandbox assertSupported uid==0）；开发/生产均为 root 环境。
       # runner 用户非 root → Delivery 合并后验证 unavailable → WU 按设计停 in_review，M5 全组环境性失败。
       # sudo 对齐生产。sudo 按 secure_path 解析命令，pnpm 在 hostedtoolcache 里找不到，
