@@ -24,6 +24,13 @@ jobs:
           node-version: '22'
       - name: Enable the packageManager-pinned pnpm
         run: corepack enable
+      # 诊断探针（沙箱降权 EPERM 的 syscall 级隔离定位；输出仅供日志，不阻断）：
+      - name: Probe sandbox privilege drop
+        run: |
+          echo "== bwrap version =="
+          bwrap --version || true
+          echo "== inside bwrap: caps/maps =="
+          sudo bwrap --cap-add CAP_SETUID --cap-add CAP_SETGID --unshare-pid --ro-bind /usr /usr --ro-bind /bin /bin --dir /etc --chmod 755 /etc --ro-bind-try /lib /lib --ro-bind-try /lib64 /lib64 --proc /proc --dev /dev --tmpfs /tmp --chmod 1777 /tmp -- /bin/sh -c 'grep -E "CapEff|CapPrm|CapBnd|NoNewPrivs|Seccomp" /proc/self/status; echo uid_map: $(cat /proc/self/uid_map); id -u; echo "-- reuid only --"; setpriv --reuid=65534 id -u; echo rc1=$?; echo "-- regid only --"; setpriv --regid=65534 id -g; echo rc2=$?; echo "-- groups only --"; setpriv --groups=65534 id -G; echo rc3=$?' || true
       - run: pnpm install --frozen-lockfile
       # 生产依赖 high/critical 漏洞门；使用带公告数据的官方 registry，fail fast。
       - name: Security (dependency audit)
