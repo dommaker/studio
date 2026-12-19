@@ -15,7 +15,8 @@ checkpoints:
         config:
           # 收尾最小验证口径（AGENTS.md no_completion_without_verification）：
           # 只跑相对 origin/master 改动涉及的测试；全量测试由 CI / 发布流程兜底。
-          # 全量 npm test 在低内存开发机上 11-13 分钟且易 OOM/flake，2026-12-19 治理人闸改回本口径。
-          command: npx vitest run --changed origin/master
+          # 全量 npm test 在低内存开发机上 11-13 分钟且易 OOM/flake，2026-12-19 治理人闸改回本口径；
+          # --maxWorkers 2 压并行 fork 峰值内存（earlyoom 连杀实测），同套测试同口径，仅更慢。
+          command: npx vitest run --changed origin/master --maxWorkers 2
           timeout: 1200000
         message: 测试命令必须成功执行
