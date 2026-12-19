@@ -775,8 +775,8 @@ export async function prepareAgentSandbox(opts: AgentSandboxOptions): Promise<Ag
     };
     const args: string[] = [
       '--unshare-net', '--unshare-pid', '--unshare-ipc', '--unshare-uts', '--unshare-cgroup-try',
-      // bwrap ≥0.10 起 root 进入沙箱时默认丢有效 capabilities，setpriv 降权 setresuid 会 EPERM
-      // （0.11.1 实测；0.9 无此行为）。显式保留降权所需两项，setpriv 在最终 exec 前已落到 nobody。
+      // 显式保留降权所需 capabilities：带 AppArmor bwrap profile 的环境（如 GH runner 镜像）
+      // 会削减能力使 setpriv setresuid/setgroups EPERM（实测），普通 root 环境冗余无害。
       '--cap-add', 'CAP_SETUID', '--cap-add', 'CAP_SETGID',
       '--die-with-parent', '--new-session',
       '--ro-bind', '/usr', '/usr', '--ro-bind', '/bin', '/bin',
@@ -874,8 +874,8 @@ export async function prepareVerificationSandbox(opts: VerificationSandboxOption
     };
     const args: string[] = [
       '--unshare-net', '--unshare-pid', '--unshare-ipc', '--unshare-uts', '--unshare-cgroup-try',
-      // bwrap ≥0.10 起 root 进入沙箱时默认丢有效 capabilities，setpriv 降权 setresuid 会 EPERM
-      // （0.11.1 实测；0.9 无此行为）。显式保留降权所需两项，setpriv 在最终 exec 前已落到 nobody。
+      // 显式保留降权所需 capabilities：带 AppArmor bwrap profile 的环境（如 GH runner 镜像）
+      // 会削减能力使 setpriv setresuid/setgroups EPERM（实测），普通 root 环境冗余无害。
       '--cap-add', 'CAP_SETUID', '--cap-add', 'CAP_SETGID',
       '--die-with-parent', '--new-session',
       '--ro-bind', '/usr', '/usr', '--ro-bind', '/bin', '/bin',

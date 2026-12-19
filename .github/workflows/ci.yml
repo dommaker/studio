@@ -24,19 +24,14 @@ jobs:
           node-version: '22'
       - name: Enable the packageManager-pinned pnpm
         run: corepack enable
-      # 诊断探针（AppArmor 假设验证：卸 bwrap profile 后重试降权；输出仅供日志，不阻断）：
-      - name: Probe sandbox privilege drop
+      # runner 镜像的 AppArmor 强制 bwrap//&unpriv_bwrap profile，拒绝 capability setuid/setgid →
+      # 沙箱内 setpriv 降权 setresuid/setgroups EPERM（attr/current 实测 enforce；本机旧版 apparmor 无此 profile）。
+      # 本仓沙箱自持安全语义（root 起、mounts/egress 自管），按名卸载 runner 的 bwrap profile。
+      - name: Unload runner bwrap AppArmor profile
         run: |
-          echo "== bwrap version =="
-          bwrap --version || true
-          echo "== apparmor state =="
-          cat /proc/self/attr/current || true
-          sudo aa-status 2>&1 | grep -i -E 'bwrap|apparmor module' || true
-          ls /etc/apparmor.d/ 2>/dev/null | grep -i bwrap || true
-          echo "== try unload bwrap profile =="
-          sudo apparmor_parser -R /etc/apparmor.d/usr.bin.bwrap 2>&1 || true
-          echo "== inside bwrap after unload =="
-          sudo bwrap --cap-add CAP_SETUID --cap-add CAP_SETGID --unshare-pid --ro-bind /usr /usr --ro-bind /bin /bin --dir /etc --chmod 755 /etc --ro-bind-try /lib /lib --ro-bind-try /lib64 /lib64 --proc /proc --dev /dev --tmpfs /tmp --chmod 1777 /tmp -- /bin/sh -c 'cat /proc/self/attr/current; setpriv --reuid=65534 --regid=65534 --groups=65534 --no-new-privs id -u; echo rc=$?' || true
+          sudo apparmor_parser -R bwrap || true
+          sudo apparmor_parser -R unpriv_bwrap || true
+          sudo aa-status 2>&1 | grep -i bwrap || true
       - run: pnpm install --frozen-lockfile
       # 生产依赖 high/critical 漏洞门；使用带公告数据的官方 registry，fail fast。
       - name: Security (dependency audit)
