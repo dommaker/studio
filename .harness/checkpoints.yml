@@ -14,11 +14,11 @@ checkpoints:
         type: command_success
         config:
           # 收尾最小验证口径（AGENTS.md no_completion_without_verification）：
-          # 只跑「本次未推送提交」涉及的测试（vs 上游分支，无上游回退 origin/master）；
+          # 只跑「本次未推送提交」涉及的测试（vs origin/当前分支，无远端则回退 origin/master）；
           # 分支整体 vs master 的全量验证由 CI / 发布流程兜底。
           # 2026-12-19 治理人闸自全量 npm test 改最小口径；2026-12-20 二闸：范围自 origin/master
-          # 收窄为未推送提交（本批后续小提交门禁自 15 分钟降至分钟级）。
+          # 收窄为未推送提交；三闸：分支未配 upstream（@{upstream} 实测失败）改用 origin/<分支> 解析。
           # --maxWorkers 2 压并行 fork 峰值内存（earlyoom 连杀实测），同套测试同口径，仅更慢。
-          command: npx vitest run --changed "$(git rev-parse --abbrev-ref @{upstream} 2>/dev/null || echo origin/master)" --maxWorkers 2
+          command: B="origin/$(git branch --show-current)"; git rev-parse --verify --quiet "$B" >/dev/null 2>&1 || B=origin/master; npx vitest run --changed "$B" --maxWorkers 2
           timeout: 1200000
         message: 测试命令必须成功执行
