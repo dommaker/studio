@@ -11,7 +11,7 @@
 import { execSync } from 'child_process';
 import { createHash } from 'node:crypto';
 
-import { sharedStore, sharedLifecycle, sharedIngest, scheduleVectorDbSync } from './knowledge-singletons.js';
+import { sharedStore, sharedLifecycle, sharedIngest } from './knowledge-singletons.js';
 import { logger } from '@dommaker/studio-shared/node';
 
 export type KnowledgeSource =
@@ -48,7 +48,6 @@ export async function upsertKnowledge(params: {
     if (result.status === 'rejected') {
       throw new Error(`design-doc entry rejected by ingest quality gate: ${result.reasons.join('; ')}`);
     }
-    scheduleVectorDbSync();
     logger.info('[KnowledgeDesignDoc] Created design-entry', { scope, entryId: result.entry.id, title });
     return { action: 'created', entryId: result.entry.id };
   }
@@ -65,7 +64,6 @@ export async function upsertKnowledge(params: {
       title,
       maturity: 'verified',  // 重置为 verified，新一轮验证
     });
-    scheduleVectorDbSync();
     logger.info('[KnowledgeDesignDoc] Updated design-entry (content changed)', { scope, entryId: latest.id });
     return { action: 'updated', entryId: latest.id };
   }

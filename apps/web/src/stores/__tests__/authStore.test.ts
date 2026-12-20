@@ -220,45 +220,45 @@ describe('authStore', () => {
   // ─── logout ───
 
   describe('logout', () => {
-    it('calls authApi.logout and clears user/token/session', async () => {
+    it.each([
+      ['succeeds', false],
+      ['fails', true],
+    ])('clears persisted Operator credentials before creating a guest session when logout %s', async (_outcome, fails) => {
       useAuthStore.setState({
-        token: 'old-token',
+        token: 'operator-token',
         user: { id: 'u1', email: 'a@b.com', role: 'User' },
         session: { id: 's1', expiresAt: '' },
-        refreshToken: 'rt',
+        refreshToken: 'operator-refresh-token',
       });
-      vi.mocked(authApi.createGuestSession).mockResolvedValueOnce({
-        data: { data: {
-          token: 'guest-token',
-          user: { id: 'guest1', email: '', role: 'Guest' },
-          session: { id: 'sg', expiresAt: '' },
-        } },
+      if (fails) vi.mocked(authApi.logout).mockRejectedValueOnce(new Error('Logout fail'));
+      vi.mocked(authApi.createGuestSession).mockImplementationOnce(async () => {
+        const state = useAuthStore.getState();
+        const persisted = JSON.parse(localStorage.getItem('auth-storage')!).state;
+        expect(state.token).toBeNull();
+        expect(state.user).toBeNull();
+        expect(state.session).toBeNull();
+        expect(state.refreshToken).toBeNull();
+        expect(persisted.refreshToken).toBeNull();
+        return {
+          data: { data: {
+            token: 'guest-token',
+            user: { id: 'guest1', email: '', role: 'Guest' },
+            session: { id: 'sg', expiresAt: '' },
+          } },
+        };
       });
 
       await useAuthStore.getState().logout();
 
       expect(authApi.logout).toHaveBeenCalledOnce();
-      const s = useAuthStore.getState();
-      expect(s.token).toBe('guest-token');
-      expect(s.user?.role).toBe('Guest');
-      expect(s.session).toBeDefined();
-    });
-
-    it('creates guest session after logout even when authApi.logout fails', async () => {
-      vi.mocked(authApi.logout).mockRejectedValueOnce(new Error('Logout fail'));
-      vi.mocked(authApi.createGuestSession).mockResolvedValueOnce({
-        data: { data: {
-          token: 'guest-token',
-          user: { id: 'g1', email: '', role: 'Guest' },
-          session: { id: 'sg', expiresAt: '' },
-        } },
-      });
-
-      await useAuthStore.getState().logout();
-
-      const s = useAuthStore.getState();
-      expect(s.token).toBe('guest-token');
-      expect(s.user?.role).toBe('Guest');
+      expect(vi.mocked(authApi.logout).mock.invocationCallOrder[0])
+        .toBeLessThan(vi.mocked(authApi.createGuestSession).mock.invocationCallOrder[0]);
+      const state = useAuthStore.getState();
+      const persisted = JSON.parse(localStorage.getItem('auth-storage')!).state;
+      expect(state.token).toBe('guest-token');
+      expect(state.user?.role).toBe('Guest');
+      expect(state.refreshToken).toBeNull();
+      expect(persisted.refreshToken).toBeNull();
     });
   });
 

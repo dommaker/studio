@@ -6,13 +6,19 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { eventBus, FileStore } from '@dommaker/studio-shared';
+import { getChannelConfigStore, getChannelMessageStore, getWorkUnitStore, initStore } from '../../../core/store.js';
 import { WorkUnitService } from '../workunit-review.js';
+import { ExecutionJournal } from '../execution-journal.js';
+import { WorkUnitMetadataRepository } from '../persistence/metadata-repository.js';
 import { getChannelMessageService } from '../../channels/channel-message.service.js';
 
-const { mockHostExecFile, mockExecSh } = vi.hoisted(() => ({ mockHostExecFile: vi.fn(), mockExecSh: vi.fn() }));
+const { mockHostExecFile, mockExecSh, mockPrepareVerificationSandbox } = vi.hoisted(() => {
+  const execSh = vi.fn();
+  return { mockHostExecFile: execSh, mockExecSh: execSh, mockPrepareVerificationSandbox: vi.fn() };
+});
 vi.mock('@dommaker/studio-shared/node', async (importOriginal) => {
   const orig = await importOriginal() as Record<string, unknown>;
-  return { ...orig, execFile: mockHostExecFile, execSh: mockExecSh };
+  return { ...orig, execFile: mockHostExecFile, execSh: mockExecSh, prepareVerificationSandbox: mockPrepareVerificationSandbox };
 });
 
 describe('WorkUnit API service', () => {
@@ -25,21 +31,23 @@ describe('WorkUnit API service', () => {
   beforeAll(async () => {
     // Use temp directory for FileStore isolation
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wu-test-'));
-    fileStore = new FileStore(tmpDir);
+    fileStore = initStore(tmpDir);
     service = new WorkUnitService(fileStore);
+    mockPrepareVerificationSandbox.mockImplementation(async (opts: { command: string; env: NodeJS.ProcessEnv }) => ({
+      command: opts.command, env: opts.env, dispose: vi.fn(),
+    }));
 
     // Inject same FileStore into channelMessageService for cross-store consistency
     getChannelMessageService().setFileStore(fileStore);
 
-    // Create channel in FileStore (for message ops)
+    // Create channel in ChannelConfigStore (for message ops)
     const channelName = `#test-wu-${Date.now()}`;
     testChannelId = `ch-${Date.now()}`;
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: testChannelId,
       name: channelName,
       type: 'rnd',
-      defaultWorkspaceId: null,
-      defaultPath: null,
+       defaultPath: null,
       discordChannelId: null,
       discordWebhookUrl: null,
       members: '[]',
@@ -461,7 +469,7 @@ describe('WorkUnit API service', () => {
       expect(meta.creationMode).toBe('from-message');
 
       // Verify message linked
-      const updated = await fileStore.getMessageById(msg.id);
+      const updated = await getChannelMessageStore().getMessageById(msg.id);
       expect(updated).not.toBeNull();
       expect(updated!.message.workUnitId).toBe(wu.id);
     });
@@ -543,6 +551,39 @@ describe('WorkUnit API service', () => {
 
       const updated = await service.getById(parent.id);
       expect(updated!.status).toBe('active');
+    });
+
+    it('聚合只改父单状态，不用列表摘要覆盖当前 Attempt、StepRecord 和 Mandate', async () => {
+      const parent = await service.create({
+        scope: 'parent-with-history',
+        status: 'unassigned',
+        authorization: { requestedBy: { id: 'operator-1', type: 'Operator' }, source: { kind: 'api' } },
+      });
+      await service.claim(parent.id, 'parent-instance');
+      const store = getWorkUnitStore();
+      const journal = new ExecutionJournal(new WorkUnitMetadataRepository(store, 'attempt'));
+      const begun = (await journal.beginStep({ wu: (await service.getById(parent.id))!, provider: 'claude' }))!;
+      await journal.recordStepResult({
+        wu: begun,
+        metadata: {},
+        action: 'progress',
+        result: { action: 'progress', summary: '父单执行记录', assignmentId: begun.currentAssignmentId! },
+        guardUpdates: {},
+        freshnessUpdates: {},
+        bookkeeping: { stepCount: 0, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
+      });
+      await store.mutateSnapshot(parent.id, current => ({ ...current, status: 'unassigned' }));
+      const before = (await store.getIndex({ id: parent.id }))[0];
+      const child = await service.create({ scope: 'child-reactivates-parent', parentId: parent.id, status: 'active' });
+      testIds.push(parent.id, child.id);
+
+      await service.aggregateParentStatus(child.id);
+
+      const after = (await store.getIndex({ id: parent.id }))[0];
+      expect(after.status).toBe('active');
+      expect(after.assignments).toEqual(before.assignments);
+      expect(after.stepRecords).toEqual(before.stepRecords);
+      expect(after.mandate).toEqual(before.mandate);
     });
 
     it('direct: any child blocked → parent blocked', async () => {
@@ -692,7 +733,12 @@ describe('WorkUnit API service', () => {
       if (scripts) {
         fs.writeFileSync(path.join(worktreePath, 'package.json'), JSON.stringify({ scripts }));
       }
-      await service.update(wuId, { metadata: { worktreePath } });
+      await new ExecutionJournal().recordStepResult({
+        wu: (await service.getById(wuId))!, metadata: {}, action: 'progress',
+        result: { action: 'progress', summary: 'seed worktree', metadataUpdates: { worktreePath } },
+        guardUpdates: {}, freshnessUpdates: {},
+        bookkeeping: { stepCount: 1, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
+      });
       return worktreePath;
     }
 
@@ -746,29 +792,42 @@ describe('WorkUnit API service', () => {
     it('合法服务端检查模板全绿 → verified + 台账 l1 approved + verifyReport', async () => {
       const wu = await service.create({ scope: 'verify ok', type: 'task' });
       testIds.push(wu.id);
-      const worktreePath = await attachWorktree(wu.id, { test: 'node -e ""' });
+      const worktreePath = await attachWorktree(wu.id, { test: 'node -e ""', typecheck: 'node -e ""', lint: 'node -e ""' });
 
       const result = await service.verifyManually(wu.id, { by: 'tester' });
       expect(result).toMatchObject({ kind: 'verified' });
       if (result.kind !== 'verified') return;
-      expect(result.report).toMatchObject({ commands: ['test'], source: 'convention' });
-      expect(mockHostExecFile).toHaveBeenCalledWith('pnpm', ['exec', 'vitest', 'run'], expect.objectContaining({
+      expect(result.report).toMatchObject({ commands: ['test', 'typecheck', 'lint'], source: 'convention' });
+      expect(mockExecSh).toHaveBeenCalledWith('pnpm exec vitest run', expect.objectContaining({
         cwd: expect.stringMatching(/^\/proc\/\d+\/fd\/\d+$/),
         inheritProcessEnv: false,
       }));
-      expect(mockExecSh).not.toHaveBeenCalled();
 
       const after = await service.getById(wu.id);
       const meta = JSON.parse(after!.metadata ?? '{}');
       expect(meta.attestations.l1).toMatchObject({ verdict: 'approved', by: 'tester', kind: 'verify' });
-      expect(meta.verifyReport.commands).toEqual(['test']);
+      expect(meta.verifyReport.commands).toEqual(['test', 'typecheck', 'lint']);
+    });
+
+    it('部分脚本缺失 → incomplete（422 口径），l1 rejected 摘要不含假命令哨兵，清除旧 verifyReport', async () => {
+      const wu = await service.create({ scope: 'verify incomplete', type: 'task' });
+      testIds.push(wu.id);
+      await attachWorktree(wu.id, { test: 'node -e ""' });
+
+      const result = await service.verifyManually(wu.id, { by: 'tester' });
+
+      expect(result.kind).toBe('incomplete');
+      const meta = JSON.parse((await service.getById(wu.id))!.metadata!);
+      expect(meta.attestations.l1.verdict).toBe('rejected');
+      expect(meta.attestations.l1.summary).not.toContain('verification-policy');
+      expect(meta.verifyReport).toBeUndefined();
     });
 
     it('检查失败 → failed（首个失败检查 + tail）+ 台账 l1 rejected，不写 verifyReport', async () => {
       const wu = await service.create({ scope: 'verify fail', type: 'bug' });
       testIds.push(wu.id);
-      await attachWorktree(wu.id, { test: 'node -e "process.exit(1)"' });
-      mockHostExecFile.mockRejectedValueOnce({ stderr: 'assert failed', message: 'exit 1' });
+      await attachWorktree(wu.id, { test: 'node -e "process.exit(1)"', typecheck: 'node -e ""', lint: 'node -e ""' });
+      mockHostExecFile.mockRejectedValueOnce({ code: 1, stderr: 'assert failed', message: 'exit 1' });
 
       const result = await service.verifyManually(wu.id, { by: 'tester' });
       expect(result.kind).toBe('failed');

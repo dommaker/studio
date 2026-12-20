@@ -1,8 +1,8 @@
-import { createSettledTracker, type FileStore, type EffectRecord, type WorkUnitSnapshot } from '@dommaker/studio-shared';
+import { createSettledTracker, type FileStore } from '@dommaker/studio-shared';
 import { logger } from '@dommaker/studio-shared/node';
-import { EffectService, parseWuMetadata } from '../workunit/index.js';
+import { EffectService, assignedRoleId, currentWorktree, parseSnapshotMetadata, workUnitSnapshotReader, type EffectRecord, type WorkUnitSnapshot } from '../workunit/index.js';
 import { consumeTranscript, reconcileTranscriptAssignments } from '../transcripts/index.js';
-import { knowledgePorts } from './knowledge-service.js';
+import { knowledgeService } from './knowledge-service.js';
 import type { ConversationExtractionCtx } from './knowledge-types.js';
 
 export const KNOWLEDGE_EXTRACTION_CONSUMER = 'knowledge';
@@ -18,7 +18,7 @@ export class KnowledgeExtractionEffects {
   private readonly retries = new Set<string>();
 
   constructor(private readonly fileStore: FileStore, opts: { retryDelayMs?: number } = {}) {
-    this.effects = new EffectService(fileStore, opts);
+    this.effects = new EffectService(undefined, opts);
   }
 
   async trigger(workUnitId: string, assignmentId: string, learning: ConversationExtractionCtx): Promise<EffectRecord> {
@@ -40,13 +40,13 @@ export class KnowledgeExtractionEffects {
 
   private async perform(effect: EffectRecord): Promise<Record<string, unknown>> {
     const learning = effect.payload?.learning as ConversationExtractionCtx | undefined;
-    const snapshot = (await this.fileStore.getIndex({ id: effect.workUnitId }))[0];
+    const snapshot = (await (await workUnitSnapshotReader()).list({ id: effect.workUnitId }))[0];
     if (snapshot) await reconcileTranscriptAssignments(snapshot);
     const result = await consumeTranscript(effect.workUnitId, KNOWLEDGE_EXTRACTION_CONSUMER, async entries => {
       const messages = entries
         .filter(entry => typeof entry.rawOutput === 'string' && entry.rawOutput.trim())
         .map(entry => ({ role: 'assistant', content: entry.rawOutput! }));
-      await knowledgePorts.produce.extractFromConversation(messages, learning);
+      await knowledgeService.extractFromConversation(messages, learning);
     });
     if (result.hasWriting || result.hasUncommitted) {
       throw new Error('Transcript has uncommitted content');
@@ -83,12 +83,16 @@ export class KnowledgeExtractionEffects {
     const idempotencyKey = knowledgeExtractionIdempotencyKey(snapshot.id, assignment.id);
     if ((snapshot.effects ?? []).some(effect => effect.idempotencyKey === idempotencyKey)) return;
 
-    const metadata = parseWuMetadata(snapshot.metadata);
+    const metadata = parseSnapshotMetadata(snapshot);
     const stepRecord = [...(snapshot.stepRecords ?? [])].reverse().find(item => item.assignmentId === assignment.id);
-    const repo = metadata.worktreeBaseRepo ?? metadata.workspaceRoot ?? snapshot.projectPath ?? undefined;
+    const repo = currentWorktree({
+      metadata: snapshot.metadata,
+      assignments: snapshot.assignments,
+      currentAssignmentId: assignment.id,
+    }).worktreeBaseRepo ?? metadata.workspaceRoot ?? snapshot.projectPath ?? undefined;
     const scope = repo ? { kind: 'repo' as const, id: repo }
       : metadata.pmoId ? { kind: 'project' as const, id: metadata.pmoId }
-        : { kind: 'role' as const, id: snapshot.assigneeRoleId ?? 'unknown' };
+        : { kind: 'role' as const, id: assignedRoleId(snapshot) ?? 'unknown' };
     await this.trigger(snapshot.id, assignment.id, {
       workUnitId: snapshot.id,
       assignmentId: assignment.id,
@@ -112,10 +116,13 @@ export class KnowledgeExtractionEffects {
     await this.effects.recover(({ effect }) => this.perform(effect), {
       include: (_snapshot, effect) => effect.kind === 'knowledge-extraction',
     });
-    const snapshots = await this.fileStore.getIndex();
+    const snapshots = await (await workUnitSnapshotReader()).listCurrent();
     for (const snapshot of snapshots) {
       try {
-        await this.ensureDoneEffect(snapshot);
+        const full = snapshot.status === 'done'
+          ? ((await (await workUnitSnapshotReader()).list({ id: snapshot.id }))[0] ?? snapshot)
+          : snapshot;
+        await this.ensureDoneEffect(full);
       } catch (error) {
         logger.warn('[KnowledgeExtractionEffects] recovery enqueue failed', { workUnitId: snapshot.id, error: String(error) });
       }

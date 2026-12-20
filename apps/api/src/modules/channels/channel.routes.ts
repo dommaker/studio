@@ -37,7 +37,7 @@ import {
   ERROR_CODES,
 } from '@dommaker/studio-contract';
 
-import { getChannelService, ChannelError, validateDefaultWorkspaceId } from './channel.service.js';
+import { getChannelService, ChannelError } from './channel.service.js';
 import { saveChannelImage, resolveChannelImage, ATTACHMENT_BODY_LIMIT } from './attachments.js';
 import { routeMessage } from './message-routing.js';
 import { resolveMergeTarget } from './merge-target.js';
@@ -55,7 +55,7 @@ import { deriveChannelSuggestions } from './suggestions.js';
 import { getErrorMessage } from '../../utils/errors.js';
 import { validateRouting, buildMemberRemovalWarning } from './routing.js';
 import { defineRoute, HttpError } from '../../core/http.js';
-import { getStore } from '../../core/store.js';
+import { getChannelMessageStore, getStore } from '../../core/store.js';
 import { createLazyService } from '../../utils/services.js';
 import { logger } from '@dommaker/studio-shared/node';
 import { validateExecutionRepo } from '../../utils/execution-repo-policy.js';
@@ -168,7 +168,7 @@ readRoutes.get('/:id/messages', defineRoute(
   async (_req, _res, { params, query }) => {
     const take = Math.min(Number(query.limit ?? '50'), 100);
 
-    const page = await getStore().queryMessagesPage(params.id, {
+    const page = await getChannelMessageStore().queryMessagesPage(params.id, {
       before: query.before || undefined,
       limit: take,
       // #525 P2-4：total 默认跳过（countColdLines 逐冷月字节扫纯浪费，前端不消费）；
@@ -284,14 +284,6 @@ writeRoutes.patch('/:id', defineRoute(
     }
     const data: Record<string, unknown> = {};
     if (body.name !== undefined) data.name = body.name;
-    if (body.defaultWorkspaceId !== undefined) {
-      // F6: '' → 清除默认工程；非空时校验 workspace 已注册
-      const validated = await validateDefaultWorkspaceId(body.defaultWorkspaceId);
-      if (!validated.ok) {
-        throw new HttpError(400, ERROR_CODES.BAD_REQUEST, validated.error!);
-      }
-      data.defaultWorkspaceId = validated.value;
-    }
     if (body.defaultPath !== undefined) {
       assertDefaultPathAllowed(body.defaultPath);
       data.defaultPath = body.defaultPath;
@@ -307,7 +299,7 @@ writeRoutes.patch('/:id', defineRoute(
         data.routing = validated.value;
       }
     }
-    return translating(getChannelService().update(params.id, data as Partial<import('@dommaker/studio-shared').ChannelData>));
+    return translating(getChannelService().update(params.id, data as Partial<import('./persistence-types.js').ChannelData>));
   },
 ));
 
@@ -353,7 +345,7 @@ writeRoutes.post('/:id/messages/:messageId/convert-to-task/suggest', defineRoute
   async (_req, _res, { params }) => {
     try {
       // 1. Get message content（#524 P1-1：路径参数 :id 即频道，按频道直查免全频道扇出）
-      const found = await getStore().getMessageById(params.messageId, params.id);
+      const found = await getChannelMessageStore().getMessageById(params.messageId, params.id);
       if (!found) {
         throw new HttpError(404, ERROR_CODES.NOT_FOUND, 'Message not found');
       }

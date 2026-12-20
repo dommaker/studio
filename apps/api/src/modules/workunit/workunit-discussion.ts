@@ -7,12 +7,14 @@ import {
   type WorkUnitMessageMeta,
   type WorkUnitMessagePort,
   type WorkUnitMessageRecord,
+  type WorkUnitChannelConfigPort,
 } from './workunit-ports.js';
 
 export interface WorkUnitDiscussionDeps {
   service: Pick<WorkUnitQuery, 'getById'>;
   fileStore: FileStore;
   message?: WorkUnitMessagePort;
+  channel?: WorkUnitChannelConfigPort;
 }
 
 async function messagePort(deps: WorkUnitDiscussionDeps): Promise<WorkUnitMessagePort> {
@@ -48,7 +50,7 @@ export async function postDiscussionMessage(
   const wu = await getRequiredWorkUnit(workUnitId, deps.service);
   let channelId = wu.channelId;
   if (!channelId) {
-    const rndChannels = await deps.fileStore.listChannels({ type: 'rnd' });
+    const rndChannels = await (deps.channel ?? await workUnitPort('channel')).list({ type: 'rnd' });
     channelId = rndChannels[0]?.id ?? null;
     if (!channelId) {
       throw new WorkUnitApplicationError('NO_CHANNEL', 'No channel available for discussion messages');
@@ -77,7 +79,9 @@ export async function patchDiscussionMessage(
   }
 
   const wu = await deps.service.getById(workUnitId);
-  const found = await deps.fileStore.getMessageById(messageId, wu?.channelId ?? undefined);
+  const found = await (await messagePort(deps)).getMessageById({
+    fileStore: deps.fileStore, messageId, channelId: wu?.channelId ?? undefined,
+  });
   if (!found) {
     throw new WorkUnitApplicationError('NOT_FOUND', `Message ${messageId} not found`);
   }

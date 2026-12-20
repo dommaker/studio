@@ -71,7 +71,7 @@ export function useChannelLiveExecutions(channelId: string | null): LiveExecutio
   }, [channelId, onEvent]);
 
   const activeWus = useMemo(
-    () => (wus ?? []).filter(w => w.status === 'active').map(w => ({ id: w.id, metadata: w.metadata })),
+    () => (wus ?? []).filter(w => w.status === 'active').map(w => ({ id: w.id, stepCount: w.execution?.stepCount })),
     [wus],
   );
   return deriveLiveExecutions(activeWus, steps);

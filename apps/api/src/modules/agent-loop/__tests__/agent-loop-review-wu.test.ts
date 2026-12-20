@@ -8,6 +8,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { getChannelConfigStore, getChannelMessageStore, initStore } from '../../../core/store.js';
 import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
 
 const { mockExecSync } = vi.hoisted(() => ({
@@ -21,6 +22,10 @@ vi.mock('child_process', () => ({
     if (typeof callback === 'function') callback(null, '', '');
   }),
   execSync: mockExecSync,
+  execFile: vi.fn((_cmd: any, _args: any, opts: any, cb: any) => {
+    const callback = typeof opts === 'function' ? opts : cb;
+    if (typeof callback === 'function') callback(null, '', '');
+  }),
 }));
 
 const { mockResolveWorkspaceRoot } = vi.hoisted(() => ({
@@ -71,12 +76,12 @@ describe('P1: review WU 守卫豁免', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-loop-review-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
     wuService = new WorkUnitService(fileStore);
     channelId = `ch-review-${Date.now()}`;
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: channelId, name: '#review-test', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     });
@@ -96,12 +101,12 @@ describe('P1: review WU 守卫豁免', () => {
   async function setupReviewWu(metadata?: WorkUnitMetadata) {
     const parent = await wuService.create({
       scope: '实现登录功能', channelId, type: 'task',
-      status: 'active', assigneeId: 'instance-dev', workspaceId: 'ws-1',
+      status: 'active', assigneeId: 'instance-dev',
       metadata: { worktreePath: '/tmp/fake-worktree' },
     });
     const reviewWu = await wuService.create({
       scope: '评审登录功能实现', channelId, type: 'review',
-      status: 'active', assigneeId: 'instance-reviewer', workspaceId: 'ws-1',
+      status: 'active', assigneeId: 'instance-reviewer',
       parentId: parent.id,
       ...(metadata ? { metadata } : {}),
     });
@@ -129,7 +134,7 @@ describe('P1: review WU 守卫豁免', () => {
     expect(meta.commitGuardHint).toBeUndefined();
     // 豁免 = 连 git status / rev-parse 都不该调用
     expect(mockExecSync).not.toHaveBeenCalled();
-    const messages = await fileStore.queryMessages(channelId, { workUnitId: reviewWu.id });
+    const messages = await getChannelMessageStore().queryMessages(channelId, { workUnitId: reviewWu.id });
     expect(messages.some(m => m.authorType === 'agent' && m.content.includes('LGTM'))).toBe(true);
   });
 
@@ -152,7 +157,7 @@ describe('P1: review WU 守卫豁免', () => {
     const after = await record(reviewWu.id, 'complete', '评审通过');
 
     expect(after.status).toBe('done');
-    const messages = await fileStore.queryMessages(channelId, { workUnitId: reviewWu.id });
+    const messages = await getChannelMessageStore().queryMessages(channelId, { workUnitId: reviewWu.id });
     expect(messages.some(m => m.content.includes('步骤数超限'))).toBe(false);
   });
 
@@ -162,21 +167,21 @@ describe('P1: review WU 守卫豁免', () => {
     const after = await record(reviewWu.id, 'progress', '仍在评审');
 
     expect(after.status).toBe('in_review');
-    const messages = await fileStore.queryMessages(channelId, { workUnitId: reviewWu.id });
+    const messages = await getChannelMessageStore().queryMessages(channelId, { workUnitId: reviewWu.id });
     expect(messages.some(m => m.content.includes('步骤数超限'))).toBe(true);
   });
 
   it('代码类 WU stepCount 超 15 → 强制 in_review（原行为不回归）', async () => {
     const wu = await wuService.create({
       scope: '实现登录功能', channelId, type: 'task',
-      status: 'active', assigneeId: 'instance-dev', workspaceId: 'ws-1',
+      status: 'active', assigneeId: 'instance-dev',
       metadata: { stepCount: 15 },
     });
 
     const after = await record(wu.id, 'progress', '继续中');
 
     expect(after.status).toBe('in_review');
-    const messages = await fileStore.queryMessages(channelId, { workUnitId: wu.id });
+    const messages = await getChannelMessageStore().queryMessages(channelId, { workUnitId: wu.id });
     expect(messages.some(m => m.content.includes('步骤数超限'))).toBe(true);
   });
 });

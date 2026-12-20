@@ -129,23 +129,6 @@ export class RuleScanner {
     return { created, updated, skipped };
   }
 
-  /**
-   * 增量扫描：从 git diff 中检测规则变更
-   */
-  async scanFromDiff(diffFiles: string[]): Promise<number> {
-    const ruleFiles = diffFiles.filter(f =>
-      f.includes('definitions.ts') ||
-      f.includes('.architect/rules.yml') ||
-      f.match(/(MAX_|MIN_|DEFAULT_|LIMIT_|THRESHOLD_)/) ||
-      f.endsWith('.env.example'),
-    );
-
-    if (ruleFiles.length === 0) return 0;
-
-    logger.info('[RuleScanner] Diff-triggered scan', { files: ruleFiles });
-    const { created, updated } = await this.fullScan();
-    return created + updated;
-  }
 
   /**
    * 获取所有活跃规则（供 Agent context 注入）

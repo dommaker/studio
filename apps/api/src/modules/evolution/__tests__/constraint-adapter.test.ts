@@ -15,8 +15,10 @@ import path from 'node:path';
 import os from 'node:os';
 import yaml from 'js-yaml';
 import { execFileSync } from 'node:child_process';
-import type { KnowledgeEntry } from '@dommaker/harness';
+import { packProposal, type KnowledgeEntry } from '@dommaker/harness';
+import { getChannelConfigStore, initStore } from '../../../core/store.js';
 import { FileStore } from '@dommaker/studio-shared';
+import { logger } from '@dommaker/studio-shared/node';
 import { approveProposal, rejectProposal, getProposalStatus } from '../../review-proposal/service.js';
 import { clearReviewProposalAdapters } from '../../review-proposal/registry.js';
 import { registerChannelCardPoster } from '../../review-proposal/card.js';
@@ -34,9 +36,17 @@ const { mockCreateCardMessage, mockCreateAgentMessage } = vi.hoisted(() => ({
   mockCreateAgentMessage: vi.fn(),
 }));
 
+const packProposalMock = vi.mocked(packProposal);
+vi.mock('@dommaker/harness', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@dommaker/harness')>();
+  return { ...actual, packProposal: vi.fn(actual.packProposal) };
+});
+
 vi.mock('../../channels/channel-message.service.js', () => ({
   getChannelMessageService: () => ({ createAgentMessage: mockCreateAgentMessage }),
 }));
+
+import { registerEvolutionChannelPoster } from '../upgrade-note-poster.js';
 
 let tmpDir: string;
 let repoRoot: string;
@@ -95,17 +105,21 @@ beforeEach(async () => {
   registerChannelCardPoster((post) =>
     mockCreateCardMessage(post.channelId, post.author, post.content, post.cardType, post.cardData),
   );
+  // M4 T7：升级材料回帖经装配注入的 EvolutionChannelPoster
+  registerEvolutionChannelPoster((post) =>
+    mockCreateAgentMessage(post.channelId, post.author, post.content),
+  );
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'constraint-adapter-'));
   repoRoot = path.join(tmpDir, 'repo');
   fs.mkdirSync(path.join(repoRoot, '.harness'), { recursive: true });
   execFileSync('git', ['init'], { cwd: repoRoot });
   execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: repoRoot });
   execFileSync('git', ['config', 'user.name', 'test'], { cwd: repoRoot });
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   const now = new Date().toISOString();
-  await fileStore.createChannel({
+  await getChannelConfigStore().create({
     id: 'ch-sys', name: '#系统', type: 'system',
-    defaultWorkspaceId: null, defaultPath: null,
+     defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null,
     members: '[]', createdAt: now, updatedAt: now,
   });
@@ -114,6 +128,7 @@ beforeEach(async () => {
 
 afterEach(() => {
   clearReviewProposalAdapters();
+  registerEvolutionChannelPoster(null);
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
@@ -298,7 +313,7 @@ describe('approve（action=upgrade，子项 8）', () => {
     }), 'utf-8');
   }
 
-  it('approve → spawn pack-proposal 落材料 + 回帖 #系统（路径 + 摘要 + 人工开 issue 提示）', async () => {
+  it('approve → packProposal 落材料 + 回帖 #系统（路径 + 摘要 + 人工开 issue 提示）', async () => {
     seedAppConstraint();
     mockCreateAgentMessage.mockResolvedValue({ id: 'msg-note-1' });
     const adapter = registerConstraintReviewAdapter({ fileStore, dataDir: tmpDir });
@@ -307,6 +322,7 @@ describe('approve（action=upgrade，子项 8）', () => {
 
     const result = await approveProposal('constraint', p.id);
     expect(result.kind).toBe('executed');
+    expect(packProposalMock).toHaveBeenCalledWith(repoRoot, 'app_no_internal_url');
     const materialPath = (result as { data?: { materialPath?: string } }).data?.materialPath;
     expect(materialPath).toBeTruthy();
     expect(fs.existsSync(materialPath as string)).toBe(true);
@@ -322,8 +338,24 @@ describe('approve（action=upgrade，子项 8）', () => {
     expect(content).toContain('不自动开');
   }, 30_000);
 
+  it('M4 T7：回帖 poster 未注册 → warn 一次 + 静默跳过，approve 结果不受影响', async () => {
+    registerEvolutionChannelPoster(null);
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    seedAppConstraint();
+    const adapter = registerConstraintReviewAdapter({ fileStore, dataDir: tmpDir });
+    const p = makeProposal({ action: 'upgrade', statsText: '累计评估 0 次，拦到 0 次', sourceEntry: undefined });
+    await adapter.store.appendProposal(p);
+
+    const result = await approveProposal('constraint', p.id);
+    expect(result.kind).toBe('executed');
+    expect(mockCreateAgentMessage).not.toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('EvolutionChannelPoster 未注册'));
+    warn.mockRestore();
+  }, 30_000);
+
   it('pack-proposal 失败（约束不存在）→ failed 墓碑，无回帖', async () => {
-    // 不 seed constraints.yml → CLI 找不到约束，退出码非零
+    // 不 seed constraints.yml → packProposal 返回 undefined，adapter 落 failed 墓碑
     const adapter = registerConstraintReviewAdapter({ fileStore, dataDir: tmpDir });
     const p = makeProposal({ action: 'upgrade', sourceEntry: undefined });
     await adapter.store.appendProposal(p);

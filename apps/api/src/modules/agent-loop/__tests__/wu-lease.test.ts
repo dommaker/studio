@@ -1,8 +1,12 @@
 /** WuLeaseTracker 窄 deps 单测；租约通过 ensure() 建立，经 has() 观察。 */
-import { describe, it, expect, vi } from 'vitest';
-import type { FileStore } from '@dommaker/studio-shared';
+import { afterEach, describe, it, expect, vi } from 'vitest';
 import { WuLeaseTracker } from '../wu-lease';
-import type { WorkUnitData } from '../../workunit/index.js';
+import {
+  registerWorkUnitReadPorts,
+  resetWorkUnitReadPorts,
+  type WorkUnitData,
+  type WorkUnitSnapshotReader,
+} from '../../workunit/index.js';
 
 interface Snapshot {
   id: string;
@@ -15,20 +19,22 @@ const T1 = '2026-01-01T00:00:00.000Z';
 const T2 = '2026-01-01T00:00:01.000Z';
 
 function makeTracker(index: Snapshot[] = [], assigneeId: string | null = 'inst-1') {
-  const fileStore = {
-    getIndex: vi.fn(async () => index.map(s => ({ ...s }))),
-  } as unknown as FileStore;
+  const list = vi.fn(async () => index.map(s => ({ ...s })));
+  registerWorkUnitReadPorts({
+    snapshots: { list, listCurrent: list } as unknown as WorkUnitSnapshotReader,
+  });
   const transitionStatus = vi.fn(async () => undefined);
   const stopProcessGroup = vi.fn(async () => undefined);
   const tracker = new WuLeaseTracker({
-    fileStore,
     getAssigneeId: () => assigneeId,
     getCurrentExecutionId: () => 'exec-1',
     stopProcessGroup,
     transitionStatus,
   });
-  return { tracker, fileStore, transitionStatus, stopProcessGroup };
+  return { tracker, transitionStatus, stopProcessGroup };
 }
+
+afterEach(() => resetWorkUnitReadPorts());
 
 function armLease(tracker: WuLeaseTracker, wuId: string, claimedAt: string) {
   tracker.ensure({

@@ -19,6 +19,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
 import { FileKnowledgeStore, type KnowledgeEntry } from '@dommaker/harness';
+import { registerChannelConfigReadPort, type CoreChannelConfigReadPort } from '../../../core/channel-config-read-port.js';
 
 const { mockRunJson, mockCreateCardMessage } = vi.hoisted(() => ({
   mockRunJson: vi.fn(),
@@ -48,10 +49,10 @@ let eventsFile: string;
 let service: DistillService;
 
 let seq = 0;
-function seedEntry(over: Partial<KnowledgeEntry> = {}): KnowledgeEntry {
+function makeEntry(over: Partial<KnowledgeEntry> = {}): KnowledgeEntry {
   seq += 1;
   const now = new Date().toISOString();
-  const entry: KnowledgeEntry = {
+  return {
     id: over.id ?? `entry-${seq}`,
     type: 'guideline',
     title: `entry ${seq}`,
@@ -71,8 +72,16 @@ function seedEntry(over: Partial<KnowledgeEntry> = {}): KnowledgeEntry {
     origin: 'agent',
     ...over,
   };
-  store.save(entry);
-  return entry;
+}
+
+function seedEntries(overrides: Array<Partial<KnowledgeEntry>>): KnowledgeEntry[] {
+  const entries = overrides.map(makeEntry);
+  store.saveAll(entries);
+  return entries;
+}
+
+function seedEntry(over: Partial<KnowledgeEntry> = {}): KnowledgeEntry {
+  return seedEntries([over])[0];
 }
 
 /** 造矿石（signal 层，触发蒸馏门槛的原料） */
@@ -126,12 +135,10 @@ beforeEach(async () => {
   eventsFile = path.join(tmpDir, 'studio-events.jsonl');
   fileStore = new FileStore(tmpDir);
   store = new FileKnowledgeStore({ baseDir: path.join(tmpDir, 'knowledge') });
-  const now = new Date().toISOString();
-  await fileStore.createChannel({
-    id: 'ch-system', name: '#系统', type: 'system',
-    defaultWorkspaceId: null, defaultPath: null, discordChannelId: null, discordWebhookUrl: null,
-    members: '[]', createdAt: now, updatedAt: now,
-  });
+  registerChannelConfigReadPort({
+    get: vi.fn(),
+    list: vi.fn().mockResolvedValue([{ id: 'ch-system', name: '#系统', type: 'system' }]),
+  } as CoreChannelConfigReadPort);
   service = new DistillService({ store, fileStore, dataDir, eventsFile });
   mockCreateCardMessage.mockResolvedValue({ id: 'msg-1' });
   // Phase 5 SCC 第一刀 #3：发卡经装配注入的 ChannelCardPoster（原 channels mock 已死）
@@ -203,12 +210,10 @@ describe('端到端：蒸馏运行 → GC 候选清单卡 → approve → archiv
   it('主区 >200 条强制出清单（周期不足也出）', async () => {
     // 202 条主区条目（lastReferenced 都老）+ 1 个历史周期 + 本次蒸馏 = 2 个周期（不足 3）
     await seedRuns('2026-07-15T00:00:00.000Z');
-    for (let i = 0; i < 202; i++) {
-      seedEntry({
-        id: `bulk-${i}`,
-        created: '2026-06-01T00:00:00.000Z', lastReferenced: '2026-06-01T00:00:00.000Z',
-      });
-    }
+    seedEntries(Array.from({ length: 202 }, (_, i) => ({
+      id: `bulk-${i}`,
+      created: '2026-06-01T00:00:00.000Z', lastReferenced: '2026-06-01T00:00:00.000Z',
+    })));
     seedOre('ore-1', new Date().toISOString());
     seedOre('ore-2', new Date().toISOString());
     seedOre('ore-3', new Date().toISOString());

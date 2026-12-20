@@ -26,22 +26,58 @@ describe('harvestCompletionMetadata', () => {
       {
         name: 'REVIEW_RESULT pass 行 → reviewReport.approved=true',
         text: '评审完毕\nREVIEW_RESULT: {"verdict":"pass","summary":"LGTM"}',
-        expected: { reviewReport: { approved: true, reason: 'LGTM', issues: undefined } },
+        expected: { reviewReport: { verdict: 'pass', approved: true, reason: 'LGTM' } },
       },
       {
         name: 'REVIEW_RESULT reject 行 → reviewReport.approved=false',
         text: 'REVIEW_RESULT: {"verdict":"reject","summary":"缺测试"}',
-        expected: { reviewReport: { approved: false, reason: '缺测试', issues: undefined } },
+        expected: { reviewReport: { verdict: 'reject', approved: false, reason: '缺测试' } },
       },
       {
         name: '#720 reject issue 保留交付腿，供修复 WU 精确分腿',
         text: 'REVIEW_RESULT: {"verdict":"reject","issues":[{"severity":"error","message":"接口不一致","leg":"PMO-1-a"}]}',
-        expected: { reviewReport: { approved: false, reason: undefined, issues: [{ severity: 'error', message: '接口不一致', leg: 'PMO-1-a' }] } },
+        expected: {
+          reviewReport: {
+            verdict: 'reject', approved: false,
+            issues: [{ severity: 'error', message: '接口不一致', leg: 'PMO-1-a' }],
+          },
+        },
       },
       {
-        name: '无 REVIEW_RESULT 且无 verdict 关键词 → 空（转人工，不误拒）',
+        name: 'M3：needs-info → 结构化转人工结论落档（approved=false，不是 reject 打回）',
+        text: 'REVIEW_RESULT: {"verdict":"needs-info","summary":"diff 取不到基线"}',
+        expected: { reviewReport: { verdict: 'needs-info', approved: false, reason: 'diff 取不到基线' } },
+      },
+      {
+        name: '无 REVIEW_RESULT 行 → 空（转人工，不误拒）',
         text: '随便一段没有结论的输出',
         expected: {},
+      },
+      {
+        name: 'M3：无 REVIEW_RESULT 行、仅尾部 verdict 关键词 → 空（关键词兜底已删，不自动 reject）',
+        text: '综上所述本实现存在问题。verdict: reject，建议返工',
+        expected: {},
+      },
+      {
+        name: 'M3：REVIEW_RESULT JSON 损坏 → 空（转人工）',
+        text: 'REVIEW_RESULT: {bad json',
+        expected: {},
+      },
+      {
+        name: 'M3：verdict 非法值 → 空（严格词表，转人工）',
+        text: 'REVIEW_RESULT: {"verdict":"approve","summary":"看起来可以"}',
+        expected: {},
+      },
+      {
+        name: 'M3：summary 非字符串丢弃、issues 非法条目（未知 severity/非串 message）整条丢弃',
+        text: 'REVIEW_RESULT: {"verdict":"reject","summary":42,'
+          + '"issues":[{"severity":"blocker","message":"严重"},{"severity":"error","message":7},{"severity":"warn","message":"建议补测试"}]}',
+        expected: {
+          reviewReport: {
+            verdict: 'reject', approved: false,
+            issues: [{ severity: 'warn', message: '建议补测试' }],
+          },
+        },
       },
     ])('$name', ({ text, expected }) => {
       expect(harvestCompletionMetadata(text, ctx({ wuType: 'review' }))).toEqual(expected);
@@ -101,6 +137,19 @@ describe('harvestCompletionMetadata', () => {
     ])('$name', ({ text, metadata, expected }) => {
       expect(harvestCompletionMetadata(text, ctx({ wuType, metadata: metadata as WorkUnitMetadata }))).toEqual(expected);
     });
+  });
+
+  it('#767：仅文档语义审查收割有证据的 DOC_ISSUE，不收割普通分析输出', () => {
+    const issue = {
+      repository: '/repo/studio', directory: 'docs', problem: '部署文档与实际命令不一致', mode: 'update',
+      documents: [{ path: 'docs/deploy.md', currentClaim: '使用旧命令', codeActual: '代码只支持新命令', evidence: ['bin/studio.mjs', '#767'] }],
+      exclusions: ['不修改部署配置'],
+    };
+    const output = `DOC_ISSUE: ${JSON.stringify(issue)}`;
+    expect(harvestCompletionMetadata(output, ctx({
+      wuType: 'analysis', metadata: { triggerId: 'doc-semantic-review' },
+    }))).toEqual({ docIssues: [issue] });
+    expect(harvestCompletionMetadata(output, ctx({ wuType: 'analysis', metadata: {} }))).toEqual({});
   });
 
   it('#700：plan 的 TASK 逐条收割 AC，同时保留字符串任务清单', () => {

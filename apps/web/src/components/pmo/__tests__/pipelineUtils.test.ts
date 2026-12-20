@@ -12,12 +12,13 @@ import {
   type PipelineWorkUnit,
 } from '../pipelineUtils';
 
-const l3ApprovedMeta = JSON.stringify({
-  attestations: { l3: { verdict: 'approved', by: 'human', at: '2026-07-01T00:00:00Z', kind: 'human-confirm' } },
-});
-const l1OnlyMeta = JSON.stringify({
-  attestations: { l1: { verdict: 'approved', by: 'dev', at: '2026-07-01T00:00:00Z', kind: 'verify' } },
-});
+// M2：F6 派生输入 = typed approval 读模型（chain 条目投影），不再解析 metadata
+const l3ApprovedApproval = {
+  attestations: { l3: { verdict: 'approved' as const, by: 'human', at: '2026-07-01T00:00:00Z', kind: 'human-confirm' } },
+};
+const l1OnlyApproval = {
+  attestations: { l1: { verdict: 'approved' as const, by: 'dev', at: '2026-07-01T00:00:00Z', kind: 'verify' } },
+};
 
 const wu = (over: Partial<PipelineWorkUnit>): PipelineWorkUnit => ({
   id: over.id ?? 'wu-x',
@@ -49,8 +50,8 @@ describe('laneOfWorkUnit', () => {
   });
 
   it('F6 派生：done 且证据已介入但缺 L3 → 回评审中列；L3 approved → 已完成', () => {
-    expect(laneOfWorkUnit(wu({ status: 'done', metadata: l1OnlyMeta }))).toBe('in_review');
-    expect(laneOfWorkUnit(wu({ status: 'done', metadata: l3ApprovedMeta }))).toBe('done');
+    expect(laneOfWorkUnit(wu({ status: 'done', approval: l1OnlyApproval }))).toBe('in_review');
+    expect(laneOfWorkUnit(wu({ status: 'done', approval: l3ApprovedApproval }))).toBe('done');
   });
 });
 
@@ -62,7 +63,7 @@ describe('groupWorkUnitsByLane', () => {
       wu({ id: 'c', status: 'done' }),
       wu({ id: 'd', status: 'active' }),
       wu({ id: 'e', status: 'blocked' }),
-      wu({ id: 'f', status: 'done', metadata: l1OnlyMeta }),
+      wu({ id: 'f', status: 'done', approval: l1OnlyApproval }),
     ]);
     expect(lanes.unassigned.map(x => x.id)).toEqual(['b']);
     expect(lanes.active.map(x => x.id)).toEqual(['a', 'd']);
@@ -77,7 +78,7 @@ describe('computePipelineProgress', () => {
     const p = computePipelineProgress([
       wu({ status: 'done' }),
       wu({ status: 'closed' }),
-      wu({ status: 'done', metadata: l1OnlyMeta }),
+      wu({ status: 'done', approval: l1OnlyApproval }),
       wu({ status: 'failed' }),
       wu({ status: 'in_review' }),
       wu({ status: 'active' }),
@@ -182,14 +183,13 @@ describe('projectChainMeta', () => {
     expect(out.roles).toBe('coder-01、@inst-bbb');
   });
 
-  it('AC 数 = 各 WU metadata.ac 聚合；坏 metadata 不炸、非字符串条不计', () => {
+  it('AC 数 = 各 WU task.ac 聚合（typed 读模型；非字符串条不计）', () => {
     const out = projectChainMeta([
-      wu({ id: 'WU-1', metadata: JSON.stringify({ ac: ['a1', 'a2'] }) }),
-      wu({ id: 'WU-2', metadata: JSON.stringify({ ac: ['a3', 42, ''] }) }),
-      wu({ id: 'WU-3', metadata: 'not-json' }),
-      wu({ id: 'WU-4' }),
+      wu({ id: 'WU-1', task: { ac: ['a1', 'a2'], blockedBy: undefined } }),
+      wu({ id: 'WU-2', task: { ac: ['a3', '', 'a4'], blockedBy: undefined } }),
+      wu({ id: 'WU-3' }),
     ], {});
-    expect(out.acCount).toBe(3);
+    expect(out.acCount).toBe(4);
   });
 
   it('无认领人 / 无 AC → 对应项 null（调用方省略不占位）', () => {

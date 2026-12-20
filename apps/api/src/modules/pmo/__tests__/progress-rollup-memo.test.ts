@@ -2,14 +2,14 @@
  * #410 PMO progress-rollup：per-project 聚合 memo + 去抖合并测试
  *
  * 锁定票体 AC：
- * - 稳态 memo 命中路径零存储读（不再调 reqService.list() / getIndex()；仅冷启动/回源例外）
+ * - 稳态 memo 命中路径零存储读（不再调 reqService.list() / snapshotReader.list()；仅冷启动/回源例外）
  * - 同一项目事件突发合并为一次归约回写（N 个连续事件 → 1 次项目写）
  * - memo 增量更新正确性（归约结果只由事件负载喂出的 memo 驱动）
  * - 项目新增 WU 感知 = created 事件记账（created 只记账不触发归约，与现状一致）
  * - 哨兵漂移兜底：派生哨兵（analysisTasksSpawnedAt）落档不发事件，memo 滞后判「未落定」时
  *   回源复核一次，按新鲜存储翻转（语义 = 现状永远读新鲜存储）
  *
- * 探测手法：spy RequirementService.prototype.list / FileStore.prototype.getIndex 计存储读；
+ * 探测手法：spy RequirementService.prototype.list / WorkUnitSnapshotReader.list 计存储读；
  * 事件用 eventBus.publish 合成（绕开 wuService 自身的存储读，spy 计数全部可归因到 rollup）。
  * 项目经 projectService 写入（落 #219 setup 钉的隔离根 projects/，非真实 ~/.studio；
  * progress-rollup.test.ts 同款约定），afterEach 统一清理。
@@ -22,15 +22,18 @@ import { eventBus, FileStore } from '@dommaker/studio-shared';
 import { initPmoProgressRollup, waitForPmoProgressRollupSettled, rollupTiming } from '../progress-rollup.js';
 import { projectService, PROJECT_STATUS, type ProjectData } from '../project.service.js';
 import { RequirementService } from '../../requirements/requirement.service.js';
+import { ExecutionJournal, workUnitSnapshotReader } from '../../workunit/index.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { initStore, resetStoreForTesting } from '../../../core/store.js';
 
 const att = (kind: string) => ({ verdict: 'approved', by: 'x', at: '2026-07-29T00:30:00Z', kind });
 const fullEvidence = {
   mergeReceipt: {
     id: 'merge-1', merged: true, mergedAt: '2026-07-29T00:45:00Z',
     mergeCommit: 'c0ffee1234567890', targetBranch: 'PMO-1',
-    verification: { status: 'passed', ran: ['pnpm test'] },
+    verification: { status: 'passed', ran: ['test', 'typecheck', 'lint'] },
   },
+  mergeCleanedAt: '2026-07-29T00:50:00Z', // #768：清理哨兵是交付证据的一部分，历史夹具显式补齐
   attestations: { l1: att('verify'), l2: att('agent-review'), l3: att('human-confirm') },
 };
 const evidenceMeta = JSON.stringify(fullEvidence);
@@ -57,7 +60,7 @@ function pubStatus(wu: { id: string; status: string; type: string; reqId?: strin
 
 beforeEach(() => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pmo-rollup-memo-test-'));
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   reqService = new RequirementService(fileStore);
   wuService = new WorkUnitService(fileStore);
 });
@@ -66,6 +69,7 @@ afterEach(async () => {
   vi.restoreAllMocks();
   rollupTiming.debounceMs = 50; // 复位去抖窗口（生产默认值）
   for (const off of offs.splice(0)) off();
+  resetStoreForTesting();
   fs.rmSync(tmpDir, { recursive: true, force: true });
   for (const id of createdProjectIds.splice(0)) {
     await projectService.update(id, { status: PROJECT_STATUS.PENDING }).catch(() => {});
@@ -74,17 +78,17 @@ afterEach(async () => {
 });
 
 describe('#410 memo 存储读收口', () => {
-  it('冷启动回源一次后转纯增量：稳态 memo 命中零 list/getIndex，归约结果由负载驱动', async () => {
+  it('冷启动回源一次后转纯增量：稳态 memo 命中零 list/snapshotReader.list，归约结果由负载驱动', async () => {
     const project = await createRealProject();
     const req = await reqService.create({ title: '需求', projectId: project.id });
     const w1 = await wuService.create({ scope: 'w1', type: 'task', status: 'unassigned', reqId: req.id, metadata: fullEvidence });
     const w2 = await wuService.create({ scope: 'w2', type: 'task', status: 'unassigned', reqId: req.id, metadata: fullEvidence });
 
     const listSpy = vi.spyOn(RequirementService.prototype, 'list');
-    const indexSpy = vi.spyOn(FileStore.prototype, 'getIndex');
+    const indexSpy = vi.spyOn(await workUnitSnapshotReader(), 'list');
     offs.push(initPmoProgressRollup(fileStore));
 
-    // 首个事件：冷启动回源恰好一次（list + getIndex 各 1）
+    // 首个事件：冷启动回源恰好一次（list + snapshotReader.list 各 1）
     pubStatus({ id: w1.id, status: 'active', type: 'task', reqId: req.id, metadata: evidenceMeta });
     await waitForPmoProgressRollupSettled();
     expect(listSpy.mock.calls.length).toBe(1);
@@ -156,7 +160,7 @@ describe('#410 memo 存储读收口', () => {
     // 下一个 status_changed：memo 已含 w1 → total=2、finished=1 → progress=50，零存储读。
     // （created 未记账则 total=1 → progress=100 并误翻 in_review）
     const listSpy = vi.spyOn(RequirementService.prototype, 'list');
-    const indexSpy = vi.spyOn(FileStore.prototype, 'getIndex');
+    const indexSpy = vi.spyOn(await workUnitSnapshotReader(), 'list');
     pubStatus({ id: w0.id, status: 'done', type: 'task', reqId: req.id, metadata: evidenceMeta });
     await waitForPmoProgressRollupSettled();
 
@@ -188,8 +192,11 @@ describe('#410 memo 存储读收口', () => {
     expect(after!.progress).toBe(100);
 
     // 哨兵经 update 落档（不发事件），memo 中 w1 仍滞后为「未落定」
-    await wuService.update(w1.id, {
-      metadata: { attestations: { l3: att('human-confirm') }, analysisTasksSpawnedAt: '2026-08-31T00:00:00Z' },
+    await new ExecutionJournal().recordStepResult({
+      wu: (await wuService.getById(w1.id))!, metadata: {}, action: 'progress',
+      result: { action: 'progress', summary: 'seed sentinel', metadataUpdates: { attestations: { l3: att('human-confirm') }, analysisTasksSpawnedAt: '2026-08-31T00:00:00Z' } },
+      guardUpdates: {}, freshnessUpdates: {},
+      bookkeeping: { stepCount: 1, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
     });
 
     // 兄弟事件再触发：memo 判未落定 → 回源复核一次 → 按新鲜存储翻 completed

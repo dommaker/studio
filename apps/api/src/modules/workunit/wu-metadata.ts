@@ -42,12 +42,13 @@ export function parseWuTitle(metadata: string | null | undefined, scope: string)
  * claude --resume 自注入 --dangerously-skip-permissions 被 root guard 秒拒（code 1）。
  * 跨 WU 续用本就违反"同一 WU 内才续用"约定（异 cwd 会话不存在）。
  *
- * 本列表是这 22 个字段的唯一权威出处（原 review-dispatcher.createReviewWorkUnit 的手维护
+ * 本列表是这 23 个字段的唯一权威出处（原 review-dispatcher.createReviewWorkUnit 的手维护
  * delete 清单；#94 增 lastSessionResumed、#95 增 progressLog、#96 增 sessionSummary；
  * #176 增 blockedAt/resumeCount（死信计时基准/复活观测钩子，同理不继承）；
  * #171 删只写零消费方的 input_tokens 死字段 —— #67 决议：token 观测由 workunit:tokens 事件覆盖；
  * #265 增 ownershipAttempts——归属问答轮次计数同理不继承；#699 增 cliSessionId；
- * #713 增 pendingReplies/waitingForInput/waitingQuestion——评审子 WU 不继承父会话待答内容）。
+ * #713 增 pendingReplies/waitingForInput/waitingQuestion——评审子 WU 不继承父会话待答内容；
+ * M3 增 malformedOutputCount——畸形输出重试计数不继承（子 WU 有自己的输出协议预算））。
  * agent-loop 新增簿记字段时必须同步加入本列表与回归测试，否则会静默泄漏进 review 子 WU。
  *
  * 返回删掉簿记字段后的浅拷贝，不改入参（与 review-dispatcher 原语义一致：
@@ -67,6 +68,7 @@ export function clearSessionBookkeeping(meta: WorkUnitMetadata): WorkUnitMetadat
   delete cleaned.resumeCount;    // #176: 复活计数不继承（同上）
   delete cleaned.stepCount;
   delete cleaned.consecutiveStuck;
+  delete cleaned.malformedOutputCount; // M3: 畸形输出重试计数不继承（子 WU 自己的输出协议预算从零计）
   delete cleaned.errorType;
   delete cleaned.errorDetail;
   delete cleaned.errorAt;
@@ -77,6 +79,12 @@ export function clearSessionBookkeeping(meta: WorkUnitMetadata): WorkUnitMetadat
   delete cleaned.waitingForInput;
   delete cleaned.waitingQuestion;
   delete cleaned.ownershipAttempts; // #265: 归属问答轮次计数不继承（子 WU 自己的归属问答从零计）
+  // M5-2：当前 Attempt 的 worktree 热数据正本在 AssignmentRecord；这里只清理旧快照 legacy metadata
+  // 投影键（按 assignmentId 作用域：不触碰 Assignments 上当前 Attempt 的 worktree/session）。
+  delete cleaned.worktreePath;
+  delete cleaned.worktreeBranch;
+  delete cleaned.worktreeBaseBranch;
+  delete cleaned.worktreeBaseRepo;
   return cleaned;
 }
 

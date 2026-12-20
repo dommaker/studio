@@ -9,6 +9,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { getChannelConfigStore, getChannelMessageStore, initStore } from '../../../core/store.js';
 import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
 
 vi.mock('@dommaker/studio-agent', () => ({
@@ -102,12 +103,12 @@ describe('#467 loop：裁决轮挂起与接力卡', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-loop-ruling-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
     wuService = new WorkUnitService(fileStore);
     channelId = `ch-ruling-${Date.now()}`;
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: channelId, name: '#ruling-test', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     });
@@ -145,7 +146,7 @@ describe('#467 loop：裁决轮挂起与接力卡', () => {
     expect(meta.waitingReason).toBe('plan-ruling');
     expect(meta.planRulings).toEqual(rulings);
 
-    const messages = await fileStore.queryMessages(channelId, { workUnitId: wu.id });
+    const messages = await getChannelMessageStore().queryMessages(channelId, { workUnitId: wu.id });
     const question = messages.find(m => m.authorType === 'agent' && m.content.includes('需要输入'));
     expect(question).toBeDefined();
     const msgMeta = JSON.parse(question!.meta as string);
@@ -165,7 +166,7 @@ describe('#467 loop：裁决轮挂起与接力卡', () => {
     expect(meta.planRulings).toBeUndefined();
     expect(meta.waitingReason).toBeUndefined();
 
-    const messages = await fileStore.queryMessages(channelId, { workUnitId: wu.id });
+    const messages = await getChannelMessageStore().queryMessages(channelId, { workUnitId: wu.id });
     const question = messages.find(m => m.authorType === 'agent' && m.content.includes('需要输入'));
     expect(JSON.parse(question!.meta as string).cardType).toBeUndefined();
   });

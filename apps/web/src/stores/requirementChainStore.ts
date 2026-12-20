@@ -83,15 +83,12 @@ function sliceOf(reqId: string): { gate: FetchGate; state: FetchGateState } {
   return s;
 }
 
-/** WU 标题：metadata.title 优先，否则 scope 截断 80（对齐服务端 extractWorkUnitTitle，唯一口径不两份漂移） */
-function deriveWorkunitTitle(metadata: string | null | undefined, scope: string | null | undefined): string {
-  if (metadata) {
-    try {
-      const meta = JSON.parse(metadata) as { title?: unknown };
-      if (typeof meta.title === 'string' && meta.title) return meta.title;
-    } catch { /* fall through to scope */ }
-  }
-  const text = scope ?? '';
+/** WU 标题：typed 读模型 task.title 优先（服务端缺省已回退 scope），否则 scope 截断 80
+ *  （对齐服务端 extractWorkUnitTitle，唯一口径不两份漂移）。M2：不再解析原始 metadata。 */
+function deriveWorkunitTitle(wu: WorkUnit): string {
+  const title = wu.task?.title;
+  if (typeof title === 'string' && title) return title;
+  const text = wu.scope ?? '';
   return text.length > 80 ? text.slice(0, 80) : text;
 }
 
@@ -158,7 +155,14 @@ export const useRequirementChainStore = create<RequirementChainState>((set, get)
         status: wu.status,
         assigneeId: wu.assigneeId !== undefined ? wu.assigneeId : cur.assigneeId,
         assigneeRoleId: wu.assigneeRoleId !== undefined ? wu.assigneeRoleId : cur.assigneeRoleId,
-        title: deriveWorkunitTitle(wu.metadata, wu.scope),
+        title: deriveWorkunitTitle(wu),
+        // M2：typed 读模型分区随 SSE 快照直替（链路徽章/泳道/依赖图消费 typed 分区）；
+        // metadata 仅作存量兼容字段写穿，Web 无消费方再解析它
+        task: wu.task !== undefined
+          ? { ac: wu.task.ac, blockedBy: wu.task.blockedBy }
+          : cur.task,
+        approval: wu.approval !== undefined ? wu.approval : cur.approval,
+        delivery: wu.delivery !== undefined ? wu.delivery : cur.delivery,
         metadata: wu.metadata !== undefined ? wu.metadata : cur.metadata,
         claimedAt: wu.claimedAt !== undefined ? wu.claimedAt : cur.claimedAt,
         completedAt: wu.completedAt !== undefined ? wu.completedAt : cur.completedAt,

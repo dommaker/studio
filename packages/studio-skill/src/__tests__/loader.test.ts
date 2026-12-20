@@ -162,14 +162,13 @@ describe('SkillLoader', () => {
   });
 
   describe('disk loading with skill directories', () => {
-    it('should load skill from disk directory', async () => {
+    it('should load skill from disk directory', () => {
       vi.mocked(fs.existsSync).mockReturnValue(true);
       vi.mocked(fs.readFileSync).mockReturnValue(MOCK_SKILL_MD);
       mockSkillDirs(['disk-skill']);
 
       const loader = new SkillLoader();
-      loader.init({ skill: { findMany: vi.fn().mockResolvedValue([]) } } as any);
-      await new Promise(r => setTimeout(r, 10));
+      loader.refresh();
 
       const skill = loader.get('disk-skill');
       expect(skill).toBeDefined();
@@ -178,7 +177,7 @@ describe('SkillLoader', () => {
       expect(skill!.prompt).toBe('## Disk prompt content');
     });
 
-    it('should load multiple skills from disk directories', async () => {
+    it('should load multiple skills from disk directories', () => {
       vi.mocked(fs.existsSync).mockReturnValue(true);
       vi.mocked(fs.readFileSync).mockImplementation((p: any) => {
         if (String(p).includes('skill-a')) {
@@ -198,14 +197,13 @@ describe('SkillLoader', () => {
       mockSkillDirs(['skill-a', 'skill-b']);
 
       const loader = new SkillLoader();
-      loader.init({ skill: { findMany: vi.fn().mockResolvedValue([]) } } as any);
-      await new Promise(r => setTimeout(r, 10));
+      loader.refresh();
 
       expect(loader.get('skill-a')).toBeDefined();
       expect(loader.get('skill-b')).toBeDefined();
     });
 
-    it('should skip non-published disk skills', async () => {
+    it('should skip non-published disk skills', () => {
       const draftContent = [
         '---', 'name: draft-skill', 'description: draft',
         'status: draft', '---', '## Draft',
@@ -216,13 +214,12 @@ describe('SkillLoader', () => {
       mockSkillDirs(['draft-skill']);
 
       const loader = new SkillLoader();
-      loader.init({ skill: { findMany: vi.fn().mockResolvedValue([]) } } as any);
-      await new Promise(r => setTimeout(r, 10));
+      loader.refresh();
 
       expect(loader.get('draft-skill')).toBeUndefined();
     });
 
-    it('should skip file with empty name', async () => {
+    it('should skip file with empty name', () => {
       const emptyNameContent = [
         '---', 'name: ', 'description: empty',
         'status: published', '---', '## Content',
@@ -233,42 +230,38 @@ describe('SkillLoader', () => {
       mockSkillDirs(['empty-skill']);
 
       const loader = new SkillLoader();
-      loader.init({ skill: { findMany: vi.fn().mockResolvedValue([]) } } as any);
-      await new Promise(r => setTimeout(r, 10));
+      loader.refresh();
 
       expect(loader.get('empty-skill')).toBeUndefined();
     });
 
-    it('should handle missing frontmatter gracefully', async () => {
+    it('should handle missing frontmatter gracefully', () => {
       vi.mocked(fs.existsSync).mockReturnValue(true);
       vi.mocked(fs.readFileSync).mockReturnValue('No frontmatter here');
       mockSkillDirs(['no-front']);
 
       const loader = new SkillLoader();
-      loader.init({ skill: { findMany: vi.fn().mockResolvedValue([]) } } as any);
-      await new Promise(r => setTimeout(r, 10));
+      loader.refresh();
 
       expect(loader.get('no-front')).toBeUndefined();
     });
 
-    it('should return empty when disk dir missing', async () => {
+    it('should return empty when disk dir missing', () => {
       vi.mocked(fs.existsSync).mockReturnValue(false);
 
       const loader = new SkillLoader();
-      loader.init({ skill: { findMany: vi.fn().mockResolvedValue([]) } } as any);
-      await new Promise(r => setTimeout(r, 10));
+      loader.refresh();
 
       const skills = loader.load({ agentType: 'executor' });
       expect(skills).toEqual([]);
     });
 
-    it('should load disk skills even without prisma', async () => {
+    it('should lazily load disk skills', () => {
       vi.mocked(fs.existsSync).mockReturnValue(true);
       vi.mocked(fs.readFileSync).mockReturnValue(MOCK_SKILL_MD);
       mockSkillDirs(['disk-skill']);
 
       const loader = new SkillLoader();
-      // No init() — prisma is null, but disk loading should still work via refreshCache
       loader.load({ agentType: 'executor' });
 
       const skill = loader.get('disk-skill');
@@ -277,7 +270,7 @@ describe('SkillLoader', () => {
   });
 
   describe('load() filtering', () => {
-    beforeEach(async () => {
+    beforeEach(() => {
       vi.mocked(fs.existsSync).mockReturnValue(true);
       vi.mocked(fs.readFileSync).mockImplementation((p: any) => {
         const path = String(p);
@@ -310,19 +303,17 @@ describe('SkillLoader', () => {
       mockSkillDirs(['green-only-tdd', 'multi-stance-review', 'tool-risk', 'contract-test-writing']);
     });
 
-    it('should filter by agentType', async () => {
+    it('should filter by agentType', () => {
       const loader = new SkillLoader();
-      loader.init({ skill: { findMany: vi.fn().mockResolvedValue([]) } } as any);
-      await new Promise(r => setTimeout(r, 10));
+      loader.refresh();
 
       const execSkills = loader.load({ agentType: 'executor' });
       expect(execSkills.every(s => s.agentTypes.includes('executor'))).toBe(true);
     });
 
-    it('should respect exclude option', async () => {
+    it('should respect exclude option', () => {
       const loader = new SkillLoader();
-      loader.init({ skill: { findMany: vi.fn().mockResolvedValue([]) } } as any);
-      await new Promise(r => setTimeout(r, 10));
+      loader.refresh();
 
       const skills = loader.load({ agentType: 'executor', exclude: ['green-only-tdd'] });
       expect(skills.some(s => s.id === 'green-only-tdd')).toBe(false);
@@ -330,7 +321,7 @@ describe('SkillLoader', () => {
   });
 
   describe('refreshCache', () => {
-    it('disk-only skill should be available', async () => {
+    it('disk-only skill should be available', () => {
       const diskContent = [
         '---', 'name: extra-skill', 'description: extra',
         'status: published', '---', '## Extra content',
@@ -341,8 +332,7 @@ describe('SkillLoader', () => {
       mockSkillDirs(['extra-skill']);
 
       const loader = new SkillLoader();
-      loader.init();
-      await new Promise(r => setTimeout(r, 10));
+      loader.refresh();
 
       const skill = loader.get('extra-skill');
       expect(skill).toBeDefined();

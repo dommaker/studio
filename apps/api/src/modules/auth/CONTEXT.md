@@ -44,7 +44,7 @@
 - 路由中应用了速率限制中间件（authRateLimit）
 - **Guest session `userId=null`**：不建用户记录，不能通过 `requireAuth`/Lurk Wall，也不映射 Operator；仅保留匿名会话语义，不是可认证主体。
 - **注册默认关闭**：`/auth/register` 不在 PUBLIC_API，路由另挂 `requireAuth + requireRole('Admin')`，且 `REGISTER_ENABLED !== 'true'` 时 403；ExposurePolicy 禁止外部暴露与 `REGISTER_ENABLED=true` 组合。注册产生的 legacy `User` 不获得新 Principal。
-- **限频分桶依赖 trust proxy（2026-08-25）**：app.ts 设 `app.set('trust proxy', 1)`（单跳反代），rate limit 按真实客户端 IP 分桶；apiRateLimit 全局挂 `/api`、mcpRateLimit 挂 MCP 路由，均 `skip` 回环直连；authRateLimit/refreshRateLimit 不 skip。
+- **认证墙与限频分桶**：`STUDIO_AUTH=on` 即启用 Lurk Wall，与 `NODE_ENV` 无关；仅显式 `STUDIO_TRUSTED_REVERSE_PROXY=true` 或 `CLOUDFLARED_ENABLED=true` 时 app 信任同机 loopback 单跳反代，直连 XFF 被忽略。apiRateLimit 全局挂 `/api`、mcpRateLimit 挂 MCP 路由，仅 socket 对端与解析后的客户端 IP 同为回环时 skip；同机反代后的公网客户端仍按真实 IP 分桶。authRateLimit/refreshRateLimit 不 skip。
 - **SEC-07 流式票据**：`optionalAuth`/`requireAuth` 不再读取 query JWT。流式票据签发端点仅 Operator 可调用，签发 60 秒、单用途、绑定精确 SSE/附件 GET 资源的内存票据；`middleware/stream-ticket.ts` 在 Lurk Wall 前消费并只传内部 `streamSessionId`，长期 JWT、跨资源、过期和重放均 401，普通 PMO URL 的 query token 无效。前端按需取票，SSE 重连另取新票。
 - **SEC-07 Principal 投影**：`middleware/auth.ts` 的 `AuthPrincipal` 只分 Operator/Agent/System；Admin 与本地 none 身份映射 Operator，legacy User/Guest 登录、refresh 和请求认证均失败，不按邮箱自动提权。`req.user` 不含 passwordHash，`req.session` 仅 `{id,userId}`，响应 `PublicSession` 不重复返回 access/refresh token。`requireAuth+requireNotGuest` 与 `requireAdmin` 都只接受 Operator；`requireLocalhost` 对真实无转发头回环内部调用投影 `system:localhost`，不接受 body/header 自声明，Operator-only 守卫拒绝 System。
 - **Agent 服务身份（SEC-05/07）**：`sta_`/`sab_` 继续按 execution 验证并随 sandbox dispose 吊销；`requireAgentService` 另投影 `actorType='Agent'`，全局 allowlist 仍只放行 `POST /api/v1/executions/events`，未削弱 SEC-05 边界。

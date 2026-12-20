@@ -2,12 +2,13 @@
  * AgentLoop 执行 cwd 解析（#481：F6「WU 绑定 workspace → 记录 root 当 cwd」已退役）
  *
  * - metadata.workspaceRoot 是执行根目录的唯一来源（B3a 归属链直接路径）
- * - wu.workspaceId 不再参与 cwd 决策——即便真实 workspace 记录存在也不读
+ * - #760 起 WU workspaceId 已删除；运行时旧输入即便命中真实 workspace 记录也不产生 cwd 效果
  * - 未绑定 → 不传 workspaceRoot（行为不变）
  * - runLoop 空闲分支（updateIdleState）刷新 lastHeartbeat，且按 45s 节流
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { FileStore, type AgentProfileData, type RuntimeStateData } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
+import type { AgentProfileData, RuntimeStateData } from '../../agents/persistence-types.js';
 import path from 'node:path';
 import os from 'node:os';
 import fs from 'node:fs';
@@ -23,6 +24,10 @@ vi.mock('child_process', () => ({
     if (typeof callback === 'function') callback(null, '', '');
   }),
   execSync: mockExecSync,
+  execFile: vi.fn((_cmd: any, _args: any, opts: any, cb: any) => {
+    const callback = typeof opts === 'function' ? opts : cb;
+    if (typeof callback === 'function') callback(null, '', '');
+  }),
 }));
 
 const { mockExecuteLightweight } = vi.hoisted(() => ({
@@ -74,12 +79,12 @@ vi.mock('../../knowledge/knowledge-service', () => {
   };
   return {
     knowledgeService,
-    knowledgePorts: { consume: knowledgeService, produce: knowledgeService, track: knowledgeService },
   };
 });
 
 import { AgentLoop } from '../agent-loop';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { getAgentStore, initStore } from '../../../core/store.js';
 
 // #219：workspace-store 在 import 期冻结 WORKSPACES_DIR = studioPath('workspaces')，
 // STUDIO_HOME 已被 setup 钉到每文件隔离根 —— 测试写记录必须落在同一根下，
@@ -110,7 +115,7 @@ describe('AgentLoop 执行 cwd 解析（#481）+ idle heartbeat', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-loop-f6-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
     workUnitService = new WorkUnitService(fileStore);
     // 真实 workspace 记录（workspace-store 读 $STUDIO_HOME/workspaces 隔离根，与模块约定一致）
     wsRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'f6-ws-root-'));
@@ -139,9 +144,10 @@ describe('AgentLoop 执行 cwd 解析（#481）+ idle heartbeat', () => {
     return mockExecuteLightweight.mock.calls[0][0];
   }
 
-  it('#481 退役锚点：workspaceId 绑定（真实记录存在）不再参与 cwd 决策 → 不传 workspaceRoot', async () => {
+  it('#760：运行时旧输入 workspaceId（真实记录存在）不产生 cwd 效果 → 不传 workspaceRoot', async () => {
     const loop = new AgentLoop(makeRole(), fileStore);
-    const wu = await workUnitService.create({ scope: 'bound task', channelId: null, workspaceId: wsId });
+    const input = { scope: 'bound task', channelId: null, workspaceId: wsId };
+    const wu = await workUnitService.create(input);
 
     const task = await runStep(loop, wu.id);
 
@@ -178,9 +184,10 @@ describe('AgentLoop 执行 cwd 解析（#481）+ idle heartbeat', () => {
     expect(task.parameters.workspaceRoot).toBeUndefined();
   });
 
-  it('bound to missing workspace record → no workspaceRoot (fallback, no crash)', async () => {
+  it('运行时旧输入指向缺失 workspace 记录 → no workspaceRoot (fallback, no crash)', async () => {
     const loop = new AgentLoop(makeRole(), fileStore);
-    const wu = await workUnitService.create({ scope: 'stale binding', channelId: null, workspaceId: 'ws-f6-missing' });
+    const input = { scope: 'stale binding', channelId: null, workspaceId: 'ws-f6-missing' };
+    const wu = await workUnitService.create(input);
 
     const task = await runStep(loop, wu.id);
 
@@ -196,7 +203,7 @@ describe('AgentLoop 执行 cwd 解析（#481）+ idle heartbeat', () => {
         currentWorkUnitId: null, startedAt: now, terminatedAt: null,
         lastHeartbeat: null, metadata: null, pid: process.pid,
       };
-      await fileStore.createState(instanceId, state);
+      await getAgentStore().createState(instanceId, state);
       const loop = new AgentLoop(makeRole(), fileStore, { instance: state });
       return { loop, instanceId };
     }
@@ -206,7 +213,7 @@ describe('AgentLoop 执行 cwd 解析（#481）+ idle heartbeat', () => {
 
       await loop.updateIdleState();
 
-      const state = await fileStore.getState(instanceId);
+      const state = await getAgentStore().getState(instanceId);
       expect(state!.status).toBe('idle');
       expect(state!.lastHeartbeat).toBeTruthy();
     });
@@ -215,10 +222,10 @@ describe('AgentLoop 执行 cwd 解析（#481）+ idle heartbeat', () => {
       const { loop, instanceId } = await setupLoopWithInstance();
 
       await loop.updateIdleState();
-      const hb1 = (await fileStore.getState(instanceId))!.lastHeartbeat;
+      const hb1 = (await getAgentStore().getState(instanceId))!.lastHeartbeat;
 
       await loop.updateIdleState();
-      const state = await fileStore.getState(instanceId);
+      const state = await getAgentStore().getState(instanceId);
       // status 仍更新，但心跳被节流（同一时间戳）
       expect(state!.status).toBe('idle');
       expect(state!.lastHeartbeat).toBe(hb1);
@@ -230,12 +237,12 @@ describe('AgentLoop 执行 cwd 解析（#481）+ idle heartbeat', () => {
 
       await loop.updateIdleState();
       // 把已存心跳回拨到 60s 前，并模拟上次心跳发生在 46s 前（超过 45s 节流窗口）
-      await fileStore.updateState(instanceId, { lastHeartbeat: new Date(Date.now() - 60_000).toISOString() });
+      await getAgentStore().updateState(instanceId, { lastHeartbeat: new Date(Date.now() - 60_000).toISOString() });
       vi.setSystemTime(Date.now() + 46_000);
 
       await loop.updateIdleState();
 
-      const hb = (await fileStore.getState(instanceId))!.lastHeartbeat!;
+      const hb = (await getAgentStore().getState(instanceId))!.lastHeartbeat!;
       expect(new Date(hb).getTime()).toBeGreaterThan(Date.now() - 10_000);
     });
   });

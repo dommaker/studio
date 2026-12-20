@@ -1,10 +1,10 @@
 /**
- * knowledge-metrics — KnowledgeService 的 Measure 能力带（飞轮度量 / 健康 / 审计 / 准确度）。
+ * knowledge-metrics — KnowledgeService 的 Measure 能力带（飞轮度量 / 健康 / 审计）。
  *
  * 从 knowledge-service.ts 抽出的纯函数模块（工单 29，纯搬运不改逻辑）：
  * 本模块函数均不依赖 KnowledgeService 实例，store 数据以参数传入；
- * KnowledgeService 的五个 Measure 方法（getFlywheelMetrics/getHealthReport/
- * getAuditReport/getAnalystAccuracy/getStats）仅做薄封装。
+ * KnowledgeService 的 Measure 方法（getFlywheelMetrics/getHealthReport/
+ * getAuditReport/getStats）仅做薄封装。
  */
 
 import { resolveStudioEventsFile } from '@dommaker/studio-shared';
@@ -99,28 +99,6 @@ export interface AuditFinding {
   entryId?: string;
 }
 
-export interface AccuracyData {
-  analystId: string;
-  prediction: string;
-  actual: string;
-  accurate: boolean;
-  timestamp: string;
-}
-
-/**
- * M1 诚实契约：系统中不存在 analyst 预测 vs 实际结果的结构化数据源
- * （recordAnalystAccuracy 仅被知识总线旧壳/测试引用，生产无调用方），
- * 因此 getAnalystAccuracy 返回 available:false + reason，而不是假空 stub。
- * 若未来接入真实数据源，返回 available:true 并填充度量字段。
- */
-export interface AccuracyReport {
-  available: boolean;
-  reason?: string;
-  overallAccuracy?: number;
-  byAnalyst?: Record<string, number>;
-  recentPredictions?: AccuracyData[];
-  timestamp: string;
-}
 
 // ── store 分区实算（getFlywheelMetrics / getHealthReport / getAuditReport 的薄封装内核） ──
 
@@ -242,18 +220,6 @@ export function buildAuditFindings(input: {
   return findings;
 }
 
-/**
- * M1 诚实实现：系统中不存在 analyst 预测 vs 实际结果的结构化数据源。
- * recordAnalystAccuracy() 把数据写成 data/trends/ 的 markdown 文本，且生产代码无任何调用方
- * （仅 @deprecated KnowledgeBus 壳与测试引用）——没有可计算的输入，返回不可用标记而非假空 stub。
- */
-export function unavailableAnalystAccuracyReport(): AccuracyReport {
-  return {
-    available: false,
-    reason: '系统中不存在 analyst 预测 vs 实际结果的数据源（recordAnalystAccuracy 生产无调用方，预测/结果未结构化落盘），指标不可用而非编造',
-    timestamp: new Date().toISOString(),
-  };
-}
 
 // ── 事件流扫描（studio-events.jsonl） ──
 

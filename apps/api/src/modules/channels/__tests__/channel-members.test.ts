@@ -9,24 +9,22 @@
  * B2 tests use `channelService.updateMembers`（#532 自 channel.routes 收口进 channel.service）。
  */
 import { describe, it, expect, afterAll } from 'vitest';
-import { FileStore } from '@dommaker/studio-shared';
 import { getChannelService } from '../channel.service.js';
-
-const fileStore = new FileStore();
+import { getAgentStore, getChannelConfigStore } from '../../../core/store.js';
 
 /** Create channel + agent in FileStore */
 async function createTestChannel(name: string, data?: { members?: string; agentIds?: string[] }): Promise<{ id: string }> {
   const id = `test-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
   const now = new Date().toISOString();
   for (const aid of data?.agentIds ?? []) {
-    const existing = await fileStore.getProfile(aid);
+    const existing = await getAgentStore().getProfile(aid);
     if (!existing) {
-      await fileStore.createProfile({ id: aid, name: `agent-${aid}`, description: null, channels: '[]', status: 'active', createdAt: now, updatedAt: now });
+      await getAgentStore().createProfile({ id: aid, name: `agent-${aid}`, description: null, channels: '[]', status: 'active', createdAt: now, updatedAt: now });
     }
   }
-  await fileStore.createChannel({
+  await getChannelConfigStore().create({
     id, name, type: 'rnd',
-    defaultWorkspaceId: null, defaultPath: null,
+     defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null,
     members: data?.members ?? '[]',
     createdAt: now, updatedAt: now,
@@ -37,7 +35,7 @@ async function createTestChannel(name: string, data?: { members?: string; agentI
 async function createTestAgent(): Promise<{ id: string }> {
   const id = `agent-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
   const now = new Date().toISOString();
-  await fileStore.createProfile({ id, name: id, description: null, channels: '[]', status: 'active', createdAt: now, updatedAt: now });
+  await getAgentStore().createProfile({ id, name: id, description: null, channels: '[]', status: 'active', createdAt: now, updatedAt: now });
   return { id };
 }
 
@@ -47,10 +45,10 @@ describe('AC-B1+B2+B3: Channel Members', () => {
 
   afterAll(async () => {
     for (const id of testChannelIds) {
-      try { await fileStore.deleteChannel(id); } catch {}
+      try { await getChannelConfigStore().delete(id); } catch {}
     }
     for (const id of testAgentIds) {
-      try { await fileStore.deleteProfile(id); } catch {}
+      try { await getAgentStore().deleteProfile(id); } catch {}
     }
   });
 
@@ -60,7 +58,7 @@ describe('AC-B1+B2+B3: Channel Members', () => {
     it('creates Channel with default members = "[]"', async () => {
       const ch = await createTestChannel(`#test-b1-default-${Date.now()}`);
       testChannelIds.push(ch.id);
-      const stored = await fileStore.getChannel(ch.id);
+      const stored = await getChannelConfigStore().get(ch.id);
       expect(stored?.members).toBe('[]');
     });
 
@@ -69,7 +67,7 @@ describe('AC-B1+B2+B3: Channel Members', () => {
       testAgentIds.push(agent.id);
       const ch = await createTestChannel(`#test-b1-explicit-${Date.now()}`, { members: JSON.stringify([agent.id]) });
       testChannelIds.push(ch.id);
-      const stored = await fileStore.getChannel(ch.id);
+      const stored = await getChannelConfigStore().get(ch.id);
       const members: string[] = JSON.parse(stored!.members);
       expect(members).toContain(agent.id);
     });
@@ -122,7 +120,7 @@ describe('AC-B1+B2+B3: Channel Members', () => {
 
       await expect(getChannelService().updateMembers(ch.id, { add: ['no-such-profile-id'] }))
         .rejects.toMatchObject({ name: 'ChannelError', status: 400 });
-      const stored = await fileStore.getChannel(ch.id);
+      const stored = await getChannelConfigStore().get(ch.id);
       expect(stored?.members).toBe('[]');
     });
 
@@ -132,7 +130,7 @@ describe('AC-B1+B2+B3: Channel Members', () => {
 
       await expect(getChannelService().updateMembers(ch.id, { add: [undefined as unknown as string] }))
         .rejects.toMatchObject({ name: 'ChannelError', status: 400 });
-      const stored = await fileStore.getChannel(ch.id);
+      const stored = await getChannelConfigStore().get(ch.id);
       expect(stored?.members).toBe('[]');
     });
 
@@ -144,7 +142,7 @@ describe('AC-B1+B2+B3: Channel Members', () => {
 
       await expect(getChannelService().updateMembers(ch.id, { remove: [null as unknown as string] }))
         .rejects.toMatchObject({ name: 'ChannelError', status: 400 });
-      const stored = await fileStore.getChannel(ch.id);
+      const stored = await getChannelConfigStore().get(ch.id);
       expect(JSON.parse(stored!.members)).toContain(agent.id);
     });
 
@@ -170,7 +168,7 @@ describe('AC-B1+B2+B3: Channel Members', () => {
       const ch = await createTestChannel(`#test-b3-members-${Date.now()}`, { members: JSON.stringify([agent1.id, agent2.id]) });
       testChannelIds.push(ch.id);
 
-      const stored = await fileStore.getChannel(ch.id);
+      const stored = await getChannelConfigStore().get(ch.id);
       const members: string[] = JSON.parse(stored!.members);
       expect(members).toContain(agent1.id);
       expect(members).toContain(agent2.id);
@@ -180,7 +178,7 @@ describe('AC-B1+B2+B3: Channel Members', () => {
     it('creates channel without members defaults to "[]"', async () => {
       const ch = await createTestChannel(`#test-b3-nomembers-${Date.now()}`);
       testChannelIds.push(ch.id);
-      const stored = await fileStore.getChannel(ch.id);
+      const stored = await getChannelConfigStore().get(ch.id);
       expect(stored?.members).toBe('[]');
     });
   });

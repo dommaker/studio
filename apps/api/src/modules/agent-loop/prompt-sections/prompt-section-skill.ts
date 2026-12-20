@@ -3,7 +3,7 @@
  */
 
 import { estimateTokens } from '@dommaker/harness';
-import type { AgentProfileData } from '@dommaker/studio-shared';
+import type { AgentProfileData } from '../../agents/index.js';
 import { studioPath } from '@dommaker/studio-shared/studio-dir';
 import { loadManifest } from '../../skills/index.js';
 import { selectSkillsForInjection, parseSkillHintsFromScope } from '../../skills/index.js';
@@ -29,7 +29,8 @@ export interface SkillSectionDeps {
  * 段尾一行 MANIFEST 指针（~/.studio/skills/MANIFEST.md，agent 按需读全文清单），恒在段尾（无论是否裁剪）。
  * 返回 matched = 实际进入注入段的 skill 名（预裁剪后、截断后的集合；调用方落盘
  * metadata.matchedSkills）。#172（#60 决策 Q2）：曝光事件发射已删除（常量集合零信息量，
- * 占事件流 ~88%）；knowledge:skill_used 唯一语义 = Skill 加载（skill-loader.ts）。
+ * 占事件流 ~88%）；knowledge:skill_used 唯一语义 = Skill 加载（MCP 经 skill-loader.ts 发射，
+ * 直读文件由 skill-usage-scan.ts 后验补记，聚合侧按 skill + WU 去重）。
  */
 export async function buildSkillSection(
   wu: WorkUnitData,

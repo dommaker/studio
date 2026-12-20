@@ -1,5 +1,6 @@
 import { ensureWuWorktree, ensureBranchExists, getDefaultBranch } from '@dommaker/studio-agent';
 import type { WorkUnitData, WorkUnitMetadata } from '../../workunit/index.js';
+import { currentWorktree } from '../../workunit/index.js';
 import { resolvePmoBranchForWU, resolvePmoProjectIdForWU } from '../../requirements/index.js';
 import { getErrorMessage } from '../../../utils/errors.js';
 import { CODE_WORKTREE_TYPES } from '../wu-verification.js';
@@ -31,7 +32,7 @@ export async function resolveStepWorktree(
   // F6 → B3a: WorkUnit 绑定工程 → 解析执行根目录，经 parameters.workspaceRoot
   // 传给 agent-runner（resolveWorkspace Priority 1：直接以该目录为 cwd）。
   // #481：唯一来源是 metadata.workspaceRoot（B3a 归属链：Requirement→PMO gitRepo /
-  // 文件引用 / 频道默认工程 / 人工回复绑定）；wu.workspaceId 不再参与 cwd 决策。
+  // 文件引用 / 频道默认工程 / 人工回复绑定）；WU legacy workspaceId 已随 #760 删除。
   // 都没有 → 不传，由 runner 落共享工作目录（REPO_DIR）或隔离 scratch。
   //
   // B3b-i（决策 D1）：代码类 WU（task/bug/feature/refactor）解析出 git 仓库根后，
@@ -44,6 +45,7 @@ export async function resolveStepWorktree(
   // #157（T6）：analysis 原型单（建单显式 metadata.prototype=true）同样挂专属 worktree，
   // 分支前缀 prototype/（永不合并）；无标记的普通 analysis 行为逐字节不变。
   const cwdDeps = { getWuById: (wuId: string) => deps.workUnits.getById(wuId) };
+  const currentWorktreeMeta = currentWorktree(metadata);
   let workspaceRoot = resolveExecutionWorkspaceRoot(metadata);
   const wantsWuWorktree = CODE_WORKTREE_TYPES.has(wu.type)
     || (wu.type === 'analysis' && metadata.prototype === true);
@@ -68,9 +70,8 @@ export async function resolveStepWorktree(
           await ensureBranchExists({
             repoDir: capabilityRepo,
             branch: pmoResolution.branch,
-            baseBranch: typeof metadata.worktreeBaseBranch === 'string' && metadata.worktreeBaseBranch.length > 0
-              ? metadata.worktreeBaseBranch
-              : getDefaultBranch(capabilityRepo),
+            baseBranch: currentWorktreeMeta.worktreeBaseBranch
+              ?? getDefaultBranch(capabilityRepo),
           });
           pmoBaseBranch = pmoResolution.branch;
         }
@@ -78,14 +79,11 @@ export async function resolveStepWorktree(
           wuId: wu.id,
           repoDir: capabilityRepo,
           worktreesDir: resolveWorktreesDir(),
-          baseBranch: pmoBaseBranch
-            ?? (typeof metadata.worktreeBaseBranch === 'string' && metadata.worktreeBaseBranch.length > 0
-              ? metadata.worktreeBaseBranch
-              : undefined),
+          baseBranch: pmoBaseBranch ?? currentWorktreeMeta.worktreeBaseBranch,
           // #157（T6）：analysis 原型单分支 = prototype/<wuId>（永不合并）
           branchPrefix: wu.type === 'analysis' ? 'prototype' : undefined,
         });
-        if (metadata.worktreePath !== info.worktreePath) {
+        if (currentWorktreeMeta.worktreePath !== info.worktreePath) {
           metadataUpdates.worktreePath = info.worktreePath;
           metadataUpdates.worktreeBranch = info.branch;
           metadataUpdates.worktreeBaseBranch = info.baseBranch;

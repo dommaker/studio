@@ -77,6 +77,7 @@ vi.mock('@dommaker/harness', () => ({
 }));
 
 vi.mock('../../knowledge/knowledge-singletons.js', () => ({ sharedIngest: vi.fn(),
+  UNIFIED_KNOWLEDGE_DIR: '/tmp/knowledge',
   sharedStore: { list: mockStoreList },
   sharedLifecycle: { tryPromote: mockTryPromote, runDecayCycle: mockRunDecayCycle },
 }));

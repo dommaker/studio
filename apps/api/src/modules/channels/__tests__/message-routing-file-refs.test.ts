@@ -13,7 +13,8 @@ import os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
 import { routeMessage } from '../message-routing.js';
 import { getChannelMessageService } from '../channel-message.service.js';
-import { WorkUnitService } from '../../workunit/index.js';
+import { WorkUnitService, workUnitSnapshotReader } from '../../workunit/index.js';
+import { getAgentStore, getChannelConfigStore, getChannelMessageStore, initStore } from '../../../core/store.js';
 import { readStudioEvents, parseStudioEventPayload } from '@dommaker/studio-shared';
 import {
   invalidateFileRefVocabularyCache,
@@ -30,7 +31,6 @@ const now = () => new Date().toISOString();
 function makeDeps(): FileRefVocabularyDeps {
   return {
     fileStore,
-    resolveWorkspaceRoot: async id => (id === 'ws-1' ? '/repo/default' : null),
     getProject: async () => null,
     findChoreProject: async () => null,
     listFiles: async () => ['src/a.ts', 'src/b.ts', 'README.md'],
@@ -55,14 +55,14 @@ afterAll(() => {
 beforeEach(async () => {
   fs.rmSync(tmpDir, { recursive: true, force: true });
   fs.mkdirSync(tmpDir, { recursive: true });
-  fileStore = new FileStore(tmpDir);
-  await fileStore.createChannel({
+  fileStore = initStore(tmpDir);
+  await getChannelConfigStore().create({
     id: channelId, name: '#test-fileref-routing', type: 'rnd',
-    defaultWorkspaceId: 'ws-1', defaultPath: null,
+    defaultPath: '/repo/default',
     discordChannelId: null, discordWebhookUrl: null,
     members: '[]', createdAt: now(), updatedAt: now(),
   });
-  getChannelMessageService().setFileStore(fileStore);
+  getChannelMessageService().setFileStore(fileStore, getChannelConfigStore(), getChannelMessageStore());
   invalidateFileRefVocabularyCache();
 });
 
@@ -77,7 +77,7 @@ describe('路由层文件引用校验（#281）', () => {
     });
 
     expect(parseMeta(message.meta).files).toEqual(files);
-    const all = await fileStore.queryMessages(channelId);
+    const all = await getChannelMessageStore().queryMessages(channelId);
     expect(all.filter(m => m.authorType === 'agent')).toHaveLength(0);
     expect(await readStudioEvents({ file: eventsFile })).toHaveLength(0);
   });
@@ -96,7 +96,7 @@ describe('路由层文件引用校验（#281）', () => {
     expect(parseMeta(message.meta).files).toEqual([{ repo: '/repo/default', path: 'src/a.ts' }]);
 
     // 频道系统播报（Studio 系统消息，挂在原消息线程）
-    const all = await fileStore.queryMessages(channelId);
+    const all = await getChannelMessageStore().queryMessages(channelId);
     const broadcast = all.find(m => m.authorType === 'agent' && m.agentName === 'Studio');
     expect(broadcast).toBeTruthy();
     expect(broadcast!.content).toContain('src/gone.ts');
@@ -129,7 +129,7 @@ describe('路由层文件引用校验（#281）', () => {
 
     // 异常路径仍按无引用处理（meta.files 不写入），但可见性与正常剔除路径同等
     expect(parseMeta(message.meta).files).toBeUndefined();
-    const all = await fileStore.queryMessages(channelId);
+    const all = await getChannelMessageStore().queryMessages(channelId);
     const broadcast = all.find(m => m.authorType === 'agent' && m.agentName === 'Studio');
     expect(broadcast).toBeTruthy();
     expect(broadcast!.content).toContain('校验失败');
@@ -158,7 +158,7 @@ describe('路由层文件引用校验（#281）', () => {
   });
 
   it('@mention 建 WU 路径：剔除的引用不进 WU 线程消息 meta，有效引用保留', async () => {
-    await fileStore.createProfile({
+    await getAgentStore().createProfile({
       id: 'agent-dev', name: 'dev', description: null, channels: '[]', status: 'active',
       createdAt: now(), updatedAt: now(),
     });
@@ -213,13 +213,13 @@ describe('路由层文件引用校验（#281）', () => {
 
 /** 读 WU 落档 metadata（snapshot.metadata 为 JSON 字符串） */
 async function getWuMetadata(workUnitId: string): Promise<Record<string, unknown>> {
-  const index = await fileStore.getIndex();
+  const index = await (await workUnitSnapshotReader()).list();
   const wu = index.find(w => w.id === workUnitId);
   return JSON.parse(wu!.metadata);
 }
 
 async function createDevProfile() {
-  await fileStore.createProfile({
+  await getAgentStore().createProfile({
     id: 'agent-dev', name: 'dev', description: null, channels: '[]', status: 'active',
     createdAt: now(), updatedAt: now(),
   });
@@ -267,9 +267,9 @@ describe('WU metadata.fileRefs 落档 + 归属 rung（#285，决策 #249 §4）'
     expect(metadata.ownershipSource).toBe('file-refs');
     expect(metadata.workspaceRoot).toBe('/repo/chore');
     expect(metadata.fileRefs).toEqual([{ repo: '/repo/chore', path: 'src/a.ts' }]);
-    // WU 主字段 workspaceId 不再取频道默认
-    const index = await fileStore.getIndex();
-    expect(index.find(w => w.id === message.workUnitId)!.workspaceId).toBeNull();
+    // WU legacy workspaceId 已删除，不再取频道默认
+    const index = await (await workUnitSnapshotReader()).list();
+    expect(index.find(w => w.id === message.workUnitId)).not.toHaveProperty('workspaceId');
   });
 
   it('#632 intent=new-task 建 WU 路径：同样写 metadata.fileRefs（该路径不做归属解析）', async () => {

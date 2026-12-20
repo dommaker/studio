@@ -5,7 +5,7 @@
  * WU_LEASE_TTL_MS，废除按 type 的 30/60min 预算默认值）；timeoutAt 语义 = 租约到期时刻，
  * timeout-release 扫描逻辑零改动。
  *
- * fencing：心跳写经 FileStore.refreshWorkUnitLease —— claimedAt 代际令牌 + assigneeId
+ * fencing：心跳写经 WorkUnit lease port —— claimedAt 代际令牌 + assigneeId
  * 双比对。#314 起每跳只做快速路 fencing + 内存缓冲（不再每跳全量重写 index/追加事件），
  * 权威 fencing 复核与写入原子收进 flushWorkUnitLeases 的同一把锁（默认 60s 合并落盘窗口）。
  * 易主（lost）/ WU 消失（missing）→ 停跳并回调 onLost（AgentLoop 据此杀自身 CLI 进程组、
@@ -13,15 +13,13 @@
  *
  * 单跳 IO 失败（撕裂读取等瞬态）只记日志不停跳——fencing 不漏判：真正易主时下一跳仍会命中。
  */
-import { type FileStore } from '@dommaker/studio-shared';
-import { WU_LEASE_TTL_MS } from '../workunit/index.js';
+import { WU_LEASE_TTL_MS, workUnitLeasePort } from '../workunit/index.js';
 import { logger } from '@dommaker/studio-shared/node';
 
 /** #63 决议 1：租约心跳间隔 30s（10 跳缺席 = 5min TTL 耗尽才释放） */
 export const LEASE_HEARTBEAT_INTERVAL_MS = 30_000;
 
 export interface LeaseHeartbeatOptions {
-  fileStore: FileStore;
   wuId: string;
   /** fencing 代际令牌 = 认领时刻的 claimedAt（ISO 串，unclaim 清空/重新认领重写，天然单调） */
   claimedAt: string;
@@ -48,7 +46,7 @@ export function startLeaseHeartbeat(opts: LeaseHeartbeatOptions): () => void {
     if (stopped || ticking) return;
     ticking = true;
     try {
-      const result = await opts.fileStore.refreshWorkUnitLease(
+      const result = await (await workUnitLeasePort()).refresh(
         opts.wuId,
         opts.assigneeId,
         opts.claimedAt,

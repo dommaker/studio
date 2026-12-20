@@ -36,7 +36,8 @@
  *   计时基准取 metadata.blockedAt（回退 waitingSince/updatedAt），复用同一 30 分钟
  *   阈值 + 一次性 waitingReminded 标记，消息带统一 CTA（blocked-cta 模板）。
  */
-import { FileStore, WorkUnitMetadataRepository, type MandatePrincipal } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
+import type { MandatePrincipal } from './persistence-types.js';
 import { WorkUnitService } from './workunit-review.js';
 import { WaitingGate } from './waiting-gate.js';
 import { ExecutionJournal } from './execution-journal.js';
@@ -45,11 +46,12 @@ import type { WorkUnitMetadata } from './workunit.types.js';
 import type { WorkUnitData } from './workunit-crud.js';
 import { PLAN_STEP_LIMIT } from './workunit.types.js';
 import { postWuSystemMessage } from './wu-messenger.js';
+import { parseSnapshotMetadata } from './run-partitions.js';
 import { parseWuMetadata } from './wu-metadata.js';
 import { withBlockedCta } from './blocked-cta.js';
 import { ProjectDiscoveryService, matchProjectByReply, type LocalProject } from '../projects/index.js';
 import { workUnitPort, type WorkUnitMessageMeta as MessageMeta } from './workunit-ports.js';
-import { getStore } from '../../core/store.js';
+import { getStore, getWorkUnitStore } from '../../core/store.js';
 import { logger } from '@dommaker/studio-shared/node';
 
 /** 提醒阈值（毫秒）。默认 30 分钟，可用 STUDIO_INPUT_REMINDER_MINUTES 覆盖 */
@@ -85,8 +87,9 @@ export async function resumeWaitingWorkUnit(
   opts?: ResumeWaitingOptions,
 ): Promise<boolean> {
   const fileStore = fs ?? getStore();
-  const waitingGate = new WaitingGate(new WorkUnitMetadataRepository(fileStore));
-  const wuService = new WorkUnitService(fileStore);
+  const workUnitStore = getWorkUnitStore();
+  const waitingGate = new WaitingGate();
+  const wuService = new WorkUnitService(fileStore, undefined, workUnitStore);
   const wu = await wuService.getById(workUnitId);
   if (!wu) return false;
 
@@ -113,7 +116,7 @@ export async function resumeWaitingWorkUnit(
   }
 
   // 撤销或缺少可靠授权的旧单只能关闭或重新授权，普通回复不能复活执行。
-  const current = (await fileStore.getIndex({ id: workUnitId }))[0];
+  const current = (await workUnitStore.getIndex({ id: workUnitId }))[0];
   if (!current) return false;
   assertExecutionMandate(current);
 
@@ -164,7 +167,7 @@ export async function resumeWaitingWorkUnit(
     await wuService.authorizeMandate(workUnitId, opts?.actor ?? SYSTEM_PRINCIPAL, {
       budget: { planSteps }, reason: 'plan-step-limit reply renewal',
     });
-    await wuService.updateMetadata(workUnitId, { waitingReason: undefined });
+    await waitingGate.apply(workUnitId, { kind: 'clear-waiting-reason' });
     if (wu.channelId) {
       const title = (metadata.title ?? wu.scope).slice(0, 50);
       await postWuSystemMessage(wu, `好的，任务「${title}」已续期 ${PLAN_STEP_LIMIT} 步额度，继续规划`, { fileStore })
@@ -176,7 +179,7 @@ export async function resumeWaitingWorkUnit(
   // #170（决策 #65-1）：锁内合并写——pendingReplies 基于锁内最新值追加
   // timeoutReleaseCount/sessionCount 不由复活清除；具体字段归 WaitingGate。
   await waitingGate.apply(workUnitId, { kind: 'resume', replyText, traceId: opts?.traceId });
-  await new ExecutionJournal(new WorkUnitMetadataRepository(fileStore)).resumeWaiting(workUnitId);
+  await new ExecutionJournal().resumeWaiting(workUnitId);
   await wuService.transitionStatus(workUnitId, 'active');
 
   logger.info('[WaitingInput] WorkUnit resumed by human reply', { workUnitId });
@@ -207,15 +210,7 @@ async function resolveBudgetChoiceFromReply(
     ? Math.floor(metadata.tokenBudget) : 0;
   const title = (metadata.title ?? wu.scope).slice(0, 50);
 
-  const clearedMetadata: WorkUnitMetadata = {
-    ...metadata,
-    waitingForInput: false,
-    waitingReminded: false,
-    waitingReason: undefined, // JSON 序列化丢弃 undefined → 清除
-    blockReason: undefined,
-    // B2：分流各消费分支共用这份 metadata 全量写，traceId 折进同一次落盘
-    ...(opts?.traceId ? { traceId: opts.traceId } : {}),
-  };
+  const clearBudgetWait = () => new WaitingGate().apply(wu.id, { kind: 'clear-wait', traceId: opts?.traceId });
   const notify = async (content: string) => {
     if (wu.channelId) await postWuSystemMessage(wu, content, { fileStore });
   };
@@ -230,7 +225,7 @@ async function resolveBudgetChoiceFromReply(
 
   // 放弃 → closed
   if (/放弃|abandon/i.test(text)) {
-    await wuService.update(wu.id, { metadata: clearedMetadata });
+    await clearBudgetWait();
     await transit('closed');
     await notify(`好的，任务「${title}」已结束`);
     logger.info('[WaitingInput] Budget-tripped WorkUnit abandoned by human', { workUnitId: wu.id });
@@ -239,7 +234,7 @@ async function resolveBudgetChoiceFromReply(
 
   // 现有产出收尾 → in_review（blocked→in_review 不在状态机表，经 active 中转，同 recordResult C-2 修法）
   if (/收尾|wrap/i.test(text)) {
-    await wuService.update(wu.id, { metadata: clearedMetadata });
+    await clearBudgetWait();
     await transit('active');
     await transit('in_review');
     await notify(`好的，任务「${title}」已用现有产出提交审查`);
@@ -261,8 +256,8 @@ async function resolveBudgetChoiceFromReply(
     await wuService.authorizeMandate(wu.id, opts?.actor ?? SYSTEM_PRINCIPAL, {
       budget: { tokens: newBudget }, reason: 'token-budget reply renewal',
     });
-    await wuService.update(wu.id, { metadata: { ...clearedMetadata, tokenBudget: newBudget } });
-    await new ExecutionJournal(new WorkUnitMetadataRepository(fileStore)).resumeWaiting(wu.id);
+    await clearBudgetWait();
+    await new ExecutionJournal().resumeWaiting(wu.id);
     await transit('active');
     await notify(`好的，任务「${title}」的 token 上限已调整为 ${newBudget.toLocaleString()}，继续执行`);
     logger.info('[WaitingInput] Budget-tripped WorkUnit resumed with raised budget', {
@@ -297,7 +292,7 @@ async function closeOnHumanCommand(
 ): Promise<WebCloseOutcome> {
   const title = (metadata.title ?? wu.scope).slice(0, 50);
 
-  const snapshot = (await fileStore.getIndex({ id: wu.id }))[0];
+  const snapshot = (await getWorkUnitStore().getIndex({ id: wu.id }))[0];
   if (!snapshot || snapshot.status !== 'blocked') return 'not-found-or-not-blocked';
   try {
     await new WorkUnitService(fileStore).close(wu.id, {
@@ -439,7 +434,7 @@ async function resolveOwnershipFromReply(
       reason: 'ownership reply binding',
     });
     // #170（决策 #65-1）：锁内合并写——pendingReplies 基于锁内最新值追加
-    await new WaitingGate(new WorkUnitMetadataRepository(fileStore)).apply(wu.id, {
+    await new WaitingGate().apply(wu.id, {
       kind: 'bind-ownership', replyText, workspaceRoot: hit.path, traceId: opts?.traceId,
     });
     // 置回 unassigned 而非 active：此 WU 创建即挂起、从未被认领，assigneeId 仍是
@@ -462,8 +457,8 @@ async function resolveOwnershipFromReply(
   }
 
   // 未解 → 轮次计数锁内累加（#265 仿 resumeCount 先例）
-  const attempted = await new WaitingGate(new WorkUnitMetadataRepository(fileStore)).apply(wu.id, { kind: 'ownership-attempt' });
-  const attemptedMeta = attempted ? parseWuMetadata(attempted.metadata) : {};
+  const attempted = await new WaitingGate().apply(wu.id, { kind: 'ownership-attempt' });
+  const attemptedMeta = attempted ? parseSnapshotMetadata(attempted) : {};
   const attempts = typeof attemptedMeta.ownershipAttempts === 'number' ? attemptedMeta.ownershipAttempts : 0;
   const title = (metadata.title ?? wu.scope).slice(0, 50);
 
@@ -582,7 +577,7 @@ export async function scanWaitingForInputReminders(fs?: FileStore, now: Date = n
       withBlockedCta(headline, metadata.blockReason),
       { milestone: true, fileStore },
     );
-    await wuService.update(wu.id, { metadata: { ...metadata, waitingReminded: true } });
+    await new WaitingGate().apply(wu.id, { kind: 'mark-waiting-reminded' });
     reminded++;
   }
 

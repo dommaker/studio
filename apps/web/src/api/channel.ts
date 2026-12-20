@@ -52,7 +52,7 @@ export const channelApi = {
   create: (data: { name: string; type: string; agents?: Array<{ name: string }>; defaultPath?: string | null }) =>
     api.post<{ data: Channel }>('/channels', data),
 
-  update: (channelId: string, data: { defaultWorkspaceId?: string; defaultPath?: string; name?: string; routing?: ChannelRouting }) =>
+  update: (channelId: string, data: { defaultPath?: string; name?: string; routing?: ChannelRouting }) =>
     api.patch<{ data: Channel }>(`/channels/${channelId}`, data),
 
   listMessages: (channelId: string, params?: { before?: string; limit?: number }) =>
@@ -134,10 +134,10 @@ export const channelApi = {
   updateMembers: (channelId: string, ops: { add?: string[]; remove?: string[] }) =>
     api.patch<{ data: { members: string[]; warning?: string } }>(`/channels/${channelId}/members`, ops),
 
-  createAgent: (data: { name: string; description?: string; channels?: string[]; provider?: string; skills?: string[]; preset?: string }) =>
+  createAgent: (data: { name: string; description?: string; provider?: string; skills?: string[]; preset?: string }) =>
     api.post<{ data: AgentProfile }>('/agent-profiles', data),
 
-  updateAgent: (id: string, data: Partial<{ name: string; description: string | null; channels: string[]; provider: string | null; status: string; skills: string[]; persona: string | null; acceptedTypes: string[] }>) =>
+  updateAgent: (id: string, data: Partial<{ name: string; description: string | null; provider: string | null; status: string; skills: string[]; persona: string | null; acceptedTypes: string[] }>) =>
     api.patch<{ data: AgentProfile }>(`/agent-profiles/${id}`, data),
 
   /** #633（ADR 2026-09-23-role-preset-surface）：角色 preset 清单——RoleFormModal「从模板开始」数据源（服务端扫 .agents/roles/，不硬编码） */

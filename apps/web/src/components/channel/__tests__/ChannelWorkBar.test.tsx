@@ -28,7 +28,7 @@ import { ChannelWorkBar } from '../ChannelWorkBar';
 import type { WorkUnit } from '../../../api/workunit';
 
 const wu = (over: Partial<WorkUnit>): WorkUnit => ({
-  id: 'WU-1', parentId: null, dependsOn: '', type: 'task', scope: 's',
+  id: 'WU-1', parentId: null, type: 'task', scope: 's',
   assigneeId: null, status: 'active', failureType: null, retryCount: 0,
   timeoutAt: null, channelId: 'ch-1', metadata: null,
   createdAt: '2026-09-01T00:00:00Z', updatedAt: '2026-09-01T01:00:00Z',
@@ -197,10 +197,10 @@ describe('ChannelWorkBar — 频道工作条', () => {
 
   it('阶段语义与 deriveDisplayState 同口径：done 缺 l3 → 当前站回待验收', () => {
     mockUseChannelLiveExecutions.mockReturnValue([]);
-    const metadata = JSON.stringify({
-      attestations: { l2: { verdict: 'approved', by: 'rev', at: '2026-09-01T01:30:00Z', kind: 'agent-review' } },
-    });
-    render(<ChannelWorkBar channelId="ch-1" currentWu={wu({ status: 'done', metadata })} onOpenWorkUnit={() => {}} />);
+    const approval = {
+      attestations: { l2: { verdict: 'approved' as const, by: 'rev', at: '2026-09-01T01:30:00Z', kind: 'agent-review' } },
+    };
+    render(<ChannelWorkBar channelId="ch-1" currentWu={wu({ status: 'done', approval })} onOpenWorkUnit={() => {}} />);
     // 展示列回 in_review → 「待验收」为当前站
     const bar = screen.getByLabelText('工单阶段');
     const steps = [...bar.querySelectorAll('.wu-bstep')];
@@ -241,23 +241,23 @@ describe('ChannelWorkBar — 频道工作条', () => {
 
   it('D-2 项6：done 缺 l3 → 渲染「人工验收确认」；done 且 l3 齐 → 不渲染闸门区', () => {
     mockUseChannelLiveExecutions.mockReturnValue([]);
-    const metaNoL3 = JSON.stringify({
-      attestations: { l2: { verdict: 'approved', by: 'rev', at: '2026-09-01T01:30:00Z', kind: 'agent-review' } },
-    });
+    const approvalNoL3 = {
+      attestations: { l2: { verdict: 'approved' as const, by: 'rev', at: '2026-09-01T01:30:00Z', kind: 'agent-review' } },
+    };
     const { unmount } = render(
-      <ChannelWorkBar channelId="ch-1" currentWu={wu({ status: 'done', metadata: metaNoL3 })} onOpenWorkUnit={() => {}} />,
+      <ChannelWorkBar channelId="ch-1" currentWu={wu({ status: 'done', approval: approvalNoL3 })} onOpenWorkUnit={() => {}} />,
     );
     expect(screen.getByRole('button', { name: '人工验收确认' })).toBeTruthy();
     unmount();
 
-    const metaFull = JSON.stringify({
+    const approvalFull = {
       attestations: {
-        l2: { verdict: 'approved', by: 'rev', at: '2026-09-01T01:30:00Z', kind: 'agent-review' },
-        l3: { verdict: 'approved', by: 'human', at: '2026-09-01T02:00:00Z', kind: 'human-accept' },
+        l2: { verdict: 'approved' as const, by: 'rev', at: '2026-09-01T01:30:00Z', kind: 'agent-review' },
+        l3: { verdict: 'approved' as const, by: 'human', at: '2026-09-01T02:00:00Z', kind: 'human-accept' },
       },
-    });
+    };
     const { container } = render(
-      <ChannelWorkBar channelId="ch-1" currentWu={wu({ status: 'done', metadata: metaFull })} onOpenWorkUnit={() => {}} />,
+      <ChannelWorkBar channelId="ch-1" currentWu={wu({ status: 'done', approval: approvalFull })} onOpenWorkUnit={() => {}} />,
     );
     expect(container.querySelector('.mc-workbar-gate')).toBeNull();
   });
@@ -277,7 +277,7 @@ describe('ChannelWorkBar — 频道工作条', () => {
         channelId="ch-1"
         currentWu={wu({
           status: 'in_review',
-          metadata: JSON.stringify({ mergeIntent: { id: 'merge-1', state: 'queued' } }),
+          delivery: { mergeIntent: { id: 'merge-1', state: 'queued' } },
         })}
         onOpenWorkUnit={() => {}}
       />,

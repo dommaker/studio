@@ -1,5 +1,5 @@
 // PlanRulingDialog — #467：裁决轮结构化评审表单（复用 #463 范式：人闸的价值是判断不是录入）。
-// 数据源 = metadata.planRulings（agent 裁决轮 NEED_INPUT 携 RULING 行落档）：
+// 数据源 = WorkUnit.waiting.planRulings（agent 裁决轮 NEED_INPUT 携 RULING 行落档）：
 //   每题结论预填 agent 建议（行内可改 = 单题修改）；每题可勾「打回重议」（只重调该题，
 //   agent 补调研后重新出裁决轮）；「全部采纳」= 全对一键（零编辑按建议结论提交）。
 // 提交载荷 = PlanRulingPayload.items（后端 pmo/plan-ruling.ts 批量落探路台账 + 复活同会话），
@@ -10,7 +10,7 @@ import { useState } from 'react';
 import { ApproveDialogShell, Button } from '../ui';
 import type { PlanRulingPayload } from '../../api/workunit';
 
-/** 裁决轮待裁题（metadata.planRulings 条目镜像；question/suggestion 必填，default 可省） */
+/** 裁决轮待裁题（WorkUnit.waiting.planRulings 条目镜像；question/suggestion 必填，default 可省） */
 export interface PlanRulingRow {
   question: string;
   suggestion: string;

@@ -7,7 +7,7 @@
  *   - step 完成时的结果回写 = 真持有租约下的合法通过（非「无轨道恒真」放行）；
  *   - runLoop 退出点统一停心跳，此后租约按既有 5min TTL 到期回收。
  * 「无租约轨道 fencing 不拦」契约不动（既有锁定在 agent-loop-lease.test.ts / wu-lease.test.ts）。
- * 真实 FileStore（tmpdir，leaseFlushIntervalMs=0 每跳落盘）+ 真实 WorkUnitService；
+ * 真实 FileStore/WorkUnitService（tmpdir）；测试 lease port 每跳显式 flush；
  * 健康探针 / CLI 执行 / trigger-registry / knowledge-service mock；心跳间隔经 deps seam 注入 50ms。
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -16,6 +16,8 @@ import path from 'node:path';
 import os from 'node:os';
 import { FileStore, eventBus } from '@dommaker/studio-shared';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { getChannelConfigStore, getWorkUnitStore, initStore } from '../../../core/store.js';
+import { registerWorkUnitReadPorts, workUnitObservationReader } from '../../workunit/index.js';
 import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
 
 const { mockExecSync } = vi.hoisted(() => ({
@@ -29,6 +31,10 @@ vi.mock('child_process', () => ({
     if (typeof callback === 'function') callback(null, '', '');
   }),
   execSync: mockExecSync,
+  execFile: vi.fn((_cmd: any, _args: any, opts: any, cb: any) => {
+    const callback = typeof opts === 'function' ? opts : cb;
+    if (typeof callback === 'function') callback(null, '', '');
+  }),
 }));
 
 const { mockExecuteLightweight, mockStopProcessGroup } = vi.hoisted(() => ({
@@ -51,7 +57,6 @@ vi.mock('../../knowledge/knowledge-service', () => {
   };
   return {
     knowledgeService,
-    knowledgePorts: { consume: knowledgeService, produce: knowledgeService, track: knowledgeService },
   };
 });
 
@@ -106,13 +111,25 @@ beforeEach(async () => {
   // #579：fake/无凭证环境豁免认领前适任判断（不起真实 CLI）
   vi.stubEnv('STUDIO_CLAIM_FITNESS', 'false');
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-loop-stop-lease-'));
-  // leaseFlushIntervalMs=0：每跳即落盘（即时持久化契约），续期断言可直接读 timeoutAt
-  fileStore = new FileStore(tmpDir, { leaseFlushIntervalMs: 0 });
+  fileStore = initStore(tmpDir);
+  const workUnitStore = getWorkUnitStore();
+  await workUnitObservationReader();
+  registerWorkUnitReadPorts({
+    lease: {
+      refresh: async (wuId, expectedAssigneeId, expectedClaimedAt, timeoutAt, expectedAssignmentId) => {
+        const result = await workUnitStore.refreshWorkUnitLease(
+          wuId, expectedAssigneeId, expectedClaimedAt, timeoutAt, expectedAssignmentId,
+        );
+        await workUnitStore.flushWorkUnitLeases();
+        return result;
+      },
+    },
+  });
   wuService = new WorkUnitService(fileStore);
   channelId = `ch-stop-lease-${Date.now()}`;
-  await fileStore.createChannel({
+  await getChannelConfigStore().create({
     id: channelId, name: '#stop-lease-test', type: 'rnd',
-    defaultWorkspaceId: null, defaultPath: null,
+     defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null, members: JSON.stringify([mockRole.id]),
     createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
   });

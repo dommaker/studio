@@ -8,7 +8,7 @@
  * 路由测试：STUDIO_DATA_DIR / STUDIO_HOME 指向临时目录后才动态 import channel.routes
  * （模块级 FileStore 与 project.service 的 PROJECTS_DIR 在 import 时解析数据根）。
  */
-import { describe, it, expect, beforeEach, beforeAll, afterAll, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, beforeAll, afterAll, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
@@ -16,6 +16,9 @@ import express from 'express';
 import type { Server } from 'node:http';
 import { FileStore } from '@dommaker/studio-shared';
 import { deriveChannelCurrentPmo, type CurrentPmoDeps } from '../current-pmo.js';
+import { registerChannelPmoProjectReadPort } from '../pmo-project-read-port.js';
+import { getChannelConfigStore, getRequirementStore, initStore, resetStoreForTesting } from '../../../core/store.js';
+import type { RequirementStore } from '../../requirements/persistence.js';
 
 // 数据根前置：vi.hoisted 先于一切 import 求值——project.service 的 PROJECTS_DIR、
 // channel.routes / auth 中间件的模块级 FileStore 都在 import 时固化数据根。
@@ -43,21 +46,26 @@ describe('deriveChannelCurrentPmo（派生逻辑）', () => {
 
   beforeEach(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'current-pmo-unit-'));
-    fileStore = new FileStore(tmpDir);
-    await fileStore.createChannel({
+    fileStore = initStore(tmpDir);
+    await getChannelConfigStore().create({
       id: channelId, name: '#研发', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: '[]', createdAt: now(), updatedAt: now(),
     });
   });
 
+  afterEach(() => {
+    resetStoreForTesting();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
   async function createReq(id: string, seq: number, projectId: string | null) {
-    await fileStore.createRequirement({
+    await getRequirementStore().create({
       id, seq, title: id, status: 'open',
       channelId, createdAt: now(), createdBy: 'mention',
       ...(projectId ? { projectId } : {}),
-    } as Parameters<FileStore['createRequirement']>[0]);
+    } as Parameters<RequirementStore['create']>[0]);
   }
 
   it('最近（seq 最大）挂接 REQ 所属 PMO 胜出；gitRepos 聚合 gitRepo + deliveries 多腿去重', async () => {
@@ -135,7 +143,6 @@ describe('deriveChannelCurrentPmo（派生逻辑）', () => {
 
 describe('channel routes（#272）：创建默认工程 + current-pmo 端点', () => {
   const tmpDir = envRoot;
-  let fileStore: FileStore;
   let server: Server;
   let baseUrl: string;
 
@@ -143,10 +150,17 @@ describe('channel routes（#272）：创建默认工程 + current-pmo 端点', (
   const pickedRepo = path.join(tmpDir, 'repos', 'picked');
 
   beforeAll(async () => {
-    fileStore = new FileStore(tmpDir);
+    initStore(tmpDir);
     // defaultPath 写入前经执行根策略校验（存在 + 在 PMO_GIT_REPO_ROOTS 内）
     process.env.PMO_GIT_REPO_ROOTS = tmpDir;
     fs.mkdirSync(pickedRepo, { recursive: true });
+
+    // M4 T9：动态兜底退役后，路由层显式装配 PMO 项目读口（生产同款的 bootstrap 注入姿态）
+    const { projectService } = await import('../../pmo/index.js');
+    registerChannelPmoProjectReadPort({
+      get: (id) => projectService.get(id),
+      findChoreProject: (channelId) => projectService.findChoreProject(channelId),
+    });
 
     const { channelReadRoutes, channelWriteRoutes, channelAttachmentRoutes } = await import('../channel.routes.js');
   const { requireAuth, requireNotGuest } = await import('../../../middleware/auth.js');
@@ -176,6 +190,7 @@ describe('channel routes（#272）：创建默认工程 + current-pmo 端点', (
   });
 
   afterAll(async () => {
+    registerChannelPmoProjectReadPort(null);
     await new Promise<void>(resolve => server.close(() => resolve()));
     if (OLD_REPO_ROOTS === undefined) delete process.env.PMO_GIT_REPO_ROOTS;
     else process.env.PMO_GIT_REPO_ROOTS = OLD_REPO_ROOTS;
@@ -208,10 +223,10 @@ describe('channel routes（#272）：创建默认工程 + current-pmo 端点', (
       body: JSON.stringify({ name: 'ch-current-pmo', type: 'rnd' }),
     });
     const channel = (await res.json()).data;
-    await fileStore.createRequirement({
+    await getRequirementStore().create({
       id: 'REQ-0701', seq: 701, title: 'r', status: 'open',
       channelId: channel.id, createdAt: now(), createdBy: 'mention', projectId: 'proj-route',
-    } as Parameters<FileStore['createRequirement']>[0]);
+    } as Parameters<RequirementStore['create']>[0]);
 
     const pmoRes = await fetch(`${baseUrl}/${channel.id}/current-pmo`);
     expect(pmoRes.status).toBe(200);

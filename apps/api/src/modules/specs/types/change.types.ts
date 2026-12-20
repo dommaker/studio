@@ -197,37 +197,6 @@ export interface ChangeRecord {
 }
 
 /**
- * 提交变更输入
- */
-export interface SubmitChangeInput {
-  specId: string;
-  changeContent: SpecContent;
-  changeNote?: string;
-  submittedBy: string;
-}
-
-/**
- * 提交变更结果
- */
-export interface SubmitChangeResult {
-  changeId: string;
-  level: ChangeLevel;
-  changeTypes: ChangeType[];
-  status: 'pending_approval' | 'auto_approved' | 'needs_meeting';
-  approvalProcess: ApprovalProcess;
-}
-
-/**
- * 审批变更输入
- */
-export interface ApproveChangeInput {
-  changeId: string;
-  approvedBy: string;
-  approved: boolean;
-  comment?: string;
-}
-
-/**
  * Spec 内容类型（解析后）
  */
 export interface SpecContent {

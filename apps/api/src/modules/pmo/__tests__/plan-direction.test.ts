@@ -23,6 +23,7 @@ import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
 import type { WorkUnitData } from '../../workunit/workunit-crud.js';
 import { projectService, PROJECT_STATUS, type ProjectData, type PmoMap } from '../project.service.js';
 import { applyPlanDirection, validateDirectionPick, PlanDirectionError } from '../plan-direction.js';
+import { getChannelConfigStore, getChannelMessageStore, initStore } from '../../../core/store.js';
 
 let tmpDir: string;
 let fileStore: FileStore;
@@ -69,11 +70,11 @@ async function createDirectionWu(project?: ProjectData): Promise<WorkUnitData> {
 
 beforeEach(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'plan-direction-'));
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   wuService = new WorkUnitService(fileStore);
-  await fileStore.createChannel({
+  await getChannelConfigStore().create({
     id: 'ch-test', name: '#test', type: 'rnd',
-    defaultWorkspaceId: null, defaultPath: null,
+     defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null, members: '[]',
     createdAt: '2026-07-01T00:00:00Z', updatedAt: '2026-07-01T00:00:00Z',
   });
@@ -123,7 +124,7 @@ describe('#567 applyPlanDirection：方向选定落账 + 同会话复活', () =>
     expect(replies[0]).toContain('要可控');
 
     // 频道里程碑留痕（Web 按钮动作双出声）
-    const messages = await fileStore.queryMessages('ch-test', { workUnitId: wu.id });
+    const messages = await getChannelMessageStore().queryMessages('ch-test', { workUnitId: wu.id });
     expect(messages.some(m => m.content.includes('方向锁定') && m.content.includes('自研'))).toBe(true);
   });
 

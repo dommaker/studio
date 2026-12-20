@@ -10,6 +10,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { getChannelConfigStore, getChannelMessageStore, initStore } from '../../../core/store.js';
 import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
 
 vi.mock('@dommaker/studio-agent', () => ({
@@ -165,12 +166,12 @@ describe('#567 loop：方向锁定挂起与接力卡', () => {
   beforeEach(async () => {
     vi.clearAllMocks();
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-loop-direction-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
     wuService = new WorkUnitService(fileStore);
     channelId = `ch-direction-${Date.now()}`;
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: channelId, name: '#direction-test', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     });
@@ -204,7 +205,7 @@ describe('#567 loop：方向锁定挂起与接力卡', () => {
     expect(meta.waitingReason).toBe('plan-direction');
     expect(meta.planDirections).toEqual(DIRECTION_PAYLOAD);
 
-    const messages = await fileStore.queryMessages(channelId, { workUnitId: wu.id });
+    const messages = await getChannelMessageStore().queryMessages(channelId, { workUnitId: wu.id });
     const question = messages.find(m => m.authorType === 'agent' && m.content.includes('需要输入'));
     expect(question).toBeDefined();
     const msgMeta = JSON.parse(question!.meta as string);
@@ -225,7 +226,7 @@ describe('#567 loop：方向锁定挂起与接力卡', () => {
     expect(meta.planDirections).toEqual(DIRECTION_PAYLOAD);
     expect(meta.planRulings).toEqual(rulings);
 
-    const messages = await fileStore.queryMessages(channelId, { workUnitId: wu.id });
+    const messages = await getChannelMessageStore().queryMessages(channelId, { workUnitId: wu.id });
     const question = messages.find(m => m.authorType === 'agent' && m.content.includes('需要输入'));
     expect(JSON.parse(question!.meta as string).cardType).toBe('plan_direction');
   });
@@ -243,7 +244,7 @@ describe('#567 loop：方向锁定挂起与接力卡', () => {
     expect(meta.planDirections).toBeUndefined();
     expect(meta.waitingReason).toBeUndefined();
 
-    const messages = await fileStore.queryMessages(channelId, { workUnitId: wu.id });
+    const messages = await getChannelMessageStore().queryMessages(channelId, { workUnitId: wu.id });
     const question = messages.find(m => m.authorType === 'agent' && m.content.includes('需要输入'));
     expect(JSON.parse(question!.meta as string).cardType).toBeUndefined();
   });

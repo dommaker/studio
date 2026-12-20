@@ -121,10 +121,9 @@ export const ChannelMemberManager: React.FC<ChannelMemberManagerProps> = ({ chan
         name: newAgentName.trim(),
         description: newAgentDesc.trim() || undefined,
         provider: newAgentProvider,
-        channels: [channelId],
       });
       const newAgent = res.data.data;
-      // 创建即加入本频道（成员关系事实源 = channel.members）
+      // 创建即加入本频道（成员关系事实源 = channel.members；M3 起创建请求不再传 channels）
       await channelApi.updateMembers(channelId, { add: [newAgent.id] });
       const cur = useChannelDataStore.getState().members[channelId] ?? [];
       useChannelDataStore.getState().setMembers(channelId, [...new Set([...cur, newAgent.id])]);

@@ -2,7 +2,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { type FileStore } from '@dommaker/studio-shared';
 import { studioPath } from '@dommaker/studio-shared/studio-dir';
-import { execFileAsync } from './exec-async.js';
+import { execTrustedAgentGitAsync } from './exec-async.js';
 
 const DEFAULT_LEG_LOCK_TIMEOUT_MS = 10 * 60_000;
 const LEG_LOCK_HEARTBEAT_MS = 10_000;
@@ -23,7 +23,7 @@ export async function withDeliveryLegLock<T>(
   fn: () => Promise<T>,
 ): Promise<T> {
   const { fileStore, repo, branch, timeoutMs = DEFAULT_LEG_LOCK_TIMEOUT_MS } = options;
-  const stdout = await execFileAsync('git', ['-C', repo, 'rev-parse', '--path-format=absolute', '--git-common-dir'], {
+  const stdout = await execTrustedAgentGitAsync(['-C', repo, 'rev-parse', '--path-format=absolute', '--git-common-dir'], {
     cwd: repo,
     timeout: 15_000,
   });

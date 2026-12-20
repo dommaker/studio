@@ -28,11 +28,11 @@ export default tseslint.config(
       'no-constant-condition': 'warn',
       'no-useless-catch': 'warn',
       // P2-b FileStore 存储边界收口（docs/architecture/target-architecture.md）：
-      // 无参 new FileStore() 全仓封禁——生产代码一律 core/store.ts getStore()（apps/api）
-      // 或 studio-shared getDefaultFileStore()（packages）；显式 root 构造（测试/脚本/bench）合法。
+      // 无参 new FileStore() 全仓封禁——生产代码一律 core/store.ts getStore()（apps/api）；
+      // packages 通用 IO 用 /file-io 的 getDefaultFileIo()；显式 root 构造（测试/脚本/bench）合法。
       'no-restricted-syntax': ['error', {
         selector: "NewExpression[callee.name='FileStore'][arguments.length=0]",
-        message: '禁止无参 new FileStore()：apps/api 用 core/store.ts 的 getStore()，packages 用 getDefaultFileStore()；显式 root 构造不受限。',
+        message: '禁止无参 new FileStore()：apps/api 用 core/store.ts 的 getStore()，packages 通用 IO 用 getDefaultFileIo()；显式 root 构造不受限。',
       }],
     },
   },

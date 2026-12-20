@@ -11,6 +11,7 @@
  */
 
 import { FileStore } from '@dommaker/studio-shared';
+import { workUnitSnapshotReader } from '../workunit/index.js';
 import { knowledgeService } from '../knowledge/index.js';
 import * as rules from './auditor-rules.js';
 import type { Suggestion } from './auditor-rules.js';
@@ -52,7 +53,7 @@ export class AuditorService {
       const yesterday = new Date(now.getTime() - 24 * 60 * 60 * 1000);
 
       // 1. 过去 24h 的执行统计（含 agentType 用于 3D 分析）
-      const allSnapshots = await this.fileStore.getIndex();
+      const allSnapshots = await (await workUnitSnapshotReader()).list();
       const recentExecs = allSnapshots.filter(s => {
         if (!s.completedAt || !s.parentId) return false;
         return new Date(s.completedAt).getTime() >= yesterday.getTime();

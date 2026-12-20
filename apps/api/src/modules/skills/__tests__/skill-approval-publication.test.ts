@@ -25,6 +25,8 @@ vi.mock('../skill-store.js', () => ({
 const { FileStore } = await import('@dommaker/studio-shared');
 const { approveProposal, getProposalStatus } = await import('../../review-proposal/service.js');
 const { registerChannelCardPoster } = await import('../../review-proposal/card.js');
+const { registerChannelConfigReadPort } = await import('../../../core/channel-config-read-port.js');
+type CoreChannelConfigReadPort = import('../../../core/channel-config-read-port.js').CoreChannelConfigReadPort;
 const { registerSkillReviewAdapter } = await import('../review-adapter.js');
 const { createSkillLanding } = await import('../../distill/distill-landings.js');
 const { loadManifest } = await import('../manifest-loader.js');
@@ -41,7 +43,10 @@ describe('蒸馏 Skill 审批 → 发布 → WU 注入候选', () => {
 
   it('真实蒸馏 landing 产出的 Skill 一次 approve 后进入 WU 注入段', async () => {
     const fileStore = new FileStore(tmpRoot);
-    vi.spyOn(fileStore, 'listChannels').mockResolvedValue([{ id: 'ch-sys', name: '#系统', type: 'system' }]);
+    registerChannelConfigReadPort({
+      get: vi.fn(),
+      list: vi.fn().mockResolvedValue([{ id: 'ch-sys', name: '#系统', type: 'system' }]),
+    } as CoreChannelConfigReadPort);
     registerChannelCardPoster(vi.fn().mockResolvedValue({}));
     registerSkillReviewAdapter({ fileStore, dataDir: path.join(tmpRoot, 'data') });
     const companiesDir = path.join(tmpRoot, 'companies');

@@ -3,8 +3,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { FileStore } from '@dommaker/studio-shared';
+import { getWorkUnitStore, initStore } from '../../../core/store.js';
 import { workUnitSchema } from '@dommaker/studio-contract';
 import { WorkUnitService } from '../workunit-review.js';
+import { ExecutionJournal } from '../execution-journal.js';
 import { toWorkUnitWire } from '../workunit-crud.js';
 import { resumeWaitingWorkUnit } from '../waiting-input.js';
 import { MAX_TIMEOUT_RELEASES, scanTimedOutWorkUnits } from '../timeout-release.js';
@@ -15,7 +17,7 @@ let service: WorkUnitService;
 
 beforeEach(() => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'assignment-lifecycle-'));
-  store = new FileStore(tmpDir);
+  store = initStore(tmpDir);
   service = new WorkUnitService(store);
 });
 
@@ -37,7 +39,7 @@ describe('WorkUnit Assignment 执行轮次', () => {
     expect(read?.execution?.assignments).toHaveLength(1);
     expect(read?.execution?.current?.id).toBe(claimed.execution?.current?.id);
     expect(workUnitSchema.parse(toWorkUnitWire(read!)).execution?.current?.status).toBe('queued');
-    await store.rebuildIndex();
+    await getWorkUnitStore().rebuildIndex();
     expect((await service.getById(created.id))?.execution?.current?.id).toBe(claimed.execution?.current?.id);
     await expect(service.claim(created.id, 'instance-2')).rejects.toThrow('Claim failed');
     expect((await service.getById(created.id))?.execution?.assignments).toHaveLength(1);
@@ -91,7 +93,10 @@ describe('WorkUnit Assignment 执行轮次', () => {
   it('最终超时释放会终结 running，人工恢复创建链接轮次', async () => {
     const created = await service.create({ scope: '最终超时', type: 'task', status: 'unassigned' });
     const claimed = await service.claim(created.id, 'instance-1');
-    await service.updateMetadata(created.id, { timeoutReleaseCount: MAX_TIMEOUT_RELEASES - 1 });
+    for (let i = 0; i < MAX_TIMEOUT_RELEASES - 1; i++) {
+      await new ExecutionJournal().recordTimeoutRelease(created.id);
+    }
+    await service.update(created.id, { timeoutAt: new Date(Date.now() + 5 * 60_000) });
 
     await scanTimedOutWorkUnits(store, new Date(Date.now() + 10 * 60 * 1000));
     const blocked = await service.getById(created.id);

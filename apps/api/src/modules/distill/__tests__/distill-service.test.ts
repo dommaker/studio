@@ -20,6 +20,7 @@ import os from 'node:os';
 import { FileStore, eventBus } from '@dommaker/studio-shared';
 import { FileKnowledgeStore, type KnowledgeEntry } from '@dommaker/harness';
 import { resetDailyTokenBudgetState } from '../../agent-loop/daily-token-budget.js';
+import { registerChannelConfigReadPort, type CoreChannelConfigReadPort } from '../../../core/channel-config-read-port.js';
 
 const { mockRunJson, mockCreateCardMessage } = vi.hoisted(() => ({
   mockRunJson: vi.fn(),
@@ -111,12 +112,10 @@ beforeEach(async () => {
   eventsFile = path.join(tmpDir, 'studio-events.jsonl');
   fileStore = new FileStore(tmpDir);
   store = new FileKnowledgeStore({ baseDir: path.join(tmpDir, 'knowledge') });
-  const now = new Date().toISOString();
-  await fileStore.createChannel({
-    id: 'ch-system', name: '#系统', type: 'system',
-    defaultWorkspaceId: null, defaultPath: null, discordChannelId: null, discordWebhookUrl: null,
-    members: '[]', createdAt: now, updatedAt: now,
-  });
+  registerChannelConfigReadPort({
+    get: vi.fn(),
+    list: vi.fn().mockResolvedValue([{ id: 'ch-system', name: '#系统', type: 'system' }]),
+  } as CoreChannelConfigReadPort);
   eventBus.unsubscribeAll?.('workunit.status_changed');
   service = new DistillService({ store, fileStore, dataDir, eventsFile });
   mockCreateCardMessage.mockResolvedValue({ id: 'msg-1' });
@@ -443,7 +442,7 @@ describe('发卡降级与去重', () => {
   });
 
   it('#系统 频道缺失 → 静默跳过（card-failed），不抛', async () => {
-    // 换一个没有频道的新 fileStore
+    registerChannelConfigReadPort({ get: vi.fn(), list: vi.fn().mockResolvedValue([]) } as CoreChannelConfigReadPort);
     const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'distill-nochan-'));
     const svc = new DistillService({
       store, fileStore: new FileStore(emptyDir), dataDir, eventsFile,

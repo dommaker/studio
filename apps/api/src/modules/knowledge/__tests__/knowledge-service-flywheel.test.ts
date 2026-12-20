@@ -10,7 +10,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 
-import { KnowledgeService } from '../knowledge-service.js';
+import { createKnowledgeService } from '../knowledge-service.js';
 
 // ── Mock factories (同 knowledge-service.test.ts 的最小形态) ──
 
@@ -29,7 +29,7 @@ function createKS(entries: any[] = []) {
     query: {} as any,
     eventEmitter: { emit: vi.fn() } as any,
   };
-  return { ks: new KnowledgeService(deps), store };
+  return { ks: createKnowledgeService(deps), store };
 }
 
 // ── Fixture helpers（与 recordOutcome 写入形态一致）──

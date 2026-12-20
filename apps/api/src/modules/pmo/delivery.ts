@@ -11,6 +11,8 @@
  * l1 只对代码类 WU（task/bug/feature/refactor）要求；l2 豁免 review/analysis/decision/spec
  * （dispatcher 不派评审，验收闸是人工 L3）；l3 对所有已完成 WU 要求；代码类 finished WU
  * 另需 merge receipt 与目标验证可接受（unavailable 仅 L3 approved 可交付）。
+ * #768 起另需 receipt 目标分支与任务记录/当前腿分支一致（单腿按项目当前腿复核，
+ * 多腿按本腿复核、公共 WU 回落任务记录），且 mergeCleanedAt 清理哨兵齐全（cleanupMissing）。
  *
  * #113 T7（#106 子票）：显式多腿项目（resolveDeliveries > 1）按腿循环——台账/证据齐缺/
  * deliverable 判定/auto-merge 逐腿独立；WU→腿归属走 evidence-summary 的 matchWuToLeg
@@ -20,16 +22,16 @@
  * 单腿（无 deliveries / 合成单腿）：不输出 legs 字段，行为与现状逐字节一致。
  */
 import { createHash } from 'node:crypto';
-import { FileStore, LockTimeoutError, type WorkUnitSnapshot } from '@dommaker/studio-shared';
+import { FileStore, LockTimeoutError } from '@dommaker/studio-shared';
 import { isValidGitBranch } from '@dommaker/studio-contract';
-import { execFileAsync } from '../../core/exec-async.js';
+import { execTrustedAgentGitAsync } from '../../core/exec-async.js';
 import { withDeliveryLegLock } from '../../core/delivery-leg-lock.js';
-import { projectService, resolveDeliveries, resolveDeliveryPolicy, LEG_STATUS, PROJECT_STATUS, type DeliveryLeg, type DeliveryLegStatus, type DeliveryPolicy, type ProjectData } from './project.service.js';
+import { projectService, resolveDeliveries, resolveDeliveryPolicy, LEG_STATUS, PROJECT_STATUS, type DeliveryLeg, type DeliveryLegStatus, type DeliveryPolicy, type ProjectData, type ProjectVerificationPolicy } from './project.service.js';
 import { RequirementService } from '../requirements/index.js';
-import { selectProjectSnapshots, summarizeEvidence, partitionSnapshotsByLeg, CODE_TYPES, type EvidenceSummary } from './evidence-summary.js';
+import { selectProjectSnapshots, summarizeEvidence, partitionSnapshotsByLeg, matchWuToLeg, CODE_TYPES, type EvidenceSummary, type ExpectedMergeTarget } from './evidence-summary.js';
 import { postProjectMilestone } from './delivery-notify.js';
 // P2-c 拆环：sumTokensForWorkUnits 转调用点动态 import（pmo→agents 静态边清零）
-import { assertMandateAllows, hasUnsettledMergeEffect, parseWuMetadata } from '../workunit/index.js';
+import { assertMandateAllows, hasUnsettledMergeEffect, parseSnapshotMetadata, parseWuMetadata, projectSnapshotMetadata, workUnitSnapshotReader, type WorkUnitSnapshot } from '../workunit/index.js';
 import type { TerminalLearningOutcomeInput } from '../knowledge/index.js';
 import { getErrorMessage } from '../../utils/errors.js';
 import { getStore } from '../../core/store.js';
@@ -58,10 +60,12 @@ export interface DeliveryStatus {
     l1Missing: string[];
     l2Missing: string[];
     l3Missing: string[];
-    /** 代码 WU 缺可接受的 merge receipt（合并事实完整且目标验证通过） */
+    /** 代码 WU 缺可接受的 merge receipt（合并事实完整且目标验证通过、目标分支与记录/当前腿一致） */
     mergeMissing: string[];
     /** 代码 WU 无目标验证命令且缺 L3 人工确认 */
     verificationUnavailable: string[];
+    /** #768：代码 WU receipt 可接受但缺 mergeCleanedAt 清理哨兵 */
+    cleanupMissing: string[];
     /** l2 中自评数（决策 5：评审独立性参考，不阻断交付） */
     selfReviewCount: number;
   };
@@ -78,8 +82,8 @@ export interface DeliveryStatus {
    * 谓词只看 COMPLETED（deliveredAt 不翻 status，不作终态代理，见实现处注释）。
    */
   archived: boolean;
-  /** 已完成但证据有缺口的 WU 明细（供前端渲染行动清单；missing 顺序固定 l1→l2→l3→merge） */
-  gaps: Array<{ id: string; title: string; type: string; missing: Array<'l1' | 'l2' | 'l3' | 'merge'> }>;
+  /** 已完成但证据有缺口的 WU 明细（供前端渲染行动清单；missing 顺序固定 l1→l2→l3→merge→cleanup） */
+  gaps: Array<{ id: string; title: string; type: string; missing: Array<'l1' | 'l2' | 'l3' | 'merge' | 'cleanup'> }>;
   deliveredAt: string | null;
   deliveredBy: string | null;
   deliverCommit: string | null;
@@ -169,7 +173,7 @@ async function recordDeliveryFailure(
 
 function mergePendingIds(snapshots: WorkUnitSnapshot[]): string[] {
   return snapshots.filter(snapshot => snapshot.status === 'in_review'
-    && hasUnsettledMergeEffect(snapshot.metadata)).map(snapshot => snapshot.id);
+    && hasUnsettledMergeEffect(snapshot)).map(snapshot => snapshot.id);
 }
 
 function legSnapshots(project: ProjectData, snapshots: WorkUnitSnapshot[], leg: Pick<DeliveryLeg, 'gitRepo' | 'branch'>): WorkUnitSnapshot[] {
@@ -203,14 +207,16 @@ interface EvidenceLedger {
 async function buildLedger(
   snapshots: WorkUnitSnapshot[],
   sumTokens: (workUnitIds: Set<string>) => Promise<number>,
+  expectedMergeTarget?: ExpectedMergeTarget,
+  verificationPolicy?: ProjectVerificationPolicy,
 ): Promise<EvidenceLedger> {
-  const summary = summarizeEvidence(snapshots);
-  const { l1Missing, l2Missing, l3Missing, mergeMissing, verificationUnavailable } = summary;
+  const summary = summarizeEvidence(snapshots, expectedMergeTarget, verificationPolicy);
+  const { l1Missing, l2Missing, l3Missing, mergeMissing, verificationUnavailable, cleanupMissing } = summary;
   const inFlight = summary.inFlight;
 
-  // gaps：已完成但有证据缺口的 WU 明细（missing 顺序固定 l1→l2→l3→merge，供前端渲染行动清单）
-  const missingByWu = new Map<string, Array<'l1' | 'l2' | 'l3' | 'merge'>>();
-  const pushGap = (id: string, level: 'l1' | 'l2' | 'l3' | 'merge') => {
+  // gaps：已完成但有证据缺口的 WU 明细（missing 顺序固定 l1→l2→l3→merge→cleanup，供前端渲染行动清单）
+  const missingByWu = new Map<string, Array<'l1' | 'l2' | 'l3' | 'merge' | 'cleanup'>>();
+  const pushGap = (id: string, level: 'l1' | 'l2' | 'l3' | 'merge' | 'cleanup') => {
     const arr = missingByWu.get(id) ?? [];
     arr.push(level);
     missingByWu.set(id, arr);
@@ -220,6 +226,7 @@ async function buildLedger(
   for (const id of l3Missing) pushGap(id, 'l3');
   for (const id of mergeMissing) pushGap(id, 'merge');
   for (const id of verificationUnavailable) pushGap(id, 'merge');
+  for (const id of cleanupMissing) pushGap(id, 'cleanup');
   const gaps = snapshots
     .filter(s => missingByWu.has(s.id))
     .map(s => ({ id: s.id, title: wuTitle(s), type: s.type, missing: missingByWu.get(s.id)! }));
@@ -234,8 +241,9 @@ async function buildLedger(
   if (l1Missing.length > 0) missing.push(`${l1Missing.length} 个代码类任务缺自动验证（${l1Missing.slice(0, 3).join(', ')}${l1Missing.length > 3 ? '…' : ''}）`);
   if (l2Missing.length > 0) missing.push(`${l2Missing.length} 个任务缺 Agent 评审（${l2Missing.slice(0, 3).join(', ')}${l2Missing.length > 3 ? '…' : ''}）`);
   if (l3Missing.length > 0) missing.push(`${l3Missing.length} 个任务缺人工确认（${l3Missing.slice(0, 3).join(', ')}${l3Missing.length > 3 ? '…' : ''}）`);
-  if (mergeMissing.length > 0) missing.push(`${mergeMissing.length} 个代码类任务缺有效合并回执或目标验证未通过（${mergeMissing.slice(0, 3).join(', ')}${mergeMissing.length > 3 ? '…' : ''}）`);
+  if (mergeMissing.length > 0) missing.push(`${mergeMissing.length} 个代码类任务缺有效合并回执、目标验证未通过或最低检查集不完整（${mergeMissing.slice(0, 3).join(', ')}${mergeMissing.length > 3 ? '…' : ''}）`);
   if (verificationUnavailable.length > 0) missing.push(`${verificationUnavailable.length} 个代码类任务无目标验证命令，需人工确认（${verificationUnavailable.slice(0, 3).join(', ')}${verificationUnavailable.length > 3 ? '…' : ''}）`);
+  if (cleanupMissing.length > 0) missing.push(`${cleanupMissing.length} 个代码类任务缺合并后清理，需完成 worktree/任务分支清理（${cleanupMissing.slice(0, 3).join(', ')}${cleanupMissing.length > 3 ? '…' : ''}）`);
 
   return { summary, missing, gaps, tokens };
 }
@@ -264,17 +272,22 @@ async function loadDeliveryStatus(
   const fs = fileStore ?? getStore();
   const listRequirements = deps?.listRequirements
     ?? (async () => new RequirementService(fs).list());
-  const getIndex = deps?.getIndex ?? (async () => fs.getIndex());
+  const getIndex = deps?.getIndex ?? (async () => (await workUnitSnapshotReader()).listCurrent());
 
   const snapshots = selectProjectSnapshots(projectId, await listRequirements(), await getIndex());
   // P2-c 拆环：pmo→agents 静态边转动态 import（包装保持 sumTokens 注入签名不变）
   const sumTokens = deps?.sumTokens
     ?? (async (workUnitIds: Set<string>) => (await import('../agents/index.js')).sumTokensForWorkUnits(workUnitIds));
-  const ledger = await buildLedger(snapshots, sumTokens);
+  const legs = resolveDeliveries(project);
+  // #768：有项目当前腿信息时按当前腿分支复核 receipt 目标（防 PMO 分支记录陈旧仍判完成）。
+  // 单腿对全部 WU 复核（branch 为空 = 无当前腿信息，resolver 返回 null 回落任务记录校验）；
+  // 多腿项目级台账无单一当前腿，由下方逐腿台账各自复核。
+  const verificationPolicy = project.verificationPolicy;
+  const ledger = await buildLedger(snapshots, sumTokens,
+    legs.length <= 1 ? () => legs[0]?.branch : undefined, verificationPolicy);
   const { summary } = ledger;
 
   // #113 T7：显式多腿 → 逐腿台账（腿 WU 集 = 本腿命中 + 未分腿公共 WU，保守口径）
-  const legs = resolveDeliveries(project);
   let legStatuses: LegDeliveryStatus[] | undefined;
   let deliverable = summary.deliverable;
   let missing = ledger.missing;
@@ -283,7 +296,9 @@ async function loadDeliveryStatus(
     legStatuses = [];
     for (let i = 0; i < legs.length; i++) {
       const legSnaps = [...perLeg[i], ...shared];
-      const legLedger = await buildLedger(legSnaps, sumTokens);
+      // 本腿命中 WU 按当前腿分支复核；未分腿公共 WU 无单一当前腿，回落任务记录校验
+      const legLedger = await buildLedger(legSnaps, sumTokens,
+        wu => matchWuToLeg(projectSnapshotMetadata(wu), legs[i]) ? legs[i].branch : undefined, verificationPolicy);
       legStatuses.push({
         gitRepo: legs[i].gitRepo,
         branch: legs[i].branch,
@@ -303,6 +318,7 @@ async function loadDeliveryStatus(
           l3Missing: legLedger.summary.l3Missing,
           mergeMissing: legLedger.summary.mergeMissing,
           verificationUnavailable: legLedger.summary.verificationUnavailable,
+          cleanupMissing: legLedger.summary.cleanupMissing,
           selfReviewCount: legLedger.summary.selfReviewCount,
         },
         deliverable: legLedger.summary.deliverable,
@@ -357,6 +373,7 @@ async function loadDeliveryStatus(
         l3Missing: summary.l3Missing,
         mergeMissing: summary.mergeMissing,
         verificationUnavailable: summary.verificationUnavailable,
+        cleanupMissing: summary.cleanupMissing,
         selfReviewCount: summary.selfReviewCount,
       },
       deliverable,
@@ -461,14 +478,14 @@ async function mergeBranchIntoDefaultCapability(repo: string, branch: string, me
   }
   let currentBranch = '';
   try {
-    const stdout = await execFileAsync('git', ['-C', repo, 'rev-parse', '--abbrev-ref', 'HEAD'], { cwd: repo, timeout: GIT_OP_TIMEOUT_MS });
+    const stdout = await execTrustedAgentGitAsync(['-C', repo, 'rev-parse', '--abbrev-ref', 'HEAD'], { cwd: repo, timeout: GIT_OP_TIMEOUT_MS });
     currentBranch = stdout.trim();
   } catch (err) {
     return { ok: false, reason: 'no-repo', detail: `git 仓库不可用: ${getErrorMessage(err)}` };
   }
   let sourceCommit = '';
   try {
-    const stdout = await execFileAsync('git', ['-C', repo, 'rev-parse', '--verify', `${branch}^{commit}`], { cwd: repo, timeout: GIT_OP_TIMEOUT_MS });
+    const stdout = await execTrustedAgentGitAsync(['-C', repo, 'rev-parse', '--verify', `${branch}^{commit}`], { cwd: repo, timeout: GIT_OP_TIMEOUT_MS });
     sourceCommit = stdout.trim();
   } catch (err) {
     return { ok: false, reason: 'conflict', detail: `交付源分支读取失败: ${getErrorMessage(err)}` };
@@ -481,11 +498,11 @@ async function mergeBranchIntoDefaultCapability(repo: string, branch: string, me
   }
 
   try {
-    await execFileAsync('git', ['-C', repo, 'merge', '--no-ff', '-m', message, '--', branch], { cwd: repo, timeout: MERGE_TIMEOUT_MS });
+    await execTrustedAgentGitAsync(['-C', repo, 'merge', '--no-ff', '-m', message, '--', branch], { cwd: repo, timeout: MERGE_TIMEOUT_MS });
   } catch (err) {
     let conflictFiles: string[] = [];
     try {
-      const stdout = await execFileAsync('git', ['-C', repo, 'diff', '--name-only', '--diff-filter=U'], { cwd: repo, timeout: GIT_OP_TIMEOUT_MS });
+      const stdout = await execTrustedAgentGitAsync(['-C', repo, 'diff', '--name-only', '--diff-filter=U'], { cwd: repo, timeout: GIT_OP_TIMEOUT_MS });
       conflictFiles = stdout.split('\n').map(l => l.trim()).filter(Boolean);
     } catch { /* best-effort */ }
     return {
@@ -499,7 +516,7 @@ async function mergeBranchIntoDefaultCapability(repo: string, branch: string, me
 
   let deliverCommit = '';
   try {
-    const stdout = await execFileAsync('git', ['-C', repo, 'rev-parse', 'HEAD'], { cwd: repo, timeout: GIT_OP_TIMEOUT_MS });
+    const stdout = await execTrustedAgentGitAsync(['-C', repo, 'rev-parse', 'HEAD'], { cwd: repo, timeout: GIT_OP_TIMEOUT_MS });
     deliverCommit = stdout.trim();
   } catch (err) {
     return { ok: false, reason: 'conflict', sourceCommit, detail: `交付合并后无法读取 HEAD，未写交付回执: ${getErrorMessage(err)}` };

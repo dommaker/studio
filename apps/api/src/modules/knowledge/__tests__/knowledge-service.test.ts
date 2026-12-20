@@ -2,7 +2,7 @@
  * KnowledgeService — Phase 1A behavior tests (Produce + Consume)
  *
  * Tests verify KnowledgeService methods produce same behavior as originals:
- * - recordPattern/Incident/Trend: ingest with quality gate + dedup
+ * - recordPattern/Incident: ingest with quality gate + dedup
  * - search: keyword scoring + ranking
  * - injectContext: rule + context + signal assembly
  */
@@ -36,8 +36,8 @@ vi.mock('@dommaker/studio-shared', async (importOriginal) => {
   };
 });
 
-import { INJECT_TOKEN_BUDGET, KnowledgeService } from '../knowledge-service.js';
-import type { PatternEntry, IncidentEntry, TrendEntry } from '../knowledge-service.js';
+import { INJECT_TOKEN_BUDGET, createKnowledgeService } from '../knowledge-service.js';
+import type { PatternEntry, IncidentEntry } from '../knowledge-service.js';
 import { eventBus } from '@dommaker/studio-shared';
 
 // ── Mock factories ──
@@ -114,7 +114,7 @@ function createKS(opts?: { entries?: any[] }) {
   const query = createMockQuery();
   const eventEmitter = createMockEventEmitter();
 
-  const ks = new KnowledgeService({
+  const ks = createKnowledgeService({
     store: store as any,
     lifecycle: lifecycle as any,
     ingest: ingest as any,
@@ -242,19 +242,7 @@ describe('KnowledgeService Phase 1A: Produce', () => {
     });
   });
 
-  describe('recordTrend', () => {
-    it('writes trend data without throwing', async () => {
-      const { ks } = createKS();
-      const entry: TrendEntry = {
-        title: 'Build time increasing',
-        content: 'Average build time up 20%',
-        metric: 'build_time',
-        tags: ['performance'],
-      };
-      // recordTrend now writes to data/ directory (not ingest)
-      await expect(ks.recordTrend(entry)).resolves.not.toThrow();
-    });
-  });
+
 });
 
 // ── Consume ──
@@ -310,7 +298,7 @@ describe('KnowledgeService Phase 1A: Consume', () => {
     });
   });
 
-  describe('search mode parameter', () => {
+  describe('search keyword mode', () => {
     it('defaults to keyword mode', async () => {
       const entries = [
         { id: '1', title: 'deploy', content: 'deploy info', tags: ['pattern'], maturity: 'active', lastReferenced: new Date().toISOString() },
@@ -320,43 +308,14 @@ describe('KnowledgeService Phase 1A: Consume', () => {
       expect(results.length).toBeGreaterThan(0);
     });
 
-    it('semantic mode returns results when vector DB available', async () => {
-      const { ks } = createKS();
-      const results = await ks.search('deploy', { mode: 'semantic' });
-      expect(Array.isArray(results)).toBe(true);
-    }, 30_000);
-
-    it('hybrid mode returns keyword results when semantic unavailable', async () => {
+    it('accepts the explicit keyword mode used by Web search', async () => {
       const entries = [
         { id: '1', title: 'deploy', content: 'deploy info', tags: ['pattern'], maturity: 'active', lastReferenced: new Date().toISOString() },
       ];
       const { ks } = createKS({ entries });
-      const results = await ks.search('deploy', { mode: 'hybrid' });
-      expect(results.length).toBeGreaterThan(0);
-    }, 30_000);
-  });
-
-  describe('semanticSearch', () => {
-    it('returns results from vector DB when available', async () => {
-      const { ks } = createKS();
-      const results = await ks.semanticSearch('deploy timeout');
-      expect(Array.isArray(results)).toBe(true);
-      if (results.length > 0) {
-        expect(results[0]).toHaveProperty('filePath');
-        expect(results[0]).toHaveProperty('score');
-        expect(results[0]).toHaveProperty('text');
-      }
-    }, 30_000);
-
-    it('returns results with entryId mapped from filePath', async () => {
-      const { ks } = createKS();
-      const results = await ks.semanticSearch('test query');
-      expect(Array.isArray(results)).toBe(true);
-      if (results.length > 0) {
-        expect(results[0]).toHaveProperty('entryId');
-        expect(typeof results[0].entryId).toBe('string');
-      }
-    }, 30_000);
+      const results = await ks.search('deploy', { mode: 'keyword' });
+      expect(results.map(r => r.entry.id)).toEqual(['1']);
+    });
   });
 
   describe('injectContext', () => {
@@ -471,7 +430,7 @@ describe('KnowledgeService Phase 1A: Consume', () => {
       expect(result.injectedIds).toEqual(['c1']);
     });
 
-    // ── ③ 注入红线执行（wireups ③，预算 = INJECT_TOKEN_BUDGET 927·新尺子旧窗口反推）：裁剪 + knowledge:inject-trimmed 事件 ──
+    // ── ③ 注入预算执行（wireups ③，预算 = INJECT_TOKEN_BUDGET 927·新尺子旧窗口反推）：裁剪 + knowledge:inject-trimmed 事件 ──
 
     it('③: 候选总量超注入预算时裁剪到预算内，并写 knowledge:inject-trimmed 事件', async () => {
       const { ks, query } = createKS();
@@ -487,9 +446,10 @@ describe('KnowledgeService Phase 1A: Consume', () => {
 
       const result = await ks.injectContext('executor');
 
-      // 注入估算 ≤ INJECT_TOKEN_BUDGET(927)（estimateTokens 口径）；r3 被裁剪
+      // 注入估算 ≤ INJECT_TOKEN_BUDGET(927)（estimateTokens 口径）；完整 Grep/Read 指引预留预算后 r2/r3 被裁剪
       expect(estimateTokens(result.prompt)).toBeLessThanOrEqual(INJECT_TOKEN_BUDGET);
-      expect(result.injectedIds).toEqual(['r1', 'r2']);
+      expect(result.injectedIds).toEqual(['r1']);
+      expect(result.prompt).not.toContain('规则二');
       expect(result.prompt).not.toContain('规则三');
       // 裁剪事件（沿用 studio-events.jsonl 事件写入路径）
       expect(mockAppendJsonl).toHaveBeenCalledWith(
@@ -499,7 +459,7 @@ describe('KnowledgeService Phase 1A: Consume', () => {
       const call = mockAppendJsonl.mock.calls.find(c => c[1]?.type === 'knowledge:inject-trimmed');
       const payload = JSON.parse(call![1].payload);
       expect(payload).toMatchObject({ agentType: 'executor', budgetTokens: INJECT_TOKEN_BUDGET });
-      expect(payload.trimmedIds).toEqual(['r3']);
+      expect(payload.trimmedIds).toEqual(['r2', 'r3']);
     });
 
     it('③: 裁剪优先级 — 高成熟度条目优先保留，低成熟度先被裁掉', async () => {
@@ -545,6 +505,11 @@ describe('KnowledgeService Phase 1A: Consume', () => {
 // ── Phase 1B: Track + Lifecycle + Resolve ──
 
 describe('KnowledgeService Phase 1B: Track', () => {
+  it('exposes the shared emitter for the HTTP event bridge', () => {
+    const { ks, eventEmitter } = createKS();
+    expect(ks.eventEmitter).toBe(eventEmitter);
+  });
+
   describe('recordConsumption', () => {
     it('calls lifecycle.recordReference for each entry', () => {
       const { ks, lifecycle } = createKS();
@@ -658,42 +623,7 @@ describe('KnowledgeService Phase 1B: Lifecycle', () => {
     });
   });
 
-  describe('decay', () => {
-    it('decays proven → verified when stale', async () => {
-      const staleDate = new Date(Date.now() - 365 * 24 * 60 * 60 * 1000).toISOString(); // 1 year ago
-      const entries = [
-        { id: 'e1', title: 'Old', content: 'content', tags: ['pattern'], maturity: 'proven', lastReferenced: staleDate },
-      ];
-      const { ks, store } = createKS({ entries });
-      store.update = vi.fn().mockReturnValue(entries[0]);
-      await ks.decay('e1');
-      expect(store.update).toHaveBeenCalledWith('e1', expect.objectContaining({ maturity: 'verified' }));
-    });
 
-    it('does not decay recent entries', async () => {
-      const entries = [
-        { id: 'e1', title: 'Fresh', content: 'content', tags: ['pattern'], maturity: 'proven', lastReferenced: new Date().toISOString() },
-      ];
-      const { ks, store } = createKS({ entries });
-      store.update = vi.fn();
-      await ks.decay('e1');
-      expect(store.update).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('merge', () => {
-    it('merges source into target and deletes source', async () => {
-      const entries = [
-        { id: 'src', title: 'Source', content: 'source content', tags: ['pattern'], maturity: 'draft' },
-        { id: 'tgt', title: 'Target', content: 'target content', tags: ['pattern'], maturity: 'verified' },
-      ];
-      const { ks, store } = createKS({ entries });
-      store.delete = vi.fn().mockResolvedValue(undefined);
-      await ks.merge('src', 'tgt');
-      expect(store.save).toHaveBeenCalled();
-      expect(store.delete).toHaveBeenCalledWith('src');
-    });
-  });
 });
 
 describe('KnowledgeService Phase 1B: Resolve', () => {
@@ -789,20 +719,7 @@ describe('KnowledgeService Phase 1C: Measure', () => {
     });
   });
 
-  describe('getAnalystAccuracy', () => {
-    it('returns available:false with reason (no analyst data source exists — honest, not fake-empty)', async () => {
-      const { ks } = createKS();
-      const r = await ks.getAnalystAccuracy();
-      expect(r.available).toBe(false);
-      expect(typeof r.reason).toBe('string');
-      expect(r.reason!.length).toBeGreaterThan(0);
-      expect(r).toHaveProperty('timestamp');
-      // 不编造度量字段
-      expect(r.overallAccuracy).toBeUndefined();
-      expect(r.byAnalyst).toBeUndefined();
-      expect(r.recentPredictions).toBeUndefined();
-    });
-  });
+
 });
 
 describe('KnowledgeService Phase 1C: Extract', () => {
@@ -1092,62 +1009,6 @@ describe('KnowledgeService Phase 3: Feedback loop behavior', () => {
         details: 'ok',
         timestamp: new Date().toISOString(),
       })).resolves.not.toThrow();
-    });
-  });
-});
-
-// ── Phase 0: Contract verification ──
-
-describe('KnowledgeService Phase 0: contract', () => {
-  const { ks } = createKS();
-
-  describe('Produce (6 methods)', () => {
-    it('extractFromExecution exists', () => expect(typeof ks.extractFromExecution).toBe('function'));
-    it('extractFromConversation exists', () => expect(typeof ks.extractFromConversation).toBe('function'));
-    it('recordPattern exists', () => expect(typeof ks.recordPattern).toBe('function'));
-    it('recordIncident exists', () => expect(typeof ks.recordIncident).toBe('function'));
-    it('recordTrend exists', () => expect(typeof ks.recordTrend).toBe('function'));
-    it('recordAnalystAccuracy exists', () => expect(typeof ks.recordAnalystAccuracy).toBe('function'));
-  });
-
-  describe('Consume (5 methods)', () => {
-    it('injectContext exists', () => expect(typeof ks.injectContext).toBe('function'));
-    it('search exists', () => expect(typeof ks.search).toBe('function'));
-    it('semanticSearch exists', () => expect(typeof ks.semanticSearch).toBe('function'));
-    it('list exists', () => expect(typeof ks.list).toBe('function'));
-    it('get exists', () => expect(typeof ks.get).toBe('function'));
-  });
-
-  describe('Track (4 methods)', () => {
-    it('recordConsumption exists', () => expect(typeof ks.recordConsumption).toBe('function'));
-    it('recordOutcome exists', () => expect(typeof ks.recordOutcome).toBe('function'));
-  });
-
-  describe('Lifecycle (5 methods)', () => {
-    it('promote exists', () => expect(typeof ks.promote).toBe('function'));
-    it('demote exists', () => expect(typeof ks.demote).toBe('function'));
-    it('decay exists', () => expect(typeof ks.decay).toBe('function'));
-    it('merge exists', () => expect(typeof ks.merge).toBe('function'));
-    it('graduateConstraint exists', () => expect(typeof ks.graduateConstraint).toBe('function'));
-  });
-
-  describe('Resolve (1 method)', () => {
-    it('createResolution exists', () => expect(typeof ks.createResolution).toBe('function'));
-  });
-
-  describe('Measure (5 methods)', () => {
-    it('getFlywheelMetrics exists', () => expect(typeof ks.getFlywheelMetrics).toBe('function'));
-    it('getHealthReport exists', () => expect(typeof ks.getHealthReport).toBe('function'));
-    it('getAuditReport exists', () => expect(typeof ks.getAuditReport).toBe('function'));
-    it('getAnalystAccuracy exists', () => expect(typeof ks.getAnalystAccuracy).toBe('function'));
-    it('getStats exists', () => expect(typeof ks.getStats).toBe('function'));
-  });
-
-  describe('method count', () => {
-    it('has exactly 33 public methods', () => {
-      const methods = Object.getOwnPropertyNames(KnowledgeService.prototype)
-        .filter(m => m !== 'constructor');
-      expect(methods).toHaveLength(33);
     });
   });
 });

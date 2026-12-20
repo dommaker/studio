@@ -10,6 +10,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import { FileStore, eventBus } from '@dommaker/studio-shared';
+import { initStore } from '../../../core/store.js';
 import { WorkUnitService } from '../workunit-review.js';
 import type { WorkUnitData } from '../workunit-crud.js';
 
@@ -21,7 +22,7 @@ let handler: (payload: { workunit: WorkUnitData }) => void;
 
 beforeEach(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wu-status-events-'));
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   wuService = new WorkUnitService(fileStore);
   events = [];
   handler = (payload) => { events.push(payload.workunit); };

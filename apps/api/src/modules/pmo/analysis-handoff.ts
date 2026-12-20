@@ -22,13 +22,13 @@
  * 事件订阅语义与 ReviewDispatcher 一致（eventBus 进程内，best-effort）。
  */
 
-import { type FileStore, WorkUnitMetadataRepository, type SpecTaskSpec } from '@dommaker/studio-shared';
-import { WorkUnitService, DerivationLedger, ANALYSIS_TASKS_MAX, type WorkUnitData, type WorkUnitMetadata } from '../workunit/index.js';
-import { parseWuMetadata } from '../workunit/index.js';
+import { type FileStore, type SpecTaskSpec } from '@dommaker/studio-shared';
+import { WorkUnitService, DerivationLedger, ANALYSIS_TASKS_MAX, requestDocUpdate, type WorkUnitData, type WorkUnitMetadata } from '../workunit/index.js';
+import { parseSnapshotMetadata, parseWuMetadata } from '../workunit/index.js';
 import { ChannelMessageService } from '../channels/index.js';
 import { resolveStageRouting, resolveOrNotice } from '../channels/index.js';
 import { WuStatusChangedSubscription } from './wu-status-subscription.js';
-// P2-c 拆环：dispatchMonitorAlerts 转方法内动态 import（pmo→agents 静态边清零）
+import { dispatchAnalysisConfirmAlerts } from './monitor-alert-sink.js';
 import { getStore } from '../../core/store.js';
 import { logger } from '@dommaker/studio-shared/node';
 import { resolveDeliveries, type DeliveryLeg, type ProjectData } from './model.js';
@@ -73,7 +73,7 @@ export class AnalysisHandoff {
   ) {
     // 绑定同一 fileStore（测试注入临时 store；生产与全局同目录）
     this.messageService = new ChannelMessageService(fileStore);
-    this.derivationLedger = new DerivationLedger(new WorkUnitMetadataRepository(fileStore));
+    this.derivationLedger = new DerivationLedger();
   }
 
   /** 订阅 workunit.status_changed。幂等。 */
@@ -135,6 +135,18 @@ export class AnalysisHandoff {
    */
   private async handleInReview(wu: WorkUnitData): Promise<void> {
     const meta = this.readMeta(wu);
+    if (meta.triggerId === 'doc-semantic-review' && Array.isArray(meta.docIssues)) {
+      for (const issue of meta.docIssues) {
+        const result = await requestDocUpdate({
+          ...issue,
+          channelId: wu.channelId ?? undefined,
+          sourceWorkUnitId: wu.id,
+        }, this.fileStore);
+        if (result.outcome === 'invalid') {
+          logger.warn('[AnalysisHandoff] DOC_ISSUE 缺少必要事实，未创建申请', { wuId: wu.id, errors: result.errors });
+        }
+      }
+    }
     if (wu.channelId) {
       await this.postConfirmGuidance(wu);
       return;
@@ -160,8 +172,8 @@ export class AnalysisHandoff {
   /** 决议 2：无频道确认提示投 Web「需要处理」收件箱（dispatchMonitorAlerts 既有管线，warning 级） */
   private postConfirmGuidanceToInbox(wu: WorkUnitData, isTrigger: boolean): void {
     const hasTasks = this.taskScopes(this.readMeta(wu)).length > 0;
-    // P2-c 拆环：pmo→agents 静态边转动态 import（fire-and-forget，方法签名不变）
-    void import('../ops/index.js').then(({ dispatchMonitorAlerts }) => dispatchMonitorAlerts([{
+    // M4 T11：告警出口改经 caller-owned MonitorAlertSink 装配注入（原 ops 动态 import 退役）
+    dispatchAnalysisConfirmAlerts([{
       source: 'analysis_confirm',
       level: 'warning',
       relatedTaskIds: [wu.id],
@@ -169,7 +181,7 @@ export class AnalysisHandoff {
         + `${isTrigger ? 'trigger 自动巡检' : 'analysis'}，无频道可投递）——请在 Web WorkUnit 列表/详情点「通过」`
         + (hasTasks ? '（确认后将按 TASK 拆分自动派工）' : '')
         + '；结论有问题点「拒绝」返工',
-    }])).catch(err => logger.warn('[AnalysisHandoff] dispatchMonitorAlerts failed', { error: String(err) }));
+    }]);
   }
 
   /** in_review：发 analysis_confirm 接力卡（#284，决策 #250 D6——「去确认」开 WU 抽屉并自动弹确认弹窗） */
@@ -233,7 +245,7 @@ export class AnalysisHandoff {
     const stamp = new Date().toISOString();
     const sentinel = await this.derivationLedger.claim(fresh.id, stamp);
     if (!sentinel) return;
-    if (parseWuMetadata(sentinel.metadata).analysisTasksSpawnedAt !== stamp) return;
+    if (parseSnapshotMetadata(sentinel).analysisTasksSpawnedAt !== stamp) return;
 
     if (tasks.length === 0) {
       await this.post(fresh, `${fresh.type === 'plan' ? '规划' : '分析'}结论已确认。未输出 TASK 拆分行，不自动派生任务——可在频道里转任务或手动创建 WorkUnit`);
@@ -315,7 +327,6 @@ export class AnalysisHandoff {
       ...(defaultAssigneeId ? { assigneeId: defaultAssigneeId } : {}),
       channelId: fresh.channelId,
       parentId: fresh.id,
-      workspaceId: fresh.workspaceId ?? null,
       reqId: fresh.reqId ?? null,
       metadata: {
         creationMode: 'analysis-breakdown',

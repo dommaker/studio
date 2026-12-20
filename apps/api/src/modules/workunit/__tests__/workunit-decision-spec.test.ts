@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
+import { initStore } from '../../../core/store.js';
 import { WorkUnitService } from '../workunit-review.js';
 
 let tmpDir: string;
@@ -15,7 +16,7 @@ let wuService: WorkUnitService;
 
 beforeEach(() => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'workunit-decision-spec-test-'));
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   wuService = new WorkUnitService(fileStore);
 });
 

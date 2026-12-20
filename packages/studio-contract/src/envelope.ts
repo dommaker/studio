@@ -41,6 +41,8 @@ export const ERROR_CODES = {
   FORBIDDEN: 'FORBIDDEN',
   NOT_FOUND: 'NOT_FOUND',
   CONFLICT: 'CONFLICT',
+  /** M6：逻辑 WorkQueue 容量已满（run 级新进入 runnable 的写入被拒；HTTP 409）。 */
+  WORK_QUEUE_FULL: 'WORK_QUEUE_FULL',
   INTERNAL: 'INTERNAL',
 } as const;
 export type ErrorCode = (typeof ERROR_CODES)[keyof typeof ERROR_CODES];

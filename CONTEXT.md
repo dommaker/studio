@@ -79,11 +79,11 @@ _Avoid_: ADR 落 .studio/、产物无归属工单
 _Avoid_: 自创类型、label 当词表载体、隐式判定变体
 
 **频道相关工程**:
-频道交互（@文件补全、文件引用渲染等）的候选工程集（#249，2026-08-19）= 频道默认工程 ∪ 本频道需求挂接 PMO 的全部工程 ∪ 杂务 PMO 工程，去重、频道内最近使用优先。性质 = UX 划界（收窄补全候选），**非安全边界**——安全边界在 agent CLI 权限层。其中「频道默认工程」自 #272（决策 #251 Q2'）起 = `channel.defaultPath`（本地 repo）；legacy `defaultWorkspaceId`（远程执行机器）解析根仍保留为候选来源。
+频道交互（@文件补全、文件引用渲染等）的候选工程集（#249，2026-08-19）= 频道默认工程 ∪ 本频道需求挂接 PMO 的全部工程 ∪ 杂务 PMO 工程，去重、频道内最近使用优先。性质 = UX 划界（收窄补全候选），**非安全边界**——安全边界在 agent CLI 权限层。其中「频道默认工程」自 #272（决策 #251 Q2'）起 = `channel.defaultPath`（本地 repo）；#759 起 legacy `defaultWorkspaceId` 候选读取已删除，历史频道 JSON 的旧键可加载但无业务效果。
 _Avoid_: 全量扫描工程当候选、把候选集当权限边界
 
 **默认工程**:
-「哪个 repo」的唯一频道级配置点（#251 Q2'，2026-08-19；#272 落地；#481 收敛）：**默认工程** = 本地 repo 路径，落 `channel.defaultPath`，顶栏下拉数据源 = `/projects/discover` 本地工程发现（非 Admin 可用），归属链 rung 在文件引用之后、none 之前（`source=channel-default-path`）。**「默认执行机器」（`channel.defaultWorkspaceId`）已随 #481（2026-09-11）退役**：设置面删除、归属链机器指针两级拆除、WU 不再落 `workspaceId`（仅存于 channel PATCH 绑定校验与 file-ref-vocabulary legacy 候选集）。历史上「哪个 repo」与「在哪跑」曾分家为两个概念，远程节点方向判死后「在哪跑」不再成立。
+「哪个 repo」的唯一频道级配置点（#251 Q2'，2026-08-19；#272 落地；#481 收敛）：**默认工程** = 本地 repo 路径，落 `channel.defaultPath`，顶栏下拉数据源 = `/projects/discover` 本地工程发现（非 Admin 可用），归属链 rung 在文件引用之后、none 之前（`source=channel-default-path`）。**「默认执行机器」语义已随 #481（2026-09-11）退役**：设置面与归属链机器指针已删除，`channel.defaultWorkspaceId` 与 WU `workspaceId` 均不参与执行 cwd。#759 已删除频道字段的存储/公开契约、PATCH 写口、文件候选与 auditor 抄传；#760 已删除 WU 字段的快照/DTO/REST/SSE 契约、更新写口、loop 透传与全部派生链。历史事件旧键仅由通用 replay 容忍，无业务效果。方案见 #743。历史上「哪个 repo」与「在哪跑」曾分家为两个概念，远程节点方向判死后「在哪跑」不再成立。
 _Avoid_: 用 defaultWorkspaceId 表达工程归属、重新引入「执行机器」类配置面
 
 **频道工作区**:

@@ -17,6 +17,7 @@
 
 import { exec, execFile } from 'child_process';
 import { runSegmentSpan } from '@dommaker/studio-shared/read-metrics';
+import { assertTrustedAgentGitConfig, trustedAgentGitArgs, trustedAgentGitEnv } from '@dommaker/studio-shared/node';
 
 /** exec 段名：取到首个 flag（`-` 开头 token）为止、上限 4 个 token。flag 参数（如
  *  `git log --since=<时间戳>` 的易变时间戳）不进段名，报告按命令身份稳定分组。 */
@@ -39,13 +40,34 @@ export const execAsync = (
     }),
   );
 
+interface ExecFileAsyncOptions { cwd?: string; timeout?: number; maxBuffer?: number; allowExitCodes?: readonly number[] }
+
 export const execFileAsync = (
   cmd: string,
   args: string[],
-  opts: { cwd?: string; timeout?: number; maxBuffer?: number } = {}
+  opts: ExecFileAsyncOptions = {}
 ): Promise<string> =>
   runSegmentSpan('exec', execSpanName([cmd, ...args].join(' ')), () =>
     new Promise<string>((resolve, reject) => {
       execFile(cmd, args, opts, (err, stdout) => (err ? reject(err) : resolve(String(stdout))));
     }),
   );
+
+/** 仅用于宿主接触 Agent 仓库的 Git；段名仍取业务命令，不纳入固定覆盖前缀。 */
+export const execTrustedAgentGitAsync = async (
+  args: string[],
+  opts: ExecFileAsyncOptions = {}
+): Promise<string> => {
+  await assertTrustedAgentGitConfig(args, opts.cwd);
+  const { allowExitCodes, ...execOpts } = opts;
+  return runSegmentSpan('exec', execSpanName(['git', ...args].join(' ')), () =>
+    new Promise<string>((resolve, reject) => {
+      execFile('git', trustedAgentGitArgs(args), { ...execOpts, env: trustedAgentGitEnv() },
+        (err, stdout) => {
+          const code = (err as NodeJS.ErrnoException | null)?.code;
+          if (err && !(typeof code === 'number' && allowExitCodes?.includes(code))) return reject(err);
+          resolve(String(stdout));
+        });
+    }),
+  );
+};

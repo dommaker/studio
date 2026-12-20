@@ -92,7 +92,7 @@ describe('ChannelDetailPage — #322 消息项 memo：step 事件零重渲', () 
     mockApiGet.mockResolvedValue({ data: { data: { id: 'ch-1', name: 'rnd', type: 'rnd', members: '[]' } } });
     // live 状态条有一个执行中 WU（第 1 步）——B3 起 live 集从 channelWorkStore 频道全集派生（无 status 参数查询）
     mockListWorkunits.mockResolvedValue({
-      data: { data: [{ id: 'WU-1018', status: 'active', metadata: JSON.stringify({ stepCount: 1 }) }] },
+      data: { data: [{ id: 'WU-1018', status: 'active', execution: { stepCount: 1 } }] },
     });
     mockListReqs.mockResolvedValue({ data: { data: [] } });
     mockOnEvent.mockImplementation((cb: SseHandler) => { sseHandlers.push(cb); return () => {}; });
@@ -149,7 +149,7 @@ describe('ChannelDetailPage — #416 右栏消息摘要投影：无关 message_s
       data: {
         workunit: {
           id: 'WU-2020', status: 'blocked', channelId: 'ch-1',
-          metadata: JSON.stringify({ waitingForInput: true, waitingQuestion: '选哪个方案？' }),
+          waiting: { waitingForInput: true, waitingQuestion: '选哪个方案？' },
         },
       },
     }));

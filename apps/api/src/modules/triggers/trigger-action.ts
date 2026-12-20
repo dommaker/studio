@@ -2,8 +2,9 @@
 // Supports: CREATE WorkUnit, EXECUTE handler, UPDATE entity
 import { FileStore } from '@dommaker/studio-shared';
 import type { TriggerAction, TriggerExecuteHandler } from './trigger.types.js';
-import { WorkUnitService } from '../workunit/index.js';
-import type { WorkUnitMetadata } from '../workunit/index.js';
+import { triggerAgentProfileReadPort } from './trigger-agent-profile-port.js';
+import { WorkUnitService, workUnitSnapshotReader, assertValidTriggerMetadataPatch, toTriggerMetadataPatch, TriggerExtensionsLedger } from '../workunit/index.js';
+import type { UpdateWorkUnitInput } from '../workunit/index.js';
 import { getStore } from '../../core/store.js';
 import { logger } from '@dommaker/studio-shared/node';
 
@@ -78,13 +79,20 @@ function currentFileStore(): FileStore {
 // triggers↔workunit 环序下拿到 undefined（TDZ）。改为首次调用期构造。
 let workUnitService: WorkUnitService | null = null;
 function getWorkUnitService(): WorkUnitService {
-  return (workUnitService ??= new WorkUnitService(currentFileStore()));
+  return (workUnitService ??= new WorkUnitService());
+}
+// M2（2026-12 公共契约计划）：UPDATE metadata 唯一写口——延迟构造同 workUnitService
+//（triggers↔workunit 环序下模块顶层解引用会踩 TDZ）。
+let triggerExtensionsLedger: TriggerExtensionsLedger | null = null;
+function getTriggerExtensionsLedger(): TriggerExtensionsLedger {
+  return (triggerExtensionsLedger ??= new TriggerExtensionsLedger());
 }
 
 /** 测试用：替换 FileStore/WorkUnitService 实例（同 getChannelMessageService().setFileStore 模式） */
 export function setTriggerActionFileStore(fs: FileStore): void {
   fileStore = fs;
-  workUnitService = new WorkUnitService(fs);
+  workUnitService = new WorkUnitService();
+  triggerExtensionsLedger = new TriggerExtensionsLedger();
 }
 
 /** #163（T8-E2）：暴露当前 FileStore 实例——inspection-scan 冷却闸消费（一处注入全覆盖） */
@@ -99,7 +107,7 @@ export function getTriggerActionFileStore(): FileStore {
  */
 async function findTriggerWorkUnitInMinute(triggerId: string, now: Date): Promise<boolean> {
   const minuteStart = new Date(now).setSeconds(0, 0);
-  const snapshots = await currentFileStore().getIndex();
+  const snapshots = await (await workUnitSnapshotReader()).list();
   for (const s of snapshots) {
     // 快速预筛：metadata 串不含该 triggerId 直接跳过（避免全量 JSON.parse）
     if (!s.metadata || !s.metadata.includes(`"triggerId":"${triggerId}"`)) continue;
@@ -152,7 +160,7 @@ export async function executeCreateAction(
   // 角色不存在时回退 unassigned（频道竞争认领的老行为），不阻塞创建。
   let assigneeId: string | undefined;
   if (assigneeRole) {
-    const profiles = await currentFileStore().listProfiles();
+    const profiles = await (await triggerAgentProfileReadPort()).list();
     const role = profiles.find(p => p.name === assigneeRole);
     if (role) {
       assigneeId = role.id;
@@ -222,7 +230,7 @@ export async function executeExecuteAction(
  */
 const UPDATE_FIELD_WHITELIST = [
   'type', 'scope', 'assigneeId', 'channelId', 'parentId', 'projectPath',
-  'workspaceId', 'reqId', 'failureType', 'retryCount', 'timeoutAt', 'completedAt',
+  'reqId', 'failureType', 'retryCount', 'timeoutAt', 'completedAt',
 ] as const;
 
 /** YAML/JSON 配置里的日期是 ISO 字符串；UpdateWorkUnitInput 要 Date（patchSnapshot 调 toISOString） */
@@ -233,9 +241,11 @@ function coerceDateField(value: unknown): Date | null {
 }
 
 /**
- * Execute an UPDATE action — updates entity via FileStore.
+ * Execute an UPDATE action — updates entity via semantic commands.
  * #538：workunit 目标禁改 status（执行守卫）；其余字段走 patchSnapshot 白名单
- * （service.update），metadata 走 updateMetadata 增量合并（不整写覆盖）。
+ * （service.update），metadata 走 TriggerExtensionsLedger 命名命令（M2 起替代 deprecated
+ * updateMetadata）：溯源键 triggerId/triggeredAt/triggerSource 保留可写，自定义扩展
+ * 只进受校验 triggerExtensions 命名空间，命名空间外键 fail-closed 拒绝。
  * @param action - The trigger action definition (must be UPDATE type)
  */
 export async function executeUpdateAction(
@@ -251,19 +261,34 @@ export async function executeUpdateAction(
 
   // Only support workunit entity for MVP
   if (action.target === 'workunit') {
+    // 先完整校验 update，再执行任何写入：避免 fields 已落盘、metadata 才 fail-closed 的半次动作。
     if ('status' in update) {
       throw new Error('UPDATE action must not modify workunit status (state machine owned by WorkUnitService)');
     }
     const { metadata, ...fields } = update as Record<string, unknown> & { metadata?: unknown };
-    if (metadata !== undefined && (metadata === null || typeof metadata !== 'object' || Array.isArray(metadata))) {
-      throw new Error('UPDATE action metadata must be an object (merged via updateMetadata)');
+    if (metadata !== undefined) {
+      // M2 fail-closed：只允许 triggerId/triggeredAt/triggerSource 溯源键 + triggerExtensions
+      // 受校验扩展命名空间；命名空间外键（含 Execution/Wait/Approval/Delivery 领域键与未确认
+      // 业务键）一律拒绝，不静默丢弃。在循环写入前完整校验，杜绝半次动作。
+      assertValidTriggerMetadataPatch(metadata);
     }
     const unknownKeys = Object.keys(fields).filter(k => !(UPDATE_FIELD_WHITELIST as readonly string[]).includes(k));
     if (unknownKeys.length > 0) {
       logger.warn(`[TriggerAction] UPDATE workunit: dropping non-whitelisted fields: ${unknownKeys.join(', ')}`);
     }
 
-    const snapshots = await currentFileStore().getIndex();
+    const input: UpdateWorkUnitInput = {};
+    for (const key of UPDATE_FIELD_WHITELIST) {
+      if (!(key in fields)) continue;
+      const raw = (fields as Record<string, unknown>)[key];
+      const value = (key === 'timeoutAt' || key === 'completedAt') ? coerceDateField(raw) : raw;
+      if ((key === 'timeoutAt' || key === 'completedAt') && value !== null && !(value instanceof Date && Number.isFinite(value.getTime()))) {
+        throw new Error(`UPDATE action ${key} must be a valid ISO date or null`);
+      }
+      (input as Record<string, unknown>)[key] = value;
+    }
+
+    const snapshots = await (await workUnitSnapshotReader()).list();
     const now = new Date().toISOString();
 
     for (const s of snapshots) {
@@ -278,18 +303,12 @@ export async function executeUpdateAction(
       }
       if (!matches) continue;
 
-      const input: Record<string, unknown> = {};
-      for (const key of UPDATE_FIELD_WHITELIST) {
-        if (!(key in fields)) continue;
-        const raw = (fields as Record<string, unknown>)[key];
-        input[key] = (key === 'timeoutAt' || key === 'completedAt') ? coerceDateField(raw) : raw;
-      }
       if (Object.keys(input).length > 0) {
         await getWorkUnitService().update(s.id, input);
       }
       if (metadata !== undefined) {
-        // metadata 增量合并（#554：走 service 语义口，锁内基于最新 metadata 并入，既有键保留）
-        await getWorkUnitService().updateMetadata(s.id, metadata as WorkUnitMetadata);
+        // 锁内原子合并：溯源键并入 metadata 顶层，扩展并入 triggerExtensions 命名空间。
+        await getTriggerExtensionsLedger().apply(s.id, toTriggerMetadataPatch(metadata));
       }
     }
   } else {

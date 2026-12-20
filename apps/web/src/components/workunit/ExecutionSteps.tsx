@@ -19,7 +19,6 @@ import { IconX } from '../ui/icons';
 import { useSseContext } from '../../api/sseHooks';
 import { useWorkUnitStreamEvents } from '../../hooks/useWorkUnitStreamEvents';
 import { formatShortTime } from '../../utils/datetime';
-import { parseWuMeta } from '../../utils/wuMeta';
 import {
   deriveLiveToolRows,
   derivePersistedToolRows,
@@ -65,13 +64,6 @@ function ToolRowView({ row }: { row: ToolRow }) {
 const STEP_LIMIT = 15;
 const REVIEW_STEP_LIMIT = 30;
 const BUDGET_HINT_RATIO = 0.8;
-
-/** WU metadata JSON 解析（只消费速览需要的字段，其余透传；坏 JSON → 空对象） */
-interface GlanceMeta {
-  stepCount?: number;
-  /** #95 成功步环形簿记：[{step, action, summary, at}]，取最后一条当「最近进展」 */
-  progressLog?: unknown;
-}
 
 export function ExecutionSteps({ workUnitId, wu }: { workUnitId: string; wu?: WorkUnit }) {
   const [steps, setSteps] = useState<ExecutionStepEvent[] | null>(null);
@@ -122,18 +114,17 @@ export function ExecutionSteps({ workUnitId, wu }: { workUnitId: string; wu?: Wo
     <>
       {/* #182（决策 #61）「当前状态速览」置顶节：传 wu 才渲染（抽屉/详情页），五要素全部取现有字段 + #172 失败步事件 */}
       {wu && (() => {
-        const meta = parseWuMeta<GlanceMeta>(wu.metadata);
         const maxEventStep = (steps ?? []).reduce((m, s) => Math.max(m, s.step), 0);
         const maxLiveStep = liveChunks.reduce((m, c) => Math.max(m, c.step), 0);
-        const currentStepNo = Math.max(typeof meta.stepCount === 'number' ? meta.stepCount : 0, maxEventStep, maxLiveStep);
+        const currentStepNo = Math.max(wu.execution?.stepCount ?? 0, maxEventStep, maxLiveStep);
         const stepLimit = wu.type === 'review' ? REVIEW_STEP_LIMIT : STEP_LIMIT;
-        const progress = lastProgressEntry(meta.progressLog);
+        const progress = lastProgressEntry(wu.execution?.progressLog);
         const failedStep = steps ? [...steps].reverse().find(s => s.status === 'failed') : undefined;
         const totalTokens = (steps ?? []).reduce(
           (sum, s) => sum + (s.usage ? s.usage.inputTokens + s.usage.outputTokens : 0), 0,
         );
-        // F6 铁律：展示状态一律过 deriveDisplayState，不自行解释 metadata
-        const column = deriveDisplayState({ status: wu.status, metadata: wu.metadata }).column;
+        // F6 铁律：展示状态一律过 deriveDisplayState（typed approval/delivery 读模型），不自行解释证据
+        const column = deriveDisplayState({ status: wu.status, approval: wu.approval, delivery: wu.delivery }).column;
         return (
           <>
             <div className="mc-block-label">当前状态</div>

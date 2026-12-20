@@ -6,7 +6,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import { FileStore } from '@dommaker/studio-shared';
+import { initStore } from '../../../core/store.js';
 import { WorkUnitService } from '../workunit-review.js';
 
 describe('WorkUnitService.list attributed 过滤（#428）', () => {
@@ -21,7 +21,7 @@ describe('WorkUnitService.list attributed 过滤（#428）', () => {
 
   beforeAll(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wu-unattr-test-'));
-    service = new WorkUnitService(new FileStore(tmpDir));
+    service = new WorkUnitService(initStore(tmpDir));
 
     orphanPendingId = (await service.create({ scope: 'orphan pending' })).id;
     orphanDoneId = (await service.create({ scope: 'orphan done', status: 'done' })).id;

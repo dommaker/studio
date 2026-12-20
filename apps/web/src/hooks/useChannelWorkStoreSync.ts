@@ -3,6 +3,8 @@
 // 「活跃频道」由挂载方经模块级 activeChannelId 告知——SSE 事件只路由活跃频道（对齐旧页面过滤语义），
 // 挂载即打底三 slice（wus/reqs TTL 门禁 + suggestions 即时），重连全 slice 强刷（useDataPlaneSync 承担）。
 // 更新逻辑唯一一份在 store action；本 hook 只做事件路由与活跃频道登记。
+// M4：workunit.created 接入路由（此前缺失）——本频道新建 WU 不本地猜插入，未知 id 走
+// store invalidateWus 防抖重拉校准全集 + 标脏建议防抖（与 status_changed 共享窗口）。
 import { useEffect } from 'react';
 import { type SseMessage } from '../api/sseHooks';
 import { isSseEvent } from '../api/sseParser';
@@ -20,6 +22,18 @@ function handleChannelWorkEvent(msg: SseMessage) {
   const id = activeChannelId;
   if (!id) return;
   const store = useChannelWorkStore.getState();
+
+  if (isSseEvent(msg, 'workunit.created')) {
+    // M4：负载 = { workunit } 信封（同 status_changed）；非本频道跳过；缺 workunit/channelId 畸形跳过。
+    // 成员变化不本地猜插入——applyWorkunitSnapshot 对未知 id 走 invalidateWus 防抖重拉校准全集；
+    // 新建 WU 也改变建议推导输入 → 共享防抖窗口标脏
+    const wu = msg.data?.workunit;
+    if (!wu || typeof wu !== 'object' || typeof wu.channelId !== 'string') return;
+    if (wu.channelId !== id) return;
+    store.applyWorkunitSnapshot(id, wu);
+    store.markSuggestionsDirty(id);
+    return;
+  }
 
   if (isSseEvent(msg, 'workunit.status_changed')) {
     // 负载 = { workunit } 信封 17 字段全量快照（snapshotToData）；非本频道跳过（对齐旧过滤语义）

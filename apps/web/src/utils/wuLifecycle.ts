@@ -45,11 +45,11 @@ export function stationIndex(column: WuDisplayColumn): number {
  * 四站 + 关键事件派生。
  * 「待验收」站时间戳口径（§5.6.2，本函数即定口径处）：无专用字段，取 `attestations.l2.at ?? l1.at` 近似
  * （证据产生 ≈ 进入验收）；无证据 → null（UI 显示 `-`）。
+ * M2：挂起等待输入事件改读 typed 公开读模型 wu.waiting（REST/SSE 统一投影），不再解析 metadata。
  */
 export function buildLifecycle(
   wu: WorkUnit,
   derived: DerivedWuState,
-  meta: Record<string, unknown>,
   attestations: WuAttestations | undefined,
 ): { stations: WuStation[]; events: WuKeyEvent[] } {
   const cur = stationIndex(derived.column);
@@ -82,12 +82,13 @@ export function buildLifecycle(
   } else if (wu.failureType) {
     events.push({ id: 'failure', label: '失败', detail: wu.failureType, time: wu.updatedAt, tone: 'danger' });
   }
-  if (meta.waitingForInput) {
+  const waiting = wu.waiting;
+  if (waiting?.waitingForInput === true) {
     events.push({
       id: 'waiting',
       label: '挂起等待输入',
-      detail: typeof meta.waitingQuestion === 'string' ? meta.waitingQuestion : undefined,
-      time: typeof meta.waitingSince === 'string' ? meta.waitingSince : wu.updatedAt,
+      detail: typeof waiting.waitingQuestion === 'string' ? waiting.waitingQuestion : undefined,
+      time: typeof waiting.waitingSince === 'string' ? waiting.waitingSince : wu.updatedAt,
       tone: 'warn',
     });
   }

@@ -21,6 +21,7 @@ import { FileStore } from '@dommaker/studio-shared';
 import { clearReviewProposalAdapters } from '../../review-proposal/registry.js';
 import { approveProposal, rejectProposal, getProposalStatus } from '../../review-proposal/service.js';
 import { registerChannelCardPoster } from '../../review-proposal/card.js';
+import { registerChannelConfigReadPort, type CoreChannelConfigReadPort } from '../../../core/channel-config-read-port.js';
 import {
   foldDraftRows,
   roleMemoryRoot,
@@ -55,8 +56,10 @@ beforeEach(() => {
   registerChannelCardPoster((post) =>
     mockCreateCardMessage(post.channelId, post.author, post.content, post.cardType, post.cardData),
   );
-  // 发卡频道解析走 adapter.fileStore.listChannels——spy 控制 #系统 频道有无，其余 FileStore I/O 全真
-  listChannelsSpy = vi.spyOn(fileStore, 'listChannels').mockResolvedValue([]);
+  // 发卡频道解析走显式注册的 ChannelConfigReadPort，逐用例控制 #系统 频道有无。
+  const channelRead = { get: vi.fn(), list: vi.fn() };
+  listChannelsSpy = vi.spyOn(channelRead, 'list').mockResolvedValue([]);
+  registerChannelConfigReadPort(channelRead as CoreChannelConfigReadPort);
   // 预注册受控 adapter：submitMemoryProposal 优先取注册表（getReviewProposalAdapter），不自助注册
   registerMemoryReviewAdapter({ fileStore });
 });

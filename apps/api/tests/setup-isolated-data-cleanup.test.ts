@@ -26,20 +26,22 @@ describe('mkdtemp 泄漏防护', () => {
   });
 
   it('sweep：>24h 的 mkdtemp 签名目录被清，24h 内的保留（并发进程保护）', () => {
-    const stale = fs.mkdtempSync(path.join(TMP, 'mkdtemp-cleanup-selftest-'));
-    const fresh = fs.mkdtempSync(path.join(TMP, 'mkdtemp-cleanup-selftest-'));
+    // sweep 目标放私有根目录而非共享 TMP：全量套件下并行 pool worker 的同款 sweep
+    // 会抢先删掉共享 TMP 里的 25h 旧目录，本进程 removed=0 假红（pre-push 全量实测）。
+    const root = fs.mkdtempSync(path.join(TMP, 'mkdtemp-sweep-isolation-'));
+    const stale = fs.mkdtempSync(path.join(root, 'mkdtemp-cleanup-selftest-'));
+    const fresh = fs.mkdtempSync(path.join(root, 'mkdtemp-cleanup-selftest-'));
     try {
       const old = new Date(Date.now() - 25 * 60 * 60 * 1000);
       fs.utimesSync(stale, old, old);
 
-      const removed = sweepStaleMkdtempDirs(TMP, DAY);
+      const removed = sweepStaleMkdtempDirs(root, DAY);
 
       expect(removed).toBeGreaterThanOrEqual(1);
       expect(fs.existsSync(stale)).toBe(false);
       expect(fs.existsSync(fresh)).toBe(true);
     } finally {
-      fs.rmSync(stale, { recursive: true, force: true });
-      fs.rmSync(fresh, { recursive: true, force: true });
+      fs.rmSync(root, { recursive: true, force: true });
     }
   });
 

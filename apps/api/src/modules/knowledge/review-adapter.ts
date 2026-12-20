@@ -66,14 +66,14 @@ function renderKnowledgeCard(p: KnowledgeReviewProposal): { content: string; car
 /**
  * approve 后动作：逐条目 promote（draft→verified，参与注入）——
  * 自旧审核闭环（前端逐条目调 /knowledge-service/promote）原样搬入。
- * 动态 import 取 knowledgePorts.lifecycle 窄口（避免与 knowledge-service.ts 模块加载期循环依赖，
+ * 动态 import 取统一知识入口（避免与 knowledge-service.ts 模块加载期循环依赖，
  * 同 review-proposal/card.ts 动态 import channel-message.service 口径）。
  */
 async function executeKnowledgeApproval(p: ReviewProposalRecord<KnowledgeReviewProposal>): Promise<ApproveOutcome> {
   try {
-    const { knowledgePorts } = await import('./knowledge-service.js');
+    const { knowledgeService } = await import('./knowledge-service.js');
     for (const e of p.entries) {
-      await knowledgePorts.lifecycle.promote(e.id);
+      await knowledgeService.promote(e.id);
     }
     return { status: 'executed', data: { promoted: p.entries.length } };
   } catch (e) {
@@ -83,9 +83,9 @@ async function executeKnowledgeApproval(p: ReviewProposalRecord<KnowledgeReviewP
 
 /** reject 后动作：逐条目 demote（draft→archived，不再注入） */
 async function executeKnowledgeRejection(p: ReviewProposalRecord<KnowledgeReviewProposal>): Promise<void> {
-  const { knowledgePorts } = await import('./knowledge-service.js');
+  const { knowledgeService } = await import('./knowledge-service.js');
   for (const e of p.entries) {
-    await knowledgePorts.lifecycle.demote(e.id);
+    await knowledgeService.demote(e.id);
   }
 }
 

@@ -9,10 +9,7 @@
  * > 频道 defaultPath（#272 决策 #251 Q2'：默认工程=本地 repo）
  * > 无归属（none → 调用方转 NEED_INPUT 问人）。
  *
- * #481（2026-09-11）：原链首尾的「显式 workspaceId」与「频道 defaultWorkspaceId
- * （默认执行机器）」两级已退役——机器指针不再产出（workspace 记录的 root 是启动时
- * 一次性抄件，已退出执行面；channel.defaultWorkspaceId 仅供 file-ref-vocabulary
- * 候选集与绑定存在性校验使用）。
+ * #759：频道 defaultWorkspaceId 已删除，不再参与文件候选或绑定校验。
  *
  * 各步独立容错：需求/项目/频道读取失败仅记日志并落到下一优先级，
  * 归属解析绝不阻断 WorkUnit 创建。
@@ -21,8 +18,9 @@
  * 以 metadata.workspaceRoot 字符串形式进入 WU，agent-loop 直接作为执行根目录
  * （与 task.parameters.workspaceRoot 消费方式兼容，不经 workspace 记录解析）。
  */
-import { FileStore, stripTrailingSlashes, type ChannelData } from '@dommaker/studio-shared';
+import { FileStore, stripTrailingSlashes } from '@dommaker/studio-shared';
 import { projectReadPort } from './project-read-port.js';
+import { requirementChannelReadPort, type RequirementChannel } from './requirement-channel-read-port.js';
 import { RequirementService } from './requirement.service.js';
 import { getStore } from '../../core/store.js';
 import { logger } from '@dommaker/studio-shared/node';
@@ -55,7 +53,7 @@ export interface ResolveWorkspaceInput {
    * #525 P2-2（决策 #517 项 3）：调用方已读出的频道记录。
    * 传入时优先级 3（频道 defaultPath）不再重复 getChannel；未传入保持现状读。
    */
-  channel?: ChannelData | null;
+  channel?: RequirementChannel | null;
   /** 项目查询（可注入，测试用 stub 隔离 PMO 依赖） */
   getProject?: (projectId: string) => Promise<{ gitRepo?: string | null } | null>;
 }
@@ -113,7 +111,9 @@ export async function resolveWorkspaceForWU(input: ResolveWorkspaceInput): Promi
   // 3. 频道 defaultPath（#272 决策 #251 Q2'：默认工程 = 本地 repo，直接作执行根）
   if (input.channelId) {
     try {
-      const channel = input.channel !== undefined ? input.channel : await fileStore.getChannel(input.channelId);
+      const channel = input.channel !== undefined
+        ? input.channel
+        : await (await requirementChannelReadPort()).get(input.channelId);
       if (channel?.defaultPath) {
         return { source: 'channel-default-path', workspaceRoot: channel.defaultPath, projectId: null };
       }

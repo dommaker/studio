@@ -1,8 +1,13 @@
 // P0 修复（WU 超时机制 b/c）：UPDATE action 查询匹配支持 { lt, gt, lte, gte } 操作符
 // （ISO 时间字符串/数值），'$now' 占位符在执行时刻求值（不再冻结在注册时）
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { executeUpdateAction, matchesQueryValue, NOW_PLACEHOLDER } from '../trigger-action';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { executeUpdateAction, matchesQueryValue, NOW_PLACEHOLDER, setTriggerActionFileStore } from '../trigger-action';
 import type { TriggerAction } from '../trigger.types';
+import { getWorkUnitStore, initStore } from '../../../core/store.js';
+import { workUnitSnapshotReader } from '../../workunit/index.js';
 
 // Mock FileStore so trigger-action module uses a controlled instance
 const mockFileStore = vi.hoisted(() => ({
@@ -82,8 +87,18 @@ describe('matchesQueryValue（P0：操作符比较）', () => {
 });
 
 describe('executeUpdateAction（P0：操作符查询集成）', () => {
+  let tmpDir: string;
+
   beforeEach(() => {
     vi.clearAllMocks();
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trigger-update-operators-'));
+    setTriggerActionFileStore(initStore(tmpDir));
+    const store = getWorkUnitStore();
+    mockFileStore.commitSnapshot.mockImplementation((...args: any[]) => (store.commitSnapshot as any)(...args));
+  });
+
+  afterEach(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
   function wuSnapshot(id: string, timeoutAt: string | null) {
@@ -110,11 +125,9 @@ describe('executeUpdateAction（P0：操作符查询集成）', () => {
   it("timeoutAt { lt: '$now' } 只命中已超时的 active WU", async () => {
     const past = new Date(Date.now() - 60_000).toISOString();
     const future = new Date(Date.now() + 3_600_000).toISOString();
-    mockFileStore.getIndex.mockResolvedValue([
-      wuSnapshot('wu-expired', past),
-      wuSnapshot('wu-fresh', future),
-      wuSnapshot('wu-no-timeout', null),
-    ]);
+    await getWorkUnitStore().upsertSnapshot(wuSnapshot('wu-expired', past));
+    await getWorkUnitStore().upsertSnapshot(wuSnapshot('wu-fresh', future));
+    await getWorkUnitStore().upsertSnapshot(wuSnapshot('wu-no-timeout', null));
 
     // #538（ADR 决策 6）：UPDATE 禁改 status——本用例聚焦操作符匹配，update 载荷
     // 改用白名单字段（assigneeId 释放）；status 写拒绝由 trigger-update.test.ts 锁定
@@ -129,8 +142,7 @@ describe('executeUpdateAction（P0：操作符查询集成）', () => {
 
     await executeUpdateAction(action, {});
 
-    expect(mockFileStore.commitSnapshot).toHaveBeenCalledTimes(1);
-    const updated = mockFileStore.commitSnapshot.mock.calls[0][1];
+    const updated = (await (await workUnitSnapshotReader()).list({ id: 'wu-expired' }))[0];
     expect(updated.id).toBe('wu-expired');
     expect(updated.status).toBe('active'); // status 不可经 UPDATE 改写
     expect(updated.assigneeId).toBeNull();

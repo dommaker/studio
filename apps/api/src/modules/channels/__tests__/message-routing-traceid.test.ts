@@ -14,23 +14,25 @@ import os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
 import { routeMessage } from '../message-routing.js';
 import { getChannelMessageService } from '../channel-message.service.js';
+import { ExecutionJournal, parseSnapshotMetadata, workUnitSnapshotReader } from '../../workunit/index.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { getChannelConfigStore, getChannelMessageStore, getWorkUnitStore, initStore } from '../../../core/store.js';
 
 let channelId: string;
 let tmpDir: string;
 let fileStore: FileStore;
 
 async function findWuMeta(id: string): Promise<Record<string, unknown>> {
-  const snapshots = await fileStore.getIndex();
+  const snapshots = await (await workUnitSnapshotReader()).list();
   const wu = snapshots.find(s => s.id === id);
   if (!wu) throw new Error(`WorkUnit ${id} not found`);
-  return wu.metadata ? JSON.parse(wu.metadata) : {};
+  return parseSnapshotMetadata(wu);
 }
 
 describe('message-routing traceId (P0 修复 6)', () => {
   beforeAll(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'msg-routing-traceid-'));
-    fileStore = new FileStore(tmpDir);
+    fileStore = initStore(tmpDir);
   });
 
   afterAll(() => {
@@ -41,16 +43,16 @@ describe('message-routing traceId (P0 修复 6)', () => {
   beforeEach(async () => {
     fs.rmSync(tmpDir, { recursive: true, force: true });
     fs.mkdirSync(tmpDir, { recursive: true });
-    fileStore = new FileStore(tmpDir);
+    fileStore = initStore(tmpDir);
     channelId = `ch-trace-${Date.now()}`;
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: channelId, name: '#trace-test', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: '[]',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     });
-    getChannelMessageService().setFileStore(fileStore);
+    getChannelMessageService().setFileStore(fileStore, getChannelConfigStore(), getChannelMessageStore());
     // B3a：线程回复触发归属解析时会查 project-discovery —— 指向空 tmp 目录保持隔离
     process.env.STUDIO_PROJECTS_ROOT = tmpDir;
   });
@@ -78,7 +80,7 @@ describe('message-routing traceId (P0 修复 6)', () => {
     const parent = await routeMessage(channelId, '@Nobody 父消息', undefined, { fs: fileStore,
       traceId: 'trace-parent',
     });
-    const wuCountBefore = (await fileStore.getIndex()).length;
+    const wuCountBefore = (await (await workUnitSnapshotReader()).list()).length;
 
     const reply = await routeMessage(channelId, '线程回复', parent.id, { fs: fileStore,
       traceId: 'trace-reply',
@@ -86,7 +88,7 @@ describe('message-routing traceId (P0 修复 6)', () => {
 
     // 回复继承父消息 workUnitId，不新建 WU
     expect(reply.workUnitId).toBe(parent.workUnitId);
-    expect((await fileStore.getIndex()).length).toBe(wuCountBefore);
+    expect((await (await workUnitSnapshotReader()).list()).length).toBe(wuCountBefore);
   });
 
   // #519: traceId 三条派单路径补齐（spec 2026-09-12-channel-mainline-measurement）
@@ -140,10 +142,13 @@ describe('message-routing traceId (P0 修复 6)', () => {
         scope: '挂起任务', channelId, type: 'task', status: 'active', assigneeId: 'i-1',
       });
       await wuService.transitionStatus(wu.id, 'blocked');
-      await wuService.update(wu.id, {
-        metadata: { waitingForInput: true, waitingQuestion: '继续吗？', waitingSince: new Date().toISOString() },
+      await new ExecutionJournal().recordStepResult({
+        wu, metadata: {}, action: 'need_input',
+        result: { action: 'need_input', summary: '继续吗？' },
+        guardUpdates: {}, freshnessUpdates: {},
+        bookkeeping: { stepCount: 1, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
       });
-      await fileStore.appendMessage(channelId, {
+      await getChannelMessageStore().appendMessage(channelId, {
         id: `m-${wu.id}`, channelId, authorType: 'human', agentName: null,
         content: '关于挂起任务的消息', replyToId: null, meta: '{}', workUnitId: wu.id,
         createdAt: new Date().toISOString(),
@@ -151,16 +156,16 @@ describe('message-routing traceId (P0 修复 6)', () => {
       return wu;
     }
 
-    it('线程回复 blocked WU：复活 + traceId 一次锁内写（原 resume 写 + 独立 refresh 两次）', async () => {
+    it('线程回复 blocked WU：复活 + traceId 折叠进 WaitingGate 原子写', async () => {
       const wu = await seedBlockedWuWithMessage();
-      const spy = vi.spyOn(fileStore, 'updateMetadata');
+      const spy = vi.spyOn(getWorkUnitStore(), 'mutateSnapshot');
 
       const reply = await routeMessage(channelId, '继续，用方案 B', `m-${wu.id}`, { fs: fileStore,
         traceId: 'trace-fold-reply',
       });
 
       expect(reply.workUnitId).toBe(wu.id);
-      expect(spy).toHaveBeenCalledTimes(1); // transitionStatus 不走 updateMetadata
+      expect(spy).toHaveBeenCalledTimes(2); // WaitingGate.resume + ExecutionJournal.resumeWaiting
       const meta = await findWuMeta(wu.id);
       expect(meta.traceId).toBe('trace-fold-reply');
       expect(meta.pendingReplies).toEqual(['继续，用方案 B']);
@@ -169,31 +174,31 @@ describe('message-routing traceId (P0 修复 6)', () => {
 
     it('合并窗口 blocked WU：复活 + traceId 一次锁内写', async () => {
       const wu = await seedBlockedWuWithMessage();
-      const spy = vi.spyOn(fileStore, 'updateMetadata');
+      const spy = vi.spyOn(getWorkUnitStore(), 'mutateSnapshot');
 
       const merged = await routeMessage(channelId, '窗口内补充', undefined, { fs: fileStore,
         traceId: 'trace-fold-merge',
       });
 
       expect(merged.workUnitId).toBe(wu.id);
-      expect(spy).toHaveBeenCalledTimes(1);
+      expect(spy).toHaveBeenCalledTimes(2);
       const meta = await findWuMeta(wu.id);
       expect(meta.traceId).toBe('trace-fold-merge');
       expect(meta.pendingReplies).toEqual(['窗口内补充']);
       spy.mockRestore();
     });
 
-    it('合并窗口未消费分支（unassigned）：pendingReplies + traceId 并成一次 updateMetadata（原两次）', async () => {
+    it('合并窗口未消费分支（unassigned）：pendingReplies + traceId 并成一次原子写（原两次）', async () => {
       const wuService = new WorkUnitService(fileStore);
       const wu = await wuService.create({
         scope: '在途任务', channelId, type: 'task', status: 'unassigned', assigneeId: null,
       });
-      await fileStore.appendMessage(channelId, {
+      await getChannelMessageStore().appendMessage(channelId, {
         id: `m-${wu.id}`, channelId, authorType: 'human', agentName: null,
         content: '关于在途任务的消息', replyToId: null, meta: '{}', workUnitId: wu.id,
         createdAt: new Date().toISOString(),
       });
-      const spy = vi.spyOn(fileStore, 'updateMetadata');
+      const spy = vi.spyOn(getWorkUnitStore(), 'mutateSnapshot');
 
       const merged = await routeMessage(channelId, '窗口内第二条', undefined, { fs: fileStore,
         traceId: 'trace-fold-pending',

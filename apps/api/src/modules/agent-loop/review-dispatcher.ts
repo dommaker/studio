@@ -21,15 +21,30 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { eventBus, parseChannels, deriveDisplayState, createSettledTracker, type FileStore, type AgentProfileData, type EffectRecord, type WorkUnitSnapshot } from '@dommaker/studio-shared';
-import { WorkUnitService, EffectService, snapshotToData, type EffectHandlerContext, type WorkUnitData, type WorkUnitMetadata } from '../workunit/index.js';
+import { eventBus, deriveDisplayState, createSettledTracker, type FileStore } from '@dommaker/studio-shared';
+import { parseChannels } from '../../core/persistence/string-array-codec.js';
+import { agentProfileReadPort, agentStateReadPort, type AgentProfileData } from '../agents/index.js';
+import {
+  WorkUnitService,
+  EffectService,
+  assignedRoleId,
+  resolveAssignmentRoleId,
+  snapshotToData,
+  workUnitSnapshotReader,
+  type EffectHandlerContext,
+  type EffectRecord,
+  type WorkUnitData,
+  type WorkUnitMetadata,
+  type AssignmentIdentityCarrier,
+  type WorkUnitSnapshot,
+} from '../workunit/index.js';
 import { MANUAL_GATE_TYPES } from '../workunit/index.js';
 import { postWuSystemMessage } from '../workunit/index.js';
-import { parseWuMetadata, clearSessionBookkeeping } from '../workunit/index.js';
-import { resolveOrNotice } from '../channels/index.js';
+import { currentWorktree, parseSnapshotMetadata, clearSessionBookkeeping, parseWuMetadata } from '../workunit/index.js';
+import { channelConfigReadPort, resolveOrNotice } from '../channels/index.js';
 import { dispatchMonitorAlerts } from '../ops/index.js';
 import { isSystemRole } from '../../core/system-role.js';
-import type { ParsedReviewReport } from './review-contract.js';
+import { REVIEW_RESULT_CONTRACT, type ParsedReviewReport } from './review-contract.js';
 import { getStore } from '../../core/store.js';
 import { logger } from '@dommaker/studio-shared/node';
 
@@ -60,7 +75,7 @@ export class ReviewDispatcher {
     private workUnitService: WorkUnitService,
     private pmoReview?: { recoverEffects(): Promise<unknown> },
   ) {
-    this.effects = new EffectService(fileStore);
+    this.effects = new EffectService();
   }
 
   private async recoverPmoReviewEffects(): Promise<void> {
@@ -120,12 +135,12 @@ export class ReviewDispatcher {
 
   /** 频道 active 成员（不含 studio）；members 未回填（历史频道）返回 null = 成员未知 */
   private async getChannelActiveMembers(channelId: string): Promise<AgentProfileData[] | null> {
-    const channel = await this.fileStore.getChannel(channelId);
+    const channel = await (await channelConfigReadPort()).get(channelId);
     // P0 修复：安全解析 members —— 损坏 JSON / 非数组 / 双重编码一律按无成员处理
     const memberIds = parseChannels(channel?.members);
     if (memberIds.length === 0) return null;
 
-    const allProfiles = await this.fileStore.listProfiles({ status: 'active' });
+    const allProfiles = await (await agentProfileReadPort()).list({ status: 'active' });
     return allProfiles.filter(p => memberIds.includes(p.id) && !isSystemRole(p));
   }
 
@@ -137,11 +152,11 @@ export class ReviewDispatcher {
    * workunit/assignee-resolver.ts 的 buildAssigneeProfileResolver（一次建 map，
    * 同语义、map-first，仅当某 id 同时为 profile id 与 instance id 时顺序不同——实际不存在）。
    */
-  private async resolveProfileId(assigneeId: string | null): Promise<string | null> {
-    if (!assigneeId) return null;
-    if (await this.fileStore.getProfile(assigneeId)) return assigneeId;
-    const state = await this.fileStore.getState(assigneeId).catch(() => null);
-    return state?.roleId ?? null;
+  private async resolveProfileId(carrier: AssignmentIdentityCarrier): Promise<string | null> {
+    return resolveAssignmentRoleId(carrier, {
+      hasProfile: async id => Boolean(await (await agentProfileReadPort()).get(id)),
+      getStateRole: async id => (await (await agentStateReadPort()).get(id).catch(() => null))?.roleId ?? null,
+    });
   }
 
   /** 持久重试到点唤醒；进程丢失定时器后由启动恢复接管。 */
@@ -185,9 +200,9 @@ export class ReviewDispatcher {
   ): Promise<Record<string, unknown>> {
     const { effect, recovery } = context;
     const parent = snapshotToData(context.workUnit);
-    const snapshots = await this.fileStore.getIndex();
+    const snapshots = await (await workUnitSnapshotReader()).list();
     const existing = snapshots.find(snapshot => snapshot.parentId === parent.id && snapshot.type === 'review'
-      && parseWuMetadata(snapshot.metadata).effectId === effect.id);
+      && parseSnapshotMetadata(snapshot).effectId === effect.id);
     if (existing) {
       if (recovery) await this.notifyRecovered(parent, existing.id);
       return { reviewWorkUnitId: existing.id, duplicatePrevented: true };
@@ -204,9 +219,9 @@ export class ReviewDispatcher {
       throw new Error('Review child already in flight — 已有未完结的评审子 WU');
     }
     // createGuarded 拒绝后复读：同 Effect 已建单或旧链路的在途子单都可认养，绝不补建第二个。
-    const latest = await this.fileStore.getIndex();
+    const latest = await (await workUnitSnapshotReader()).list();
     const adopted = latest.find(snapshot => snapshot.parentId === parent.id && snapshot.type === 'review'
-      && (parseWuMetadata(snapshot.metadata).effectId === effect.id
+      && (parseSnapshotMetadata(snapshot).effectId === effect.id
         || (snapshot.status !== 'done' && snapshot.status !== 'closed')));
     if (adopted) {
       if (recovery) await this.notifyRecovered(parent, adopted.id);
@@ -258,7 +273,7 @@ export class ReviewDispatcher {
 
   /** 进程启动恢复入口：不依赖 EventBus 是否收到过状态事件。 */
   async recoverEffects() {
-    const snapshots = await this.fileStore.getIndex();
+    const snapshots = await (await workUnitSnapshotReader()).list();
     for (const snapshot of snapshots) {
       if (snapshot.status === 'in_review') continue;
       for (const effect of snapshot.effects ?? []) {
@@ -272,7 +287,7 @@ export class ReviewDispatcher {
         && (effect.trigger === 'manual' || (autoReviewEnabled() && snapshot.status === 'in_review')),
     });
     // recover 不执行未到期的意图，但必须重建其进程内唤醒定时器。
-    const latest = await this.fileStore.getIndex();
+    const latest = await (await workUnitSnapshotReader()).list();
     for (const snapshot of latest) {
       const before = snapshots.find(item => item.id === snapshot.id);
       for (const effect of snapshot.effects ?? []) {
@@ -320,7 +335,7 @@ export class ReviewDispatcher {
 
   /** 同父唯一性：已有未完结 review 子 WU（锁外预检——友好报错用；原子保证在锁内 guard） */
   private async hasUnfinishedReviewChild(parentId: string): Promise<boolean> {
-    const snapshots = await this.fileStore.getIndex();
+    const snapshots = await (await workUnitSnapshotReader()).list();
     return !this.hasNoUnfinishedReviewChild(parentId)(snapshots);
   }
 
@@ -341,7 +356,7 @@ export class ReviewDispatcher {
    */
   private async createReviewChildFor(parent: WorkUnitData, opts?: { silent?: boolean; effectId?: string }): Promise<WorkUnitData | null> {
     const members = await this.getChannelActiveMembers(parent.channelId!);
-    const implementerId = await this.resolveProfileId(parent.assigneeId);
+    const implementerId = await this.resolveProfileId(parent);
 
     // #466: 解析 review 档路由（不可用/指到实现者 → 回池涌现 + 提醒）
     let pinnedReviewer: string | null = null;
@@ -476,7 +491,7 @@ export class ReviewDispatcher {
         depth: parentCollab.depth + 1,
         // 评审人未知（涌现认领），chain 不含评审者；认领后由 loop 侧谱系自证
         chain: [...parentCollab.chain],
-        delegatedBy: { profileId: parent.assigneeId ?? '', workUnitId: parent.id },
+        delegatedBy: { profileId: assignedRoleId(parent) ?? '', workUnitId: parent.id },
         delegationCount: 0,
       },
       ...(opts.excludeAssignee ? { excludeAssignee: opts.excludeAssignee } : {}),
@@ -491,12 +506,15 @@ export class ReviewDispatcher {
     // 包含 Claude sessionId 与其他 provider 的 cliSessionId；新增簿记字段必须同步清单与测试
     const childMeta = clearSessionBookkeeping(childMetaRaw);
 
-    // R3 评审输入契约（2026-07-28 分析文档 §4-R3）：diff-only + code-review skill。
+    // M3 评审输出契约（正本在 review-contract.ts REVIEW_RESULT_CONTRACT，scope 与
+    // 解析器共用同一份）：输出最后一行且仅此一行严格 JSON，verdict 只认三值。
     // 独立性保障：只给代码差异，不给实现叙述当判断依据（父 scope 仅作背景定位）；
-    // 上下文失效（diff 取不到/变更无法定位）→ verdict=needs-info 报备，
-    // parseReviewReport 对非 pass/reject 一律返回 null → ReviewDispatcher 转人工（不猜不硬判）。
-    const baseBranch = typeof parentMeta.worktreeBaseBranch === 'string' && parentMeta.worktreeBaseBranch.length > 0
-      ? parentMeta.worktreeBaseBranch
+    // 上下文失效（diff 取不到/变更无法定位）→ verdict=needs-info 结构化转人工。
+    // 行缺失 / JSON 损坏 / verdict 非法 → parseReviewReport 返回 null → ReviewDispatcher
+    // 转人工（不猜不硬判、不按关键词兜底）。
+    const parentWorktreeBase = currentWorktree(parent).worktreeBaseBranch;
+    const baseBranch = typeof parentWorktreeBase === 'string' && parentWorktreeBase.length > 0
+      ? parentWorktreeBase
       : null;
     const diffHint = baseBranch
       ? `git log ${baseBranch}..HEAD --oneline 看提交清单，git diff ${baseBranch}...HEAD 看全部变更`
@@ -509,9 +527,10 @@ export class ReviewDispatcher {
 3. 上下文失效（diff 取不到/仓库状态异常/变更无法定位）时不要猜测——verdict 报 "needs-info" 转人工；
 4. 背景（仅供定位）：${parent.scope?.slice(0, 200) ?? ''}
 
-完成审查后，除 ACTION 行外，还必须在输出的最后一行给出结构化结论：
-REVIEW_RESULT: {"verdict":"pass"|"reject"|"needs-info","summary":"一句话结论","issues":[{"severity":"error"|"warn"|"info","message":"问题描述"}]}
-（verdict=pass 通过 / reject 打回 / needs-info 上下文不足转人工；summary、issues 可省略。缺少该行将转人工评审。）`;
+完成审查后，必须在输出的最后一行且仅此一行给出严格 JSON 结构化结论（verdict 只认 "pass"/"reject"/"needs-info" 三值之一）：
+${REVIEW_RESULT_CONTRACT}
+（pass=通过 / reject=打回返工 / needs-info=上下文不足转人工；summary 与 issues 可省略；issues 元素 severity 只认 "error"|"warn"|"info"、message 必填。）
+该行缺失、JSON 损坏或 verdict 非法时一律转人工评审——系统不按输出里的关键词猜测结论。`;
 
     const child = await this.workUnitService.createGuarded({
       type: 'review',
@@ -524,7 +543,6 @@ REVIEW_RESULT: {"verdict":"pass"|"reject"|"needs-info","summary":"一句话结�
       status: 'unassigned',
       channelId: parent.channelId,
       parentId: parent.id,
-      workspaceId: parent.workspaceId ?? null,
       // #700：REQ 是 WU 一等列；metadata.reqId 仅作 legacy 数据回退。
       reqId: parent.reqId ?? (typeof parentMeta.reqId === 'string' ? parentMeta.reqId : null),
       metadata: childMeta,
@@ -584,11 +602,28 @@ REVIEW_RESULT: {"verdict":"pass"|"reject"|"needs-info","summary":"一句话结�
       return;
     }
 
+    // M3：needs-info 是结构化转人工语义（评审上下文不足），不是 reject 打回——
+    // 父 WU 保持 in_review 等人工补充上下文或自行裁决，不走 reviewRejected 返工。
+    if (report.verdict === 'needs-info') {
+      const reason = typeof report.reason === 'string' && report.reason
+        ? report.reason
+        : '评审者未给出结论摘要';
+      logger.warn('[ReviewDispatcher] Review child reported needs-info — 转人工', {
+        childId: child.id,
+        parentId: parent.id,
+      });
+      await this.postSystemMessage(
+        parent,
+        `任务「${(parent.scope ?? '').slice(0, 50)}」的审查结论为 needs-info（${reason.slice(0, 200)}）：评审上下文不足，已转人工评审，请人工处理`,
+      );
+      return;
+    }
+
     // F6（决策 1）：评审结论同时落父 WU 台账 l2——by 取评审者 profile id，
     // selfReview 透传子 WU 标记（人类待办/指标据此捞自评），ref 指回评审子 WU。
-    const reviewerProfileId = await this.resolveProfileId(child.assigneeId);
+    const reviewerProfileId = await this.resolveProfileId(child);
     const attestation = {
-      by: reviewerProfileId ?? child.assigneeId ?? child.id,
+      by: reviewerProfileId ?? assignedRoleId(child) ?? child.id,
       kind: 'agent-review' as const,
       ...(childMeta.selfReview === true ? { selfReview: true } : {}),
       ref: child.id,
@@ -646,8 +681,6 @@ let _reviewDispatcher: ReviewDispatcher | null = null;
 
 export function getReviewDispatcher(): ReviewDispatcher {
   if (!_reviewDispatcher) {
-    const { FileStore } = require('@dommaker/studio-shared') as typeof import('@dommaker/studio-shared');
-    const { WorkUnitService } = require('../workunit/index.js') as typeof import('../workunit/index.js');
     const fileStore = getStore();
     const workUnitService = new WorkUnitService(fileStore);
     _reviewDispatcher = new ReviewDispatcher(fileStore, workUnitService);

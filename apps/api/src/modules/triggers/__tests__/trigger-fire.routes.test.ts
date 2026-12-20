@@ -25,8 +25,6 @@ const { mockStoreGet, mockGetStates, mockExecuteCreateAction, mockExecuteExecute
   decisionSpy: vi.fn(),
 }));
 
-vi.mock('../../audit-logs/agent-decision.js', () => ({ recordAgentDecision: decisionSpy }));
-
 vi.mock('../trigger-store.js', () => ({
   TriggerStore: class {
     get = mockStoreGet;
@@ -51,6 +49,7 @@ vi.mock('../trigger-action.js', () => ({
 }));
 
 import { triggerRouter } from '../trigger.routes.js';
+import { registerTriggerDecisionSink } from '../trigger-decision-sink.js';
 
 function makeConfig(id: string, actionType: 'CREATE' | 'EXECUTE' | 'UPDATE', enabled = true) {
   return {
@@ -98,6 +97,11 @@ describe('trigger manual fire + costs', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    registerTriggerDecisionSink(decisionSpy);
+  });
+
+  afterAll(async () => {
+    registerTriggerDecisionSink(null);
   });
 
   it('fire 已停用的 yaml 触发器：仍创建 WU，wasDisabled=true', async () => {

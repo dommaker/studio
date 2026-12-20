@@ -30,6 +30,7 @@ vi.mock('../../knowledge/knowledge-service', () => ({
 }));
 
 import { AgentLoop } from '../agent-loop';
+import { getChannelConfigStore, initStore } from '../../../core/store.js';
 
 const ROLE_ID = 'role-member';
 const OTHER_ROLE_ID = 'role-other';
@@ -55,7 +56,7 @@ describe('§9.5: observe() 过滤以 channel.members 为准', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-loop-members-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
     wuService = new WorkUnitService(fileStore);
   });
 
@@ -81,9 +82,9 @@ describe('§9.5: observe() 过滤以 channel.members 为准', () => {
   }
 
   async function createChannelConfig(id: string, members: string[]) {
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id, name: `#${id}`, type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: JSON.stringify(members),
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),

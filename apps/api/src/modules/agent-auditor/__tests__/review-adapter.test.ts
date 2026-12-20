@@ -35,6 +35,10 @@ import { approveProposal, rejectProposal, getProposalStatus } from '../../review
 import { registerChannelCardPoster } from '../../review-proposal/card.js';
 import { registerAuditorReviewAdapter, submitAuditorSuggestionProposal, findAuditorCardMessageId } from '../review-adapter.js';
 import type { Suggestion } from '../auditor-rules.js';
+import { getChannelConfigStore, getChannelMessageStore, initStore } from '../../../core/store.js';
+import type { ChannelMessageData } from '../../channels/persistence-types.js';
+import { registerChannelPersistencePorts } from '../../../bootstrap/channel-sinks.js';
+import { workUnitSnapshotReader } from '../../workunit/index.js';
 
 const SUGGESTIONS: Suggestion[] = [
   { type: 'param_tuning', risk: 'low', agentType: 'developer', detail: '调低重试上限到 2' },
@@ -57,9 +61,9 @@ function wireCardPostingToRealStore(): void {
 
 async function createSystemChannel(): Promise<void> {
   channelId = `ch-sys-${Date.now()}`;
-  await fileStore.createChannel({
+  await getChannelConfigStore().create({
     id: channelId, name: '#系统', type: 'system',
-    defaultWorkspaceId: null, defaultPath: null,
+    defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null,
     members: '[]',
     createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
@@ -71,7 +75,7 @@ beforeEach(() => {
   clearReviewProposalAdapters();
   tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'auditor-review-adapter-'));
   dataDir = path.join(tmpRoot, 'data');
-  fileStore = new FileStore(tmpRoot);
+  fileStore = initStore(tmpRoot);
   mockCreateCardMessage.mockResolvedValue({ id: 'msg-1' });
   // Phase 5 SCC 第一刀 #3：发卡经装配注入的 ChannelCardPoster
   registerChannelCardPoster((post) =>
@@ -129,7 +133,7 @@ describe('approve — onApprove 建未指派 task 工单（自旧 card-decision 
     wireCardPostingToRealStore();
     const { proposalId } = await submitAuditorSuggestionProposal(SUGGESTIONS);
     const cardMessageId = mockCreateCardMessage.mock.calls[0] ?
-      (await fileStore.queryMessages(channelId)).find(m => {
+      (await getChannelMessageStore().queryMessages(channelId)).find(m => {
         const meta = typeof m.meta === 'string' ? JSON.parse(m.meta) : m.meta;
         return meta?.cardData?.proposalId === proposalId;
       })!.id : '';
@@ -141,12 +145,13 @@ describe('approve — onApprove 建未指派 task 工单（自旧 card-decision 
     expect(workUnitId).toBeTruthy();
     expect(await getProposalStatus('auditor', proposalId)).toMatchObject({ ok: true, status: 'executed' });
 
-    const wu = (await fileStore.getIndex()).find(s => s.id === workUnitId);
+    const wu = (await (await workUnitSnapshotReader()).list()).find(s => s.id === workUnitId);
     expect(wu).toBeTruthy();
     expect(wu!.channelId).toBe(channelId);
     expect(wu!.type).toBe('task');
     expect(wu!.status).toBe('unassigned');
     expect(wu!.assigneeId ?? null).toBeNull();
+    expect(wu).not.toHaveProperty('workspaceId');
     const metadata = typeof wu!.metadata === 'string' ? JSON.parse(wu!.metadata) : wu!.metadata;
     expect(metadata.creationMode).toBe('card-decision');
     expect(metadata.originalMessageId).toBe(cardMessageId);
@@ -175,7 +180,7 @@ describe('approve — onApprove 建未指派 task 工单（自旧 card-decision 
 
     expect(result).toMatchObject({ kind: 'executed' });
     const workUnitId = (result as { data?: { workUnitId?: string } }).data?.workUnitId;
-    const wu = (await fileStore.getIndex()).find(s => s.id === workUnitId);
+    const wu = (await (await workUnitSnapshotReader()).list()).find(s => s.id === workUnitId);
     const metadata = typeof wu!.metadata === 'string' ? JSON.parse(wu!.metadata) : wu!.metadata;
     expect(metadata.creationMode).toBe('card-decision');
     expect(metadata.originalMessageId).toBeUndefined();
@@ -188,7 +193,8 @@ describe('approve — onApprove 建未指派 task 工单（自旧 card-decision 
     const { proposalId } = await submitAuditorSuggestionProposal(SUGGESTIONS);
 
     // 换用一个没有 #系统 频道的 fileStore 重注册（提案存取在 dataDir 共享，频道解析走新 store）
-    const loneStore = new FileStore(path.join(tmpRoot, 'lone'));
+    const loneStore = initStore(path.join(tmpRoot, 'lone'));
+    registerChannelPersistencePorts();
     registerAuditorReviewAdapter({ fileStore: loneStore, dataDir });
 
     const result = await approveProposal('auditor', proposalId);
@@ -208,7 +214,7 @@ describe('reject — 仅留痕（墓碑归正本，零业务副作用）', () =>
 
     expect(result).toMatchObject({ ok: true });
     expect(await getProposalStatus('auditor', proposalId)).toMatchObject({ ok: true, status: 'rejected' });
-    expect((await fileStore.getIndex()).filter(s => s.channelId === channelId)).toHaveLength(0);
+    expect((await (await workUnitSnapshotReader()).list()).filter(s => s.channelId === channelId)).toHaveLength(0);
   });
 });
 
@@ -217,24 +223,22 @@ describe('findAuditorCardMessageId — 按提案 id 反查卡消息（#439 通�
     id,
     meta: proposalId ? JSON.stringify({ cardData: { proposalId } }) : undefined,
   });
+  const mockMessages = (rows: Array<ReturnType<typeof msg>>) =>
+    vi.spyOn(getChannelMessageStore(), 'queryMessages').mockResolvedValue(rows as ChannelMessageData[]);
 
   it('按 meta.cardData.proposalId 命中卡消息，返回其 id', async () => {
-    const fileStore = {
-      queryMessages: vi.fn(async () => [msg('m-1', 'p-x'), msg('m-2', 'p-1')]),
-    };
-    await expect(findAuditorCardMessageId(fileStore as any, 'ch-1', 'p-1')).resolves.toBe('m-2');
-    expect(fileStore.queryMessages).toHaveBeenCalledWith('ch-1');
+    const queryMessages = mockMessages([msg('m-1', 'p-x'), msg('m-2', 'p-1')]);
+    await expect(findAuditorCardMessageId(new FileStore(), 'ch-1', 'p-1')).resolves.toBe('m-2');
+    expect(queryMessages).toHaveBeenCalledWith('ch-1', undefined);
   });
 
   it('无匹配（卡被删/归档/存量卡无 proposalId）→ null，不抛', async () => {
-    const fileStore = {
-      queryMessages: vi.fn(async () => [msg('m-1', 'p-x'), msg('m-2')]),
-    };
-    await expect(findAuditorCardMessageId(fileStore as any, 'ch-1', 'p-1')).resolves.toBeNull();
+    mockMessages([msg('m-1', 'p-x'), msg('m-2')]);
+    await expect(findAuditorCardMessageId(new FileStore(), 'ch-1', 'p-1')).resolves.toBeNull();
   });
 
   it('空频道 → null', async () => {
-    const fileStore = { queryMessages: vi.fn(async () => []) };
-    await expect(findAuditorCardMessageId(fileStore as any, 'ch-1', 'p-1')).resolves.toBeNull();
+    mockMessages([]);
+    await expect(findAuditorCardMessageId(new FileStore(), 'ch-1', 'p-1')).resolves.toBeNull();
   });
 });

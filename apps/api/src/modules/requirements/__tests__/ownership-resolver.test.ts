@@ -4,8 +4,7 @@
  * 覆盖：Requirement.projectId → PMO gitRepo > 文件引用 > 频道 defaultPath > none；
  * 各步独立容错（需求缺失 / 项目缺失 / 无 gitRepo / 查询抛错 → 落下一优先级）。
  *
- * #481（2026-09-11）：「显式 workspaceId」与「频道 defaultWorkspaceId（默认执行机器）」
- * 两级已退役——机器指针不再产出；频道只配 defaultWorkspaceId 时归属为 none。
+ * #759：频道 defaultWorkspaceId 已删除，频道默认工程只读 defaultPath。
  */
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
@@ -14,6 +13,7 @@ import os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
 import { resolveWorkspaceForWU, OWNERSHIP_WAITING_QUESTION } from '../ownership-resolver.js';
 import { RequirementService } from '../requirement.service.js';
+import { getChannelConfigStore, initStore, resetStoreForTesting } from '../../../core/store.js';
 
 let tmpDir: string;
 let fileStore: FileStore;
@@ -22,30 +22,25 @@ const channelId = 'ownership-ch';
 
 beforeEach(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ownership-resolver-test-'));
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   // projectExists stub：挂接 projectId（隔离 PMO 依赖）
   reqService = new RequirementService(fileStore, { projectExists: async () => true });
-  await fileStore.createChannel({
+  await getChannelConfigStore().create({
     id: channelId, name: '#ownership', type: 'rnd',
-    defaultWorkspaceId: null, defaultPath: null,
+    defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null, members: '[]',
     createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
   });
 });
 
 afterEach(() => {
+  resetStoreForTesting();
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
-
-/** 频道只配 defaultWorkspaceId（默认执行机器残骸）——#481 后不再是归属 rung */
-async function setChannelMachine(workspaceId: string | null) {
-  await fileStore.updateChannel(channelId, { defaultWorkspaceId: workspaceId });
-}
 
 describe('resolveWorkspaceForWU（B3a 优先级链）', () => {
   it('Requirement.projectId + PMO gitRepo → source=requirement，gitRepo 作 workspaceRoot', async () => {
     const req = await reqService.create({ title: 'r', projectId: 'proj-1' });
-    await setChannelMachine('ws-channel'); // 机器指针存在但被 Requirement 压过（且本就不是 rung）
 
     const result = await resolveWorkspaceForWU({
       reqId: req.id,
@@ -59,18 +54,8 @@ describe('resolveWorkspaceForWU（B3a 优先级链）', () => {
     });
   });
 
-  it('Requirement 无 projectId + 频道只配 defaultWorkspaceId → none（#481：机器指针不再产出归属）', async () => {
-    const req = await reqService.create({ title: 'r' });
-    await setChannelMachine('ws-channel');
-
-    const result = await resolveWorkspaceForWU({ reqId: req.id, channelId, fileStore });
-
-    expect(result).toEqual({ source: 'none', workspaceRoot: null, projectId: null });
-  });
-
-  it('PMO 项目无 gitRepo + 频道只配 defaultWorkspaceId → none', async () => {
+  it('PMO 项目无 gitRepo + 频道无默认工程 → none', async () => {
     const req = await reqService.create({ title: 'r', projectId: 'proj-1' });
-    await setChannelMachine('ws-channel');
 
     const result = await resolveWorkspaceForWU({
       reqId: req.id,
@@ -143,9 +128,7 @@ describe('#285（决策 #249 §4）：fileRefs 归属 rung（REQ 继承 > 文件
     });
   });
 
-  it('全部引用同仓（尾斜杠归一）→ source=file-refs，workspaceRoot=归一后的 repo，压过频道机器指针', async () => {
-    await setChannelMachine('ws-channel');
-
+  it('全部引用同仓（尾斜杠归一）→ source=file-refs，workspaceRoot=归一后的 repo', async () => {
     const result = await resolveWorkspaceForWU({
       fileRefs: sameRepoRefs,
       channelId,
@@ -157,9 +140,7 @@ describe('#285（决策 #249 §4）：fileRefs 归属 rung（REQ 继承 > 文件
     });
   });
 
-  it('跨仓引用不参与归属 → none（频道机器指针不再是 rung）', async () => {
-    await setChannelMachine('ws-channel');
-
+  it('跨仓引用不参与归属 → none', async () => {
     const result = await resolveWorkspaceForWU({
       fileRefs: [
         { repo: '/data/repo-a', path: 'src/a.ts' },
@@ -208,7 +189,7 @@ describe('#285（决策 #249 §4）：fileRefs 归属 rung（REQ 继承 > 文件
 
 describe('#272（决策 #251 Q2\'）：频道默认工程 defaultPath 归属 rung', () => {
   async function setChannelDefaultPath(defaultPath: string | null) {
-    await fileStore.updateChannel(channelId, { defaultPath });
+    await getChannelConfigStore().update(channelId, { defaultPath });
   }
 
   it('频道 defaultPath 命中 → source=channel-default-path，workspaceRoot=defaultPath', async () => {
@@ -236,19 +217,7 @@ describe('#272（决策 #251 Q2\'）：频道默认工程 defaultPath 归属 run
     expect(result.workspaceRoot).toBe('/data/refs-repo');
   });
 
-  it('defaultPath（默认工程）命中时与 defaultWorkspaceId（机器指针）无关', async () => {
-    await setChannelDefaultPath('/data/channel-repo');
-    await setChannelMachine('ws-channel');
-
-    const result = await resolveWorkspaceForWU({ channelId, fileStore });
-
-    expect(result.source).toBe('channel-default-path');
-    expect(result.workspaceRoot).toBe('/data/channel-repo');
-  });
-
-  it('defaultPath 为 null/空串 → 跳过该 rung（defaultWorkspaceId 已退役，落 none）', async () => {
-    await setChannelMachine('ws-channel');
-
+  it('defaultPath 为 null/空串 → 跳过该 rung，落 none', async () => {
     await setChannelDefaultPath(null);
     const nullCase = await resolveWorkspaceForWU({ channelId, fileStore });
     expect(nullCase.source).toBe('none');

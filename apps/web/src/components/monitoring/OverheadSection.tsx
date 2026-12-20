@@ -19,12 +19,12 @@ export function OverheadSection({ overhead, error, onRetry }: { overhead: Overhe
         <>
           <UsageBar
             usedPct={overhead.injectedBudgetUsedPct}
-            caption={`平均注入 ${overhead.avgInjectedTokens} / 红线 ${overhead.injectedBudget} tokens（统计 ${overhead.executions} 次执行，覆盖率 ${overhead.executionCoveragePct}%）`}
+            caption={`平均注入 ${overhead.avgInjectedTokens} / 参考 ${overhead.injectedBudget} tokens（统计 ${overhead.executions} 次执行，覆盖率 ${overhead.executionCoveragePct}%）`}
           />
           <div className="mt-2 text-xs u-text-2">
             开销比 = 注入估算 / 执行 tokens：{overhead.avgOverheadRatio !== null ? `${Math.round(overhead.avgOverheadRatio * 1000) / 10}%` : 'N/A'}
             （红线 {Math.round(overhead.overheadBudget * 100)}%，仅统计 CLI 回报 usage 的执行）；
-            平均执行 {overhead.avgExecutionTokens ?? 'N/A'} tokens；提取开销单独核算（{overhead.extractionTokens} tokens / {overhead.windowDays}d），不计入注入红线
+            平均执行 {overhead.avgExecutionTokens ?? 'N/A'} tokens；提取开销单独核算（{overhead.extractionTokens} tokens / {overhead.windowDays}d），不计入注入预算
           </div>
         </>
       ) : (

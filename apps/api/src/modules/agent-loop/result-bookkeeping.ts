@@ -16,20 +16,15 @@ export interface RecordBookkeepingInput {
   notices: { verifyBlocked: boolean; diffEmptyBlocked: boolean; contractArtifactBlocked: boolean };
 }
 
-export type RecordBookkeeping = StepBookkeeping;
-
-export function prepareRecordBookkeeping(input: RecordBookkeepingInput): RecordBookkeeping {
+export function prepareRecordBookkeeping(input: RecordBookkeepingInput): StepBookkeeping {
   const { wu, metadata, action, result, guardUpdates, freshnessUpdates } = input;
   const { verifyBlocked, diffEmptyBlocked, contractArtifactBlocked } = input.notices;
 
   const stepCount = (metadata.stepCount ?? 0) + 1;
   const consecutiveStuck = action === 'progress' ? 0 : (metadata.consecutiveStuck ?? 0) + 1;
 
-  // #95: progressLog 环形簿记 —— 只记成功步（progress/complete；delegate 经 handleDelegateBranch
-  // 已归化为 progress/need_input，failed/need_input 不进 log），summary 截 200 字符、保留最近 5 条。
-  // 失败步不落 log：errorType 留在 metadata，由 prompt-composer 注入「前序进展」段时附「上一步失败」行。
-  // #170（决策 #65-1）：追加动作随下方 updateMetadata 移入锁内（基于锁内最新 progressLog，
-  // 不再用读时快照拼接后全量回写）。
+  // M5-3：进度唯一正本是 snapshot.stepRecords（ExecutionJournal 追加）；公开 progressLog 由
+  // progress-projection 从 StepRecord 派生。本模块不再写 progressLog/sessionSummary 副本。
 
   // F5: NEED_INPUT 挂起标记（等待人类回复）；其他结果清除挂起标记（恢复后继续执行）
   const waitingUpdates: Partial<WorkUnitMetadata> = action === 'need_input'

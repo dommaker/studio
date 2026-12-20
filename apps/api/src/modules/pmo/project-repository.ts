@@ -115,6 +115,7 @@ export const projectRepository = {
         updatedAt: now,
         reqAlias,
         deliveryPolicy: input.deliveryPolicy ?? 'branch-only',
+        ...(input.verificationPolicy ? { verificationPolicy: input.verificationPolicy } : {}),
         overallReviewRequired: input.overallReviewRequired ?? repos.length > 1,
         ...(input.isChore ? { isChore: true, channelId: input.channelId ?? null } : {}),
       };
@@ -224,20 +225,6 @@ export const projectRepository = {
     });
   },
 
-  async tryActivate(projectId: string): Promise<boolean> {
-    const store = getStore();
-    return store.withLock(PROJECTS_LOCK_DIR, async () => {
-      const current = await store.readJsonUncached<ProjectData>(projectPath(projectId));
-      if (!current || current.status !== PROJECT_STATUS.PENDING) return false;
-      logger.info({ projectId, from: current.status, to: PROJECT_STATUS.ACTIVE }, 'Project status transition');
-      await writeProjectUpdate(store, current, {
-        status: PROJECT_STATUS.ACTIVE,
-        startedAt: current.startedAt ?? new Date().toISOString(),
-      });
-      logger.info({ projectId, pmoNumber: current.pmoNumber }, 'Project activated (pending → active)');
-      return true;
-    });
-  },
 
   async delete(projectId: string) {
     const current = await getStore().readJson<ProjectData>(projectPath(projectId));

@@ -18,6 +18,7 @@ import type { Server } from 'node:http';
 import { FileStore, eventBus } from '@dommaker/studio-shared';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
 import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
+import { getChannelConfigStore, initStore } from '../../../core/store.js';
 
 let tmpDir: string;
 let fileStore: FileStore;
@@ -35,7 +36,7 @@ function metaWithSourceChannel(channelId: string): WorkUnitMetadata {
 beforeAll(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ch-delete-fallback-'));
   process.env.STUDIO_DATA_DIR = tmpDir;
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   wuService = new WorkUnitService(fileStore);
   eventBus.unsubscribeAll?.('workunit.status_changed');
 
@@ -55,9 +56,9 @@ beforeAll(async () => {
   // 待删频道 + 已存在的 rnd 兜底频道（路由优先复用，不新建 #研发）
   const now = new Date().toISOString();
   for (const [id, name] of [[CH_DEL, '#待删'], [CH_FALLBACK, '#研发']] as const) {
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id, name, type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: '[]', createdAt: now, updatedAt: now,
     });
@@ -94,7 +95,7 @@ describe('DELETE /channels/:id fallback', () => {
     expect(body.data).toEqual({ deleted: true, fallbackChannelId: CH_FALLBACK });
 
     // 频道已删除
-    expect(await fileStore.getChannel(CH_DEL)).toBeNull();
+    expect(await getChannelConfigStore().get(CH_DEL)).toBeNull();
 
     // WU 重绑委托结果
     const hit = await wuService.getById(wuHit.id);

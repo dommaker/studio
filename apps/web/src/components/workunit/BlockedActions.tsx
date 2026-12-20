@@ -13,9 +13,8 @@ import { useState } from 'react';
 import { workunitApi, type WorkUnit } from '../../api/workunit';
 import { Button } from '../ui/Button';
 import { ConfirmDialog } from '../ui/ConfirmDialog';
-import { PlanRulingDialog, type PlanRulingRow } from '../pmo/PlanRulingDialog';
-import { PlanDirectionDialog, type PlanDirections } from '../pmo/PlanDirectionDialog';
-import { parseWuMeta } from '../../utils/wuMeta';
+import { PlanRulingDialog } from '../pmo/PlanRulingDialog';
+import { PlanDirectionDialog } from '../pmo/PlanDirectionDialog';
 // 批次A 项6：错误文案提取逻辑已收敛为 utils/errorMessage 唯一正本（本组件为原出处）
 import { errorMessage } from '../../utils/errorMessage';
 
@@ -40,16 +39,16 @@ export function BlockedActions({ wu, onChanged, autoRuling = false, autoDirectio
   const [autoDirectionDone, setAutoDirectionDone] = useState(false);
 
   if (wu.status !== 'blocked') return null;
-  const meta = parseWuMeta<{ title?: string; waitingForInput?: boolean; waitingReason?: string; planRulings?: PlanRulingRow[]; planDirections?: PlanDirections }>(wu.metadata);
-  const title = meta.title || wu.scope;
+  const title = wu.task?.title || wu.scope;
+  const waiting = wu.waiting;
   // D3 分类型显示：NEED_INPUT 型只给「关闭任务」，继续执行入口 = 频道回复（带指导授权）
-  const needInput = meta.waitingForInput === true;
+  const needInput = waiting?.waitingForInput === true;
   // #467：裁决轮待裁 = waitingReason='plan-ruling' 且 planRulings 非空（卡/弹窗数据源）
-  const rulings = meta.waitingReason === 'plan-ruling' && Array.isArray(meta.planRulings) && meta.planRulings.length > 0
-    ? meta.planRulings : null;
+  const rulings = waiting?.waitingReason === 'plan-ruling' && waiting.planRulings && waiting.planRulings.length > 0
+    ? waiting.planRulings : null;
   // #567：方向锁定待选 = waitingReason='plan-direction' 且 planDirections.options 非空（卡/弹窗数据源）
-  const directions = meta.waitingReason === 'plan-direction' && Array.isArray(meta.planDirections?.options) && meta.planDirections.options.length > 0
-    ? meta.planDirections : null;
+  const directions = waiting?.waitingReason === 'plan-direction' && waiting.planDirections && waiting.planDirections.options.length > 0
+    ? waiting.planDirections : null;
 
   // autoRuling（#467）：接力卡「去裁决」打开即弹一次性——渲染期派生（同 WuGateActions autoApprove 模式）
   if (!autoRulingDone && autoRuling && rulings) {

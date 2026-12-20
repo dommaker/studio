@@ -6,10 +6,10 @@
  * 各域 store 的默认读写路径经 FileStoreCore.io 走本类，锁内/跨进程实时路径
  * 经 FileStoreCore.base 走 FileStoreBase 裸原语（ADR 例外条款）。
  *
- * 承载：readJson/readJsonl（mtime 校验读穿缓存 + 命中克隆）、writeJson/appendJsonl/
+ * 承载：readJson/readJsonl（mtime/size/ino 指纹校验读穿缓存 + 命中克隆）、writeJson/appendJsonl/
  * writeJsonl（委托 base 原子写 + 写后失效）、readdirCached/readdir（目录读穿缓存，
- * #321；自 file-store-messages-core.ts 迁入——它本是通用件，被 entities/seq/docs/
- * messages 四域共用）。WorkUnit 索引读口 readIndexForQuery 随域留在 file-store-workunit.ts。
+ * #321）。FileStore facade 与 API 各域 store 经同一 FileStoreCore 复用本类；
+ * WorkUnit 索引读口 readIndexForQuery 已随 WU 持久化移至 API。
  *
  * 缓存共享件（jsonCache/jsonlCache/dirCache/statMtimeMs/cacheSet/cloneCached/
  * invalidateFileKey）在 cache-primitives.ts 定义并 import 共用（口径注释见该文件）。
@@ -17,7 +17,7 @@
 
 import fs from 'node:fs';
 import { isErrnoError, type FileStoreBase } from './file-store-base';
-import { dirCache, jsonCache, jsonlCache, cacheSet, statMtimeMs, cloneCached, invalidateFileKey } from './cache-primitives';
+import { dirCache, jsonCache, jsonlCache, cacheSet, statCacheStamp, sameCacheStamp, cloneCached, invalidateFileKey } from './cache-primitives';
 import { readMetricsBegin, emitReadMetric } from '../read-metrics';
 
 // ─── CachedFileIo 类 ───
@@ -29,20 +29,20 @@ export class CachedFileIo {
     this.base = base;
   }
 
-  /** 读取 JSON 文件（mtime 校验读穿缓存）；不存在或损坏返回 null；命中返回结构克隆 */
+  /** 读取 JSON 文件（mtime/size/ino 指纹校验读穿缓存）；不存在或损坏返回 null；命中返回结构克隆 */
   public async readJson<T>(filePath: string): Promise<T | null> {
     await this.base.repairFilePermissions(filePath);
     const t = readMetricsBegin();
     const t0 = t?.() ?? 0;
-    const mtimeMs = await statMtimeMs(filePath);
+    const stamp = await statCacheStamp(filePath);
     const t1 = t?.() ?? 0;
-    if (mtimeMs === null) {
+    if (stamp === null) {
       jsonCache.delete(filePath);
       if (t) emitReadMetric({ file: filePath, op: 'readJson', cacheHit: false, statMs: t1 - t0, readParseMs: 0, cloneMs: 0 });
       return null;
     }
     const hit = jsonCache.get(filePath);
-    if (hit && hit.mtimeMs === mtimeMs) {
+    if (hit && sameCacheStamp(hit, stamp)) {
       const cached = cloneCached(hit.value) as T | null;
       if (t) emitReadMetric({ file: filePath, op: 'readJson', cacheHit: true, statMs: t1 - t0, readParseMs: 0, cloneMs: t() - t1 });
       return cached;
@@ -60,7 +60,7 @@ export class CachedFileIo {
       value = null; // stat 与 readFile 之间被删 → 按缺失处理
     }
     const t2 = t?.() ?? 0;
-    cacheSet(jsonCache, filePath, { value, mtimeMs });
+    cacheSet(jsonCache, filePath, { value, ...stamp });
     const cloned = cloneCached(value) as T | null;
     if (t) emitReadMetric({ file: filePath, op: 'readJson', cacheHit: false, statMs: t1 - t0, readParseMs: t2 - t1, cloneMs: t() - t2 });
     return cloned;
@@ -90,20 +90,20 @@ export class CachedFileIo {
     invalidateFileKey(filePath);
   }
 
-  /** 读取全部 JSONL 行（mtime 校验读穿缓存；跳过解析失败的行）；命中返回结构克隆 */
+  /** 读取全部 JSONL 行（mtime/size/ino 指纹校验读穿缓存；跳过解析失败的行）；命中返回结构克隆 */
   public async readJsonl<T>(filePath: string): Promise<T[]> {
     await this.base.repairFilePermissions(filePath);
     const t = readMetricsBegin();
     const t0 = t?.() ?? 0;
-    const mtimeMs = await statMtimeMs(filePath);
+    const stamp = await statCacheStamp(filePath);
     const t1 = t?.() ?? 0;
-    if (mtimeMs === null) {
+    if (stamp === null) {
       jsonlCache.delete(filePath);
       if (t) emitReadMetric({ file: filePath, op: 'readJsonl', cacheHit: false, statMs: t1 - t0, readParseMs: 0, cloneMs: 0 });
       return [];
     }
     const hit = jsonlCache.get(filePath);
-    if (hit && hit.mtimeMs === mtimeMs) {
+    if (hit && sameCacheStamp(hit, stamp)) {
       const cached = cloneCached(hit.value) as T[];
       if (t) emitReadMetric({ file: filePath, op: 'readJsonl', cacheHit: true, statMs: t1 - t0, readParseMs: 0, cloneMs: t() - t1 });
       return cached;
@@ -126,32 +126,32 @@ export class CachedFileIo {
       rows = []; // stat 与 readFile 之间被删 → 按空处理
     }
     const t2 = t?.() ?? 0;
-    cacheSet(jsonlCache, filePath, { value: rows, mtimeMs });
+    cacheSet(jsonlCache, filePath, { value: rows, ...stamp });
     const cloned = cloneCached(rows) as T[];
     if (t) emitReadMetric({ file: filePath, op: 'readJsonl', cacheHit: false, statMs: t1 - t0, readParseMs: t2 - t1, cloneMs: t() - t2 });
     return cloned;
   }
 
-  /** readdir（withFileTypes）读穿缓存：目录 mtime 校验，目录内容增删触发重读 */
+  /** readdir（withFileTypes）读穿缓存：目录 mtime/size/ino 指纹校验，目录内容增删触发重读 */
   public async readdirCached(dir: string): Promise<fs.Dirent[]> {
     const t = readMetricsBegin();
     const t0 = t?.() ?? 0;
-    const mtimeMs = await statMtimeMs(dir);
+    const stamp = await statCacheStamp(dir);
     const t1 = t?.() ?? 0;
-    if (mtimeMs === null) {
+    if (stamp === null) {
       dirCache.delete(dir);
       const fallback = await fs.promises.readdir(dir, { withFileTypes: true }); // 保留 ENOENT 抛错语义
       if (t) emitReadMetric({ file: dir, op: 'readdir', cacheHit: false, statMs: t1 - t0, readParseMs: t() - t1, cloneMs: 0 });
       return fallback;
     }
     const hit = dirCache.get(dir);
-    if (hit && hit.mtimeMs === mtimeMs) {
+    if (hit && sameCacheStamp(hit, stamp)) {
       if (t) emitReadMetric({ file: dir, op: 'readdir', cacheHit: true, statMs: t1 - t0, readParseMs: 0, cloneMs: 0 });
       return hit.value;
     }
     const entries = await fs.promises.readdir(dir, { withFileTypes: true });
     if (t) emitReadMetric({ file: dir, op: 'readdir', cacheHit: false, statMs: t1 - t0, readParseMs: t() - t1, cloneMs: 0 });
-    cacheSet(dirCache, dir, { value: entries, mtimeMs });
+    cacheSet(dirCache, dir, { value: entries, ...stamp });
     return entries;
   }
 

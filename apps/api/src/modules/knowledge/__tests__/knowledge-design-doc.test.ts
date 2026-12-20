@@ -11,9 +11,8 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import { execSync } from 'node:child_process';
 
-const { recordReferenceMock, scheduleSyncMock } = vi.hoisted(() => ({
+const { recordReferenceMock } = vi.hoisted(() => ({
   recordReferenceMock: vi.fn(),
-  scheduleSyncMock: vi.fn(),
 }));
 
 vi.mock('../knowledge-singletons.js', async () => {
@@ -33,7 +32,6 @@ vi.mock('../knowledge-singletons.js', async () => {
     sharedStore,
     sharedIngest: new KnowledgeIngest(sharedStore),
     sharedLifecycle: { recordReference: recordReferenceMock },
-    scheduleVectorDbSync: scheduleSyncMock,
   };
 });
 
@@ -54,7 +52,6 @@ describe('upsertKnowledge', () => {
   it('creates a design-doc entry on first write', async () => {
     const result = await upsertKnowledge({ scope: 'kdd-created', title: 'KDD created scope', content: CONTENT_V1, source: 'analyst' });
     expect(result.action).toBe('created');
-    expect(scheduleSyncMock).toHaveBeenCalled();
 
     const { sharedStore } = (globalThis as any).__kddTest;
     const saved = sharedStore.list({ tags: ['design-doc'] }).find((e: any) => e.tags?.includes('kdd-created'));
@@ -131,7 +128,6 @@ describe('upsertKnowledge', () => {
     const saved = sharedStore.get('kdd-update-entry');
     expect(saved?.content).toBe(contentV2);
     expect(saved?.maturity).toBe('verified');
-    expect(scheduleSyncMock).toHaveBeenCalled();
   });
 });
 

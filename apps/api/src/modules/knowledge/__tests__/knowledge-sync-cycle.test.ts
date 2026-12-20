@@ -34,7 +34,6 @@ vi.mock('../knowledge-singletons.js', async () => {
     sharedStore,
     sharedIngest: new KnowledgeIngest(sharedStore),
     sharedLifecycle: { recordReference: vi.fn() },
-    scheduleVectorDbSync: vi.fn(),
   };
 });
 

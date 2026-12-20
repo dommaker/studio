@@ -2,7 +2,7 @@
  * #281（决策 #249 §1 / #257 D7）：@文件引用词表服务。
  *
  * 候选集 = 「频道相关工程」（UX 划界，非安全边界；安全边界在 agent CLI 权限层）：
- *   频道默认工程（#272：defaultPath=本地 repo 优先；legacy defaultWorkspaceId → workspaceRoot 保留）
+ *   频道默认工程（#272：defaultPath=本地 repo）
  *   ∪ 本频道 REQ 挂接 PMO 的全部工程（Requirement.channelId → projectId → PMO
  *     的 gitRepo + deliveries[].gitRepo，多腿全收）
  *   ∪ 杂务 PMO 工程（isChore + channelId）
@@ -22,13 +22,14 @@
  * requirements/channel-req-pmo.ts（channels 是 requirements 下游，派生查询须落在
  * requirements 可达位置），此处 re-export 保持既有引用面不变。
  */
+import { channelPmoProjectReadPort } from './pmo-project-read-port.js';
 import { execFile } from 'node:child_process';
 import { FileStore, stripTrailingSlashes } from '@dommaker/studio-shared';
-// P2-c 拆环：projectService 转闭包内动态 import（channels→pmo 静态边清零）
-import { resolveWorkspaceRoot as defaultResolveWorkspaceRoot } from '../workspaces/index.js';
 import { listChannelReqPmoProjects, type ChannelReqPmoLink, type ProjectLike } from '../requirements/index.js';
-import { getStore } from '../../core/store.js';
+import { workUnitSnapshotReader } from '../workunit/index.js';
+import { getChannelConfigStore, getStore } from '../../core/store.js';
 import { logger } from '@dommaker/studio-shared/node';
+import type { ChannelConfigStore } from './persistence.js';
 import { withExecutionRepo } from '../../utils/execution-repo-policy.js';
 
 export { listChannelReqPmoProjects };
@@ -49,12 +50,11 @@ export interface FileRefDrop extends FileRef {
 
 export interface FileRefVocabularyDeps {
   fileStore?: FileStore;
+  configStore?: ChannelConfigStore;
   /** 默认 projectService.get（读取时合成单腿） */
   getProject?: (projectId: string) => Promise<ProjectLike | null>;
   /** 默认 projectService.findChoreProject（只查不建，热路径零副作用） */
   findChoreProject?: (channelId: string) => Promise<ProjectLike | null>;
-  /** 默认 workspaces/workspace-store 的 resolveWorkspaceRoot */
-  resolveWorkspaceRoot?: (workspaceId: string) => Promise<string | null>;
   /** 词表来源（默认 git ls-files）；测试注入 */
   listFiles?: (repo: string) => Promise<string[]>;
   /** 词表缓存 TTL（默认 60_000ms） */
@@ -86,7 +86,7 @@ export function reposOfProject(project: ProjectLike | null): string[] {
 const vocabCache = new Map<string, { files: string[]; at: number }>();
 
 // ─── 候选集内存缓存（进程级；channelId 为键；B7，2026-09-16 channel 性能审计） ───
-// computeCandidateRepos 每请求要读频道记录 + REQ 列表 + getIndex 全量快照并逐条
+// computeCandidateRepos 每请求要读频道记录 + REQ 列表 + WU reader 快照并逐条
 // JSON.parse WU metadata——发消息路径（validateFileRefs）与词表端点都会触发。
 // 候选集由频道配置/REQ 挂接/WU 归属派生，短 TTL（默认 10s）内容忍秒级滞后。
 
@@ -158,21 +158,17 @@ async function computeCandidateReposFresh(
   deps: FileRefVocabularyDeps = {},
 ): Promise<string[]> {
   const fileStore = deps.fileStore ?? getStore();
-  const getProject = deps.getProject ?? (async (id: string) => (await import('../pmo/index.js')).projectService.get(id));
-  const findChoreProject = deps.findChoreProject ?? (async (id: string) => (await import('../pmo/index.js')).projectService.findChoreProject(id));
-  const resolveRoot = deps.resolveWorkspaceRoot ?? defaultResolveWorkspaceRoot;
+  const configStore = deps.configStore ?? getChannelConfigStore();
+  const getProject = deps.getProject ?? channelPmoProjectReadPort().get;
+  const findChoreProject = deps.findChoreProject ?? channelPmoProjectReadPort().findChoreProject;
 
-  // 基础序：默认工程（#272：defaultPath=本地 repo 优先，defaultWorkspaceId 执行机器根保留）→ REQ 挂接 PMO（含多腿）→ 杂务 PMO
+  // 基础序：默认工程（defaultPath）→ REQ 挂接 PMO（含多腿）→ 杂务 PMO
   const base: string[] = [];
   try {
-    const channel = await fileStore.getChannel(channelId);
+    const channel = await configStore.get(channelId);
     if (channel?.defaultPath) base.push(channel.defaultPath);
-    if (channel?.defaultWorkspaceId) {
-      const root = await resolveRoot(channel.defaultWorkspaceId);
-      if (root) base.push(root);
-    }
   } catch (err) {
-    logger.warn('[FileRefVocabulary] Channel default workspace resolution failed, skipped', {
+    logger.warn('[FileRefVocabulary] Channel default path resolution failed, skipped', {
       channelId, error: String(err),
     });
   }
@@ -203,8 +199,8 @@ async function computeCandidateReposFresh(
   // 最近使用优先：频道内 WU 的 metadata.workspaceRoot，按 updatedAt 新→旧；
   // 仅重排已在候选集内的工程（最近使用是排序信号，不扩张候选集）
   try {
-    // B2：channelId 过滤下推 getIndex（同 suggestions 口径）
-    const index = await fileStore.getIndex({ channelId });
+    // B2：channelId 过滤下推 WU snapshot reader（同 suggestions 口径）
+    const index = await (await workUnitSnapshotReader()).list({ channelId });
     const recentKeys: string[] = [];
     const recentSeen = new Set<string>();
     const channelWus = index

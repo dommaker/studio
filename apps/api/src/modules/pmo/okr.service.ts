@@ -204,23 +204,21 @@ export class OKRService {
     if (!doc) throw new Error('OKR not found');
 
     const parsed = this.parseOKRMeta(doc.meta);
-    // Execution/_count.Execution 为 Prisma 时代遗留键名（契约形状不变）；
-    // 内容改由 pmo 自身项目存储供应（最近 10 个关联项目 + 关联项目总数）
+    // 关联项目由 pmo 自身项目存储供应；列表保留最近 10 个，计数不受截断影响。
     const linkedProjects = await projectService.listByOkrId(id);
-    const recentExecs = linkedProjects
+    const recentProjects = linkedProjects
       .slice(0, 10)
       .map(p => ({
         id: p.id,
         status: p.status,
-        startTime: p.startedAt ?? undefined,
-        endTime: p.completedAt ?? undefined,
+        startedAt: p.startedAt ?? undefined,
+        completedAt: p.completedAt ?? undefined,
       }));
 
     return {
       ...this.mutationWire(doc.meta, parsed),
-      Company: null,
-      Execution: recentExecs,
-      _count: { Execution: linkedProjects.length },
+      linkedProjects: recentProjects,
+      projectCount: linkedProjects.length,
     };
   }
 

@@ -11,6 +11,7 @@
 | 导出 | 文件 | 说明 |
 | --- | --- | --- |
 | index.ts | 模块公共出口（barrel） | P2-c 立界：跨模块唯一合法 import 面（实际消费反推生成）；深路径 import 由 eslint `local/no-deep-module-import` 拦截 |
+| `registerRoleMemoryTokenBudgetPort` / `RoleMemoryTokenBudgetPort` | `token-budget-port.ts` | M4 T4 caller-owned 每日 token 预算出口缝：覆盖 guardEnabled/resolveDailyBudget/getDailyUsage 三函数；bootstrap 装配期注入 agent-loop daily-token-budget，未注册 fail-open 按守卫关闭处理；isBudgetExhausted 原动态 import 退役，role-memory 不再触达 agent-loop |
 | `RoleMemoryStore` / `roleMemoryStore` | `role-memory.ts` | 存储服务类 + 模块单例 |
 | `readIndex` / `readTopic` | `role-memory.ts` | 全量浏览索引/topic；不存在返回 `''`/`null`；archive 原文仍可恢复 |
 | `readApplicableIndex` | `role-memory.ts` | #718 自动注入索引：learning scope 匹配且 active、未 superseded；legacy 未知 scope 暂停注入 |
@@ -26,7 +27,7 @@
 | `roleMemoryDir` / `sanitizeRoleId` / `sanitizeTopicSlug` | `role-memory.ts` | 路径函数 + 路径穿越防护 |
 | `MemoryProposalStore` / `submitMemoryProposal` / `repostMemoryProposal` | `review-adapter.ts` | review-proposal 正本 adapter（#353）：per-role draft.jsonl 存取 + 聚合 memory_proposal 卡；#716 起蒸馏恢复可重发 card-failed 原卡，不重复写草稿 |
 | `registerMemoryReviewAdapter` | `review-adapter.ts` | 注册 kind='memory' adapter（onApprove→promote / onReject→demote）；initWuCompletionExtraction 装配 + submit 自助注册 |
-| `WuCompletionExtractor` / `initWuCompletionExtraction` | `completion-extraction.ts` | WU 收尾提取钩子 + 单例工厂；`recoverPending()` 启动续扫 done WU 的未消费 watermark |
+| `WuCompletionExtractor` / `initWuCompletionExtraction` | `completion-extraction.ts` | WU 收尾提取钩子 + 单例工厂；`recoverPending()` 启动续扫 done WU 的未消费 watermark；M4 起 `memoryExtractedAt` 成功哨兵经 WorkUnit `DerivationLedger.markMemoryExtracted` 命名命令落档 |
 | `buildTranscriptText` / `normalizeDraftInput` | `completion-extraction.ts` | 纯函数：transcript 拼接 / appendDraft 入参转换 |
 
 ### 设计约束
@@ -42,10 +43,11 @@
 - #404：模块内裸 fs 读清零——索引/topic 正文走 FileStore 读穿 seam（`readDoc`/mdCache，mtime 校验），目录清单走 `store.readdir`（dirCache）；命中返回结构克隆（#343 语义基线）。P2-e：topic 正文写也收口 `writeDoc` seam（写后失效缓存）；仅存裸 fs 写 = `rebuildIndex` 的 MEMORY.md 索引——无 frontmatter，`writeDoc` 会强加空 fence 改变形态，保留并在 rebuildIndex 注释注明。
 - `appendDraft` 写盘失败抛出，调用方 fire-and-forget 兜底。
 - **完成提取冷启动（SEC-04 回归根因，2026-10-26）**：AC1 超时不是 FileStore 数据隔离问题，而是 budget/agents barrel 串行动态首载叠加。生产加载顺序不为此改变；仅 `completion-extraction.test.ts` 在 `beforeAll` 预载真实依赖，消除测试环境冷启动，既有 3s 窗口和全部 AC 断言不变。
+- **#770 Agent 身份读取**：completion-extraction 与 usage-scan 的 assignee→role 解析改走 Agents `AgentProfileReadPort`/`AgentStateReadPort`；仍严格 profile 先、state 后，state 读取失败回退 null，旧 FileStore 不再承担这两处 Profile/State 调用。
 
 ### 依赖关系
 
-**上游**: `@dommaker/studio-shared`（FileStore appendJsonl/readJsonl、frontmatter 解析、log-path isTestEnv/testTmpRoot）、`studio-dir`（studioPath）。
+**上游**: `@dommaker/studio-shared`（FileStore appendJsonl/readJsonl、frontmatter 解析、log-path isTestEnv/testTmpRoot）、`studio-dir`（studioPath）、`modules/workunit`（#771 起 WU 快照/current 经 `workUnitSnapshotReader().list/listCurrent`）。
 
 **下游**: WU 收尾提取（auto/manual 草稿均带最终 LearningMetadata）、角色记忆适用索引注入（readApplicableIndex）、真实使用扫描（recordUsage）、人审提案审批（review-proposal kind='memory' → maintenance promote/demote）、蒸馏产物落地（distill-landings 调 submitMemoryProposal 带 sourceRefs）、bootstrap 启动恢复 maintenance 与 usage watermark。
 - **契约驱动迁移（2026-10 批次 7/8）结论**：本模块无自有 HTTP 面——专有端点已随 #353 退役，人审走 /review-proposals kind='memory' 通用端点（批次 4 已迁）。

@@ -1,6 +1,6 @@
 /**
  * harness 域契约（批次 6/7）——正本以 apps/api/src/modules/harness/
- * 八个子路由（traces/constraints/knowledge/sessions/agents/diagnostics/dashboard）
+ * 六个子路由（traces/constraints/knowledge/sessions/diagnostics/dashboard）
  * 实测 wire 为准。实体 schema 与 harness 类型（经 studio-shared entity-types
  * 纯类型中转，零运行时依赖）import type 同源 + 编译期锚定（#685）；
  * ConstraintResult 系与 harness 内存型有意不同构，schema 即正本。
@@ -11,27 +11,23 @@
  *   POST /constraints/:id/rollback | POST /constraints/propose-upgrade     约束生命周期（T-002）
  *   POST /check-constraints                                               M2 质量门（#641 证据标志剥离）
  *   POST /knowledge/query | GET|POST /knowledge | GET|DELETE /knowledge/:id | POST /knowledge/lint
- *   POST /estimate-tokens | POST /sessions | POST /sessions/:id/events
- *   GET  /sessions/:id | POST /sessions/:id/checkpoint
- *   POST /agents | POST /agents/:id/start|complete|fail | GET /agents | GET /agents/:id
+ *   POST /estimate-tokens
  *   POST /classify | POST /failures
  *   GET  /health
  *
  * wire 形状（defineRoute 统一壳后）：
  * - 裸对象/平铺 → `{ data: T }`（POST /traces { recorded }、GET /analysis 五键、
  *   estimate-tokens { tokens, method }、POST /knowledge { saved, id }、
- *   DELETE /knowledge/:id { deleted }、POST /sessions/:id/events { recorded }、GET /health）
- * - 原 `{ data: X }` 单键壳（constraints/:id、knowledge/:id、sessions 三端点、agents 写端点、
- *   classify、failures、stats）形状不变
+ *   DELETE /knowledge/:id { deleted }、GET /health）
+ * - 原 `{ data: X }` 单键壳（constraints/:id、knowledge/:id、classify、failures、stats）形状不变
  * - 原 `{ data: [...], total }` 列表壳内层 data 键改名词键进壳（避免 data.data 双包）：
  *   traces→`{ data: { traces, total } }`、analysis/anomalies→`{ data: { anomalies, total, skippedLines } }`、
  *   constraints→`{ data: { constraints, total } }`、retired→`{ data: { retired, total } }`、
- *   knowledge list→`{ data: { entries, total } }`、knowledge/lint→`{ data: { issues, total } }`、
- *   agents list→`{ data: { agents, total } }`（均无消费方；total 保留）
+ *   knowledge list→`{ data: { entries, total } }`、knowledge/lint→`{ data: { issues, total } }`（total 保留）
  * - constraints/stats `{ data: { total, byKind, bySeverity } }` → 内层 data 剥掉直进壳（形状不变）
  * - propose-upgrade `{ success, data }` success 标志退役 → `{ data: { proposalId, posted } }`
  * - rollback `{ data, rolledBack }` 兄弟键收进 data → `{ data: { restored, rolledBack } }`
- * - check-constraints 兄弟标注键（strippedEvidenceFlags/violationPartialView）收进 data 内
+ * - check-constraints 的 strippedEvidenceFlags 标注收进 data 内（#748 删除 violationPartialView）
  * - 错误统一 `{ error: { code, message } }`：503 Harness not available（code SERVICE_UNAVAILABLE）/
  *   404 / 400 必填（收 zod，文案变 zod 格式）；500 message 由固定串变为实际错误消息；
  *   GET /health 503 的 `status: 'unknown'` 兄弟键退役
@@ -39,7 +35,6 @@
 
 import { z } from 'zod';
 import type {
-  AgentState,
   ExecutionTrace,
   KnowledgeEntry,
   RetiredConstraintEntry,
@@ -62,12 +57,45 @@ export const constraintResultItemSchema = z.object({
 /**
  * harness ConstraintCheckResult（checkConstraints 结果）——
  * 元素同上有意不同构（checkedAt: Date→ISO 串），schema 即正本。
+ *
+ * RunFacts 双模型（harness 五轴事实评估 studio 采用，2026-12）：旧键
+ * passed/errors/warnings/warningCount 保留，新增 schemaVersion/facts/结构化
+ * incomplete（全 optional 向后兼容旧响应；studio 接线层在 harness ≥6 直采报告、
+ * <6 legacy 归一化两种路径下均产出）。双模型一致性底线：incomplete 非空
+ * ⇒ passed=false；unknown 绝不投影成 satisfied:true（§8.6 反假绿）。
  */
 export const constraintCheckResultSchema = z.object({
   passed: z.boolean(),
   errors: z.array(constraintResultItemSchema),
   warnings: z.array(constraintResultItemSchema),
   warningCount: z.number(),
+  /** 五轴事实模型版本（schemaVersion 2 = RunFactReport 语义） */
+  schemaVersion: z.literal(2).optional(),
+  runId: z.string().optional(),
+  source: z.enum(['cli', 'http', 'mcp', 'library']).optional(),
+  policyHash: z.string().optional(),
+  /** 工具/配置是否无故障（对象违规/未评估不改变此值） */
+  executionSuccessful: z.boolean().optional(),
+  /** required 项是否全部完成可判定的评估（false ⇒ 消费方不得外推放行） */
+  evaluationComplete: z.boolean().optional(),
+  /** 逐项五轴检查事实（execution/finding/severity/reasonCode/evidence） */
+  facts: z.array(z.object({
+    ruleId: z.string(),
+    required: z.boolean(),
+    execution: z.enum(['not_run', 'completed', 'failed']),
+    finding: z.enum(['pass', 'fail', 'not_applicable', 'unknown']).optional(),
+    severity: z.enum(['error', 'warning', 'info']).optional(),
+    reasonCode: z.string().optional(),
+    evidence: z.array(z.string()),
+  }).passthrough()).optional(),
+  /** required 项未完成/无法判定的结构化清单（非空 ⇒ passed=false） */
+  incomplete: z.array(z.object({
+    ruleId: z.string(),
+    required: z.boolean(),
+    reasonCode: z.string(),
+    message: z.string(),
+    execution: z.enum(['not_run', 'completed', 'failed']),
+  }).passthrough()).optional(),
 }).passthrough();
 
 /** 生效约束条目（getEffectiveConstraints 投影；harness 3.0.0 起 Constraint.kind 出清，投影无该字段） */
@@ -105,15 +133,6 @@ export const harnessKnowledgeEntrySchema = z.object({
 const _assertKnowledgeEntry: KnowledgeEntry extends Pick<
   z.infer<typeof harnessKnowledgeEntrySchema>,
   'id' | 'title' | 'content'
-> ? true : never = true;
-
-/** AgentLifecycle 状态条目（= harness AgentState，下方编译期锚定；schema 只锚 id 一键，其余 passthrough） */
-export const harnessAgentStateSchema = z.object({
-  id: z.string(),
-}).passthrough();
-const _assertAgentState: AgentState extends Pick<
-  z.infer<typeof harnessAgentStateSchema>,
-  'id'
 > ? true : never = true;
 
 // ── traces ──
@@ -174,7 +193,7 @@ export type TraceAnomaliesResult = z.infer<typeof traceAnomaliesResultSchema>;
 
 export const constraintIdParamsSchema = z.object({ id: z.string().min(1) });
 
-/** 通用 /:id params（knowledge/sessions/agents 子路由共用） */
+/** 通用 /:id params（knowledge 子路由使用） */
 export const harnessIdParamsSchema = z.object({ id: z.string().min(1) });
 
 /** GET /constraints 响应 data */
@@ -242,17 +261,10 @@ export const checkConstraintsBodySchema = z.object({
 });
 export type CheckConstraintsBody = z.infer<typeof checkConstraintsBodySchema>;
 
-/** 违规部分视图标注（harness 1.15.0 block 模式适配，sanitize-context.ts VIOLATION_PARTIAL_VIEW） */
-export const violationPartialViewSchema = z.object({
-  truncated: z.boolean(),
-  reason: z.string(),
-});
-
-/** POST /check-constraints 响应 data（兄弟标注键收进 data 内） */
+/** POST /check-constraints 响应 data（证据标注收进 data 内） */
 export const checkConstraintsResultSchema = constraintCheckResultSchema.extend({
   /** #641：请求体自报被剥离的证据标志名（无剥离 → 不带该键） */
   strippedEvidenceFlags: z.array(z.string()).optional(),
-  violationPartialView: violationPartialViewSchema.optional(),
 });
 export type CheckConstraintsResult = z.infer<typeof checkConstraintsResultSchema>;
 
@@ -313,50 +325,6 @@ export const estimateTokensResultSchema = z.object({
 });
 export type EstimateTokensResult = z.infer<typeof estimateTokensResultSchema>;
 
-export const sessionCreateBodySchema = z.object({
-  id: z.string().min(1),
-});
-export type SessionCreateBody = z.infer<typeof sessionCreateBodySchema>;
-
-export const sessionCreateResultSchema = z.object({
-  id: z.string(),
-  created: z.boolean(),
-});
-export type SessionCreateResult = z.infer<typeof sessionCreateResultSchema>;
-
-/** event 必填（JSON body 无 undefined，缺键即 refine 失败） */
-export const sessionEventBodySchema = z.object({
-  event: z.unknown().refine((v) => v !== undefined, { message: 'event is required' }),
-});
-export type SessionEventBody = z.infer<typeof sessionEventBodySchema>;
-
-// ── agents（T-014）──
-
-export const harnessAgentRegisterBodySchema = z.object({
-  id: z.string().min(1),
-  type: z.string().optional(),
-  name: z.string().optional(),
-  capabilities: z.array(z.string()).optional(),
-  config: z.record(z.string(), z.unknown()).optional(),
-});
-export type HarnessAgentRegisterBody = z.infer<typeof harnessAgentRegisterBodySchema>;
-
-export const harnessAgentFailBodySchema = z.object({
-  error: z.string().optional(),
-});
-export type HarnessAgentFailBody = z.infer<typeof harnessAgentFailBodySchema>;
-
-export const harnessAgentCompleteBodySchema = z.object({
-  metadata: z.unknown().optional(),
-});
-export type HarnessAgentCompleteBody = z.infer<typeof harnessAgentCompleteBodySchema>;
-
-export const harnessAgentListResultSchema = z.object({
-  agents: z.array(harnessAgentStateSchema),
-  total: z.number(),
-});
-export type HarnessAgentListResult = z.infer<typeof harnessAgentListResultSchema>;
-
 // ── diagnostics（T-016）──
 
 export const classifyBodySchema = z.object({
@@ -407,12 +375,6 @@ export const harnessKnowledgeSaveResponseSchema = dataBodySchema(z.object({
 export const harnessKnowledgeDeleteResponseSchema = dataBodySchema(z.object({ deleted: z.boolean() }));
 export const harnessKnowledgeLintResponseSchema = dataBodySchema(harnessKnowledgeLintResultSchema);
 export const estimateTokensResponseSchema = dataBodySchema(estimateTokensResultSchema);
-export const sessionCreateResponseSchema = dataBodySchema(sessionCreateResultSchema);
-export const sessionEventResponseSchema = dataBodySchema(z.object({ recorded: z.boolean() }));
-export const sessionGetResponseSchema = dataBodySchema(z.record(z.string(), z.unknown()));
-export const sessionCheckpointResponseSchema = dataBodySchema(z.record(z.string(), z.unknown()));
-export const harnessAgentStateResponseSchema = dataBodySchema(harnessAgentStateSchema);
-export const harnessAgentListResponseSchema = dataBodySchema(harnessAgentListResultSchema);
 export const classifyResponseSchema = dataBodySchema(z.record(z.string(), z.unknown()));
 export const failureRecordResponseSchema = dataBodySchema(z.record(z.string(), z.unknown()));
 export const harnessHealthResponseSchema = dataBodySchema(harnessHealthResultSchema);

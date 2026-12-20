@@ -5,3 +5,5 @@
  * 公共面 = 提升时实际被模块外消费的符号；新增跨模块消费时在此补导出。
  */
 export { getExtractFromTextSystemPrompt, getKnowledgeCurator } from './knowledge-curator.service.js';
+export { registerKnowledgeCuratorStorePort } from './knowledge-store-port.js';
+export type { CuratorMaintenanceStorePort } from './knowledge-store-port.js';

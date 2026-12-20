@@ -1,16 +1,16 @@
 {
   "version": 1,
   "meta": {
-    "commit": "25255f53",
-    "node": "v22.22.0",
-    "date": "2026-11-03",
+    "commit": "2c3e8ad4",
+    "node": "v24.14.0",
+    "date": "2026-12-17",
     "seed": 0,
     "runs": 20,
     "repeats": 3,
-    "note": "PERF-07 持久化架构重锚。基础 HEAD=25255f53；数据来自 2026-11-03 完整默认 pnpm perf:gate 同次 legacy 报告，每端点 60 样本（20×3），SSE 10 轮，不使用更快单次或 cherry-pick。参考环境：Linux 本机回环隔离空区，4 vCPU / 3.7 GiB RAM / 8 GiB swap，Node v22.22.0；测量开始时 MemAvailable 约 1.1 GiB。相对门仍为中心化 20%+5ms 配置，绝对预算、端点集合和 max 诊断不变。"
+    "note": "M1–M6 持久化架构重锚（greenfield 反方评审剩余改造）。基础 HEAD=2c3e8ad4，数据来自 2026-12-17 完整默认 pnpm perf:gate 同次 legacy 报告 /tmp/studio-perf-gate-legacy-1797441893039-349523.json，每端点 60 样本（20×3），SSE 10 轮，coldStart 3 轮，不使用更快单次或 cherry-pick。旧值来自 commit 25255f53（PERF-07 重锚）。新值包含已处理 activity 追加历史 + state 提交、outbox 至少一次投递/ack、Assignment/Attempt 热数据、merge Effect/Receipt 和派生摘要索引的崩溃恢复成本；锁 owner 写入改为不 fsync（线索非提交点）。参考环境：Ubuntu 24.04 Linux x86_64，4 vCPU / 3.7 GiB RAM / 8 GiB swap，Node v24.14.0；测量开始时 MemAvailable 约 1.9 GiB，loadAvg 约 1.5。相对门仍为中心化 20%+5ms 配置，绝对预算、端点集合、max/SSE/cold-start 诊断不变。"
   },
   "coldStart": {
-    "runs": [3890, 1639, 2154]
+    "runs": [3448, 1465, 1465]
   },
   "endpoints": [
     {
@@ -18,92 +18,94 @@
       "method": "GET",
       "path": "/api/v1/health",
       "statusCounts": { "200": 60 },
-      "p50": 7,
-      "p95": 10.5,
-      "max": 19.7
+      "p50": 3.6,
+      "p95": 5,
+      "max": 13
     },
     {
       "name": "channels 列表",
       "method": "GET",
       "path": "/api/v1/channels",
       "statusCounts": { "200": 60 },
-      "p50": 1.1,
-      "p95": 2.5,
-      "max": 3.7
+      "p50": 0.7,
+      "p95": 0.8,
+      "max": 1
     },
     {
       "name": "workunits 列表",
       "method": "GET",
       "path": "/api/v1/workunits",
       "statusCounts": { "200": 60 },
-      "p50": 1.4,
-      "p95": 3.5,
-      "max": 6.7
+      "p50": 0.7,
+      "p95": 0.9,
+      "max": 1
     },
     {
       "name": "pmo 项目列表",
       "method": "GET",
       "path": "/api/v1/pmo/project",
       "statusCounts": { "200": 60 },
-      "p50": 1.8,
-      "p95": 3.7,
-      "max": 4.3
+      "p50": 1,
+      "p95": 1.4,
+      "max": 2.1
     },
     {
       "name": "skills 列表",
       "method": "GET",
       "path": "/api/v1/skills",
       "statusCounts": { "200": 60 },
-      "p50": 1.5,
-      "p95": 3.9,
-      "max": 9.4
+      "p50": 0.8,
+      "p95": 1.2,
+      "max": 1.6
     },
     {
       "name": "monitoring 汇总",
       "method": "GET",
       "path": "/api/v1/monitoring/stats",
       "statusCounts": { "200": 60 },
-      "p50": 2.5,
-      "p95": 10.5,
-      "max": 12.1
+      "p50": 1.2,
+      "p95": 1.5,
+      "max": 1.9
     },
     {
       "name": "notifications",
       "method": "GET",
       "path": "/api/v1/notifications",
       "statusCounts": { "200": 60 },
-      "p50": 8.1,
-      "p95": 12.9,
-      "max": 18
+      "p50": 1.8,
+      "p95": 2.4,
+      "max": 2.9
     },
     {
       "name": "workunits create",
       "method": "POST",
       "path": "/api/v1/workunits",
-      "statusCounts": { "201": 60 },
-      "p50": 15.7,
-      "p95": 31,
-      "max": 139.3
+      "statusCounts": {
+        "201": 60
+      },
+      "p50": 25.1,
+      "p95": 34.6,
+      "max": 47.2
     },
     {
       "name": "workunits update",
       "method": "PUT",
       "path": "/api/v1/workunits/:id",
       "statusCounts": { "200": 60 },
-      "p50": 16.1,
-      "p95": 21.9,
-      "max": 39.9
+      "p50": 11.5,
+      "p95": 14.7,
+      "max": 18.2
     }
   ],
   "sse": {
     "rounds": 10,
     "postToSse": {
-      "p50": 0.4,
-      "p95": 0.6
+      "p50": 0.5,
+      "p95": 0.5
     },
     "endToEnd": {
-      "p50": 21.4,
-      "p95": 36.5
+      "p50": 25.3,
+      "p95": 30.7
     }
   }
 }

@@ -39,15 +39,12 @@ export const channelMessageSentPayloadSchema = z.object({
 export type ChannelMessageSentPayload = z.infer<typeof channelMessageSentPayloadSchema>;
 
 /**
- * channel.message_updated：messageId + 全量 message 必有（#311 起三发射点同口径）；
- * content/meta/workUnitId 为 additive 增量字段，按发射点缺省（合并后全量真值读 message）。
+ * channel.message_updated：{ channelId, messageId, message }（#742 起三发射点同口径）；
+ * 全量 message 为落库真值，不再重复携带顶层 content/meta/workUnitId。
  */
 export const channelMessageUpdatedPayloadSchema = z.object({
   channelId: z.string(),
   messageId: z.string(),
-  content: z.string().optional(),
-  meta: z.record(z.string(), z.unknown()).optional(),
-  workUnitId: z.string().nullable().optional(),
   message: channelMessageSchema,
 });
 export type ChannelMessageUpdatedPayload = z.infer<typeof channelMessageUpdatedPayloadSchema>;

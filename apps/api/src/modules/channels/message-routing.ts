@@ -11,9 +11,11 @@
  * 决策 11: 路由层不认识 skill——`+skill名` token 保留在 scope 原文，
  * 由 agent-loop step 时经 parseSkillHintsFromScope 解析（skill-selector.ts）。
  */
-import { FileStore, WorkUnitMetadataRepository, type ChannelData, type MandatePrincipal } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
+import type { ChannelData } from './persistence-types.js';
+import type { ChannelConfigStore } from './persistence.js';
 import { getChannelMessageService, type MessageMeta, type MessageRecord } from './channel-message.service.js';
-import { WorkUnitService, TraceLink, WaitingGate } from '../workunit/index.js';
+import { WorkUnitService, TraceLink, WaitingGate, type MandatePrincipal } from '../workunit/index.js';
 import { resumeWaitingWorkUnit } from '../workunit/index.js';
 import { resolveMergeTarget } from './merge-target.js';
 import { detectMention } from './mention-match.js';
@@ -26,7 +28,7 @@ import {
 } from './file-ref-vocabulary.js';
 import { writeStudioEvent } from '@dommaker/studio-shared';
 import { recordAgentDecision } from '../audit-logs/index.js';
-import { getStore } from '../../core/store.js';
+import { getChannelConfigStore, getChannelMessageStore, getStore } from '../../core/store.js';
 import { logger } from '@dommaker/studio-shared/node';
 
 /**
@@ -34,6 +36,7 @@ import { logger } from '@dommaker/studio-shared/node';
  */
 export interface DispatchContext {
   fs?: FileStore;
+  configStore?: ChannelConfigStore;
   reqId?: string | null;
   traceId?: string | null;
   /** 服务端认证主体；消息文本/meta 不参与 Mandate 身份判定。 */
@@ -75,8 +78,8 @@ export interface DispatchContext {
  * > 无归属：WU 照常创建但立即 NEED_INPUT 挂起（blocked + waitingForInput，
  * waitingReason='ownership'），并向频道发 Studio 系统消息问人；
  * 线程回复经 waiting-input 解析绑定工程后复活。
- * #481：显式 workspaceId 与频道 defaultWorkspaceId（默认执行机器）两级已退役，
- * WU 不再落机器指针（workspaceId 字段仅历史记录展示用，无执行语义）。
+ * #481：显式 workspaceId 与频道 defaultWorkspaceId（默认执行机器）两级已退役；
+ * #759/#760：两个 legacy 字段已删除，不再落库或公开。
  *
  * REQ 需求编号（vision §5.3）：@mention 派发时绑定需求 —
  * ctx.reqId 显式指定 > 消息文本 #REQ-XXXX token > 自动新建（best-effort）。
@@ -100,6 +103,7 @@ export async function routeMessage(
   ctx?: DispatchContext,
 ) {
   const resolvedFs = ctx?.fs ?? getStore();
+  const resolvedConfigStore = ctx?.configStore ?? getChannelConfigStore();
   // Use resolved FileStore for WorkUnitService (supports test injection)
   const wuService = new WorkUnitService(resolvedFs);
 
@@ -112,6 +116,7 @@ export async function routeMessage(
     try {
       const validation = await validateFileRefs(channelId, ctx.files, {
         fileStore: resolvedFs,
+        configStore: resolvedConfigStore,
         ...ctx.fileRefDeps,
       });
       if (validation.kept.length > 0) filesMeta = { files: validation.kept };
@@ -160,7 +165,7 @@ export async function routeMessage(
   // 刷新为本次请求 traceId（best-effort：失败仅缺本次关联，不阻断消息路由）
   const refreshWuTraceId = async (workUnitId: string) => {
     if (!ctx?.traceId) return;
-    await new TraceLink(new WorkUnitMetadataRepository(resolvedFs)).attach(workUnitId, ctx.traceId).catch(err =>
+    await new TraceLink().attach(workUnitId, ctx.traceId).catch(err =>
       logger.warn('[MessageRouting] Refresh WorkUnit traceId failed (non-blocking)', {
         workUnitId, traceId: ctx.traceId, error: String(err),
       })
@@ -170,7 +175,7 @@ export async function routeMessage(
   // Priority 1: Thread reply — inherit workUnitId from parent
   if (replyToId) {
     // #524 P1-1：父消息必在本频道（replyToId 来自本频道 UI），按频道直查不再全频道扇出
-    const found = await resolvedFs.getMessageById(replyToId, channelId);
+    const found = await getChannelMessageStore().getMessageById(replyToId, channelId);
     // #327：父消息不在热层（已归档 = getMessageById 热只读不可见；与「彻底不存在」不可区分）
     // → 引用降级放行：帖子成立、replyToId 保留（前端引用预览自然缺失）、
     // workUnitId 继承失效落 null、不触发挂起复活——不整帖抛错
@@ -230,7 +235,7 @@ export async function routeMessage(
       reqId: ctx?.reqId,
       traceId: ctx?.traceId,
       channel: ctx?.channel,
-    }, { fs: resolvedFs, wuService, filesMeta, requestedBy: ctx?.requestedBy, reportDroppedRefs });
+    }, { fs: resolvedFs, configStore: resolvedConfigStore, wuService, filesMeta, requestedBy: ctx?.requestedBy, reportDroppedRefs });
   }
 
   // Priority 3（#632，决策12 默认角色退役后）：无 @ 无 replyTo 消息归宿。
@@ -244,7 +249,7 @@ export async function routeMessage(
       traceId: ctx.traceId,
       channel: ctx.channel,
     }, {
-      fs: resolvedFs, wuService, filesMeta, requestedBy: ctx?.requestedBy, reportDroppedRefs,
+      fs: resolvedFs, configStore: resolvedConfigStore, wuService, filesMeta, requestedBy: ctx?.requestedBy, reportDroppedRefs,
     });
   }
 
@@ -275,7 +280,7 @@ export async function routeMessage(
         return false;
       });
       if (!consumed) {
-        await new WaitingGate(new WorkUnitMetadataRepository(resolvedFs)).apply(mergeTarget.id, {
+        await new WaitingGate().apply(mergeTarget.id, {
           kind: 'buffer-reply', replyText: content, traceId: ctx?.traceId,
         }).catch(err =>
           logger.warn('[MessageRouting] Append pendingReplies for merge target failed (non-blocking)', {

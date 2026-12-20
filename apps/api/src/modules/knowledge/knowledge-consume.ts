@@ -2,11 +2,10 @@
  * knowledge-consume — Consume 能力实现（read knowledge：inject context / search）
  *
  * 自 knowledge-service.ts 整块抽出（#669 刀3，纯代码移动不改行为）：
- * KnowledgeService.injectContext / semanticSearch / search 族（searchKeyword /
- * searchSemantic / searchHybrid）的实现体 + 注入/检索私有 helpers 与常量
+ * KnowledgeService.injectContext / keyword search 的实现体 + 注入/检索私有 helpers 与常量
  * （STOP_WORDS / TYPE_WEIGHT / extractKeywords / stripFormat / 注入闸门 /
  * INJECT_TOKEN_BUDGET / KNOWLEDGE_QUERY_GUIDANCE / injectPriority）。
- * 模块级函数（不占 KnowledgeService prototype 方法数，knowledge-service.test.ts 锁定 33），
+ * 模块级函数由 createKnowledgeService 接入同一组依赖，
  * 门面方法为薄封装；INJECT_TOKEN_BUDGET / KNOWLEDGE_QUERY_GUIDANCE 经门面 re-export
  * 保持既有导出面不变。
  */
@@ -20,18 +19,12 @@ import type {
   InjectContextResult,
   InjectOpts,
   SearchOpts,
-  SemanticSearchResult,
   SearchResult,
 } from './knowledge-types.js';
-import {
-  RAG_PROBE_TTL_MS,
-  probeMcpLocalRag,
-  execMcpLocalRagQuery,
-  resolveKnowledgeEntryId,
-  keywordHitsToSemantic,
-} from './knowledge-semantic-search.js';
 import { logger } from '@dommaker/studio-shared/node';
+import { UNIFIED_KNOWLEDGE_DIR } from './knowledge-singletons.js';
 import { collectSupersededIds, matchesKnowledgeScope, type KnowledgeScopeContext } from './learning-metadata.js';
+import type { UnifiedQuery } from './engine/unified-query.js';
 
 // ── Stop words for keyword extraction ──
 
@@ -55,55 +48,61 @@ const TYPE_WEIGHT: Record<string, number> = {
 /**
  * E2 检索主动性（断点 G）：知识上下文注入时附带的「何时查知识库」指引。
  * signal 档只注入索引，agent 需要知道何时、如何主动检索全文。
- * 入口 = worktree `.claude/settings.json` 里注册的 local-rag MCP server
- * （studio-agent worktree-resolver propagateHarnessConfig 写入；agent CLI 以
- * worktree 为 cwd 启动，自动加载该配置），工具名 `mcp__local-rag__query_documents`。
- * 体量实测 = 182 tokens（执法口径 estimateTokens(本段 + '\n\n')；内容 4 行），
- * 占注入红线 INJECT_TOKEN_BUDGET=927 约两成（19.6%）——有注入时必附加，但不是小额开销。
+ * 运行时知识事实源是 UNIFIED_KNOWLEDGE_DIR 下的 Markdown；Grep/Read 直读文件，
+ * 新写入条目无需等待任何后台索引。token 预算按真实渲染结果反推，见 prompt-composer 测试。
  */
 export const KNOWLEDGE_QUERY_GUIDANCE = [
   '## 何时查知识库',
+  `- 知识目录：\`${UNIFIED_KNOWLEDGE_DIR}\``,
   '- 遇到不熟悉的报错、同一问题反复失败、涉及用户偏好、或大改/重构之前：先查知识库再动手。',
-  '- 查询入口：MCP 工具 `mcp__local-rag__query_documents`（local-rag server），query 传关键词或问题描述。',
-  '- 有现成经验就复用，不要重复踩坑；查不到再自行解决。',
+  '- 用 Grep 搜索该目录（glob 设为 `*.md`）：精确技术符号原样搜索，中文关键词可直接搜索；多关键词可拆成多次搜索并交叉核对。',
+  '- 用 Read 读取 Grep 命中的 Markdown 全文；有现成经验就复用，不要重复踩坑。',
+  '- 无结果时缩短关键词或换词重试，再自行解决。',
+  '- 新写入的 Markdown 无需后台索引，立即可查。',
 ].join('\n');
 
-/** E2（断点 G）：mcp-local-rag 可用性探测缓存的实例侧持有形态（KnowledgeService 实例字段传入） */
-export interface RagProbeState {
-  cache: { available: boolean; checkedAt: number } | null;
+function injectionRecallFilter(scope?: KnowledgeScopeContext) {
+  return {
+    scope: scope ?? {},
+    excludeTags: ['low_quality'],
+    excludeSuperseded: true,
+  };
+}
+
+export async function queryInjectionCandidates(
+  query: UnifiedQuery,
+  agentType: string,
+  scope?: KnowledgeScopeContext,
+  signalLimit?: number,
+): Promise<{ rules: any[]; context: any[]; signals: any[] }> {
+  const recall = injectionRecallFilter(scope);
+  const rules = await query.queryEntries({
+    ...recall,
+    consumptionModes: ['rule'],
+    agentType: normalizeToStage(agentType),
+    status: 'published',
+  });
+  const context = await query.queryEntries({ ...recall, consumptionModes: ['context'], status: 'published' });
+  const signals = query.getIndexes({ ...recall, consumptionModes: ['signal'], limit: signalLimit });
+  return {
+    rules: filterInjectableRuleContextEntries(rules || []),
+    context: filterInjectableRuleContextEntries(context || []),
+    signals: filterInjectableSignalEntries(signals || []),
+  };
 }
 
 export async function injectContextImpl(deps: KnowledgeServiceDeps, agentType: string, opts?: InjectOpts): Promise<InjectContextResult> {
   const injectedIds: string[] = [];
-  // §10 依赖项：maxTokens 做实（此前 _opts 未生效，注入红线只有度量无运行时截断）。
+  // §10 依赖项：maxTokens 做实（此前 _opts 未生效，注入预算只有度量无运行时截断）。
   // 缺省回退 INJECT_TOKEN_BUDGET——#91 起 prompt 组装按分段软定额传入有效预算（knowledge 定额 + 池余量）。
   const maxTokens = opts?.maxTokens ?? INJECT_TOKEN_BUDGET;
 
-  // 1. rule — full content injection (constraints must be followed)
-  // R3: isInjectableMaturity — proposal(draft)/archived/deprecated 不注入
-  // ②（wireups）：来源凭证读生产字段 sourceReferences（复数，length>0），
-  // 此前误读单数 sourceReference → 生产恒 false，rule/context 两档恒空。
-  // #612：agentType（= wu.type，可能带 legacy 值 feature/bug/task）先经 normalizeToStage
-  // 归一化到阶段词表再过滤——applicableAgents 为阶段词表（决策 8 单一词表），
-  // 不归一化则 legacy WU 与阶段定向规则零交集，rule 段再度恒空。
-  const stageAgentType = normalizeToStage(agentType);
-  const recall = {
-    scope: opts?.scope ?? {},
-    excludeTags: ['low_quality'],
-    excludeSuperseded: true,
-  };
-  const rules = await deps.query.queryEntries({ ...recall, consumptionModes: ['rule'], agentType: stageAgentType, status: 'published' });
-  const filteredRules = (rules || []).filter((r: any) => hasSourceReferences(r) && !isRoleMemory(r) && r.status !== 'stale' && isInjectableMaturity(r.maturity));
+  // rule/context/signal 候选查询与资格过滤共用正本；signal 在生产注入中取前 5 条。
+  const recall = injectionRecallFilter(opts?.scope);
+  const { rules: filteredRules, context: filteredContext, signals: filteredSignals } =
+    await queryInjectionCandidates(deps.query, agentType, opts?.scope, 5);
 
-  // 2. context — full content injection (preferences + environment)
-  const context = await deps.query.queryEntries({ ...recall, consumptionModes: ['context'], status: 'published' });
-  const filteredContext = (context || []).filter((c: any) => hasSourceReferences(c) && !isRoleMemory(c) && c.status !== 'stale' && isInjectableMaturity(c.maturity));
-
-  // 3. signal — index injection (informational)
-  const signals = deps.query.getIndexes({ ...recall, consumptionModes: ['signal'], limit: 5 });
-  const filteredSignals = (signals || []).filter((s: any) => !isRoleMemory(s) && s.status !== 'stale' && isInjectableMaturity(s.maturity));
-
-  // ③（wireups）：注入红线（INJECT_TOKEN_BUDGET）执行 — 候选按注入优先级（成熟度 → 引用计数）排序，
+  // ③（wireups）：注入预算（INJECT_TOKEN_BUDGET）执行 — 候选按注入优先级（成熟度 → 引用计数）排序，
   // 逐个累加 estimateTokens（harness 尺子口径），超预算截断并记 knowledge:inject-trimmed 事件。
   interface Candidate { line: string; id: string }
   const toCandidates = (entries: any[], lineOf: (e: any) => string): Candidate[] =>
@@ -114,7 +113,7 @@ export async function injectContextImpl(deps: KnowledgeServiceDeps, agentType: s
 
   // #602 D3：E1 prompt-template 提案生效落点 —— 「## 系统约束」段经 renderWithOverride
   // 渲染（无覆盖文件时 fallback 即原模板，行为零变化）。token 计量按渲染后文本，
-  // 避免 override 前缀使注入红线截断口径漂移。
+  // 避免 override 前缀使注入预算截断口径漂移。
   const sectionOverhead = (s: { header: string; templateId?: string }): string =>
     s.templateId
       ? renderWithOverride(s.templateId, `${s.header}\n{content}`, { content: '' })
@@ -168,7 +167,7 @@ export async function injectContextImpl(deps: KnowledgeServiceDeps, agentType: s
   // 4. reference — hint only
   const refCount = await deps.query.count({ ...recall, consumptionModes: ['reference'] });
   if (refCount > 0) {
-    const hint = `[知识库: ${refCount} 条参考，遇到问题时用 search()]`;
+    const hint = `[知识库: ${refCount} 条参考，遇到问题时用 Grep/Read 查本地知识目录]`;
     const hintTokens = estimateTokens(hint + '\n\n');
     originalTokens += hintTokens;
     if (usedTokens + hintTokens + guidanceTokens <= maxTokens) {
@@ -220,68 +219,7 @@ export async function injectContextImpl(deps: KnowledgeServiceDeps, agentType: s
   return { prompt: sections.join('\n\n'), injectedIds, usage: { originalTokens, keptTokens: usedTokens } };
 }
 
-/**
- * Semantic search via mcp-local-rag CLI.
- * Calls `mcp-local-rag query <text>` and parses JSON output.
- * Maps filePath back to knowledge entry ID via YAML frontmatter.
- *
- * E2（断点 G）：先探测 RAG 可用性（每实例缓存 state.cache，TTL 5min），不可用或查询失败时
- * 降级为 store 关键词检索（searchKeywordImpl），不再静默返回 []。
- */
-export async function semanticSearchImpl(deps: KnowledgeServiceDeps, state: RagProbeState, query: string, opts?: { limit?: number }): Promise<SemanticSearchResult[]> {
-  const limit = opts?.limit || 5;
-
-  // 可用性探测：TTL 内命中缓存直接复用，避免每次查询都多 spawn 一个探测进程
-  if (!state.cache || Date.now() - state.cache.checkedAt >= RAG_PROBE_TTL_MS) {
-    const available = await probeMcpLocalRag();
-    state.cache = { available, checkedAt: Date.now() };
-    if (!available) {
-      logger.debug('[KnowledgeService] mcp-local-rag probe failed — semantic search degraded to keyword fallback');
-    }
-  }
-  if (!state.cache.available) {
-    logger.debug('[KnowledgeService] mcp-local-rag unavailable — keyword fallback', { query });
-    return keywordHitsToSemantic(searchKeywordImpl(deps, query, { limit }));
-  }
-
-  try {
-    const raw = await execMcpLocalRagQuery(query);
-    const results: SemanticSearchResult[] = JSON.parse(raw);
-
-    // Map filePath → entry ID
-    const mapped: SemanticSearchResult[] = [];
-    for (const r of results.slice(0, limit)) {
-      const entryId = await resolveKnowledgeEntryId(r.filePath);
-      mapped.push({ ...r, entryId });
-    }
-
-    // Record references for matched entries
-    for (const r of mapped) {
-      if (r.entryId) {
-        try { deps.lifecycle.recordReference(r.entryId, 'semantic-search'); } catch { /* non-blocking */ }
-      }
-    }
-
-    return mapped;
-  } catch (e) {
-    // 探测通过但查询失败（模型缺失/超时等）：TTL 内标记不可用，避免后续查询
-    // 每次都白等 30s 超时；同时降级关键词检索而不是静默返回 []。
-    state.cache = { available: false, checkedAt: Date.now() };
-    logger.warn('[KnowledgeService] semanticSearch failed — keyword fallback', { error: String(e) });
-    return keywordHitsToSemantic(searchKeywordImpl(deps, query, { limit }));
-  }
-}
-
-export async function searchImpl(deps: KnowledgeServiceDeps, state: RagProbeState, query: string, opts?: SearchOpts): Promise<SearchResult[]> {
-  const mode = opts?.mode || 'keyword';
-  const limit = opts?.limit || 5;
-
-  if (mode === 'semantic') {
-    return searchSemanticImpl(deps, state, query, limit, opts?.scope);
-  }
-  if (mode === 'hybrid') {
-    return searchHybridImpl(deps, state, query, limit, opts?.scope);
-  }
+export async function searchImpl(deps: KnowledgeServiceDeps, query: string, opts?: SearchOpts): Promise<SearchResult[]> {
   return searchKeywordImpl(deps, query, opts);
 }
 
@@ -298,13 +236,8 @@ export function searchKeywordImpl(deps: KnowledgeServiceDeps, query: string, opt
     if (keywords.length === 0) return [];
 
     const now = Date.now();
-    const superseded = collectSupersededIds(all);
-    const scored = all
-      .filter((e: any) => e.maturity !== 'archived')
-      .filter((e: any) => !e.tags?.includes('low_quality'))
-      .filter((e: any) => !superseded.has(e.id))
-      .filter((e: any) => !opts?.scope || matchesKnowledgeScope(e, opts.scope))
-      .filter((e: any) => !opts?.type || e.tags?.includes(opts.type))
+    const eligibleEntries = filterSearchEligibleEntries(all, opts);
+    const scored = eligibleEntries
       .map((e: any) => {
         const titleLower = (e.title || '').toLowerCase();
         const contentLower = (e.content || '').toLowerCase();
@@ -355,57 +288,39 @@ export function searchKeywordImpl(deps: KnowledgeServiceDeps, query: string, opt
   }
 }
 
-/**
- * Semantic-only search via mcp-local-rag.
- */
-function isVisibleSearchEntry(entry: any, superseded: Set<string>, scope?: KnowledgeScopeContext): boolean {
-  return !entry.tags?.includes('low_quality')
-    && !superseded.has(entry.id)
-    && (!scope || matchesKnowledgeScope(entry, scope));
+export function filterSearchEligibleEntries(entries: any[], opts?: SearchOpts): any[] {
+  const superseded = collectSupersededIds(entries);
+  return entries
+    .filter((entry: any) => entry.maturity !== 'archived')
+    .filter((entry: any) => !entry.tags?.includes('low_quality'))
+    .filter((entry: any) => !superseded.has(entry.id))
+    .filter((entry: any) => !opts?.scope || matchesKnowledgeScope(entry, opts.scope))
+    .filter((entry: any) => !opts?.type || entry.tags?.includes(opts.type));
 }
 
-export async function searchSemanticImpl(deps: KnowledgeServiceDeps, state: RagProbeState, query: string, limit: number, scope?: KnowledgeScopeContext): Promise<SearchResult[]> {
-  const semanticResults = await semanticSearchImpl(deps, state, query, { limit });
-  const superseded = collectSupersededIds(deps.store.list({}));
-  const results: SearchResult[] = [];
-  for (const sr of semanticResults) {
-    if (!sr.entryId) continue;
-    const entry = deps.store.get(sr.entryId);
-    if (!entry || !isVisibleSearchEntry(entry, superseded, scope)) continue;
-    results.push({
-      entry,
-      score: sr.score,
-      highlights: [sr.text.slice(0, 200)],
-    });
-  }
-  return results;
+export function ruleContextInjectionExclusionReasons(entry: any): string[] {
+  const reasons: string[] = [];
+  if (!hasSourceReferences(entry)) reasons.push('missing-source-references');
+  if (isRoleMemory(entry)) reasons.push('role-memory');
+  if (entry.status === 'stale') reasons.push('stale');
+  if (!isInjectableMaturity(entry.maturity)) reasons.push('maturity-not-injectable');
+  return reasons;
 }
 
-/**
- * Hybrid search: keyword + semantic, merged and deduplicated.
- * Keyword results take priority; semantic supplements.
- */
-export async function searchHybridImpl(deps: KnowledgeServiceDeps, state: RagProbeState, query: string, limit: number, scope?: KnowledgeScopeContext): Promise<SearchResult[]> {
-  const keywordResults = searchKeywordImpl(deps, query, { limit, scope });
-  const seenIds = new Set(keywordResults.map(r => r.entry.id));
+export function signalInjectionExclusionReasons(entry: any): string[] {
+  const reasons: string[] = [];
+  if (isRoleMemory(entry)) reasons.push('role-memory');
+  if (entry.status === 'stale') reasons.push('stale');
+  if (!isInjectableMaturity(entry.maturity)) reasons.push('maturity-not-injectable');
+  return reasons;
+}
 
-  const semanticResults = await semanticSearchImpl(deps, state, query, { limit });
-  const superseded = collectSupersededIds(deps.store.list({}));
-  for (const sr of semanticResults) {
-    if (!sr.entryId || seenIds.has(sr.entryId)) continue;
-    seenIds.add(sr.entryId);
-    const entry = deps.store.get(sr.entryId);
-    if (!entry || !isVisibleSearchEntry(entry, superseded, scope)) continue;
-    keywordResults.push({
-      entry,
-      score: sr.score,
-      highlights: [sr.text.slice(0, 200)],
-    });
-  }
+export function filterInjectableRuleContextEntries(entries: any[]): any[] {
+  return entries.filter(entry => ruleContextInjectionExclusionReasons(entry).length === 0);
+}
 
-  return keywordResults
-    .sort((a, b) => b.score - a.score)
-    .slice(0, limit);
+export function filterInjectableSignalEntries(entries: any[]): any[] {
+  return entries.filter(entry => signalInjectionExclusionReasons(entry).length === 0);
 }
 
 // ── 注入/检索私有 helpers（absorbed from KnowledgeBus / prompt-builder）──
@@ -432,11 +347,12 @@ function isRoleMemory(entry: any): boolean {
   return Array.isArray(entry?.tags) && entry.tags.includes('role-memory');
 }
 
-/** ③（wireups）：注入 token 预算（vision D6「注入 ≤2K tokens」红线执行点）。
+/** ③（wireups）：knowledge 段独立入口的缺省注入预算，不是全部注入段的总量硬上限。
+ *  prompt-composer 调用时按分段软定额 + 池内余量传入 maxTokens；monitoring 用同数作看板参考值。
  *  harness 1.16.0 换 estimateTokens 新尺子后按「旧窗口反推」换算：用真实渲染器对本仓知识条目
  *  内容类（英文为主夹少量中文，旧尺子整串 /1.5 高估）产出的注入全文，取旧尺子在旧 2000 下
- *  放行的最长前缀，再读新尺子 = 927；与 monitoring INJECTED_TOKEN_BUDGET 同数，
- *  推导即测试正本见 agents/__tests__/prompt-composer.test.ts「九段定额换尺子反推（推导即测试 = 定数正本）」块。 */
+ *  放行的最长前缀，再读新尺子 = 927；推导即测试正本见
+ *  agents/__tests__/prompt-composer.test.ts「九段定额换尺子反推（推导即测试 = 定数正本）」块。 */
 export const INJECT_TOKEN_BUDGET = 927;
 
 /**

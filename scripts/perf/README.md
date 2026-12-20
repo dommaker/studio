@@ -12,6 +12,8 @@ pnpm perf:gate --quick                       # 日常本地：小矩阵 + 20 HTT
 pnpm perf:gate --quick --skip-browser        # 显式诊断运行；输出不代表浏览器门禁证据
 pnpm perf:scale                              # 五域规模、HTTP/SSE 并发、WU 写路径、知识注入、真实 AgentLoop
 pnpm perf:scale --wu 20 --events 50 --messages 100 --notifications 20 --knowledge 10 --roles 4 --http-concurrency 2 --sse-clients 2 --repeats 2
+pnpm perf:run-state                          # M7：v12 Run 规模基线（1k/10k 合成 Run，写放大/lockWait/冷启动/RSS/SSE，只诊断不判红）
+pnpm perf:run-state --runs 10000 --skip-server
 pnpm perf:browser                            # 长历史、持续 SSE、长会话 heap、LCP/INP/long task/dropped frames
 pnpm perf:browser --channels 4 --messages 100 --sse-events 3 --detail-visits 10 --repeats 2
 node node_modules/tsx/dist/cli.mjs scripts/perf/compare.ts a.json b.json
@@ -19,7 +21,7 @@ pnpm perf:bundle                             # 前端 bundle 预算门（前置�
 pnpm perf:lcp                                # 旧单首载 LCP 工具（前置：pnpm build:web + chromium）
 ```
 
-`perf:scale` 的 AgentLoop 使用真实观察、claim、`agentStep`、`recordResult` 和业务存储，只把外部 Executor 换成确定性假实现，不启动真实 LLM。临时 `pkill`/`systemd-run`/`claude` 工具只用于隔离环境，防止测量触及宿主任务或向量库。
+`perf:scale` 的 AgentLoop 使用真实观察、claim、`agentStep`、`recordResult` 和业务存储，只把外部 Executor 换成确定性假实现，不启动真实 LLM。临时 `pkill`/`claude` 工具只用于隔离环境，防止测量触及宿主任务或启动真实 CLI；知识写入不启动外部索引进程。
 
 ## 门禁口径（PERF-07）
 
@@ -51,6 +53,12 @@ pnpm perf:lcp                                # 旧单首载 LCP 工具（前置�
 - `pnpm perf:bundle` 检查 totalJs / entryJs / maxChunk / totalCss 原始字节，正本 `bundle-budget.json`；进日常 CI。
 - 旧 `perf:lcp` 保留为单首载诊断工具；完整交互与长会话门禁归 `perf:browser`，不再用空频道 LCP 代替。
 
+### M7 规模基线口径（run-state-scale，2026-12-12 起）
+
+- `perf:run-state` 是计划 2026-12-public-contract-and-module-dependency-refactor.md M7 的测量工具：v12 `runs/<id>/state.json` 单文件协议在 1k/10k Run 下的 directoryStamp/list、整份快照写入字节与写放大、串行队列 lockWait、连续更新、并发读写、冷启动 scan/恢复、RSS 与 SSE。**数据是「真实形态合成数据」**（`lib/run-state-seed.ts`，固定种子字节级可复现，含 Mandate/多 Attempt/长 StepRecord/typed 分区/Effect+Receipt/outbox），不是实测真实历史。
+- 种子必须经标准协议落盘：先 `runMigrations` 让空数据区落 manifest（fresh 区直接手写 `runs/` 会被 v12 迁移当作无 v11 来源的孤儿 Run 删除），种子形态必须带 Mandate、done 单带 mergeReceipt——否则服务端启动期 #710 legacy 迁移会 unclaim+blocked 在途单 / spawn 修复单，污染测量。
+- 报告所有时延/字节/RSS **只诊断不判红**；`gate-thresholds.json` 预算仅作参照列印。correctness（scan/list 计数、SSE 全收）仍硬校验。超预算项只记录观察值，不在本工具内做存储/调度优化。
+
 ## 文件
 
 | 文件 | 职责 |
@@ -59,10 +67,12 @@ pnpm perf:lcp                                # 旧单首载 LCP 工具（前置�
 | `compare.ts` | 两份 bench 报告对比 CLI |
 | `gate.ts` | correctness/latency/soak 总门 |
 | `scale.ts` | 五域规模、角色/HTTP/SSE 并发和真实写/Loop 场景 |
+| `run-state-scale.ts` | M7 v12 Run 规模基线测量（1k/10k，只诊断不判红） |
 | `browser.ts` | 长历史、持续 SSE、INP/LCP 和长会话内存场景 |
 | `gate-thresholds.json` | 统一回归阈值和绝对预算 |
 | `el-monitor.mjs` | 独立事件循环阻塞诊断 preload |
 | `lib/telemetry.mjs` | 隔离 API 的读取量/RSS/event-loop preload |
+| `lib/run-state-seed.ts` | M7 真实形态合成种子（确定性 PRNG，v12 全字段形态） |
 | `lib/measure.ts` | 同场景交替测量和资源诊断汇总 |
 | `lib/thresholds.ts` | scale/browser 统一读取 gate-thresholds.json |
 | `lib/stats.ts` | percentile / summarize 纯函数 |

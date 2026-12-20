@@ -1,5 +1,6 @@
 /** AgentLoop 各段的窄依赖端口（ARCH-05）。运行状态由对应段 owner 持有。 */
-import type { AgentProfileData, FileStore } from '@dommaker/studio-shared';
+import type { FileStore } from '@dommaker/studio-shared';
+import type { AgentProfileData } from '../../agents/index.js';
 import type { WorkUnitService, WorkUnitData, ExecutionJournal } from '../../workunit/index.js';
 import type { MessageMeta } from '../../channels/index.js';
 import type { Executor } from '../executor.js';

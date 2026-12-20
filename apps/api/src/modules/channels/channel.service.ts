@@ -2,13 +2,16 @@
 // 与 channel-message.service 同款 seam：频道记录的读（404 判定单点）与写
 // （写路径内部即失效 channels 列表缓存，调用方不再感知 clearCache）。
 import { randomUUID } from 'crypto';
-import { FileStore, type ChannelData } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
 import { clearCache } from '../../middleware/api-cache.js';
 import { WorkUnitService } from '../workunit/index.js';
-import { getWorkspaceRecord } from '../workspaces/index.js';
-import { getStore } from '../../core/store.js';
+import { agentProfileReadPort } from '../agents/index.js';
+import { channelAgentProfileWritePort } from './channel-agent-profile-write-port.js';
+import { getChannelConfigStore, getStore } from '../../core/store.js';
 import { createLazyService } from '../../utils/services.js';
 import { logger } from '@dommaker/studio-shared/node';
+import type { ChannelConfigStore } from './persistence.js';
+import type { ChannelData } from './persistence-types.js';
 
 /** 缓存失效键 = 路由挂载点（route-registry `/api/v1/channels`，与现状 req.baseUrl 一致） */
 const CHANNELS_BASE_PATH = '/api/v1/channels';
@@ -34,16 +37,19 @@ export interface CreateChannelInput {
 
 export class ChannelService {
   private fileStore: FileStore;
+  private configStore: ChannelConfigStore;
   private workUnitService: WorkUnitService;
 
-  constructor(fileStore?: FileStore) {
+  constructor(fileStore?: FileStore, configStore?: ChannelConfigStore) {
     this.fileStore = fileStore ?? getStore();
+    this.configStore = configStore ?? getChannelConfigStore();
     this.workUnitService = new WorkUnitService(this.fileStore);
   }
 
-  /** 测试用：替换 FileStore 实例 */
-  setFileStore(fs: FileStore): void {
+  /** 测试用：同 core 替换 Messages/WorkUnit 与 Channel config persistence。 */
+  setFileStore(fs: FileStore, configStore?: ChannelConfigStore): void {
     this.fileStore = fs;
+    if (configStore) this.configStore = configStore;
     this.workUnitService = new WorkUnitService(fs);
   }
 
@@ -54,12 +60,12 @@ export class ChannelService {
 
   /** GET / 列表：全部非归档频道 */
   async listVisibleChannels(): Promise<ChannelData[]> {
-    return this.fileStore.listChannels({ excludeArchived: true });
+    return this.configStore.list({ excludeArchived: true });
   }
 
   /** 404 判定单点：取不到即抛 ChannelError(404)。message 可按端点现状覆盖。 */
   async getOrThrow(id: string, message = 'Channel not found'): Promise<ChannelData> {
-    const channel = await this.fileStore.getChannel(id);
+    const channel = await this.configStore.get(id);
     if (!channel) throw new ChannelError(message, 404);
     return channel;
   }
@@ -68,7 +74,7 @@ export class ChannelService {
   async create(input: CreateChannelInput): Promise<ChannelData> {
     const channelName = input.name.startsWith('#') ? input.name.trim() : `#${input.name.trim()}`;
     // Check duplicate name (FileStore has no unique constraint)
-    const existing = await this.fileStore.listChannels({ name: channelName });
+    const existing = await this.configStore.list({ name: channelName });
     if (existing.length > 0) {
       throw new ChannelError('Channel name already exists', 409);
     }
@@ -79,7 +85,6 @@ export class ChannelService {
       id: randomUUID(),
       name: channelName,
       type: input.type,
-      defaultWorkspaceId: null,
       defaultPath: input.defaultPath,
       discordChannelId: null,
       discordWebhookUrl: null,
@@ -87,7 +92,7 @@ export class ChannelService {
       createdAt: now,
       updatedAt: now,
     };
-    await this.fileStore.createChannel(channel);
+    await this.configStore.create(channel);
 
     // Create initial agents if provided
     const createdAgentIds: string[] = [];
@@ -107,14 +112,14 @@ export class ChannelService {
 
       // Update channel members with created agent IDs
       if (createdAgentIds.length > 0) {
-        await this.fileStore.updateChannel(channel.id, { members: JSON.stringify(createdAgentIds) });
+        await this.configStore.update(channel.id, { members: JSON.stringify(createdAgentIds) });
       }
     }
 
     // Also include explicitly provided member IDs
     if (Array.isArray(input.members) && input.members.length > 0) {
       const allMembers = [...new Set([...createdAgentIds, ...input.members])];
-      await this.fileStore.updateChannel(channel.id, { members: JSON.stringify(allMembers) });
+      await this.configStore.update(channel.id, { members: JSON.stringify(allMembers) });
     }
 
     // Reload channel to get final members
@@ -131,7 +136,7 @@ export class ChannelService {
     if (patch.routing) {
       patch.routing = { ...(current.routing ?? {}), ...patch.routing };
     }
-    await this.fileStore.updateChannel(id, patch);
+    await this.configStore.update(id, patch);
     await this.invalidateListCache();
     return this.getOrThrow(id);
   }
@@ -140,7 +145,7 @@ export class ChannelService {
   async archive(id: string): Promise<string> {
     const channel = await this.getOrThrow(id);
     const archivedName = `${channel.name}-archived-${Date.now()}`;
-    await this.fileStore.updateChannel(channel.id, { name: archivedName });
+    await this.configStore.update(channel.id, { name: archivedName });
     logger.info('[Channel] Archived', { channelId: channel.id, oldName: channel.name });
     await this.invalidateListCache();
     return archivedName;
@@ -153,7 +158,7 @@ export class ChannelService {
       throw new ChannelError('Channel is not archived', 400);
     }
     const restoredName = channel.name.replace(/-archived-\d+$/, '');
-    await this.fileStore.updateChannel(channel.id, { name: restoredName });
+    await this.configStore.update(channel.id, { name: restoredName });
     logger.info('[Channel] Restored', { channelId: channel.id, restoredName });
     await this.invalidateListCache();
     return restoredName;
@@ -164,20 +169,20 @@ export class ChannelService {
     const channel = await this.getOrThrow(id);
 
     // Find or create #研发 as fallback
-    const rndChannels = await this.fileStore.listChannels({ type: 'rnd' });
+    const rndChannels = await this.configStore.list({ type: 'rnd' });
     let rndChannel = rndChannels.find(c => c.id !== channel.id);
     if (!rndChannel) {
       const rndId = randomUUID();
       const now = new Date().toISOString();
-      rndChannel = { id: rndId, name: '#研发', type: 'rnd', defaultWorkspaceId: null, defaultPath: null, discordChannelId: null, discordWebhookUrl: null, members: '[]', createdAt: now, updatedAt: now };
-      await this.fileStore.createChannel(rndChannel);
+      rndChannel = { id: rndId, name: '#研发', type: 'rnd', defaultPath: null, discordChannelId: null, discordWebhookUrl: null, members: '[]', createdAt: now, updatedAt: now };
+      await this.configStore.create(rndChannel);
     }
 
     // Migrate WorkUnits via WorkUnitService (context.sourceChannelId in metadata)
     // 存储归属收敛：匹配（字段相等）与写入（事件+快照）均由 WorkUnitService.rebindSourceChannel 负责
     await this.workUnitService.rebindSourceChannel(channel.id, rndChannel.id);
 
-    await this.fileStore.deleteChannel(channel.id);
+    await this.configStore.delete(channel.id);
     logger.info('[Channel] Deleted with fallback', { deletedId: channel.id, fallbackId: rndChannel.id });
     await this.invalidateListCache();
     return { fallbackChannelId: rndChannel.id };
@@ -203,7 +208,7 @@ export class ChannelService {
       }
     }
     if (addIds.length > 0) {
-      const known = new Set((await this.fileStore.listProfiles()).map(p => p.id));
+      const known = new Set((await (await agentProfileReadPort()).list()).map(p => p.id));
       const unknown = addIds.filter(id => !known.has(id));
       if (unknown.length > 0) {
         throw new ChannelError(`Profile not found: ${unknown.join(', ')}`, 400);
@@ -212,7 +217,7 @@ export class ChannelService {
 
     const updated = [...new Set([...current, ...addIds])].filter(id => !removeIds.includes(id));
 
-    await this.fileStore.updateChannel(channelId, { members: JSON.stringify(updated) });
+    await this.configStore.update(channelId, { members: JSON.stringify(updated) });
     await this.invalidateListCache();
 
     return updated;
@@ -221,7 +226,7 @@ export class ChannelService {
   /** 创建频道时的初始 agent profile 创建（name 唯一冲突复用既有 profile） */
   private async createAgentProfile(name: string, description: string | null, provider?: string): Promise<{ id: string }> {
     // Check name uniqueness
-    const all = await this.fileStore.listProfiles();
+    const all = await (await agentProfileReadPort()).list();
     const existing = all.find(p => p.name === name);
     if (existing) {
       return existing;
@@ -240,23 +245,9 @@ export class ChannelService {
       createdAt: now,
       updatedAt: now,
     };
-    await this.fileStore.createProfile(profile);
+    await (await channelAgentProfileWritePort()).createProfile(profile);
     return profile;
   }
-}
-
-/**
- * F6: 归一化 + 校验 defaultWorkspaceId（channel PATCH 用）。
- * '' / null / 非字符串 → null（清除默认工程）；非空字符串须对应已注册 workspace。
- */
-export async function validateDefaultWorkspaceId(
-  value: unknown,
-): Promise<{ ok: boolean; value: string | null; error?: string }> {
-  const wsId = typeof value === 'string' && value.trim() ? value.trim() : null;
-  if (wsId && !(await getWorkspaceRecord(wsId))) {
-    return { ok: false, value: null, error: `Workspace not found: ${wsId}` };
-  }
-  return { ok: true, value: wsId };
 }
 
 // apps/api 侧遵守 core/store「禁 import 期捕获」纪律，createLazyService 首次

@@ -4,7 +4,9 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { FileStore, stringifyChannels, type AgentProfileData } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
+import { stringifyChannels } from '../../../core/persistence/string-array-codec.js';
+import type { AgentProfileData } from '../../agents/persistence-types.js';
 import { syncTokenLedger, emptyTokenLedger, type TokenLedgerRow } from '../token-ledger.js';
 import { vi } from 'vitest';
 
@@ -38,6 +40,7 @@ import {
   MAX_TREE_SIZE,
   TREE_TOKEN_BUDGET,
 } from '../delegation-gate.js';
+import { getAgentStore, getChannelConfigStore, initStore } from '../../../core/store.js';
 
 function makeProfile(id: string, name: string, status = 'active'): AgentProfileData {
   return {
@@ -60,15 +63,15 @@ describe('DelegationGate (A2A §4.1/§4.2)', () => {
     // 缺省空账本：非预算用例走真实求和路径（不污染共享事件目录）
     mockSyncTokenLedger.mockResolvedValue(emptyTokenLedger());
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'delegation-gate-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
     wuService = new WorkUnitService(fileStore);
     channelId = `ch-gate-${Date.now()}`;
     for (const p of [profileA, profileB, profileC]) {
-      await fileStore.createProfile(p);
+      await getAgentStore().createProfile(p);
     }
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: channelId, name: '#gate-test', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: stringifyChannels([profileA.id, profileB.id, profileC.id]),
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
@@ -109,7 +112,7 @@ describe('DelegationGate (A2A §4.1/§4.2)', () => {
   });
 
   it('目标 profile 非 active → 拒绝', async () => {
-    await fileStore.createProfile(makeProfile('profile-inactive', 'Inactive', 'inactive'));
+    await getAgentStore().createProfile(makeProfile('profile-inactive', 'Inactive', 'inactive'));
     const parent = await makeParent();
     const result = await check(parent, 'Inactive');
     expect(result.pass).toBe(false);
@@ -117,7 +120,7 @@ describe('DelegationGate (A2A §4.1/§4.2)', () => {
   });
 
   it('members 非空：目标不是本频道成员 → 拒绝', async () => {
-    await fileStore.updateChannel(channelId, { members: stringifyChannels([profileA.id]) });
+    await getChannelConfigStore().update(channelId, { members: stringifyChannels([profileA.id]) });
     const parent = await makeParent();
     const result = await check(parent, 'AgentB');
     expect(result.pass).toBe(false);
@@ -125,7 +128,7 @@ describe('DelegationGate (A2A §4.1/§4.2)', () => {
   });
 
   it('#699: members 为空：频道无可委派成员，即使目标 active 也拒绝', async () => {
-    await fileStore.updateChannel(channelId, { members: '[]' });
+    await getChannelConfigStore().update(channelId, { members: '[]' });
     const parent = await makeParent();
     const result = await check(parent, 'AgentB');
     expect(result.pass).toBe(false);
@@ -168,8 +171,8 @@ describe('DelegationGate (A2A §4.1/§4.2)', () => {
 
   it('深度：STUDIO_COLLAB_MAX_DEPTH=3 时第三跳放行', async () => {
     const profileD = makeProfile('profile-d', 'AgentD');
-    await fileStore.createProfile(profileD);
-    await fileStore.updateChannel(channelId, { members: stringifyChannels([profileA.id, profileB.id, profileC.id, profileD.id]) });
+    await getAgentStore().createProfile(profileD);
+    await getChannelConfigStore().update(channelId, { members: stringifyChannels([profileA.id, profileB.id, profileC.id, profileD.id]) });
     process.env.STUDIO_COLLAB_MAX_DEPTH = '3';
     expect(resolveMaxDepth()).toBe(3);
     const parent = await makeParent({

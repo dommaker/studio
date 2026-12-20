@@ -3,7 +3,8 @@
 // （suggestions+currentWuId 同响应同 slice）/ per-wuId 产出文件集（仿 requirementChainStore per-reqId）。
 // 与 channelDataStore 并列不扩它（ADR「域混淆」否决先例：TTL 型慢变数据与事件驱动数据不同质）。
 // 纪律：wus/reqs 30s TTL + single-flight + seq 守卫走 fetchDiscipline；suggestions 无 TTL 纯事件驱动，
-// SSE 触发面共享的 500ms trailing 防抖内化 store 私有（模块级定时器，见 markSuggestionsDirty）。
+// SSE 触发面共享的 500ms trailing 防抖内化 store 私有（模块级定时器——建议面见 markSuggestionsDirty，
+// M4 起 wus 成员失效同机制见 invalidateWus）。
 import { create } from 'zustand';
 import { workunitApi, type WorkUnit } from '../api/workunit';
 import { requirementApi, type Requirement, type RequirementStatus } from '../api/requirements';
@@ -24,6 +25,10 @@ export const CHANNEL_WORK_POLL_INTERVAL_MS = 30000;
  *  （status_changed / 里程碑 message_sent / requirement.*），合并为一次请求防风暴；
  *  挂载/重连/动作回扫仍即时重拉，不经防抖 */
 export const SUGGESTIONS_RELOAD_DEBOUNCE_MS = 500;
+
+/** M4（greenfield-opposition-remediation）：wus slice 成员失效重拉的 trailing 防抖窗口——
+ *  created / 未知行 status_changed 不本地猜插入，与建议面共享同一防抖节奏（不引入新框架） */
+export const WUS_INVALIDATE_DEBOUNCE_MS = 500;
 
 /** 建议端点 slice（GET /channels/:id/suggestions 同响应同 slice，#443/#447） */
 export interface SuggestionsSlice {
@@ -59,8 +64,14 @@ interface ChannelWorkState {
   ensureWuChangedFiles: (wuIds: string[]) => void;
   releaseWuChangedFiles: () => void;
   /** SSE status_changed 与闸门动作（#545 gateWriter sink）共用快照落点：全量快照直替 upsert
-   * （17 字段快照原样落库，删除编造时间戳）；未打底的频道 no-op（等 REST 打底）；坏负载 no-op */
+   * （17 字段快照原样落库，删除编造时间戳）；未打底的频道 no-op（等 REST 打底）；坏负载 no-op。
+   * M4 修订：未知 id（created / 新进频道的 status_changed）不再本地猜插入——成员失效走
+   * invalidateWus 防抖重拉，由服务端查询校准频道 WU 全集 */
   applyWorkunitSnapshot: (channelId: string, wu: WorkUnit | null | undefined) => void;
+  /** M4：wus slice 成员失效入口（workunit.created / 未知行 status_changed 路由）——
+   *  trailing 防抖合并事件风暴 + single-flight 收敛在途重刷（期间新失效挂 pending 补一轮），
+   *  force 重拉频道 WU 全集（seq 守卫晚到旧结果不落库）；未打底频道 no-op（REST 打底自带终态） */
+  invalidateWus: (channelId: string) => void;
   /** #538（ADR 2026-09-15 决策 5）：workunit:removed 删行分支——GC/TTL 删除即时下榜，
    *  不再悬挂到 SSE 重连 refetch；未打底频道/未知 id/坏负载 no-op */
   applyWorkunitRemoved: (channelId: string, wuId: string) => void;
@@ -83,9 +94,39 @@ function sliceOf(key: string): { gate: FetchGate; state: FetchGateState } {
   return s;
 }
 
+/** M4：wus 失效重拉执行体——force 语义（maxAgeMs:0）不并入在途，seq 守卫保证旧结果不落地；
+ *  single-flight 收敛并发触发：在途时挂 pending，结束后补一轮（补轮用当时的登记频道） */
+function runWusInvalidate(): void {
+  if (wusInvalidateInflight) {
+    wusInvalidatePending = true;
+    return;
+  }
+  const channelId = wusInvalidateChannelId;
+  if (!channelId) return;
+  wusInvalidateInflight = true;
+  void (async () => {
+    try {
+      await useChannelWorkStore.getState().ensureWus(channelId, { maxAgeMs: 0 });
+    } finally {
+      wusInvalidateInflight = false;
+      if (wusInvalidatePending) {
+        wusInvalidatePending = false;
+        runWusInvalidate();
+      }
+    }
+  })();
+}
+
 // 建议防抖簿记（模块级，store 私有）：单定时器 trailing 合并，dirtyChannelId 记最后一次标脏的频道
 let suggestionsTimer: ReturnType<typeof setTimeout> | null = null;
 let dirtyChannelId: string | null = null;
+
+// M4：wus slice 失效簿记（模块级，store 私有）：单定时器 trailing 合并（last-writer-wins 记频道），
+// single-flight 保证同一时刻至多一轮 force 重拉在途，期间新失效挂 pending，结束后补一轮
+let wusInvalidateTimer: ReturnType<typeof setTimeout> | null = null;
+let wusInvalidateChannelId: string | null = null;
+let wusInvalidateInflight = false;
+let wusInvalidatePending = false;
 
 // wuChangedFiles 已拉台账（模块级）：失败记 [] 落库即占台账位，不重试（对齐旧 wuFilesFetchedRef 语义）
 const wuFilesFetched = new Set<string>();
@@ -139,7 +180,7 @@ const filesLifecycle = new KeyedCacheLifecycle({
 export const CHANNEL_WORK_CACHE_STATS = () => ({
   ...lifecycle.stats(),
   fileKeys: filesLifecycle.stats().keys,
-  timers: lifecycle.stats().timers + filesLifecycle.stats().timers + (suggestionsTimer ? 1 : 0),
+  timers: lifecycle.stats().timers + filesLifecycle.stats().timers + (suggestionsTimer ? 1 : 0) + (wusInvalidateTimer ? 1 : 0),
 });
 
 /** #488 工作条占位三态的派生（wuIdle 唯一口径，#528 边界：由 store 派生）：
@@ -334,19 +375,31 @@ export const useChannelWorkStore = create<ChannelWorkState>((set, get) => ({
   applyWorkunitSnapshot: (channelId, wu) => {
     // 坏负载防护：缺 id/status 一律 no-op（桥接层理论上恒有，防御旧桥/手工事件）
     if (!wu || typeof wu.id !== 'string' || !wu.id || typeof wu.status !== 'string') return;
+    // M4：未知 id = 成员可能变化（created / 新进频道）——不本地猜插入，交 invalidateWus
+    // 失效重拉由服务端查询校准全集；既有 WU 仍全量快照就地直替（顺序不变，缺字段保留旧值）
+    if (!get().wus[channelId]?.some((w) => w.id === wu.id)) {
+      get().invalidateWus(channelId);
+      return;
+    }
     set((st) => {
       const list = st.wus[channelId];
       if (!list) return {}; // 未打底不建 slice：REST 打底会带上该 WU（事件先于落库到达属时序常态）
       const idx = list.findIndex((w) => w.id === wu.id);
-      if (idx < 0) {
-        // 新 WU：全量快照原样插入（dependsOn 不在快照契约内补空串，时间戳取快照原值不编造）
-        return { wus: { ...st.wus, [channelId]: [...list, { dependsOn: '', ...wu }] } };
-      }
-      // 既有 WU：全量直替（快照缺失字段保留旧值——快照契约无 dependsOn/claimable），数组顺序不变
       const next = [...list];
       next[idx] = { ...next[idx], ...wu };
       return { wus: { ...st.wus, [channelId]: next } };
     });
+  },
+
+  invalidateWus: (channelId) => {
+    lifecycle.touch(channelId);
+    if (!get().wus[channelId]) return; // 未打底不建 slice：REST 打底/重连 refetch 自带终态
+    wusInvalidateChannelId = channelId;
+    if (wusInvalidateTimer) clearTimeout(wusInvalidateTimer);
+    wusInvalidateTimer = setTimeout(() => {
+      wusInvalidateTimer = null;
+      runWusInvalidate();
+    }, WUS_INVALIDATE_DEBOUNCE_MS);
   },
 
   applyWorkunitRemoved: (channelId, wuId) => {
@@ -387,6 +440,11 @@ export const useChannelWorkStore = create<ChannelWorkState>((set, get) => ({
     if (suggestionsTimer) clearTimeout(suggestionsTimer);
     suggestionsTimer = null;
     dirtyChannelId = null;
+    if (wusInvalidateTimer) clearTimeout(wusInvalidateTimer);
+    wusInvalidateTimer = null;
+    wusInvalidateChannelId = null;
+    wusInvalidateInflight = false;
+    wusInvalidatePending = false;
     set({ wus: {}, reqs: {}, suggestions: {}, wuChangedFiles: {} });
   },
 }));

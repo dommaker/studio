@@ -1,7 +1,7 @@
 # Agent Studio
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Node.js](https://img.shields.io/badge/node-%3E%3D18-339933?logo=node.js&logoColor=white)](https://nodejs.org)
+[![Node.js](https://img.shields.io/badge/node-%3E%3D20-339933?logo=node.js&logoColor=white)](https://nodejs.org)
 [![pnpm](https://img.shields.io/badge/pnpm-%3E%3D8-F69220?logo=pnpm&logoColor=white)](https://pnpm.io)
 
 **多智能体协作平台** —— 人在频道里 **@角色** 派活，角色（持久 AgentProfile，由 agent CLI 执行）在**隔离的 git worktree** 里干活，产物经**自动验证**、**独立评审**后**自动合并**回主干，进度自动回写 PMO 项目。数据存储全部走 FileStore（`~/.studio/`），无数据库依赖。
@@ -14,7 +14,7 @@ agent CLI 本身就能干活，Studio 做的是任务级编排：
 
 - **持久角色** —— agent 是有名字、有职责、有频道成员身份的持久配置（AgentProfile），不是一次性会话
 - **无人值守交付链** —— 认领 → worktree 隔离执行 → 验证 → 评审 → 合并 → 进度回写，全链路不需要人盯
-- **跨会话知识复利** —— 执行沉淀的知识/约束注入后续任务（≤ 2K tokens/任务），越用越聪明
+- **跨会话知识复利** —— 执行沉淀的知识/约束注入后续任务（分段软定额 + 池内余量共享），越用越聪明
 - **可观测与治理** —— 多任务、多工程、多 agent 的状态、开销与人工干预率集中可见
 
 Studio 不复刻 CLI 能力（@文件、diff 预览等不做），只产出任务描述 + 上下文注入，交给 agent CLI（claude / kimi / codex / opencode）在目标工程的隔离 worktree 内执行。
@@ -28,7 +28,7 @@ Studio 不复刻 CLI 能力（@文件、diff 预览等不做），只产出任�
                 AgentLoop 认领（observe→claim→step，每个活跃角色一个 loop）
                       │ 代码类 WU（task/bug/feature/refactor）强制专属 worktree
                       ▼
-                agent CLI 在 worktree 执行（分支 task/<wuId>；注入 skill/知识 ≤2K tokens）
+                agent CLI 在 worktree 执行（分支 task/<wuId>；注入 skill/知识按分段软定额控制）
                       │ 完成
                       ▼
                 自动验证（工程验证命令；失败输出尾部回灌 agent 修复，连续失败 3 次转 blocked）
@@ -50,9 +50,17 @@ Studio 不复刻 CLI 能力（@文件、diff 预览等不做），只产出任�
 
 ## 快速开始
 
-前置要求：Node.js >= 18、pnpm >= 8、git；至少安装一家 agent CLI（**claude / kimi / codex / opencode**，provider 配置见 `packages/studio-shared/src/providers.ts`）。
+前置要求：Node.js >= 20、git；至少安装一家 agent CLI（**claude / kimi / codex / opencode**，provider 配置见 `packages/studio-shared/src/providers.ts`）。
 
 ```bash
+npm install -g @dommaker/studio
+studio run web             # API + Web，默认 http://127.0.0.1:3001
+```
+
+Monorepo 开发使用 packageManager 固定的 pnpm：
+
+```bash
+corepack enable
 pnpm install
 pnpm dev                 # 各包 watch 模式
 # 或起完整开发实例（API + Web，缺省端口 13001/13000）：
@@ -60,12 +68,24 @@ pnpm dev:start           # 配套 dev:stop / dev:status / dev:logs
 ```
 
 ```bash
-./bin/studio up          # 启动 API（preflight 自检，托管前端 dist，http://localhost:3001）
+./bin/studio.mjs up        # 启动 API（preflight 自检，托管前端 dist，http://localhost:3001）
 pnpm test                # vitest 全量
 pnpm typecheck           # tsc-gate 类型门禁
 ```
 
-生产 API 由 systemd `studio-api.service` 管理；部署/启停自动化在私有运维仓，详见 [scripts/README.md](scripts/README.md)。
+### 数据区升级
+
+数据区（`~/.studio`，`STUDIO_HOME` 可覆盖）有 schema 版本标记，当前最低支持版本为 **v12**（单文件 Run 正本）。升级路径：
+
+- **全新安装/无旧数据**：无需操作，`studio run web` 首启自动初始化到当前版本。
+- **存量 v11 数据区**（启动日志报「schema 版本低于最低支持版本，拒绝启动」）：先停服，执行显式迁移——
+
+  ```bash
+  studio migrate           # 自动备份（data.bak-<时间戳>）→ 逐 Run 迁移 → 对账抬版
+  studio run web           # 迁移完成后再正常启动
+  ```
+
+  正常启动不会静默迁移旧数据（fail-closed）；迁移命令幂等，重复执行无副作用。布局与迁移纪律见 `docs/architecture/data-directory-contract.md`。
 
 ## 项目结构
 
@@ -74,12 +94,10 @@ apps/
   api/            # 后端：Express 路由 + AgentLoop 编排 + FileStore 持久化
   web/            # 前端：React + Vite + Tailwind，频道/PMO/知识库 UI
 packages/
-  studio-agent/   # agent CLI 执行与 runner 协议
-  studio-audit/   # 审计与告警通知
-  studio-notification/ # 通知渠道
-  studio-shared/  # 共享类型、FileStore、provider 配置
-  studio-skill/   # skill 解析与注入
-  studio-spec/    # SDD 规格与门禁校验
+  studio-agent/    # agent CLI 执行与 runner 协议
+  studio-contract/ # API 契约与统一响应壳
+  studio-shared/   # 共享类型、FileStore、provider 配置
+  studio-skill/    # skill 解析与注入
 ```
 
 ## 内置角色
@@ -102,7 +120,7 @@ packages/
 
 ## 知识飞轮
 
-闭环：`执行 → 提取 → 存储 → 注入 → 反馈 → 进化`。任务 COMPLETE 时自动做一次 LLM 提取（根因/模式/用户偏好），写入单一运行时知识库 `~/.studio/knowledge`，审核通过后才参与后续任务的注入（≤ 2K tokens/任务）。健康度看 `/api/v1/monitoring/flywheel` 与 `/overhead`。
+闭环：`执行 → 提取 → 存储 → 注入 → 反馈 → 进化`。任务 COMPLETE 时自动做一次 LLM 提取（根因/模式/用户偏好），写入单一运行时知识库 `~/.studio/knowledge`，审核通过后才参与后续任务的注入（分段软定额 + 池内余量共享）。Agent 默认用 Grep/Read 按需检索该目录的 Markdown，Web/API 使用本地关键词搜索；新条目写入即可检索，不依赖外部向量服务、模型或后台索引。健康度看 `/api/v1/monitoring/flywheel` 与 `/overhead`。
 
 ## 配置
 
@@ -116,18 +134,22 @@ packages/
 | `DEEPSEEK_API_KEY` / `OPENAI_API_KEY` / `LLM_API_KEY` | 内部 LLM 调用密钥，按序探测 |
 | `WECOM_WEBHOOK_URL` | 企业微信告警 webhook（可选） |
 
-完整变量清单（存储路径、开关、通知渠道等）见 [.env.example](.env.example)；执行任务的 agent CLI 密钥由各 CLI 自身管理。运行时可执行 `./bin/studio config` 查看/修改。
+完整变量清单（存储路径、开关、通知渠道等）见 [.env.example](.env.example)；执行任务的 agent CLI 密钥由各 CLI 自身管理。运行时可执行 `studio config` 查看/修改。
 
 ## 文档地图
 
 | 文档 | 作用 |
 |------|------|
-| [docs/vision-2026.md](docs/vision-2026.md) | 定位与主干设计共识（宪法），含三期演进路线 |
-| [docs/plans/](docs/plans/) | 演进计划（活跃计划带 status frontmatter；历史计划在 [_archive/](docs/plans/_archive/)，见 [约定](docs/plans/README.md)） |
-| [docs/sdd/](docs/sdd/) | 变更规格（SDD），按变更立项 |
+| [docs/INDEX.md](docs/INDEX.md) | 现行权威文档索引；失效文档不作现行能力展示 |
+| [docs/vision-2026.md](docs/vision-2026.md) | 定位与主干设计共识（宪法） |
+| [docs/cli-reference.md](docs/cli-reference.md) | 当前真实可用的 CLI 命令 |
+| [docs/architecture/target-architecture.md](docs/architecture/target-architecture.md) | 模块边界与 API 契约正本 |
+| [docs/architecture/data-directory-contract.md](docs/architecture/data-directory-contract.md) | FileStore 数据区布局与迁移纪律 |
+| [docs/plans/](docs/plans/) | 活跃演进计划；历史计划仅作历史参考 |
+| `.studio/specs/` | 当前冻结需求规格；`.studio/legacy-sdd/` 为显式只读历史归档 |
 | [CAPABILITIES.md](CAPABILITIES.md) | 能力清单（自动维护） |
-| [AGENTS.md](AGENTS.md) | agent 导读、治理契约与模块索引（机器维护生成段 + 手写 PRESERVE 段） |
-| [scripts/README.md](scripts/README.md) | 脚本与运维命令细节 |
+| [AGENTS.md](AGENTS.md) | agent 导读、治理契约与模块索引 |
+| [scripts/README.md](scripts/README.md) | 开发、构建、测试与性能门 |
 
 ## License
 

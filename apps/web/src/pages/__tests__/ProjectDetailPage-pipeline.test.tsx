@@ -52,13 +52,14 @@ vi.mock('../../api/monitoring', () => ({
 import { ProjectDetailPage } from '../ProjectDetailPage';
 import { useRequirementChainStore } from '../../stores/requirementChainStore';
 
-const attestMeta = JSON.stringify({
+// M2：chain 条目带 typed approval 读模型（REST/SSE 统一投影同形），不再解析 metadata
+const attestApproval = {
   attestations: {
-    l1: { verdict: 'approved', by: 'dev', at: '2026-07-10T10:00:00Z', kind: 'verify' },
-    l2: { verdict: 'approved', by: 'qa', at: '2026-07-10T11:00:00Z', kind: 'agent-review' },
-    l3: { verdict: 'approved', by: 'human', at: '2026-07-11T09:00:00Z', kind: 'human-confirm' },
+    l1: { verdict: 'approved' as const, by: 'dev', at: '2026-07-10T10:00:00Z', kind: 'verify' },
+    l2: { verdict: 'approved' as const, by: 'qa', at: '2026-07-10T11:00:00Z', kind: 'agent-review' },
+    l3: { verdict: 'approved' as const, by: 'human', at: '2026-07-11T09:00:00Z', kind: 'human-confirm' },
   },
-});
+};
 
 const mockProject = {
   id: 'p1',
@@ -78,15 +79,15 @@ const mockProject = {
 // §10：chain 条目自带 type/createdAt/claimedAt/completedAt（原 wuDetails N+1 补全已移除）
 const chainWorkunits = [
   {
-    id: 'wu-1', title: '设计管道 UI', status: 'done', assigneeId: 'inst-1', metadata: attestMeta,
+    id: 'wu-1', title: '设计管道 UI', status: 'done', assigneeId: 'inst-1', approval: attestApproval,
     type: 'task', createdAt: '2026-07-09T08:00:00Z', claimedAt: '2026-07-10T09:00:00Z', completedAt: '2026-07-11T10:00:00Z',
   },
   {
-    id: 'wu-2', title: '实现分组逻辑', status: 'active', assigneeId: 'inst-2', metadata: null,
+    id: 'wu-2', title: '实现分组逻辑', status: 'active', assigneeId: 'inst-2',
     type: 'feature', createdAt: '2026-07-10T08:00:00Z', claimedAt: '2026-07-10T10:00:00Z', completedAt: null,
   },
   {
-    id: 'wu-3', title: '写测试', status: 'unassigned', assigneeId: null, metadata: null,
+    id: 'wu-3', title: '写测试', status: 'unassigned', assigneeId: null,
     type: 'task', createdAt: '2026-07-11T08:00:00Z', claimedAt: null, completedAt: null,
   },
 ];
@@ -240,7 +241,8 @@ describe('AC-5: PMO 驾驶舱', { testTimeout: 15000 }, () => {
     renderDetail();
     await waitFor(() => expect(screen.getByText(/项目动态/)).toBeTruthy());
     // E3：动态默认折叠，先展开（#474：进展卡也有「展开」，按项目动态卡作用域）
-    const activityCard2 = screen.getByText(/项目动态 · 最近 \d+ 条/).closest('.card') as HTMLElement;
+    // 计数文本在动态数据异步到达后才渲染，getByText 直取会在负载下 flake（pre-push 全量实测两次）
+    const activityCard2 = (await screen.findByText(/项目动态 · 最近 \d+ 条/)).closest('.card') as HTMLElement;
     fireEvent.click(within(activityCard2).getByRole('button', { name: '展开' }));
 
     // 「dev 领取了「设计管道 UI」」（文本跨节点，按 li textContent 断言）
@@ -259,6 +261,23 @@ describe('AC-5: PMO 驾驶舱', { testTimeout: 15000 }, () => {
     // 动态里的标题可点击 → WU 详情
     fireEvent.click(screen.getAllByRole('button', { name: '「设计管道 UI」' })[0]);
     await screen.findByText('WU 详情页');
+  });
+
+  it('契约外历史字段不渲染，复制路径只使用 gitBranch fallback', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+    mockGetProject.mockResolvedValue({ data: { data: {
+      ...mockProject,
+      gitBranch: 'PMO-11',
+      worktreePath: '/tmp/legacy-worktree',
+      OKR: { id: 'okr-1', title: '历史 OKR', quarter: '2026-Q4' },
+    } } });
+    renderDetail();
+
+    fireEvent.click(await screen.findByRole('button', { name: '复制路径' }));
+
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('~/.studio/worktrees/PMO-11'));
+    expect(screen.queryByText(/历史 OKR/)).toBeNull();
   });
 
   it('空态：无 WU → 管道空态；无动态 → 暂无动态', async () => {

@@ -20,7 +20,7 @@
 import { randomUUID } from 'crypto';
 
 import type { AgentTask, ExecutionResult } from '@dommaker/studio-agent';
-import type { WorkUnitData, WorkUnitMetadata } from '../workunit/index.js';
+import type { ProgressLogEntry, WorkUnitData, WorkUnitMetadata } from '../workunit/index.js';
 import type { StepResult } from './agent-loop.types.js';
 import { RESUME_FAILURE_RE } from './session-resume.js';
 import { isContextOverflowError, buildRollingSummary, OVERFLOW_SUMMARY_HEADER } from './context-overflow.js';
@@ -66,8 +66,10 @@ export interface StepRetryCtx {
   sessionsUsed: number;
   /** 本步续用目标（null = 新建步） */
   resumeSessionId: string | null;
-  /** 本步簿记增量（原地改写：占额 sessionCount / 回写 sessionId/lastSessionResumed/sessionSummary） */
+  /** 本步簿记增量（原地改写：占额 sessionCount / 回写 sessionId/lastSessionResumed；摘要走 StepResult.sessionSummary） */
   metadataUpdates: Partial<WorkUnitMetadata>;
+  /** M5-3：公开进度视图（来自 StepRecord 投影；溢出摘要的唯一进度来源，不再读 metadata.progressLog） */
+  progressLog?: readonly ProgressLogEntry[];
   /** P0 修复 6 traceId 透传（#552）：与首败日志同一字段，串联重试段日志；无 trace 链路可缺省 */
   traceId?: string;
 }
@@ -82,8 +84,8 @@ export interface StepRetryDeps {
   recordTokenEvent: (res: ExecutionResult) => unknown;
   /** #90 failure outcome 落盘（agent-loop 绑死 success=false + errorType='execution_failed' + 注入知识 ids） */
   recordFailureOutcome: (detail: string) => void;
-  /** #172 失败步 execution_step 事件（agent-loop 闭包，读取 effectiveSessionId/sessionResumed 当前值） */
-  emitFailedStep: (action: 'failed' | 'need_input', detail: string, res?: ExecutionResult) => void;
+  /** #172 失败步 execution_step 事件（agent-loop 闭包，读取 effectiveSessionId/sessionResumed 当前值；fire-and-forget 不抛出） */
+  emitFailedStep: (action: 'failed' | 'need_input', detail: string, res?: ExecutionResult) => void | Promise<void>;
   /** 新会话号签发（默认 randomUUID；单测注入定值） */
   newSessionId?: () => string;
   /** #705：实际换会话前持久化 Assignment 换代与新 executionId。 */
@@ -96,7 +98,7 @@ export type StepRetryOutcome =
   /** 未触发重试：agent-loop 走既有 failed 路径 */
   | { kind: 'no-retry' }
   /** 重试成功：agent-loop 以 result 替换首败结果、sessionId 改写有效会话号、sessionResumed=false，走正常成功路径 */
-  | { kind: 'retried'; result: ExecutionResult; sessionId: string }
+  | { kind: 'retried'; result: ExecutionResult; sessionId: string; sessionSummary?: string }
   /** 重试序终结（配额满 / 再败）：agentStep 直接返回该 StepResult */
   | { kind: 'terminal'; result: StepResult };
 
@@ -129,12 +131,11 @@ export async function runStepRetry(ctx: StepRetryCtx, deps: StepRetryDeps): Prom
   const { wu, metadata, task, metadataUpdates } = ctx;
   const maxSessions = deps.maxSessionsPerWu ?? MAX_SESSIONS_PER_WU;
 
-  // #96: 溢出先落滚动摘要（配额满转人工时也保留供人工参考）；来源 = wu.scope + progressLog，
-  // 不递归摘要、不建语义搜索。摘要字段与 buildRollingSummary 单一正本在 context-overflow.ts。
+  // #96: 溢出先生成滚动摘要（配额满转人工时也保留供人工参考）；来源 = wu.scope + 投影 progressLog，
+  // 不递归摘要、不建语义搜索。M5-3：摘要随 StepResult.sessionSummary 追加进 StepRecord，不再写 metadata。
   let overflowSummary: string | null = null;
   if (kind === 'context-overflow') {
-    overflowSummary = buildRollingSummary(wu.scope, metadata);
-    metadataUpdates.sessionSummary = overflowSummary;
+    overflowSummary = buildRollingSummary(wu.scope, ctx.progressLog ?? [], metadata.errorType);
   }
 
   // 配额判定（#96 收口 #95 降级超限先例）：两种重试都 = 一次新建会话尝试，遵守
@@ -148,7 +149,15 @@ export async function runStepRetry(ctx: StepRetryCtx, deps: StepRetryDeps): Prom
     });
     deps.recordFailureOutcome(ctx.detail);
     deps.emitFailedStep('need_input', ctx.detail, ctx.firstResult);
-    return { kind: 'terminal', result: { action: 'need_input' as const, summary, metadataUpdates } };
+    return {
+      kind: 'terminal',
+      result: {
+        action: 'need_input' as const,
+        summary,
+        metadataUpdates,
+        ...(overflowSummary !== null ? { sessionSummary: overflowSummary } : {}),
+      },
+    };
   }
 
   const fallbackSessionId = (deps.newSessionId ?? randomUUID)();
@@ -212,6 +221,7 @@ export async function runStepRetry(ctx: StepRetryCtx, deps: StepRetryDeps): Prom
         action: 'need_input' as const,
         summary: `CLI 上下文溢出：新会话带摘要重试一次仍失败（${retryDetail.slice(0, 200)}），已暂停自动执行。请人工评估后回复任意内容继续，或直接关闭任务`,
         metadataUpdates,
+        ...(overflowSummary !== null ? { sessionSummary: overflowSummary } : {}),
       },
     };
   }
@@ -219,5 +229,10 @@ export async function runStepRetry(ctx: StepRetryCtx, deps: StepRetryDeps): Prom
   // 重试成功：换新号落盘（sessionCount 已在查过 MAX 后计入），agent-loop 走正常成功路径
   metadataUpdates.sessionId = fallbackSessionId;
   metadataUpdates.lastSessionResumed = false;
-  return { kind: 'retried', result: retryResult, sessionId: fallbackSessionId };
+  return {
+    kind: 'retried',
+    result: retryResult,
+    sessionId: fallbackSessionId,
+    ...(overflowSummary !== null ? { sessionSummary: overflowSummary } : {}),
+  };
 }

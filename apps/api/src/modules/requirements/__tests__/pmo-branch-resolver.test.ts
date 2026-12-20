@@ -32,7 +32,7 @@ describe('resolvePmoBranchForWU（PMO-b 决策 3）', () => {
       undefined,
       { getProject: async () => project({}) },
     );
-    expect(r).toEqual({ projectId: 'proj-1', branch: 'PMO-11', deliveryPolicy: 'branch-only' });
+    expect(r).toEqual({ projectId: 'proj-1', branch: 'PMO-11', repo: '/repo/x', deliveryPolicy: 'branch-only' });
   });
 
   it('reqId → REQ projectId → PMO（决策 4 别名视图同链）', async () => {
@@ -149,7 +149,7 @@ describe('resolvePmoBranchForWU 多腿（#113 T7：按腿解析 WU 归属分支�
       undefined,
       { getProject: async () => multiLegProject() },
     );
-    expect(r).toEqual({ projectId: 'proj-1', branch: 'PMO-11-b', deliveryPolicy: 'branch-only' });
+    expect(r).toEqual({ projectId: 'proj-1', branch: 'PMO-11-b', repo: '/repo/b', deliveryPolicy: 'branch-only' });
   });
 
   it('WU metadata.pmoBranch 命中腿 branch → 腿分支；worktreeBaseRepo 同口径', async () => {
@@ -158,14 +158,14 @@ describe('resolvePmoBranchForWU 多腿（#113 T7：按腿解析 WU 归属分支�
       undefined,
       { getProject: async () => multiLegProject() },
     );
-    expect(byBranch?.branch).toBe('PMO-11-a');
+    expect(byBranch).toMatchObject({ branch: 'PMO-11-a', repo: '/repo/a' });
 
     const byBaseRepo = await resolvePmoBranchForWU(
       { metadata: JSON.stringify({ pmoId: 'proj-1', worktreeBaseRepo: '/repo/b' }) },
       undefined,
       { getProject: async () => multiLegProject() },
     );
-    expect(byBaseRepo?.branch).toBe('PMO-11-b');
+    expect(byBaseRepo).toMatchObject({ branch: 'PMO-11-b', repo: '/repo/b' });
   });
 
   it('#701 多腿项目未命中或命中多腿 → null，不回退项目级分支', async () => {

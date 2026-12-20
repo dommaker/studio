@@ -89,7 +89,7 @@ const deliveryRow: DeliveryStatus = {
   wu: { total: 3, finished: 2, inFlight: 1, byStatus: { unassigned: 0, active: 1, inReview: 0, blocked: 0 } },
   evidence: {
     l1Missing: [], l2Missing: ['WU-3'], l3Missing: [],
-    mergeMissing: ['WU-3'], verificationUnavailable: [], selfReviewCount: 1,
+    mergeMissing: ['WU-3'], verificationUnavailable: [], cleanupMissing: [], selfReviewCount: 1,
   },
   deliverable: false,
   missing: ['WU-3 缺 L2'],
@@ -155,11 +155,16 @@ describe('okrSchema', () => {
     expect(okrSchema.parse(okrRow)).toEqual(okrRow);
   });
 
-  it('detail / mutation 形状：detail 带 Company null + Execution + _count；mutation 无 projectCount', () => {
+  it('detail / mutation 形状：detail 使用 linkedProjects + projectCount；mutation 无 projectCount', () => {
     const { projectCount: _p, ...mutation } = okrRow;
+    const detail = {
+      ...mutation,
+      linkedProjects: [{ id: 'PMO-1', status: 'active', startedAt: '2026-11-01T00:00:00.000Z', completedAt: '2026-11-02T00:00:00.000Z' }],
+      projectCount: 1,
+    };
     expect(okrMutationResultSchema.parse(mutation)).toEqual(mutation);
-    expect(okrDetailSchema.parse({ ...mutation, Company: null, Execution: [{ id: 'e1' }], _count: { Execution: 1 } })).toBeTruthy();
-    expect(okrDetailSchema.safeParse({ ...mutation, Company: {}, Execution: [], _count: { Execution: 0 } }).success).toBe(false);
+    expect(okrDetailSchema.parse(detail)).toEqual(detail);
+    expect(okrDetailSchema.safeParse({ ...mutation, Company: null, Execution: [{ id: 'PMO-1' }], _count: { Execution: 1 } }).success).toBe(false);
   });
 });
 
@@ -186,6 +191,17 @@ describe('deliveryStatusSchema', () => {
     }).success).toBe(false);
   });
 
+  it('#768：evidence.cleanupMissing 必填；gaps.missing 接受 cleanup', () => {
+    const { cleanupMissing: _drop, ...evidenceWithoutCleanup } = deliveryRow.evidence;
+    expect(deliveryStatusSchema.safeParse({ ...deliveryRow, evidence: evidenceWithoutCleanup }).success).toBe(false);
+    const withCleanupGap = {
+      ...deliveryRow,
+      evidence: { ...deliveryRow.evidence, cleanupMissing: ['WU-3'] },
+      gaps: [{ id: 'WU-3', title: 't', type: 'task', missing: ['merge', 'cleanup'] }],
+    };
+    expect(deliveryStatusSchema.parse(withCleanupGap)).toEqual(withCleanupGap);
+  });
+
   it('deliver / mark-delivered 成功结果形状', () => {
     expect(deliverResultSchema.parse({ delivered: true, deliverCommit: 'c0ffee' })).toBeTruthy();
     expect(deliverResultSchema.safeParse({ delivered: false, deliverCommit: 'c' }).success).toBe(false);
@@ -205,6 +221,19 @@ describe('请求 schema', () => {
     expect(createProjectBodySchema.parse({ title: 't', gitRepos: [] }).gitRepos).toEqual([]);
     expect(createProjectBodySchema.safeParse({ title: 't', deliveryPolicy: 'bogus' }).success).toBe(false);
     expect(createProjectBodySchema.parse({ title: 't', deliveryPolicy: 'auto-merge' }).deliveryPolicy).toBe('auto-merge');
+  });
+
+  it('verificationPolicy：只接受 test/typecheck/lint 检查名，命令文本/argv/cwd 不落契约', () => {
+    const parsed = createProjectBodySchema.parse({
+      title: 't',
+      verificationPolicy: { checks: ['test', 'lint'], byType: { bug: ['test'] }, command: 'rm -rf /', cwd: '/etc' },
+    });
+    expect(parsed.verificationPolicy).toEqual({ checks: ['test', 'lint'], byType: { bug: ['test'] } });
+    expect(updateProjectBodySchema.safeParse({ verificationPolicy: { checks: ['pnpm test'] } }).success).toBe(false);
+    expect(updateProjectBodySchema.safeParse({ verificationPolicy: { byType: { bug: ['vitest --run'] } } }).success).toBe(false);
+    expect(createProjectBodySchema.safeParse({ title: 't', verificationPolicy: { checks: [] } }).success).toBe(false);
+    expect(createProjectBodySchema.safeParse({ title: 't', verificationPolicy: { byType: { bug: [] } } }).success).toBe(false);
+    expect(projectSchema.safeParse({ ...projectRow, verificationPolicy: { checks: ['test'] } }).success).toBe(true);
   });
 
   it('update project body：全可选 + passthrough（service 整体展开的旧行为不变）', () => {

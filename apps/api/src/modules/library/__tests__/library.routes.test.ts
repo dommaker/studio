@@ -50,7 +50,15 @@ describe('library routes', () => {
     const { status, json } = await req('GET', '/?project=proj-a&search=foo');
     expect(status).toBe(200);
     expect(json.data).toEqual([listItem]);
-    expect(mockListLibraryDocs).toHaveBeenCalledWith({ projectId: 'proj-a', search: 'foo' });
+    expect(mockListLibraryDocs).toHaveBeenCalledWith({ projectId: 'proj-a', search: 'foo', includeArchived: undefined });
+  });
+
+  it('GET /?includeArchived=true 显式请求遗产归档', async () => {
+    mockListLibraryDocs.mockResolvedValue([{ ...listItem, kind: 'legacy', legacy: true }]);
+
+    const { status } = await req('GET', '/?includeArchived=true');
+    expect(status).toBe(200);
+    expect(mockListLibraryDocs).toHaveBeenCalledWith({ projectId: undefined, search: undefined, includeArchived: true });
   });
 
   it('GET /:id 命中返回详情；id 整段 encodeURIComponent（含 / 与 :）', async () => {

@@ -2,7 +2,7 @@
  * AgentProfile Service — 简化 Agent 身份 CRUD
  *
  * AS-025 Phase 2: name + description + channels
- * Storage: FileStore (迁移自 Prisma)
+ * Storage: AgentStore（Profile）+ caller-owned channel port（Channel config）
  * 决策 9: create 支持 preset——从 `.agents/roles/<preset>.yaml` 带入
  * description/persona/acceptedTypes（显式传入字段优先于预设）。
  */
@@ -11,7 +11,12 @@ import { randomUUID } from 'crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import yaml from 'js-yaml';
-import { eventBus, FileStore, parseChannels, stringifyChannels, type AgentProfileData, type ChannelData } from '@dommaker/studio-shared';
+import { eventBus, FileStore } from '@dommaker/studio-shared';
+import { parseChannels } from '../../core/persistence/string-array-codec.js';
+import type { AgentProfileData } from './persistence-types.js';
+import { agentChannelPort, type AgentChannelConfig } from './agent-read-ports.js';
+import type { AgentStore } from './persistence.js';
+import { getAgentStore } from '../../core/store.js';
 import { clearCache } from '../../middleware/api-cache.js';
 import { resolveDefaultProviderAsync } from './default-provider.js';
 import { summarizeRoleStates } from './agent-instance.service.js';
@@ -38,6 +43,10 @@ export const STUDIO_ROLE_DEFAULT_PROVIDER = 'claude';
 export interface CreateAgentProfileInput {
   name: string;
   description?: string;
+  /**
+   * @deprecated M3（2026-12-12）停写：兼容窗口内接受但忽略（成员关系唯一事实源 =
+   * channel.members）；公开契约字段随 M5 兼容窗口结束删除，届时此入参一并移除。
+   */
   channels?: string[];
   provider?: string;
   status?: string;
@@ -131,6 +140,7 @@ export function listRolePresets(rolesDir: string = resolveRolesDir()): RolePrese
 export interface UpdateAgentProfileInput {
   name?: string;
   description?: string | null;
+  /** @deprecated M3（2026-12-12）停写：接受但忽略，不写入也不进 changedFields 追踪 */
   channels?: string[];
   provider?: string | null;
   status?: string;
@@ -163,8 +173,10 @@ export type AgentProfileWithOnline = AgentProfileData & {
  * L2: provider 同口径——新建写入 STUDIO_ROLE_DEFAULT_PROVIDER；
  * 存量 provider 为空（未配置）时回填，用户显式配置的 provider 不覆盖。
  */
-export async function ensureStudioProfile(fileStore: FileStore): Promise<AgentProfileData> {
-  const all = await fileStore.listProfiles();
+export async function ensureStudioProfile(
+  agentStore: Pick<AgentStore, 'listProfiles' | 'updateProfile' | 'createProfile'>,
+): Promise<AgentProfileData> {
+  const all = await agentStore.listProfiles();
   const existing = all.find(p => p.name === STUDIO_ROLE_NAME);
   if (existing) {
     const patch: Partial<AgentProfileData> = {};
@@ -181,7 +193,7 @@ export async function ensureStudioProfile(fileStore: FileStore): Promise<AgentPr
     if (Object.keys(patch).length === 0) {
       return existing;
     }
-    await fileStore.updateProfile(existing.id, patch);
+    await agentStore.updateProfile(existing.id, patch);
     return { ...existing, ...patch };
   }
 
@@ -197,7 +209,7 @@ export async function ensureStudioProfile(fileStore: FileStore): Promise<AgentPr
     createdAt: now,
     updatedAt: now,
   };
-  await fileStore.createProfile(data);
+  await agentStore.createProfile(data);
   // 故意不发 agent-profile.created 事件：mount 由启动批量挂载统一负责（index.ts），
   // 走事件流会抢在批量挂载前单独 mount，事件语义也不对（不是用户创建）。
   return data;
@@ -206,6 +218,7 @@ export async function ensureStudioProfile(fileStore: FileStore): Promise<AgentPr
 export class AgentProfileService {
   constructor(
     private fileStore: FileStore,
+    private agentStore: AgentStore = getAgentStore(),
   ) {}
 
   async create(input: CreateAgentProfileInput): Promise<AgentProfileData> {
@@ -215,7 +228,7 @@ export class AgentProfileService {
     }
 
     // Check name uniqueness by scanning all profiles
-    const all = await this.fileStore.listProfiles();
+    const all = await this.agentStore.listProfiles();
     if (all.some(p => p.name === input.name)) {
       throw new Error(`Unique constraint: AgentProfile with name "${input.name}" already exists`);
     }
@@ -235,7 +248,9 @@ export class AgentProfileService {
       name: input.name,
       kind: 'user',
       description: input.description ?? preset?.description ?? null,
-      channels: stringifyChannels(input.channels),
+      // M3 停写：不再读取输入 channels，恒写 '[]' 保公开响应旧形状（成员关系唯一事实源 =
+      // channel.members；存量磁盘旧值不动不迁移，M5 窗口结束后字段删除）
+      channels: '[]',
       // F1: provider 缺省时打戳为本机扫描到的默认 CLI（不再留 null 靠运行时隐式兜底）；
       // 一个都没扫到 → null + warning（resolveDefaultProviderAsync 内部），启动健康探测会显性失败；
       // 2026-10-03：换 async 扫描变体——请求路径上 sync 全扫会冻结事件循环（见 default-provider.ts）
@@ -254,20 +269,16 @@ export class AgentProfileService {
       ...(preset?.tools?.length ? { tools: preset.tools } : {}),
       ...(preset?.constraints ? { constraints: preset.constraints } : {}),
     };
-    await this.fileStore.createProfile(data);
+    await this.agentStore.createProfile(data);
     // F1: notify AgentLoopRegistry (mounts a loop when created already active)
     eventBus.publish('agent-profile.created', { profile: data });
     return data;
   }
 
   async getById(id: string): Promise<AgentProfileData | null> {
-    return this.fileStore.getProfile(id);
+    return this.agentStore.getProfile(id);
   }
 
-  async getByName(name: string): Promise<AgentProfileData | null> {
-    const all = await this.fileStore.listProfiles();
-    return all.find(p => p.name === name) ?? null;
-  }
 
   async list(options?: {
     status?: string;
@@ -280,7 +291,7 @@ export class AgentProfileService {
   }): Promise<{ data: AgentProfileWithOnline[]; total: number }> {
     const { status, channelId, provider, page = 1, limit = 20, includeSystem = false } = options ?? {};
 
-    let profiles = await this.fileStore.listProfiles(status ? { status } : undefined);
+    let profiles = await this.agentStore.listProfiles(status ? { status } : undefined);
 
     // AC-1.4: 默认排除系统角色（不面向用户）；#631 起按 kind 判定（历史记录由 isSystemRole 兜底）
     if (!includeSystem) {
@@ -292,7 +303,7 @@ export class AgentProfileService {
 
     // Filter by channelId (Channel.members contains AgentProfile IDs; empty = no members, #699)
     if (channelId) {
-      const channel = await this.fileStore.getChannel(channelId);
+      const channel = await (await agentChannelPort()).get(channelId);
       const memberIds: string[] = channel?.members ? JSON.parse(channel.members) : [];
       profiles = profiles.filter(p => memberIds.includes(p.id));
     }
@@ -304,7 +315,7 @@ export class AgentProfileService {
 
     // isOnline + 每角色最新启动失败：实例态聚合收口在 agent-instance.service（一次 listStates 产出双聚合）
     const roleIds = profiles.map(p => p.id);
-    const { onlineRoleIds, latestErrorByRole } = await summarizeRoleStates(this.fileStore, roleIds);
+    const { onlineRoleIds, latestErrorByRole } = await summarizeRoleStates(this.agentStore, roleIds);
 
     const data: AgentProfileWithOnline[] = profiles.map(p => ({
       ...p,
@@ -329,7 +340,7 @@ export class AgentProfileService {
   }
 
   async update(id: string, input: UpdateAgentProfileInput): Promise<AgentProfileData> {
-    const existing = await this.fileStore.getProfile(id);
+    const existing = await this.agentStore.getProfile(id);
     if (!existing) throw new Error(`AgentProfile not found: ${id}`);
 
     // AC-1.2: 拒绝改名到 studio
@@ -347,7 +358,7 @@ export class AgentProfileService {
     // #298: 名字唯一性校验（与 create 同口径；排除自身 id 以支持改名为自己当前名=幂等）。
     // 不分 status：inactive profile 占用名字也拒绝，与 create 一致。
     if (input.name !== undefined && input.name !== existing.name) {
-      const all = await this.fileStore.listProfiles();
+      const all = await this.agentStore.listProfiles();
       if (all.some(p => p.name === input.name && p.id !== id)) {
         throw new Error(`Unique constraint: AgentProfile with name "${input.name}" already exists`);
       }
@@ -356,7 +367,7 @@ export class AgentProfileService {
     const patch: Partial<AgentProfileData> = {};
     if (input.name !== undefined) patch.name = input.name;
     if (input.description !== undefined) patch.description = input.description;
-    if (input.channels !== undefined) patch.channels = stringifyChannels(input.channels);
+    // M3 停写：update 不再读取/写入输入 channels，存量磁盘旧值保持原样
     if (input.provider !== undefined) patch.provider = input.provider;
     if (input.status !== undefined) patch.status = input.status;
     // #462: 显式 skill 声明（[] = 清空）
@@ -369,15 +380,15 @@ export class AgentProfileService {
     // #633: acceptedTypes（[] = 清空，与 skills 同口径）
     if (input.acceptedTypes !== undefined) patch.acceptedTypes = input.acceptedTypes;
 
-    await this.fileStore.updateProfile(id, patch);
-    const updated = await this.fileStore.getProfile(id);
+    await this.agentStore.updateProfile(id, patch);
+    const updated = await this.agentStore.getProfile(id);
     if (!updated) throw new Error(`AgentProfile not found: ${id}`);
 
     // F1 + #634: 任何字段实际变更都发 agent-profile.updated（payload 带 changedFields），
     // 不再只限 status 迁移——provider 变更静默落盘导致已挂载 loop 一直用构造期快照旧 CLI。
     // registry 消费口径：status 迁移 → mount/unmount（既有行为不变）；
     // active→active 且 changedFields 含 provider → 重挂（停旧 loop 等退出后以 store 现值重挂）。
-    const tracked = ['name', 'description', 'channels', 'provider', 'status', 'skills', 'persona', 'acceptedTypes'] as const;
+    const tracked = ['name', 'description', 'provider', 'status', 'skills', 'persona', 'acceptedTypes'] as const;
     const changedFields = tracked.filter(f =>
       JSON.stringify(existing[f as keyof AgentProfileData] ?? null) !== JSON.stringify(updated[f as keyof AgentProfileData] ?? null));
     if (changedFields.length > 0) {
@@ -388,16 +399,17 @@ export class AgentProfileService {
 
   async delete(id: string): Promise<void> {
     // AC-1.5: 拒绝删除系统角色（#631 起按 kind 判定，历史记录由 isSystemRole 兜底）
-    const existing = await this.fileStore.getProfile(id);
+    const existing = await this.agentStore.getProfile(id);
     if (existing && isSystemRole(existing)) {
       throw new Error(`studio role cannot be deleted`);
     }
 
-    await this.fileStore.deleteProfile(id);
+    await this.agentStore.deleteProfile(id);
     // 清理 channel.members 中的悬空引用（channel.members 是成员关系唯一事实源）
     // #497: 同步收敛 channel.routing 中指名该 profile 的档（归一化为 null，其他档不动）——
     // 否则悬空指名此后每次派生单都触发 fallback 提醒，配置漂移无人修。
-    const channels = await this.fileStore.listChannels();
+    const channelPort = await agentChannelPort();
+    const channels = await channelPort.list();
     let channelTouched = false;
     for (const ch of channels) {
       const ids = parseChannels(ch.members);
@@ -405,15 +417,15 @@ export class AgentProfileService {
       const routing = ch.routing;
       const routingHit = routing != null && Object.values(routing).some(v => v === id);
       if (!memberHit && !routingHit) continue;
-      await this.fileStore.updateChannel(ch.id, {
+      await channelPort.updateChannel(ch.id, {
         ...(memberHit ? { members: JSON.stringify(ids.filter(m => m !== id)) } : {}),
         ...(routingHit
-          ? { routing: Object.fromEntries(Object.entries(routing!).map(([k, v]) => [k, v === id ? null : v])) as ChannelData['routing'] }
+          ? { routing: Object.fromEntries(Object.entries(routing!).map(([k, v]) => [k, v === id ? null : v])) as AgentChannelConfig['routing'] }
           : {}),
       });
       channelTouched = true;
     }
-    // 直写 fileStore.updateChannel 绕过 channel.service 的写后失效——补同款失效，
+    // 直写 channel port 绕过 channel.service 的写后失效——补同款失效，
     // 否则 GET /channels 30s apiCache 继续服务旧 members/routing（键同 invalidateListCache）
     if (channelTouched) await clearCache('/api/v1/channels');
     // F1: notify AgentLoopRegistry (unmounts the loop)

@@ -32,13 +32,7 @@ vi.mock('@dommaker/studio-shared/node', async (importOriginal) => {
 
 vi.mock('@dommaker/studio-shared', () => ({ stripTrailingSlashes: (s) => s, createSettledTracker: () => ({ track: () => {}, waitForSettled: async () => {} }),
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-  // wholesale mock 补出口：历史消费链（原 studio-notification 包单例）需要，#684 下沉后保留以防链上其余模块触碰
-  getDefaultFileStore: () => ({}),
-  FileStore: class {
-    getIndex = vi.fn(() => Promise.resolve([]));
-    upsertSnapshot = vi.fn(() => Promise.resolve());
-    removeSnapshot = vi.fn(() => Promise.resolve());
-  },
+  FileStore: class {},
 }));
 
 vi.mock('@dommaker/studio-agent', () => ({

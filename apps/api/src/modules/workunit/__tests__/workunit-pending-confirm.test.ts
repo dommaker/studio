@@ -20,6 +20,7 @@ import os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
 import { WorkUnitService } from '../workunit-review.js';
 import { PENDING_CONFIRM_TYPES, resolveInitialStatus } from '../workunit.types.js';
+import { getAgentStore, getChannelConfigStore, getWorkUnitStore, initStore } from '../../../core/store.js';
 
 let tmpDir: string;
 let fileStore: FileStore;
@@ -27,7 +28,7 @@ let service: WorkUnitService;
 
 beforeEach(() => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wu-pending-confirm-test-'));
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   service = new WorkUnitService(fileStore);
 });
 
@@ -116,15 +117,15 @@ describe('T4: feature 路由展开与确认补展开（#466：配置源 defaultP
 
   beforeEach(async () => {
     const now = new Date().toISOString();
-    await fileStore.createProfile({
+    await getAgentStore().createProfile({
       id: 'p-exec-pending', name: 'executor', description: null,
       channels: '[]', status: 'active', createdAt: now, updatedAt: now,
       acceptedTypes: ['implement'],
     });
     channelId = 'ch-pending-pipeline';
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: channelId, name: '#pending-pipeline', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: JSON.stringify(['p-exec-pending']), routing: { implement: 'p-exec-pending' },
       createdAt: now, updatedAt: now,
@@ -134,7 +135,7 @@ describe('T4: feature 路由展开与确认补展开（#466：配置源 defaultP
   it('feature 落 pending：创建时不展开路由（未确认需求不烧 token）', async () => {
     const parent = await service.create({ type: 'feature', scope: '未确认需求', channelId });
     expect(parent.status).toBe('pending');
-    const all = await fileStore.getIndex();
+    const all = await getWorkUnitStore().getIndex();
     expect(all.filter(s => s.parentId === parent.id)).toHaveLength(0);
   });
 
@@ -142,7 +143,7 @@ describe('T4: feature 路由展开与确认补展开（#466：配置源 defaultP
     const parent = await service.create({ type: 'feature', scope: '待确认需求', channelId });
     await service.transitionStatus(parent.id, 'unassigned');
 
-    const all = await fileStore.getIndex();
+    const all = await getWorkUnitStore().getIndex();
     const children = all.filter(s => s.parentId === parent.id);
     expect(children).toHaveLength(1);
     expect(children[0].type).toBe('implement');
@@ -154,7 +155,7 @@ describe('T4: feature 路由展开与确认补展开（#466：配置源 defaultP
     await service.transitionStatus(parent.id, 'unassigned');
     // 模拟重复触发（blocked → unassigned 等再入路径也走同一幂等闸）
     await service.create({ type: 'task', scope: '手工子单', parentId: parent.id, status: 'unassigned' });
-    const all = await fileStore.getIndex();
+    const all = await getWorkUnitStore().getIndex();
     // 1 个管线链头 + 1 个手工子单；再次确认路径已由首次展开挡住（无第二链头）
     expect(all.filter(s => s.parentId === parent.id && s.type === 'implement')).toHaveLength(1);
   });
@@ -162,7 +163,7 @@ describe('T4: feature 路由展开与确认补展开（#466：配置源 defaultP
   it('显式 status=unassigned 创建的 feature 仍立即展开（既有行为不变）', async () => {
     const parent = await service.create({ type: 'feature', scope: '直接放行需求', channelId, status: 'unassigned' });
     expect(parent.status).toBe('unassigned');
-    const all = await fileStore.getIndex();
+    const all = await getWorkUnitStore().getIndex();
     expect(all.filter(s => s.parentId === parent.id)).toHaveLength(1);
   });
 });

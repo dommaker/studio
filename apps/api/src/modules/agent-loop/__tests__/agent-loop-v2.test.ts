@@ -11,7 +11,7 @@
  */
 
 import { describe, test, expect, vi, beforeEach } from 'vitest';
-import type { ChannelMessageData } from '@dommaker/studio-shared';
+import type { ChannelMessageData } from '../../channels/persistence-types.js';
 import type { WorkUnitData } from '../../workunit/workunit-crud.js';
 
 // We'll import the actual functions once implemented

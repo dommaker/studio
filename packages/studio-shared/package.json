@@ -13,6 +13,10 @@
       "types": "./dist/web.d.ts",
       "default": "./src/web.ts"
     },
+    "./file-io": {
+      "types": "./dist/file-io.d.ts",
+      "default": "./src/file-io.ts"
+    },
     "./types": {
       "types": "./dist/entity-types.d.ts",
       "default": "./src/entity-types.ts"
@@ -33,17 +37,13 @@
       "types": "./dist/read-metrics.d.ts",
       "default": "./src/read-metrics.ts"
     },
-    "./constants": {
-      "types": "./dist/constants/levels.d.ts",
-      "default": "./src/constants/levels.ts"
+    "./run-state": {
+      "types": "./dist/run-state/index.d.ts",
+      "default": "./src/run-state/index.ts"
     },
     "./harness": {
       "types": "./dist/harness/index.d.ts",
       "default": "./src/harness/index.ts"
-    },
-    "./harness/runtime/bootstrap": {
-      "types": "./dist/harness/runtime/bootstrap.d.ts",
-      "default": "./src/harness/runtime/bootstrap.ts"
     },
     "./stats/*": {
       "types": "./dist/stats/*.d.ts",
@@ -56,7 +56,7 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "@dommaker/harness": "^4.0.2",
+    "@dommaker/harness": "6.0.0",
     "pino": "^10.3.1",
     "pino-pretty": "^13.2.0"
   },

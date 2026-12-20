@@ -1,6 +1,8 @@
 /** ARCH-02：WorkUnit 跨域效果只经端口，注册/复位与未装配失败语义可回归。 */
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { FileStore, type WorkUnitSnapshot } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
+import type { WorkUnitStore } from '../persistence.js';
+import type { WorkUnitSnapshot } from '../persistence-types.js';
 import { WorkUnitService } from '../workunit-review.js';
 import {
   registerWorkUnitPorts,
@@ -12,7 +14,7 @@ import {
 const snapshot: WorkUnitSnapshot = {
   id: 'wu-1', parentId: null, type: 'task', scope: 'port test', assigneeId: null,
   status: 'unassigned', failureType: null, retryCount: 0, timeoutAt: null,
-  channelId: null, projectPath: null, workspaceId: null, reqId: 'req-1',
+  channelId: null, projectPath: null, reqId: 'req-1',
   assigneeRoleId: null, metadata: null, createdAt: '2026-01-01T00:00:00.000Z',
   updatedAt: '2026-01-01T00:00:00.000Z', claimedAt: null, completedAt: null,
 };
@@ -25,8 +27,12 @@ describe('WorkUnitPorts', () => {
     registerWorkUnitPorts({
       projectRead: { selectProjectSnapshots } as unknown as WorkUnitPorts['projectRead'],
     });
-    const fileStore = { getIndex: vi.fn().mockResolvedValue([snapshot]) } as unknown as FileStore;
-    const service = new WorkUnitService(fileStore);
+    const fileStore = {
+      getIndex: vi.fn().mockResolvedValue([snapshot]),
+      querySummaries: vi.fn().mockResolvedValue({ items: [snapshot], total: 1 }),
+      hydrateSnapshot: vi.fn().mockResolvedValue(snapshot),
+    } as unknown as FileStore;
+    const service = new WorkUnitService(fileStore, undefined, fileStore as unknown as WorkUnitStore);
 
     const result = await service.list({ projectId: 'pmo-1' });
 

@@ -7,10 +7,13 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { FileStore, eventBus, type WorkUnitSnapshot } from '@dommaker/studio-shared';
+import { FileStore, eventBus } from '@dommaker/studio-shared';
+import { getWorkUnitStore, initStore } from '../../../core/store.js';
+import type { WorkUnitSnapshot } from '../persistence-types.js';
 import { WorkUnitService } from '../workunit-review.js';
 import type { WorkUnitData } from '../workunit-crud.js';
-import { parseWuMetadata } from '../wu-metadata.js';
+import { parseSnapshotMetadata } from '../run-partitions.js';
+import { registerWorkUnitPorts, resetWorkUnitPorts, workUnitPort } from '../workunit-ports.js';
 
 let tmpDir: string;
 let fileStore: FileStore;
@@ -21,7 +24,7 @@ let statusHandler: (payload: { workunit: WorkUnitData }) => void;
 beforeEach(() => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wu-migration-tail-'));
   process.env.STUDIO_EVENTS_FILE = path.join(tmpDir, 'studio-events.jsonl');
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   wuService = new WorkUnitService(fileStore);
   statusEvents = [];
   statusHandler = (payload) => { statusEvents.push(payload.workunit); };
@@ -30,12 +33,13 @@ beforeEach(() => {
 
 afterEach(() => {
   eventBus.unsubscribe('workunit.status_changed', statusHandler);
+  resetWorkUnitPorts();
   delete process.env.STUDIO_EVENTS_FILE;
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
 async function snapshotOf(id: string): Promise<WorkUnitSnapshot> {
-  return (await fileStore.getIndex()).find(s => s.id === id)!;
+  return (await getWorkUnitStore().getIndex()).find(s => s.id === id)!;
 }
 
 const flushAsync = () => new Promise(r => setTimeout(r, 50));
@@ -53,7 +57,7 @@ async function expectClosedInvariants(wuId: string) {
 async function expectBlockedInvariants(wuId: string) {
   const snap = await snapshotOf(wuId);
   expect(snap.status).toBe('blocked');
-  expect(typeof parseWuMetadata(snap.metadata).blockedAt).toBe('string');
+  expect(typeof parseSnapshotMetadata(snap).blockedAt).toBe('string');
   expect(statusEvents.some(e => e.id === wuId && e.status === 'blocked')).toBe(true);
 }
 
@@ -84,7 +88,7 @@ describe('迁移类写路径统一尾部（#550）：不变式一处断言，全
     statusEvents.length = 0;
     await wuService.blockForMergeFailure(wu.id, ['a.ts', 'b.ts']);
     await expectBlockedInvariants(wu.id);
-    const meta = parseWuMetadata((await snapshotOf(wu.id)).metadata);
+    const meta = parseSnapshotMetadata(await snapshotOf(wu.id));
     expect(meta.mergeConflict).toBe(true);
     expect(meta.conflictFiles).toEqual(['a.ts', 'b.ts']);
   });
@@ -98,7 +102,7 @@ describe('迁移类写路径统一尾部（#550）：不变式一处断言，全
     const snap = await snapshotOf(wu.id);
     expect(snap.assigneeId).toBeNull();
     expect(snap.claimedAt).toBeNull();
-    expect(parseWuMetadata(snap.metadata).manualRelease).toBe(true);
+    expect(parseSnapshotMetadata(snap).manualRelease).toBe(true);
   });
 
   it('blockForAllUnfit → blocked：blockedAt 落锚', async () => {
@@ -134,8 +138,10 @@ describe('迁移类写路径统一尾部（#550）：不变式一处断言，全
     expect((await snapshotOf(parentB.id)).status).toBe('blocked');
   });
 
-  it('reopen（closed → unassigned）：closedAt 清除 + thaw 解冻触发', async () => {
-    const thawSpy = vi.spyOn(fileStore, 'thawWorkUnitMessages');
+  it('reopen（closed → unassigned）：closedAt 清除 + 经 message port thaw 解冻', async () => {
+    const message = await workUnitPort('message');
+    const thawSpy = vi.fn().mockResolvedValue({ thawedMessages: 0 });
+    registerWorkUnitPorts({ message: { ...message, thawWorkUnitMessages: thawSpy } });
     const wu = await wuService.create({ scope: '重开', type: 'task', status: 'active' });
     await wuService.transitionStatus(wu.id, 'closed');
     expect((await snapshotOf(wu.id)).closedAt).toBeTruthy();
@@ -145,7 +151,24 @@ describe('迁移类写路径统一尾部（#550）：不变式一处断言，全
     const snap = await snapshotOf(wu.id);
     expect(snap.status).toBe('unassigned');
     expect(snap.closedAt).toBeNull();
-    expect(thawSpy).toHaveBeenCalledWith(wu.id);
-    thawSpy.mockRestore();
+    expect(thawSpy).toHaveBeenCalledWith({ fileStore, workUnitId: wu.id });
+  });
+
+  it('reopen thaw 失败不阻断状态迁移', async () => {
+    const message = await workUnitPort('message');
+    const thawSpy = vi.fn().mockRejectedValue(new Error('thaw failed'));
+    registerWorkUnitPorts({ message: { ...message, thawWorkUnitMessages: thawSpy } });
+    const wu = await wuService.create({ scope: '重开降级', type: 'task', status: 'active' });
+    await wuService.transitionStatus(wu.id, 'closed');
+
+    await expect(wuService.transitionStatus(wu.id, 'unassigned')).resolves.toMatchObject({
+      id: wu.id,
+      status: 'unassigned',
+    });
+
+    const snap = await snapshotOf(wu.id);
+    expect(snap.status).toBe('unassigned');
+    expect(snap.closedAt).toBeNull();
+    expect(thawSpy).toHaveBeenCalledWith({ fileStore, workUnitId: wu.id });
   });
 });

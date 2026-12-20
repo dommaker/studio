@@ -23,7 +23,7 @@
 | `task.tools.ts` | 5 | getTaskBoard / createTask / assignTask / updateTaskStatus / getTaskStats |
 | `economy.tools.ts` | 1 | getBalance |
 | `spec.tools.ts` | 4 | createSpec / approveSpec / getSpecStatus / listSpecs |
-| `safety.tools.ts` | 1 | checkConstraint（checkGuardrail/getSandboxLevel 已随 harness 1.2.0 ADR-0003 删除；#641 起剥离调用方自报的 has* 证据标志，降级标注 strippedEvidenceFlags；1.15.0 适配：捕获 ConstraintViolationError → allowed=false + violations + violationPartialView 部分视图，harnessUnavailable 只留给真实调不通 harness） |
+| `safety.tools.ts` | 1 | checkConstraint（checkGuardrail/getSandboxLevel 已随 harness 1.2.0 ADR-0003 删除；#641 起剥离调用方自报的 has* 证据标志，降级标注 strippedEvidenceFlags；#748 起用 collectConstraints 汇总全部 error/warning 违规，harnessUnavailable 只留给真实调不通 harness）。**2026-12 RunFacts 接线**：改经 `collectConstraintFacts(source=mcp)` + `evaluateConstraintPolicy`（harness 模块 constraint-policy.ts）——required unknown→review+allowed:false（绝不放行）、fail/failed/not_run→deny+false、warning fail→warn（仅 warning fail 可 allow）、附机器可读 nextAction / policyOutcome / incomplete / facts；violations 计数口径 = 全部非放行事实（fail+unknown+execution failed/not_run，failed/not_run 被准确描述不藏进 facts）；Phase 0b 起 harness 6.x 稳定版直采包根事实报告并由 harness 写 v2 trace，<6 稳定版走 legacy 归一化同口径 + onTrace 写 v1 trace，>6 稳定版超出支持范围抛错待复核适配（退出条件：四处依赖下界 ≥6、lock/部署均 6.x 且部署证据完成后删 fallback）。**§5.5 收窄（2026-12，harness 架构评估 Phase 1）**：MCP 明确为声明范围内通用事实查询、不承担完成授权；新增 `selectedChecksSatisfied`（选中检查事实满足口径：无任何 fail/unknown/execution failed/not_run；空 items 合法 ⇒ true，不制造失败；与 policy.allowed 的政策口径区分——warning fail 时 allowed 可为 true 而 selectedChecksSatisfied=false），旧 `allowed` 保留语义不变但加 `@deprecated` 标注 + `deprecated.allowed` 弃用说明，完成路径禁止消费（仓内完成链本就不经 MCP：agent-loop completion-gates / wu-verification 直连受控 runWuVerification） |
 | `system.tools.ts` | 2 | systemHealth / emitEvent |
 | `devops.tools.ts` | 1 | publishPackage |
 | `skill.tools.ts` | 1 | loadSkill |
@@ -36,7 +36,7 @@
 > 2026-08-19：checkGuardrail / getSandboxLevel 随 harness 1.2.0 删除 InputGuardrail/OutputGuardrail/Sandbox（ADR-0003）移除（21 → 19）。
 > #566 P2（2026-09-16）：补只读查询 5 个（getWorkUnit/listWorkUnits/getChannelMessages/getRequirement/listRequirements），全部 exposure='external'（19 → 24）。
 > #172（2026-08-15）：`loadSkill` 入参加可选 `workUnitId`（透传 skill-loader，skill_used 事件补 WU 归属，#60 决策 Q2）。
-> 度量地基票 A（2026-09-15）：`loadSkill` cache 命中路径（常态路径）也发射 `knowledge:skill_used`（channel=loadSkill，level=info）——此前仅文件回退路径发射，事件结构性为 0；文件路径维持 skill-loader.ts 发射，每调用恰好一次。
+> #751（2026-11-23）：`loadSkill` 统一经 `skillLoaderService.loadSkill()` 加载，不再读取包级 `getFullPrompt()` 旧 Map，成功结果统一 `source: 'file'`。顶层 `knowledge:skill_used` 仅由 `skill-loader.ts` 发射（channel=loadSkill，level=info，带 skillId 与可选 workUnitId），MCP 层不重复发射；required 各自发事件且不遗传 workUnitId。transcript scanner 对直读路径的后验补记由聚合侧按 `(skillName, workUnitId)` 去重，不属于 MCP 顶层双发。实测与收敛边界见 `.studio/research/2026-11-23-skillloader-cache-on-demand.md`。
 
 ### 核心导出
 
@@ -48,8 +48,8 @@
 
 ### 依赖关系
 
-- 依赖：`@dommaker/studio-shared`（logger, FileStore）、`@dommaker/studio-skill`（skillLoader）、`@dommaker/studio-shared` studio-events（D18 统一事件写入，emitEvent / tool:call traces）
-- 依赖：各业务模块（workunit, pmo, knowledge, skills）
+- 依赖：`@dommaker/studio-shared`（logger, FileStore 通用 IO）+ studio-events（D18 统一事件写入，emitEvent / tool:call traces）；#772 起频道消息经 core `ChannelMessageReadPort`，不直调 shared Messages
+- 依赖：各业务模块（workunit, knowledge, skills；**M4 T10（2026-12）起 pmo 不再直依**——pmo.tools 三 handler 改经本模块 `pmo-service-port.ts` 出口缝，bootstrap/module-sinks 装配期注入 projectService create/list/get，未注册 fail-fast throw）
 - 被依赖：`routes.ts` / `server.ts`（HTTP 与 JSON-RPC 入口）
 
 ### 注意事项

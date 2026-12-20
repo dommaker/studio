@@ -1,6 +1,6 @@
 /**
  * PERF-07 规模/并发门禁：隔离 STUDIO_HOME 合成五域数据，真实本地 HTTP/SSE +
- * FileStore 写路径 + 真实 AgentLoop（仅外部 Executor 替换为确定性假实现）。
+ * FileStoreCore → WorkUnitStore 写路径 + 真实 AgentLoop（仅外部 Executor 替换为确定性假实现）。
  * 不读真实数据/凭证，不调用远端服务；所有子进程命令均指向临时 no-op 工具。
  */
 import fs from 'node:fs';
@@ -9,6 +9,8 @@ import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 import { resolve } from 'node:path';
+import type { FileStoreCore } from '../../packages/studio-shared/src/file-io.js';
+import type { WorkUnitStore } from '../../apps/api/src/modules/workunit/persistence.js';
 import { summarize } from './lib/stats.js';
 import { measureScenarioAlternating, ResourceSampler, summarizeDiagnostics, type MeasurementDiagnostics } from './lib/measure.js';
 import { startServer, stopServer, waitReady, removeTempHome, readServerTelemetry, type ServerTelemetry } from './lib/server.js';
@@ -189,7 +191,8 @@ async function concurrentHttp(baseUrl: string, route: string, concurrency: numbe
 function initEnvironment(home: string): void {
   const noop = path.join(home, 'noop-bin');
   fs.mkdirSync(noop, { recursive: true });
-  for (const command of ['pkill', 'systemd-run']) fs.writeFileSync(path.join(noop, command), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  // Triage 仍可能清理宿主进程；知识写入已不再启动外部索引命令，无需 systemd-run 假桩。
+  fs.writeFileSync(path.join(noop, 'pkill'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
   fs.writeFileSync(path.join(noop, 'claude'), '#!/bin/sh\necho perf-noop\n', { mode: 0o755 });
   process.env.STUDIO_HOME = home;
   process.env.STUDIO_DATA_DIR = path.join(home, 'data');
@@ -202,6 +205,44 @@ function initEnvironment(home: string): void {
   process.env.PATH = `${noop}${path.delimiter}${process.env.PATH ?? ''}`;
   delete process.env.VITEST;
   delete process.env.NODE_ENV;
+}
+
+/**
+ * 独立 harness 的 Channel Messages 只读口装配（标准路径，不绕过）：
+ * 与 bootstrap/channel-sinks.ts 同组合——真实 ChannelMessageStore 经只读 adapter 隐藏写口，
+ * archiveAnchorReader 复用 core/store.ts 的 workUnitStore 派生式。
+ * LoopObserver.observe 经 channelMessageReadPort() 读消息增量（B5 字节水位），
+ * 未装配时 fail-fast，曾导致标准 perf scale 在角色惊群段即失败。
+ */
+export async function wireChannelMessageReadPort(
+  core: FileStoreCore,
+  workUnitStore: WorkUnitStore,
+): Promise<void> {
+  const { ChannelMessageStore } = await import('../../apps/api/src/modules/channels/persistence.js');
+  const { createChannelMessageReadAdapter } = await import('../../apps/api/src/bootstrap/persistence-adapters.js');
+  const { registerChannelMessageReadPort } = await import('../../apps/api/src/modules/channels/index.js');
+  const messageStore = new ChannelMessageStore(core, {
+    listArchiveAnchors: async () => (await workUnitStore.listBoundedSnapshots()).map(
+      ({ id, status, closedAt, updatedAt }) => ({ id, status, closedAt, updatedAt }),
+    ),
+  });
+  registerChannelMessageReadPort(createChannelMessageReadAdapter(messageStore));
+}
+
+/**
+ * 同类的第二处标准接线缺口：B6 指名校验起 claim 经 workUnitPort('agentStates') 取认领方
+ * roleId（bootstrap/agent-sinks.ts 装配）。独立 harness 用真实 AgentStore 补注册，
+ * 不造假 state、不改业务 fail-fast。
+ */
+export async function wireWorkUnitAgentPorts(core: FileStoreCore): Promise<void> {
+  const { AgentStore } = await import('../../apps/api/src/modules/agents/persistence.js');
+  const { createWorkUnitAgentProfileAdapter, createWorkUnitAgentStateAdapter } = await import('../../apps/api/src/bootstrap/persistence-adapters.js');
+  const { registerWorkUnitPorts } = await import('../../apps/api/src/modules/workunit/index.js');
+  const agentStore = new AgentStore(core);
+  registerWorkUnitPorts({
+    agentProfiles: createWorkUnitAgentProfileAdapter(agentStore),
+    agentStates: createWorkUnitAgentStateAdapter(agentStore),
+  });
 }
 
 async function runScale(opts: ScaleOptions): Promise<ScaleReport> {
@@ -220,6 +261,9 @@ async function runScale(opts: ScaleOptions): Promise<ScaleReport> {
     fs.mkdirSync(dataDir, { recursive: true });
     fs.mkdirSync(logsDir, { recursive: true });
     const { FileStore, eventBus } = await import('../../packages/studio-shared/src/index.js');
+    const { createFileStoreCore } = await import('../../packages/studio-shared/src/file-io.js');
+    const { WorkUnitStore } = await import('../../apps/api/src/modules/workunit/persistence.js');
+    const { ChannelConfigStore } = await import('../../apps/api/src/modules/channels/persistence.js');
     const { knowledgeService } = await import('../../apps/api/src/modules/knowledge/knowledge-service.js');
     const { sharedStore } = await import('../../apps/api/src/modules/knowledge/knowledge-singletons.js');
     const { LoopObserver } = await import('../../apps/api/src/modules/agent-loop/loop/loop-observe.js');
@@ -228,41 +272,63 @@ async function runScale(opts: ScaleOptions): Promise<ScaleReport> {
     const { syncTokenLedger } = await import('../../apps/api/src/modules/workunit/token-ledger.js');
     const { setReadMetricsSink } = await import('../../packages/studio-shared/src/read-metrics.js');
 
-    const store = new FileStore(dataDir, { leaseFlushIntervalMs: 0 });
+    const core = createFileStoreCore(dataDir);
+    const store = new FileStore(dataDir, core);
+    const workUnitStore = new WorkUnitStore(core, { leaseFlushIntervalMs: 0 });
+    const channelConfigStore = new ChannelConfigStore(core);
+    await wireChannelMessageReadPort(core, workUnitStore);
+    await wireWorkUnitAgentPorts(core);
     const channelId = 'perf-channel';
     const now = Date.now();
     const role = (id: string) => ({
       id, name: id, description: 'perf role', channels: '[]', status: 'active', provider: 'claude',
       createdAt: new Date(now).toISOString(), updatedAt: new Date(now).toISOString(),
     });
-    await store.createChannel({
-      id: channelId, name: '#perf', type: 'rnd', defaultWorkspaceId: null, defaultPath: null,
+    await channelConfigStore.create({
+      id: channelId, name: '#perf', type: 'rnd',  defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: JSON.stringify([...Array.from({ length: opts.scale.roles }, (_, i) => `role-${i}`), 'role-loop']),
       createdAt: new Date(now).toISOString(), updatedAt: new Date(now).toISOString(),
     });
 
     log(`合成 ${JSON.stringify(opts.scale)}`);
+    // M6 起标准协议：先在空数据区跑完迁移链落 manifest，再经 WorkUnitStore 标准写路径落种子。
+    // 直接手写 runs/*/state.json 会在 v12 迁移（fresh 区必然 apply）被当作无 v11 来源的孤儿 Run 删除。
+    const { runMigrations } = await import('../../packages/studio-shared/src/migrations/index.js');
+    const { issueMandate } = await import('../../apps/api/src/modules/workunit/mandate.js');
+    await runMigrations(home);
     const wuDir = path.join(dataDir, 'workunits');
     fs.mkdirSync(wuDir, { recursive: true });
     const snapshots: any[] = [];
-    const wuEvents: any[] = [];
     for (let i = 0; i < opts.scale.workUnits; i++) {
       const status = i === 1 ? 'blocked' : i === 2 ? 'in_review' : i === 3 ? 'pending' : i % 5 === 0 ? 'done' : 'unassigned';
+      const id = `wu-${i}`;
+      const at = new Date(now - (opts.scale.workUnits - i) * 1000).toISOString();
+      // 真实形态：真实建单（WorkUnitService.create）会签发 Mandate；done 单有 mergeReceipt。
+      // 缺这两样会触发启动期 #710 legacy 迁移（在途单 unclaim+blocked 转人工 / done 单 spawn 修复单），
+      // 污染测量数据。
       const snap = {
-        id: `wu-${i}`, parentId: null, type: i === 2 ? 'analysis' : 'task', scope: `perf scale ${i}`, assigneeId: null,
+        id, parentId: null, type: i === 2 ? 'analysis' : 'task', scope: `perf scale ${i}`, assigneeId: null,
         status, failureType: null, retryCount: 0, timeoutAt: null,
-        channelId, projectPath: null, workspaceId: null,
+        channelId, projectPath: null,
         metadata: i === 1 ? JSON.stringify({ count: 0, waitingForInput: true, waitingQuestion: 'perf waiting question', waitingSince: new Date(now).toISOString() }) : '{"count":0}',
-        createdAt: new Date(now - (opts.scale.workUnits - i) * 1000).toISOString(),
-        updatedAt: new Date(now - (opts.scale.workUnits - i) * 1000).toISOString(), claimedAt: null,
+        createdAt: at,
+        updatedAt: at, claimedAt: null,
         completedAt: status === 'done' ? new Date(now).toISOString() : null,
+        mandate: issueMandate({ workUnitId: id, metadata: {} }),
+        ...(status === 'done' ? { delivery: { mergeReceipt: {
+          id: `perf-merge:${id}`, merged: true, mergedAt: new Date(now).toISOString(),
+          targetBranch: 'master', verification: { status: 'passed', ran: ['perf:verify'] },
+        } } } : {}),
       };
       snapshots.push(snap);
-      wuEvents.push({ type: 'created', wuId: snap.id, timestamp: snap.createdAt, data: snap });
     }
-    fs.writeFileSync(path.join(wuDir, 'index.json'), `${snapshots.map(row => JSON.stringify(row)).join('\n')}\n`);
-    fs.writeFileSync(path.join(wuDir, 'events.jsonl'), `${wuEvents.map(row => JSON.stringify(row)).join('\n')}\n`);
+    for (const snap of snapshots) {
+      await workUnitStore.commitSnapshot(
+        { type: 'created', wuId: snap.id, timestamp: snap.createdAt, data: snap },
+        snap,
+      );
+    }
 
     const channelDir = path.join(dataDir, 'channels', channelId);
     fs.mkdirSync(channelDir, { recursive: true });
@@ -289,7 +355,12 @@ async function runScale(opts: ScaleOptions): Promise<ScaleReport> {
         content: i === 0 ? 'PERF07-KNOWLEDGE-MARKER 真实注入结果' : `perf knowledge ${i}`,
         maturity: 'active', layer: 'project', created: new Date(now).toISOString(), lastReferenced: '',
         contributors: [], projects: [], tags: ['perf', 'signal'], applicablePhases: [],
-        sourceReferences: [{ source: 'perf:seed', timestamp: new Date(now).toISOString() }], referencedBy: [],
+        sourceReferences: [{ source: 'perf:seed', timestamp: new Date(now).toISOString(),
+          // #715 自动召回闸门：无 learning.scope 的条目一律不可注入（globalSourceRef 同口径）。
+          learning: {
+            scope: { kind: 'global' }, extractionVersion: 'perf-1', revision: 1,
+            outcome: { execution: 'succeeded', verification: 'not-run', delivery: 'not-required' },
+          } }], referencedBy: [],
         executionResults: [], consumptionMode: 'signal', origin: 'system',
       } as any);
     }
@@ -337,44 +408,47 @@ async function runScale(opts: ScaleOptions): Promise<ScaleReport> {
 
     const sampler = new ResourceSampler();
     const lockWaits: number[] = [];
-    const withLock = store.withLock.bind(store);
-    store.withLock = (async (lockDir: string, fn: () => Promise<unknown>, timeoutMs?: number) => {
+    const withLock = core.base.withLock.bind(core.base);
+    core.base.withLock = (async (lockDir: string, fn: () => Promise<unknown>, timeoutMs?: number) => {
       const started = performance.now();
       return withLock(lockDir, async () => { lockWaits.push(performance.now() - started); return fn(); }, timeoutMs);
-    }) as typeof store.withLock;
+    }) as typeof core.base.withLock;
 
     const writeSamples: number[] = [];
     const writeIds = snapshots.filter(row => row.status === 'unassigned').slice(0, expectedDirectSamples);
     if (writeIds.length < expectedDirectSamples) throw new Error(`可写 WU 不足：${writeIds.length}/${expectedDirectSamples}`);
     for (const id of writeIds.map(row => row.id)) {
-      await timed(writeSamples, () => store.updateMetadata(id, current => ({ ...current, count: (current.count as number) + 1 })));
+      await timed(writeSamples, () => workUnitStore.updateMetadata(id, current => ({ ...current, count: (current.count as number) + 1 })));
     }
-    const updated = await store.getIndex({ id: writeIds[0].id });
+    const updated = await workUnitStore.getIndex({ id: writeIds[0].id });
     report.correctness.push({ name: 'updateMetadata side effects', ok: JSON.parse(updated[0].metadata!).count === 1 });
 
     const claimSamples: number[] = [];
     for (const target of writeIds) {
       const start = performance.now();
-      const results = await Promise.all(Array.from({ length: opts.scale.roles }, (_, i) => store.claimWorkUnit(target.id, `inst-${i}`)));
+      const results = await Promise.all(Array.from({ length: opts.scale.roles }, (_, i) => workUnitStore.claimWorkUnit(target.id, `inst-${i}`, {
+        assigneeRoleId: 'role-perf',
+        assigneeInstanceId: `inst-${i}`,
+      })));
       claimSamples.push(performance.now() - start);
       const winners = results.filter(Boolean);
-      const claimed = (await store.getIndex({ id: target.id }))[0];
-      report.correctness.push({ name: 'claim single winner', ok: winners.length === 1 && claimed.status === 'active' && claimed.assigneeId === `inst-${results.findIndex(Boolean)}` });
+      const claimed = (await workUnitStore.getIndex({ id: target.id }))[0];
+      report.correctness.push({ name: 'claim single winner', ok: winners.length === 1 && claimed.status === 'active' && claimed.assigneeId === 'role-perf' && claimed.assigneeInstanceId === `inst-${results.findIndex(Boolean)}` });
     }
     // 汇总同名 correctness：任一失败即失败，避免重复项被 Map 掩盖。
     const claimOk = report.correctness.filter(row => row.name === 'claim single winner').every(row => row.ok);
     report.correctness = report.correctness.filter(row => row.name !== 'claim single winner');
     report.correctness.push({ name: 'claim single winner', ok: claimOk });
 
-    const leaseTarget = (await store.getIndex({ id: writeIds[0].id }))[0];
+    const leaseTarget = (await workUnitStore.getIndex({ id: writeIds[0].id }))[0];
     const leaseSamples: number[] = [];
     const finalLease = new Date(Date.now() + 600_000);
     const leaseRefreshes: string[] = [];
     for (let i = 0; i < expectedDirectSamples; i++) {
-      leaseRefreshes.push(await store.refreshWorkUnitLease(leaseTarget.id, leaseTarget.assigneeId, leaseTarget.claimedAt, finalLease));
-      await timed(leaseSamples, () => store.flushWorkUnitLeases());
+      leaseRefreshes.push(await workUnitStore.refreshWorkUnitLease(leaseTarget.id, leaseTarget.assigneeInstanceId ?? leaseTarget.assigneeId, leaseTarget.claimedAt, finalLease));
+      await timed(leaseSamples, () => workUnitStore.flushWorkUnitLeases());
     }
-    const leaseAfter = (await store.getIndex({ id: leaseTarget.id }))[0];
+    const leaseAfter = (await workUnitStore.getIndex({ id: leaseTarget.id }))[0];
     report.correctness.push({ name: 'lease flush persisted', ok: leaseRefreshes.every(result => result === 'ok') && leaseAfter.timeoutAt === finalLease.toISOString(),
       detail: `refresh=${leaseRefreshes.join(',')} actual=${leaseAfter.timeoutAt} expected=${finalLease.toISOString()}` });
 
@@ -405,9 +479,24 @@ async function runScale(opts: ScaleOptions): Promise<ScaleReport> {
     report.latency.push(metric('token ledger write', tokenSamples, 'write', expectedDirectSamples));
 
     // 角色惊群：同一版本观察只读一次；真实共享协调器，不重写业务实现。
+    const { registerWorkUnitReadPorts } = await import('../../apps/api/src/modules/workunit/index.js');
+    registerWorkUnitReadPorts({
+      snapshots: {
+        list: filter => workUnitStore.getIndex(filter),
+        listCurrent: () => workUnitStore.listCurrentSnapshots(),
+      },
+      observation: {
+        getVersion: () => workUnitStore.getIndexVersion(),
+        list: () => workUnitStore.listBoundedSnapshots(),
+      },
+      lease: {
+        refresh: (wuId, expectedAssigneeId, expectedClaimedAt, timeoutAt, expectedAssignmentId) =>
+          workUnitStore.refreshWorkUnitLease(wuId, expectedAssigneeId, expectedClaimedAt, timeoutAt, expectedAssignmentId),
+      },
+    });
     let indexReads = 0;
-    const getIndex = store.getIndex.bind(store);
-    store.getIndex = (async (...args: any[]) => { indexReads++; return (getIndex as any)(...args); }) as typeof store.getIndex;
+    const getIndex = workUnitStore.getIndex.bind(workUnitStore);
+    workUnitStore.getIndex = (async (...args: any[]) => { indexReads++; return (getIndex as any)(...args); }) as typeof workUnitStore.getIndex;
     const observers = Array.from({ length: opts.scale.roles }, (_, i) => new LoopObserver({
       role: role(`role-${i}`), fileStore: store, getInstance: () => null, isAlive: () => true,
     }));
@@ -495,15 +584,16 @@ async function runScale(opts: ScaleOptions): Promise<ScaleReport> {
 
     log('真实 AgentLoop（假 Executor）');
     const loopRole = role('role-loop');
-    const wu = await store.createSnapshotGuarded({
+    const { WorkUnitService } = await import('../../apps/api/src/modules/workunit/index.js');
+    const wu = await workUnitStore.createSnapshotGuarded({
       id: 'wu-agent-loop', parentId: null, type: 'task', scope: 'perf real AgentLoop', assigneeId: null,
       status: 'unassigned', failureType: null, retryCount: 0, timeoutAt: null, channelId: null,
-      projectPath: null, workspaceId: null, metadata: '{}', createdAt: '2020-01-01T00:00:00.000Z',
+      projectPath: null, metadata: '{}', createdAt: '2020-01-01T00:00:00.000Z',
       updatedAt: new Date().toISOString(), claimedAt: null, completedAt: null,
+      mandate: issueMandate({ workUnitId: 'wu-agent-loop', metadata: {} }),
     }, () => true);
     if (!wu) throw new Error('无法创建 AgentLoop WU');
-    const { WorkUnitService } = await import('../../apps/api/src/modules/workunit/index.js');
-    const workUnits = new WorkUnitService(store);
+    const workUnits = new WorkUnitService(workUnitStore);
     const executor = {
       execute: async () => ({
         success: true, worktree: '', outputFiles: [], logFile: '', sessionCount: 1, totalDurationMs: 1,
@@ -586,7 +676,8 @@ async function measureSse(baseUrl: string, clientCount: number, rounds: number, 
       const started = performance.now();
       const body = await httpJson(baseUrl, '/api/v1/workunits', {
         method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ scope: `perf-sse-${Date.now()}-${i}`, type: 'task', channelId }),
+        // status 显式 unassigned：pending 会触发频道人闸里程碑通知（约 70ms fsync），不属于 SSE 扇出门的测量对象
+        body: JSON.stringify({ scope: `perf-sse-${Date.now()}-${i}`, type: 'task', status: 'unassigned', channelId }),
       });
       const id = body.data.id;
       const deadline = Date.now() + 15_000;

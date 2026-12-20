@@ -10,8 +10,7 @@
  */
 
 import { sharedStore, sharedLifecycle } from '../knowledge-singletons.js';
-import { upsertKnowledge } from '../knowledge-design-doc.js';
-import type { KnowledgeSource } from '../knowledge-design-doc.js';
+
 import { knowledgeService } from '../knowledge-service.js';
 // 2026-10-03（D 批）：staleness 检测的 git log 从 execFileSync 换 execFileAsync——
 // 本方法跑在 monitor 周期轮（monitor-system-probes）与 internal 路由上，sync 子进程
@@ -107,12 +106,6 @@ export interface UnmonitoredReport {
   reason: 'no-scope-config' | 'no-files-tracked';
 }
 
-export interface SyncResult {
-  scope: string;
-  action: 'created' | 'updated' | 'refreshed' | 'unchanged' | 'stale';
-  entryId: string;
-  details?: string;
-}
 
 // ── Service ──
 
@@ -135,59 +128,6 @@ class KnowledgeSyncService {
     return Object.keys(this.registry);
   }
 
-  getScopeConfig(scope: string): ScopeConfig | undefined {
-    return this.registry[scope];
-  }
-
-  /**
-   * Cycle 1 — Capture:
-   * Agent 分析完成后调用。按 scope 去重写入，记录关联文件供后续新鲜度检测。
-   */
-  async capture(params: {
-    scope: string;
-    content: string;
-    source?: KnowledgeSource;
-  }): Promise<SyncResult> {
-    const startTime = Date.now();
-    const { scope, content, source = 'analyst' } = params;
-    const config = this.registry[scope];
-
-    // Auto-register if unknown scope
-    if (!config) {
-      this.registry[scope] = {
-        files: [],
-        title: scope,
-        knowledgeType: 'architecture',
-      };
-      logger.info('[KnowledgeSync] Auto-registered unknown scope', { scope });
-    }
-
-    const result = await upsertKnowledge({
-      scope,
-      title: config?.title || scope,
-      content,
-      type: config?.knowledgeType || 'architecture',
-      source,
-    });
-
-    const durationMs = Date.now() - startTime;
-    logger.info('[KnowledgeSync] Captured', {
-      scope, action: result.action, entryId: result.entryId,
-      contentSize: content.length, durationMs,
-    });
-
-    // Write capture event to knowledge store (meta-knowledge)
-    // #343：KnowledgeBus 删除，recordPattern 走 KnowledgeService 单一路径。
-    // tags[0] 保留原 source 归因（recordPattern 以 tags[0] 作 source）。
-    knowledgeService.recordPattern({
-      type: 'trend',
-      title: `KnowledgeSync capture: ${scope} (${result.action})`,
-      content: `Scope: ${scope}\nAction: ${result.action}\nEntry: ${result.entryId}\nContent size: ${content.length}B\nDuration: ${durationMs}ms`,
-      tags: ['analyst'],
-    }).catch(() => {});
-
-    return { scope, ...result };
-  }
 
   /**
    * Cycle 2 — Detect:

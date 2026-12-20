@@ -11,9 +11,10 @@
  *   只查不建、零副作用；读取失败记日志返回 null，绝不抛出
  *   （与 current-pmo「各来源独立容错、派生绝不抛出」同原则）。
  */
-import { FileStore } from '@dommaker/studio-shared';
+import type { FileStore } from '@dommaker/studio-shared';
 import { projectReadPort } from './project-read-port.js';
-import { getStore } from '../../core/store.js';
+import type { RequirementStore } from './persistence.js';
+import { getRequirementStore } from '../../core/store.js';
 import { logger } from '@dommaker/studio-shared/node';
 
 /** PMO 工程的最小形状（查询本身不读字段，仅作泛型约束） */
@@ -38,15 +39,17 @@ export interface ChannelReqPmoLink<P extends ProjectLike = ProjectLike> {
 export async function listChannelReqPmoProjects<P extends ProjectLike>(
   channelId: string,
   deps: {
+    /** 调用方既有 FileStore 参数仅为签名兼容；REQ 读取走本域 store。 */
     fileStore?: FileStore;
+    requirementStore?: RequirementStore;
     /** 默认 ProjectReadPort.get */
     getProject?: (projectId: string) => Promise<P | null>;
   } = {},
 ): Promise<ChannelReqPmoLink<P>[]> {
-  const fileStore = deps.fileStore ?? getStore();
+  const requirementStore = deps.requirementStore ?? getRequirementStore();
   const getProject = deps.getProject
     ?? (async (id: string) => (await projectReadPort()).get(id) as unknown as P | null);
-  const requirements = await fileStore.listRequirements({ channelId });
+  const requirements = await requirementStore.list({ channelId });
   const results = await Promise.all(requirements.map(async (req): Promise<ChannelReqPmoLink<P> | null> => {
     const projectId = (req as { projectId?: string | null }).projectId;
     if (!projectId) return null;
@@ -72,17 +75,19 @@ export async function listChannelReqPmoProjects<P extends ProjectLike>(
 export async function deriveChannelReqPmo<P extends ProjectLike>(
   channelId: string,
   deps: {
+    /** 调用方既有 FileStore 参数仅为签名兼容；REQ 读取走本域 store。 */
     fileStore?: FileStore;
+    requirementStore?: RequirementStore;
     /** 默认 ProjectReadPort.get */
     getProject?: (projectId: string) => Promise<P | null>;
   } = {},
 ): Promise<P | null> {
-  const fileStore = deps.fileStore ?? getStore();
+  const requirementStore = deps.requirementStore ?? getRequirementStore();
   const getProject = deps.getProject
     ?? (async (id: string) => (await projectReadPort()).get(id) as unknown as P | null);
-  let requirements: Awaited<ReturnType<FileStore['listRequirements']>>;
+  let requirements: Awaited<ReturnType<RequirementStore['list']>>;
   try {
-    requirements = await fileStore.listRequirements({ channelId });
+    requirements = await requirementStore.list({ channelId });
   } catch (err) {
     logger.warn('[ChannelReqPmo] Derivation failed, returning null', { channelId, error: String(err) });
     return null;

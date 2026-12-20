@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { FileStore, type EffectRecord } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
 import { logger } from '@dommaker/studio-shared/node';
-import { EffectService, workUnitPort } from '../workunit/index.js';
+import { EffectService, workUnitPort, workUnitSnapshotReader, type EffectRecord } from '../workunit/index.js';
 import { ChannelMessageService, shapeMessageData, type MessageMeta, type MessageRecord } from './channel-message.service.js';
+import { getChannelMessageStore } from '../../core/store.js';
 
 export interface ExternalReplyInput {
   channelId: string;
@@ -34,13 +35,13 @@ export class ExternalReplyService {
   private readonly retryTimers = new Map<string, NodeJS.Timeout>();
 
   constructor(private readonly fileStore: FileStore) {
-    this.effects = new EffectService(fileStore);
+    this.effects = new EffectService();
     this.messages = new ChannelMessageService(fileStore);
   }
 
   private async deliver(effect: EffectRecord): Promise<{ message: MessageRecord; result: Record<string, unknown> }> {
     const payload = payloadOf(effect);
-    const existing = await this.fileStore.getMessageById(payload.messageId, payload.channelId);
+    const existing = await getChannelMessageStore().getMessageById(payload.messageId, payload.channelId);
     if (existing) {
       return {
         message: shapeMessageData(existing.message),
@@ -108,17 +109,17 @@ export class ExternalReplyService {
       throw new Error(executed?.lastError ?? 'External reply effect did not complete');
     }
     if (delivered) return delivered;
-    const stored = await this.fileStore.getMessageById(messageId, input.channelId);
+    const stored = await getChannelMessageStore().getMessageById(messageId, input.channelId);
     if (!stored) throw new Error(`External reply message missing after Effect success: ${messageId}`);
     return shapeMessageData(stored.message);
   }
 
   async recover() {
-    const before = await this.fileStore.getIndex();
+    const before = await (await workUnitSnapshotReader()).list();
     const result = await this.effects.recover(async ({ workUnit, effect, recovery }) => {
       if (recovery && workUnit.mandate?.revokedAt) {
         const payload = payloadOf(effect);
-        const existing = await this.fileStore.getMessageById(payload.messageId, payload.channelId);
+        const existing = await getChannelMessageStore().getMessageById(payload.messageId, payload.channelId);
         if (!existing) throw new Error('外部回复结果不确定，Mandate 已撤销，需人工核查');
         return { messageId: payload.messageId, duplicatePrevented: true };
       }
@@ -127,7 +128,7 @@ export class ExternalReplyService {
       include: (_snapshot, effect) => effect.kind === 'external-reply',
       reconcileRevoked: true,
     });
-    const after = await this.fileStore.getIndex();
+    const after = await (await workUnitSnapshotReader()).list();
     for (const snapshot of after) {
       const previous = before.find(item => item.id === snapshot.id);
       for (const effect of snapshot.effects ?? []) {

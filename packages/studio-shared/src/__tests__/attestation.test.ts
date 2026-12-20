@@ -191,3 +191,133 @@ describe('deriveDisplayState（双轨期规则）', () => {
     expect(deriveDisplayState({ status: 'whatever' }).column).toBe('active');
   });
 });
+
+// M2：typed 公开读模型输入（contract WorkUnit.approval/delivery 同形）——Web 消费方路径；
+// typed 分区按分区独立优先：给定 approval 只遮蔽台账来源、给定 delivery 只遮蔽合并键来源，
+// 未给定的分区回退 metadata 解析（两个分区都给定时 metadata 完全不参与）。
+describe('deriveDisplayState（M2 typed 读模型）', () => {
+  it('typed approval：done 缺 l3 → 回 in_review；l3 齐 → done（不经 metadata）', () => {
+    const missing = deriveDisplayState({
+      status: 'done',
+      approval: { attestations: { l1: l1Approved, l2: l2Approved } },
+    });
+    expect(missing.column).toBe('in_review');
+    expect(missing.needsHuman).toBe(true);
+    expect(missing.hasAttestations).toBe(true);
+
+    const full = deriveDisplayState({
+      status: 'done',
+      approval: { attestations: { l3: l3Approved } },
+    });
+    expect(full.column).toBe('done');
+    expect(full.evidence.l3).toBe(true);
+  });
+
+  it('typed approval 无 attestations = 存量 legacy（done 原样透传）', () => {
+    const d = deriveDisplayState({ status: 'done', approval: { selfReview: true } });
+    expect(d.column).toBe('done');
+    expect(d.hasAttestations).toBe(false);
+    expect(d.needsHuman).toBe(false);
+  });
+
+  it('typed delivery：mergeIntent/mergeReceipt 驱动交付子状态（不经 metadata）', () => {
+    const queued = deriveDisplayState({
+      status: 'in_review',
+      delivery: { mergeIntent: { state: 'queued' } },
+    });
+    expect(queued.delivery).toBe('merge-queued');
+    expect(queued.needsHuman).toBe(false);
+
+    const failed = deriveDisplayState({
+      status: 'blocked',
+      delivery: {
+        mergeReceipt: { merged: true, verification: { status: 'failed' } },
+      },
+    });
+    expect(failed.delivery).toBe('merged-with-failed-verification');
+  });
+
+  it('typed 分区优先于 metadata：approval 给定时 metadata 的台账被忽略', () => {
+    const d = deriveDisplayState({
+      status: 'done',
+      approval: { attestations: { l3: l3Approved } },
+      // 旧字段同帧在途：typed 分区权威，metadata 不参与派生
+      metadata: { attestations: { l1: l1Approved } },
+    });
+    expect(d.column).toBe('done');
+    expect(d.evidence).toEqual({ l1: false, l2: false, l3: true, selfReview: false });
+  });
+
+  it('未给 typed 分区时回退 metadata 解析（服务端内部快照旧调用方语义不变）', () => {
+    const d = deriveDisplayState({
+      status: 'done',
+      metadata: { attestations: { l3: l3Approved } },
+    });
+    expect(d.column).toBe('done');
+    const merge = deriveDisplayState({
+      status: 'in_review',
+      metadata: { mergeIntent: { id: 'm-1', state: 'running' } },
+    });
+    expect(merge.delivery).toBe('merge-running');
+  });
+
+  it('typed 分区按分区独立：只给 approval 时 delivery 仍回退 metadata 安全解析', () => {
+    // 部分投影调用方只带 approval 分区：合并意图/回执不得随台账一起停解析
+    const fromObject = deriveDisplayState({
+      status: 'in_review',
+      approval: { attestations: { l2: l2Approved } },
+      metadata: { mergeIntent: { id: 'm-1', state: 'queued' } },
+    });
+    expect(fromObject.hasAttestations).toBe(true);
+    expect(fromObject.delivery).toBe('merge-queued');
+    expect(fromObject.needsHuman).toBe(false);
+
+    // metadata 为 JSON 字符串（SSE 快照旧调用方形态）同样回退
+    const fromString = deriveDisplayState({
+      status: 'in_review',
+      approval: { selfReview: true },
+      metadata: JSON.stringify({ mergeReceipt: { id: 'r-1', merged: true, verification: { status: 'failed' } } }),
+    });
+    expect(fromString.delivery).toBe('merged-with-failed-verification');
+
+    // approval 给定的部分仍权威：metadata 里的台账不回流
+    const typedWins = deriveDisplayState({
+      status: 'done',
+      approval: { attestations: { l3: l3Approved } },
+      metadata: { attestations: { l1: l1Approved }, mergeIntent: { id: 'm-2', state: 'running' } },
+    });
+    expect(typedWins.column).toBe('done');
+    expect(typedWins.evidence).toEqual({ l1: false, l2: false, l3: true, selfReview: false });
+  });
+
+  it('typed 分区按分区独立：只给 delivery 时 approval 仍回退 metadata 安全解析', () => {
+    const d = deriveDisplayState({
+      status: 'done',
+      delivery: { mergeIntent: { state: 'queued' } },
+      metadata: { attestations: { l1: l1Approved } },
+    });
+    // delivery 来自 typed 分区；台账来自 metadata 回退 → done 缺 l3 回 in_review 列
+    expect(d.delivery).toBeNull(); // in_review 才出 merge-queued
+    expect(d.hasAttestations).toBe(true);
+    expect(d.column).toBe('in_review');
+    expect(d.needsHuman).toBe(true);
+
+    const inReview = deriveDisplayState({
+      status: 'in_review',
+      delivery: { mergeIntent: { state: 'queued' } },
+      metadata: JSON.stringify({ attestations: { l3: l3Approved } }),
+    });
+    expect(inReview.delivery).toBe('merge-queued');
+    expect(inReview.evidence.l3).toBe(true);
+  });
+
+  it('typed 分区优先只遮蔽本分区：delivery typed 给定时 metadata 的合并键不再回退', () => {
+    const d = deriveDisplayState({
+      status: 'in_review',
+      delivery: { mergeReceipt: { merged: true, verification: { status: 'unavailable' } } },
+      metadata: { mergeIntent: { id: 'm-legacy', state: 'queued' } },
+    });
+    expect(d.delivery).toBe('verification-unavailable');
+    expect(d.needsHuman).toBe(true);
+  });
+});

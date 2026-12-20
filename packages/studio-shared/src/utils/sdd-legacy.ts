@@ -8,8 +8,7 @@
  * 写侧已死——本模块不提供任何写入能力，也不接受新功能。
  */
 
-import { parseFrontmatter } from '../file-store';
-import { getDefaultFileStore } from '../file-store/file-store-default';
+import { getDefaultFileIo, parseFrontmatter } from '../file-io';
 
 // ── Types ──
 
@@ -104,11 +103,11 @@ export function toKebab(text: string): string {
   return result || `doc-${Date.now()}`;
 }
 
-// ── Frontmatter 解析（包装 FileStore 纯函数） ──
+// ── Frontmatter 解析（包装 FileIo 纯函数） ──
 
 /**
  * 解析 SDD markdown 文件的 YAML frontmatter。
- * 底层调用 FileStore.parseFrontmatter，上层做 SddFrontmatter 类型断言。
+ * 底层调用 FileIo.parseFrontmatter，上层做 SddFrontmatter 类型断言。
  */
 export function parseSddFrontmatter(content: string): { meta: Partial<SddFrontmatter>; body: string } | null {
   const result = parseFrontmatter(content);
@@ -154,17 +153,17 @@ export function stringifySddFrontmatter(fm: Partial<SddFrontmatter>): string {
   return `---\n${lines.join('\n')}\n---`;
 }
 
-// ── 遗产读取（async，底层委托 FileStore.readDoc；baseDir 显式必填） ──
+// ── 遗产读取（async，底层委托 FileIo.readDoc；baseDir 显式必填） ──
 
 /**
  * 列出遗产区所有 SDD 文档目录（扫描子目录，非 flat .md 文件）。
  * 目录不存在时返回 []（归档尚未迁入不视为错误）。
- * #321：经 FileStore 读穿缓存 readdir（目录 mtime 校验）。
+ * #321：经 FileIo 读穿缓存 readdir（目录 mtime 校验）。
  */
 export async function listLegacySddDocs(baseDir: string): Promise<string[]> {
   requireBaseDir(baseDir);
   try {
-    const entries = await getDefaultFileStore().readdir(baseDir);
+    const entries = await getDefaultFileIo().readdir(baseDir);
     return entries.filter(e => e.isDirectory()).map(e => e.name);
   } catch {
     return [];
@@ -176,7 +175,7 @@ export async function listLegacySddDocs(baseDir: string): Promise<string[]> {
  */
 export async function readLegacySddDoc(baseDir: string, slug: string, layer: LegacySddLayer): Promise<{ meta: Partial<SddFrontmatter>; body: string } | null> {
   requireBaseDir(baseDir);
-  const doc = await getDefaultFileStore().readDoc(`${baseDir}/${slug}`, layer);
+  const doc = await getDefaultFileIo().readDoc(`${baseDir}/${slug}`, layer);
   if (!doc) return null;
   return { meta: doc.meta as Partial<SddFrontmatter>, body: doc.body };
 }

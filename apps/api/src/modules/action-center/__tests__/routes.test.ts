@@ -9,7 +9,7 @@ import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { FileStore } from '@dommaker/studio-shared';
 import { NotificationService } from '../../notifications/index.js';
-import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { WorkUnitService } from '../../workunit/index.js';
 import { actionCenterRoutes } from '../routes.js';
 import { requireAuth, requireNotGuest } from '../../../middleware/auth.js';
 
@@ -39,7 +39,7 @@ async function get(): Promise<{ status: number; body: ActionCenterBody }> {
 }
 
 beforeAll(async () => {
-  const wuService = new WorkUnitService(new FileStore());
+  const wuService = new WorkUnitService();
 
   // reply：blocked + waitingForInput（含闸门类 decision——设计稿明确不再排除）
   await wuService.create({

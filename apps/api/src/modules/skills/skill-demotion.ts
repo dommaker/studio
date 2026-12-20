@@ -27,6 +27,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { randomUUID } from 'crypto';
 import { FileStore } from '@dommaker/studio-shared';
+import { workUnitSnapshotReader } from '../workunit/index.js';
 import { studioPath } from '@dommaker/studio-shared/studio-dir';
 import { resolveStudioEventsFile } from '@dommaker/studio-shared';
 import { getStore } from '../../core/store.js';
@@ -214,7 +215,7 @@ export async function aggregateSkillUsage(opts?: AggregateOptions): Promise<Map<
 
   // WU 索引：终态状态表（successRate 使用归因）+ 曝光计数（matchedSkills 命中，仅展示）
   const wuStatus = new Map<string, string>();
-  const wus = await fileStore.getIndex().catch(() => []);
+  const wus = await workUnitSnapshotReader().then(reader => reader.list()).catch(() => []);
   for (const wu of wus) {
     wuStatus.set(wu.id, wu.status);
     if (!wu.metadata) continue;

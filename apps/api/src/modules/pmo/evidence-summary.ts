@@ -18,10 +18,14 @@
  *     deliverable（规则自相矛盾）。
  *   - l3 对所有已完成 WU 要求（验收权只在人）；
  *   - 代码类 finished WU 另需完整 merge receipt 与目标验证 passed；无验证命令时仅 L3 可替代。
+ *     #768 起 receipt.targetBranch 还须等于任务记录目标（pmoBranch ?? worktreeBaseBranch）
+ *     与当前腿分支（expectedMergeTarget 注入，存在才校验），且 mergeCleanedAt 清理哨兵
+ *     缺失单列 cleanupMissing——两者都阻断 deliverable。
  */
-import { deriveDisplayState, type WorkUnitSnapshot } from '@dommaker/studio-shared';
+import { deriveDisplayState } from '@dommaker/studio-shared';
+import { resolveRequiredChecks, type VerificationPolicyDeclaration } from '../../core/wu-verification-policy.js';
 import { parseWuPmoId } from '../requirements/index.js';
-import { hasCompleteMergeReceipt, MANUAL_GATE_TYPES, parseWuMetadata } from '../workunit/index.js';
+import { currentWorktree, hasCompleteMergeReceipt, isAcceptedMergeReceipt, MANUAL_GATE_TYPES, parseSnapshotMetadata, projectSnapshotMetadata, type WorkUnitSnapshot } from '../workunit/index.js';
 import type { DeliveryLeg } from './model.js';
 import { matchWuToLeg } from './project-read.js';
 
@@ -64,6 +68,8 @@ export interface EvidenceSummary {
   mergeMissing: string[];
   /** merge receipt 无目标验证命令且缺 L3 人工确认的代码 WU id */
   verificationUnavailable: string[];
+  /** #768：receipt 可接受但缺 mergeCleanedAt 清理哨兵的代码 WU id（worktree/任务分支清理未落档） */
+  cleanupMissing: string[];
   /** l2 中自评数（决策 5：评审独立性参考，不阻断交付） */
   selfReviewCount: number;
   deliverable: boolean;
@@ -111,11 +117,37 @@ export function selectProjectSnapshots(
   const reqProjectById = buildReqProjectMap(requirements);
   return index.filter(s => resolveWuProjectId(s, reqProjectById) === projectId
     // #720：整体评审是候选裁决，不是新的实现工作；保留血缘但不计入交付证据。
-    && !parseWuMetadata(s.metadata).pmoCandidateReview);
+    && !parseSnapshotMetadata(s).pmoCandidateReview);
 }
 
+/**
+ * #768：receipt.targetBranch 复核。任务记录目标 = pmoBranch ?? worktreeBaseBranch（非空才校验）；
+ * 当前腿分支由 expectedMergeTarget 注入（有项目当前腿信息时必传）。任一存在且不匹配即 false。
+ */
+function mergeTargetMismatch(
+  meta: ReturnType<typeof parseSnapshotMetadata>,
+  wu: EvidenceWuInput,
+  expectedMergeTarget?: ExpectedMergeTarget,
+): boolean {
+  const target = meta.mergeReceipt?.targetBranch;
+  const recorded = meta.pmoBranch || currentWorktree(meta).worktreeBaseBranch || undefined;
+  const current = expectedMergeTarget?.(wu) || undefined;
+  return Boolean((recorded && target !== recorded) || (current && target !== current));
+}
+
+/**
+ * #768：merge receipt 目标复核的可选注入点。返回该 WU 当前腿分支（项目当前交付腿），
+ * 返回 null/undefined = 无当前腿信息，只按任务记录目标（pmoBranch ?? worktreeBaseBranch）校验。
+ * progress-rollup / delivery 有项目当前腿信息时必须传入，防止 PMO 分支记录陈旧仍判完成。
+ */
+export type ExpectedMergeTarget = (wu: EvidenceWuInput) => string | null | undefined;
+
 /** 逐快照过 deriveDisplayState 派生证据齐缺（唯一口径，禁止各自解释 attestations） */
-export function summarizeEvidence(snapshots: EvidenceWuInput[]): EvidenceSummary {
+export function summarizeEvidence(
+  snapshots: EvidenceWuInput[],
+  expectedMergeTarget?: ExpectedMergeTarget,
+  verificationPolicy?: VerificationPolicyDeclaration,
+): EvidenceSummary {
   const byStatus = { unassigned: 0, active: 0, inReview: 0, blocked: 0 };
   let finished = 0;
   const l1Missing: string[] = [];
@@ -123,6 +155,7 @@ export function summarizeEvidence(snapshots: EvidenceWuInput[]): EvidenceSummary
   const l3Missing: string[] = [];
   const mergeMissing: string[] = [];
   const verificationUnavailable: string[] = [];
+  const cleanupMissing: string[] = [];
   let selfReviewCount = 0;
 
   for (const s of snapshots) {
@@ -131,17 +164,25 @@ export function summarizeEvidence(snapshots: EvidenceWuInput[]): EvidenceSummary
     else if (s.status === 'in_review') byStatus.inReview++;
     else if (s.status === 'blocked') byStatus.blocked++;
 
-    const d = deriveDisplayState({ status: s.status, metadata: s.metadata });
+    const d = deriveDisplayState({ status: s.status, metadata: projectSnapshotMetadata(s) });
     if (!d.workFinished) continue;
     finished++;
     if (CODE_TYPES.has(s.type)) {
-      const receipt = parseWuMetadata(s.metadata).mergeReceipt;
-      const verification = receipt?.verification?.status;
+      const meta = parseSnapshotMetadata(s);
+      const projected = projectSnapshotMetadata(s);
+      const verification = meta.mergeReceipt?.verification?.status;
+      const requiredChecks = resolveRequiredChecks({ type: s.type }, verificationPolicy);
+      const accepted = isAcceptedMergeReceipt(projected, requiredChecks);
+      const awaitingHuman = verification === 'unavailable' && !d.evidence.l3;
       if (!d.evidence.l1 && verification !== 'unavailable') l1Missing.push(s.id);
-      if (!hasCompleteMergeReceipt(s.metadata)) {
+      if (!hasCompleteMergeReceipt(projected) || mergeTargetMismatch(meta, s, expectedMergeTarget)) {
+        // #768：receipt.targetBranch 必须同时等于任务记录目标与当前腿分支（存在才校验）
         mergeMissing.push(s.id);
-      } else if (verification === 'unavailable' && !d.evidence.l3) {
-        verificationUnavailable.push(s.id);
+      } else {
+        if (!accepted && !awaitingHuman) mergeMissing.push(s.id);
+        if (awaitingHuman) verificationUnavailable.push(s.id);
+        // #768：清理哨兵缺失单列缺口（与验证待人工可并列），阻断 deliverable
+        if (typeof meta.mergeCleanedAt !== 'string' || meta.mergeCleanedAt.length === 0) cleanupMissing.push(s.id);
       }
     }
     // review/analysis 豁免 L2：dispatcher 不派自动评审，验收闸是人工 L3
@@ -153,7 +194,8 @@ export function summarizeEvidence(snapshots: EvidenceWuInput[]): EvidenceSummary
   const inFlight = snapshots.length - finished;
   const deliverable = snapshots.length > 0 && inFlight === 0
     && l1Missing.length === 0 && l2Missing.length === 0 && l3Missing.length === 0
-    && mergeMissing.length === 0 && verificationUnavailable.length === 0;
+    && mergeMissing.length === 0 && verificationUnavailable.length === 0
+    && cleanupMissing.length === 0;
 
   return {
     total: snapshots.length,
@@ -165,6 +207,7 @@ export function summarizeEvidence(snapshots: EvidenceWuInput[]): EvidenceSummary
     l3Missing,
     mergeMissing,
     verificationUnavailable,
+    cleanupMissing,
     selfReviewCount,
     deliverable,
   };
@@ -185,7 +228,7 @@ export function partitionSnapshotsByLeg<T extends EvidenceWuInput>(
   const perLeg: T[][] = legs.map(() => []);
   const shared: T[] = [];
   for (const s of snapshots) {
-    const matches = legs.flatMap((leg, index) => matchWuToLeg(s.metadata, leg) ? [index] : []);
+    const matches = legs.flatMap((leg, index) => matchWuToLeg(projectSnapshotMetadata(s), leg) ? [index] : []);
     if (matches.length === 1) perLeg[matches[0]].push(s);
     else shared.push(s);
   }

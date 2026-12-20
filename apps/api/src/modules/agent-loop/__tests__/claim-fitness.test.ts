@@ -18,6 +18,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { FileStore } from '@dommaker/studio-shared';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { ExecutionJournal, workUnitSnapshotReader } from '../../workunit/index.js';
 import type { WorkUnitData } from '../../workunit/workunit-crud.js';
 import { parseWuMetadata } from '../../workunit/wu-metadata.js';
 
@@ -56,6 +57,7 @@ import {
   buildClaimFitnessPrompt, parseFitnessVerdict, parseUnfitRoles, isRoleUnfit,
   judgeClaimFitness, FITNESS_SCOPE_MAX_CHARS,
 } from '../claim-fitness';
+import { getAgentStore, getChannelConfigStore, getChannelMessageStore, getWorkUnitStore, initStore } from '../../../core/store.js';
 
 const SELF_ROLE_ID = 'role-self';
 const OTHER_ROLE_ID = 'role-other';
@@ -95,7 +97,7 @@ beforeEach(() => {
   vi.clearAllMocks(); // mockClear 只清调用记录，间谍仍委托真实写盘（STUDIO_EVENTS_FILE 已隔离）
   mockRun.mockResolvedValue({ output: 'FIT: yes: 属于本角色职能域' });
   testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-loop-claim-fitness-'));
-  fileStore = new FileStore(testDir);
+  fileStore = initStore(testDir);
   wuService = new WorkUnitService(fileStore);
   agentLoop = new AgentLoop(mockRole, fileStore, {
     instance: {
@@ -134,19 +136,18 @@ async function createUnassignedWu(scope: string, metadata?: Record<string, unkno
 
 /** 把 WU createdAt 回填到过去（控制 observe 的 createdAt asc 排序） */
 async function backdateCreatedAt(wuId: string, ms: number): Promise<void> {
-  const snap = (await fileStore.getIndex()).find(s => s.id === wuId);
+  const snap = (await (await workUnitSnapshotReader()).list()).find(s => s.id === wuId);
   if (!snap) throw new Error(`wu ${wuId} not found`);
-  await fileStore.upsertSnapshot({ ...snap, createdAt: new Date(Date.now() - ms).toISOString() });
+  await getWorkUnitStore().upsertSnapshot({ ...snap, createdAt: new Date(Date.now() - ms).toISOString() });
 }
 
 async function createChannelWithMembers(memberIds: string[]): Promise<void> {
   const now = new Date().toISOString();
-  await fileStore.createChannel({
+  await getChannelConfigStore().create({
     id: MY_CHANNEL,
     name: 'test-channel',
     type: 'rnd',
-    defaultWorkspaceId: null,
-    defaultPath: null,
+     defaultPath: null,
     discordChannelId: null,
     discordWebhookUrl: null,
     members: JSON.stringify(memberIds),
@@ -157,7 +158,7 @@ async function createChannelWithMembers(memberIds: string[]): Promise<void> {
 
 async function createProfile(id: string, name: string, status: string): Promise<void> {
   const now = new Date().toISOString();
-  await fileStore.createProfile({
+  await getAgentStore().createProfile({
     id, name, description: null, channels: '[]', status, provider: 'claude',
     createdAt: now, updatedAt: now,
   });
@@ -372,7 +373,7 @@ describe('ensureClaimFit（认领前闸门）', () => {
   it('落档失败（FileStore 故障）→ 从宽放行（宁可误抢，不每轮空烧判断）', async () => {
     mockRun.mockResolvedValue({ output: 'FIT: no: 做不了' });
     const wu = await createUnassignedWu('普通单');
-    const updateSpy = vi.spyOn(WorkUnitService.prototype, 'update').mockRejectedValue(new Error('fs broken'));
+    const updateSpy = vi.spyOn(ExecutionJournal.prototype, 'markUnfitRoles').mockRejectedValue(new Error('fs broken'));
     try {
       expect(await ensureClaimFit(wu)).toBe(true);
     } finally {
@@ -458,7 +459,7 @@ describe('全员不适任转人工', () => {
     expect(meta.blockReason).toContain('unfit-all');
     expect(meta.unfitRoles!.map(e => e.roleId).sort()).toEqual([OTHER_ROLE_ID, SELF_ROLE_ID].sort());
     // 仿 blocked 转人模式：频道消息「无人能接」
-    const messages = await fileStore.queryAllMessages({ workUnitId: wu.id });
+    const messages = await getChannelMessageStore().queryAllMessages({ workUnitId: wu.id });
     expect(messages.some(m => m.content.includes('无人能接此任务'))).toBe(true);
   });
 
@@ -470,7 +471,7 @@ describe('全员不适任转人工', () => {
     expect(await ensureClaimFit(wu)).toBe(false);
     const after = (await wuService.getById(wu.id))!;
     expect(after.status).toBe('unassigned');
-    const messages = await fileStore.queryAllMessages({ workUnitId: wu.id });
+    const messages = await getChannelMessageStore().queryAllMessages({ workUnitId: wu.id });
     expect(messages.some(m => m.content.includes('无人能接此任务'))).toBe(false);
   });
 

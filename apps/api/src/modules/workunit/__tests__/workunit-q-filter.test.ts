@@ -5,7 +5,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import { FileStore } from '@dommaker/studio-shared';
+import { initStore } from '../../../core/store.js';
 import { WorkUnitService } from '../workunit-review.js';
 
 describe('WorkUnitService.list q 过滤（批次 D-2 项4）', () => {
@@ -20,7 +20,7 @@ describe('WorkUnitService.list q 过滤（批次 D-2 项4）', () => {
 
   beforeAll(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wu-q-test-'));
-    service = new WorkUnitService(new FileStore(tmpDir));
+    service = new WorkUnitService(initStore(tmpDir));
 
     loginTaskId = (await service.create({ scope: '实现用户登录功能' })).id;
     loginMixedCaseId = (await service.create({ scope: 'Fix Login redirect' })).id;

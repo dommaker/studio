@@ -20,6 +20,14 @@ import { workUnitSchema } from './workunit.js';
 export const deliveryPolicySchema = z.enum(['auto-merge', 'branch-only']);
 export type DeliveryPolicy = z.infer<typeof deliveryPolicySchema>;
 
+/** 宿主登记检查名；项目/WU 只能声明检查名子集，不能提供命令、参数或 cwd。 */
+export const hostCheckNameSchema = z.enum(['test', 'typecheck', 'lint']);
+export const verificationPolicySchema = z.object({
+  checks: z.array(hostCheckNameSchema).min(1).optional(),
+  byType: z.record(z.string(), z.array(hostCheckNameSchema).min(1)).optional(),
+});
+export type VerificationPolicy = z.infer<typeof verificationPolicySchema>;
+
 /**
  * PMO 分支名的严格安全子集。除 Git ref 结构规则外，主动拒绝 shell 元字符，
  * 让危险输入在 HTTP/解析边界即失败；执行端仍须用 git check-ref-format 复核。
@@ -130,6 +138,7 @@ export const projectSchema = z.object({
   /** REQ 只读别名（REQ-XXXX），统一编号对象才有；存量 legacy 项目为 null/缺省 */
   reqAlias: z.string().nullable().optional(),
   deliveryPolicy: deliveryPolicySchema.optional(),
+  verificationPolicy: verificationPolicySchema.optional(),
   overallReviewRequired: z.boolean().optional(),
   /** 杂务 PMO（频道常青小活归集），isChore + channelId 联合标识 */
   isChore: z.boolean().optional(),
@@ -186,7 +195,7 @@ export const okrSchema = z.object({
 });
 export type Okr = z.infer<typeof okrSchema>;
 
-/** OKR 详情（GET /okr/:id）：列表行去 projectCount + 关联占位/最近关联/计数 */
+/** OKR 详情（GET /okr/:id）：列表行 + 最近 10 个关联 PMO 项目投影 */
 export const okrDetailSchema = z.object({
   id: z.string(),
   companyId: z.string(),
@@ -198,16 +207,14 @@ export const okrDetailSchema = z.object({
   keyResults: z.array(okrKeyResultSchema),
   createdAt: z.string(),
   updatedAt: z.string(),
-  /** Prisma 时代遗留占位，恒 null */
-  Company: z.null(),
-  /** 最近 10 个关联项目投影（Prisma 时代遗留键名；原 executions jsonl 投影已退役） */
-  Execution: z.array(z.object({
-    id: z.string().optional(),
-    status: z.string().optional(),
-    startTime: z.string().optional(),
-    endTime: z.string().optional(),
+  linkedProjects: z.array(z.object({
+    id: z.string(),
+    status: z.string(),
+    startedAt: z.string().optional(),
+    completedAt: z.string().optional(),
   })),
-  _count: z.object({ Execution: z.number() }),
+  /** 关联 PMO 项目总数，不受 linkedProjects 的 10 条上限影响 */
+  projectCount: z.number(),
 });
 export type OkrDetail = z.infer<typeof okrDetailSchema>;
 
@@ -232,8 +239,8 @@ export const deliveryGapSchema = z.object({
   id: z.string(),
   title: z.string(),
   type: z.string(),
-  /** 缺口层（顺序固定 l1→l2→l3→merge；merge 含 receipt 与目标验证缺口） */
-  missing: z.array(z.enum(['l1', 'l2', 'l3', 'merge'])),
+  /** 缺口层（顺序固定 l1→l2→l3→merge→cleanup；merge 含 receipt 与目标验证缺口，cleanup=缺合并后清理哨兵） */
+  missing: z.array(z.enum(['l1', 'l2', 'l3', 'merge', 'cleanup'])),
 });
 export type DeliveryGap = z.infer<typeof deliveryGapSchema>;
 
@@ -253,10 +260,12 @@ export const deliveryEvidenceSchema = z.object({
   l1Missing: z.array(z.string()),
   l2Missing: z.array(z.string()),
   l3Missing: z.array(z.string()),
-  /** 代码 WU 缺可接受的 merge receipt（含目标验证 failed/not-run） */
+  /** 代码 WU 缺可接受的 merge receipt（含目标验证 failed/not-run、目标分支不符） */
   mergeMissing: z.array(z.string()),
   /** 代码 WU verification=unavailable 且缺 L3 人工确认 */
   verificationUnavailable: z.array(z.string()),
+  /** #768：代码 WU receipt 可接受但缺 mergeCleanedAt 清理哨兵 */
+  cleanupMissing: z.array(z.string()),
   selfReviewCount: z.number(),
 });
 
@@ -420,6 +429,7 @@ export const createProjectBodySchema = z.object({
   /** #114 T8：多工程入参（非空字符串数组；空数组 = 未传，走旧单选行为） */
   gitRepos: z.array(z.string()).optional(),
   deliveryPolicy: deliveryPolicySchema.optional(),
+  verificationPolicy: verificationPolicySchema.optional(),
   overallReviewRequired: z.boolean().optional(),
   requirementsDocId: z.string().optional(),
 });
@@ -443,6 +453,7 @@ export const updateProjectBodySchema = z.object({
   startedAt: z.string().nullable().optional(),
   completedAt: z.string().nullable().optional(),
   deliveryPolicy: deliveryPolicySchema.optional(),
+  verificationPolicy: verificationPolicySchema.optional(),
   overallReviewRequired: z.boolean().optional(),
   requirementsDocId: z.string().nullable().optional(),
   deliveredAt: z.string().nullable().optional(),

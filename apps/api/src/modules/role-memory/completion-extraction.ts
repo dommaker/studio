@@ -13,18 +13,18 @@
  * 事件订阅只负责即时唤醒；持久 watermark + 启动续扫负责进程重启后的恢复。
  */
 
-import { eventBus, FileStore, type WorkUnitSnapshot } from '@dommaker/studio-shared';
+import { eventBus, FileStore } from '@dommaker/studio-shared';
 import { resolveStudioEventsFile } from '@dommaker/studio-shared';
 import { getErrorMessage } from '../../utils/errors.js';
-import { WorkUnitService, type WorkUnitData } from '../workunit/index.js';
-import { parseWuMetadata } from '../workunit/index.js';
+import { DerivationLedger, WorkUnitService, currentWorktree, getCurrentAttempt, parseSnapshotMetadata, parseWuMetadata, resolveAssignmentRoleId, workUnitSnapshotReader, type AssignmentIdentityCarrier, type WorkUnitData, type WorkUnitSnapshot } from '../workunit/index.js';
 import { consumeTranscript, reconcileTranscriptAssignments, type TranscriptEntry } from '../transcripts/index.js';
 import { roleMemoryStore } from './role-memory.js';
 import type { AppendDraftInput, LearningMetadata, MemoryDraftEntry } from './role-memory.js';
 import { registerMemoryReviewAdapter, submitMemoryProposal } from './review-adapter.js';
 import { roleMemoryMaintenance } from './maintenance.js';
-// P2-c 拆环：agents 引用（getSystemExecutor/StudioRoleNotConfiguredError/token 预算三件套）
-// 全部转函数内动态 import，role-memory→agents 静态边清零。
+import { roleMemoryTokenBudgetPort } from './token-budget-port.js';
+// P2-c 拆环：agents 引用（getSystemExecutor/StudioRoleNotConfiguredError）转函数内动态
+// import，role-memory→agents 静态边清零；token 预算三件套经 token-budget-port.ts 装配期注入。
 import { getStore } from '../../core/store.js';
 import { CODE_WORKTREE_TYPES } from '../../core/wu-verification.js';
 import { logger } from '@dommaker/studio-shared/node';
@@ -50,7 +50,7 @@ export const MEMORY_EXTRACTION_SYSTEM_PROMPT = `你是角色记忆提取专家�
 
 只提取有复用价值、值得沉淀的；没有则返回空数组；最多 5 条。`;
 
-/** 单次提取 transcript 输入上限（字符）——独立度量不计入注入红线，但仍控制单次调用规模（与 R3 同口径） */
+/** 单次提取 transcript 输入上限（字符）——独立度量不计入注入预算，但仍控制单次调用规模（与 R3 同口径） */
 const TRANSCRIPT_MAX_CHARS = 12_000;
 
 /** 提取最多产出条目数（与 R3 会话提取同口径） */
@@ -106,13 +106,12 @@ export function buildCompletionLearningMetadata(
   snapshot: CompletionLearningSnapshot,
   roleId: string,
 ): LearningMetadata {
-  const metadata = parseWuMetadata(snapshot.metadata);
-  const assignments = snapshot.assignments ?? [];
-  const assignment = assignments.find(item => item.id === snapshot.currentAssignmentId) ?? assignments[assignments.length - 1];
+  const metadata = parseSnapshotMetadata(snapshot);
+  const assignment = getCurrentAttempt(snapshot);
   const stepRecord = assignment
     ? [...(snapshot.stepRecords ?? [])].reverse().find(item => item.assignmentId === assignment.id)
     : undefined;
-  const repo = metadata.worktreeBaseRepo ?? metadata.workspaceRoot ?? snapshot.projectPath ?? undefined;
+  const repo = currentWorktree(assignment ? snapshot : metadata).worktreeBaseRepo ?? metadata.workspaceRoot ?? snapshot.projectPath ?? undefined;
   return {
     scope: repo ? { kind: 'repo', id: repo }
       : metadata.pmoId ? { kind: 'project', id: metadata.pmoId }
@@ -169,7 +168,7 @@ export class WuCompletionExtractor {
     const meta = parseWuMetadata(fresh.metadata);
     if (meta.memoryExtractedAt) return;
 
-    const roleId = await this.resolveRoleId(fresh.assigneeId);
+    const roleId = await this.resolveRoleId(fresh);
     if (!roleId) {
       logger.info('[WuCompletionExtractor] skip: no role id', { wuId: fresh.id });
       await this.emitEvent({ outcome: 'skipped', reason: 'no-role-id', workUnitId: fresh.id });
@@ -188,14 +187,12 @@ export class WuCompletionExtractor {
     const latest = await this.workUnitService.getById(fresh.id);
     const latestMeta = latest ? parseWuMetadata(latest.metadata) : meta;
     if (latestMeta.memoryExtractedAt) return;
-    await this.workUnitService.update(fresh.id, {
-      metadata: { ...latestMeta, memoryExtractedAt: new Date().toISOString() },
-    });
+    await new DerivationLedger().markMemoryExtracted(fresh.id, new Date().toISOString());
   }
 
   /** 启动时恢复完成 WU 的未消费 watermark；单个失败不阻断其他任务。 */
   async recoverPending(): Promise<void> {
-    const snapshots = await this.fileStore.listCurrentSnapshots();
+    const snapshots = await (await workUnitSnapshotReader()).listCurrent();
     for (const snapshot of snapshots.filter(item => item.status === 'done')) {
       try {
         const wu = await this.workUnitService.getById(snapshot.id);
@@ -206,22 +203,22 @@ export class WuCompletionExtractor {
     }
   }
 
-  /** assigneeId → profile id（roleId）：getProfile 命中即 profile id；否则 state.roleId（同 review-dispatcher 单 WU 口径） */
-  private async resolveRoleId(assigneeId: string | null): Promise<string | null> {
-    if (!assigneeId) return null;
-    if (await this.fileStore.getProfile(assigneeId)) return assigneeId;
-    const state = await this.fileStore.getState(assigneeId).catch(() => null);
-    return state?.roleId ?? null;
+  /** 归属三元组 → 角色（roleId），统一走 assignment-identity 口径。 */
+  private async resolveRoleId(carrier: AssignmentIdentityCarrier): Promise<string | null> {
+    const { agentProfileReadPort, agentStateReadPort } = await import('../agents/index.js');
+    return resolveAssignmentRoleId(carrier, {
+      hasProfile: async id => Boolean(await (await agentProfileReadPort()).get(id)),
+      getStateRole: async id => (await (await agentStateReadPort()).get(id).catch(() => null))?.roleId ?? null,
+    });
   }
 
   /** 每日 token 预算熔断判定：守卫关闭 / 预算 <=0 → 不熔断；当日已耗 ≥ 预算 → true */
   private async isBudgetExhausted(): Promise<boolean> {
-    // P2-c 拆环：role-memory→agents 静态边转函数内动态 import
-    const { tokenBudgetGuardEnabled, resolveDailyTokenBudget, getDailyTokenUsage } = await import('../agent-loop/index.js');
-    if (!tokenBudgetGuardEnabled()) return false;
-    const budget = resolveDailyTokenBudget();
+    const budgetPort = roleMemoryTokenBudgetPort();
+    if (!budgetPort.guardEnabled()) return false;
+    const budget = budgetPort.resolveDailyBudget();
     if (budget <= 0) return false;
-    const daily = await getDailyTokenUsage({ eventsFile: this.eventsFile });
+    const daily = await budgetPort.getDailyUsage({ eventsFile: this.eventsFile });
     return daily.usedTokens >= budget;
   }
 
@@ -231,7 +228,7 @@ export class WuCompletionExtractor {
     // P2-c 拆环：role-memory→agents 静态边转函数内动态 import。
     const { getSystemExecutor, StudioRoleNotConfiguredError } = await import('../agents/index.js');
     try {
-      const snapshot = (await this.fileStore.getIndex({ id: wu.id }))[0];
+      const snapshot = (await (await workUnitSnapshotReader()).list({ id: wu.id }))[0];
       if (snapshot) await reconcileTranscriptAssignments(snapshot);
       const learning = buildCompletionLearningMetadata(snapshot ?? wu, roleId);
       const result = await consumeTranscript(wu.id, 'role-memory', async entries => {
@@ -331,7 +328,7 @@ let _extractor: WuCompletionExtractor | null = null;
 export function initWuCompletionExtraction(fileStore?: FileStore): WuCompletionExtractor {
   if (!_extractor) {
     const fs = fileStore ?? getStore();
-    _extractor = new WuCompletionExtractor(fs, new WorkUnitService(fs));
+    _extractor = new WuCompletionExtractor(fs, new WorkUnitService());
   }
   _extractor.subscribeToEvents();
   void _extractor.recoverPending().catch(err =>

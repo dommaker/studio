@@ -34,10 +34,10 @@ router.get('/agents', defineRoute({ response: agentSummaryResponseSchema }, asyn
 /** GET /stats — WorkUnit + Agent + recent stats aggregation */
 router.get('/stats', defineRoute({ response: monitoringStatsResponseSchema }, async () => service.getStats()));
 
-/** GET /flywheel — M1: 飞轮指标（hitRate/quality/freshness/proposal 待审/提取活动） */
+/** GET /flywheel — M1 + #774 检索评测只读投影；不同步执行评测 */
 router.get('/flywheel', defineRoute({ response: flywheelStatsResponseSchema }, async () => service.getFlywheelStats()));
 
-/** GET /overhead — M2: 封装开销（注入 tokens vs 2K 红线 / 开销比 vs 1.2x 红线 / 提取 tokens） */
+/** GET /overhead — M2: 封装开销（注入 tokens vs 参考预算 / 开销比 vs 1.2x 红线 / 提取 tokens） */
 router.get('/overhead', defineRoute({ response: overheadStatsResponseSchema }, async () => service.getOverheadStats()));
 
 /**

@@ -12,12 +12,16 @@
  * 与 agents/index.ts barrel 均直引本文件（barrel 保留导出以维持公共面）。
  */
 
-import type { AgentProfileData } from '@dommaker/studio-shared';
+/** core 只依赖窄结构，避免 core → Agents 业务 barrel 环。 */
+interface SystemRoleProfile {
+  name: string;
+  kind?: 'system' | 'user';
+}
 
 /** 保留角色名：系统内置 studio 角色专用，用户不可创建/改名为此 */
 export const STUDIO_ROLE_NAME = 'studio';
 
 /** 系统角色判定：kind='system' → true；历史无 kind 记录按 name==='studio' 兜底 */
-export function isSystemRole(profile: Pick<AgentProfileData, 'name'> & { kind?: AgentProfileData['kind'] }): boolean {
+export function isSystemRole(profile: SystemRoleProfile): boolean {
   return profile.kind === 'system' || (profile.kind === undefined && profile.name === STUDIO_ROLE_NAME);
 }

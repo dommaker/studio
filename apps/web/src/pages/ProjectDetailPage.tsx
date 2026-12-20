@@ -1,14 +1,13 @@
 /**
  * Project 详情页 - GEN-005 + FL-013
  *
- * 显示项目详情、PMO 号、关联 OKR、进度管道、交付面板（DeliveryPanel）、项目进展、项目动态
+ * 显示项目详情、PMO 号、进度管道、交付面板（DeliveryPanel）、项目进展、项目动态
  *
  * 合并功能：
  * - VS Code 打开 + Cloud IDE 弹窗（迁移自 ProjectDetail.tsx）
  * - 复制路径（迁移自 ProjectDetail.tsx）
  *
- * Card 7（2026-08）：老 Task 看板 / 执行历史 / 双轨统计已删除（WU 链路为唯一口径）；
- * 后端 /tasks API 与数据保留（存量 16 条 legacy task 仍可从 API 访问）。
+ * Card 7（2026-08）：老 Task 看板 / 执行历史 / 双轨统计已删除（WU 链路为唯一口径）。
  *
  * 工单 35-E4（2026-08-07）：IDE 指南弹窗（components/pmo/IdeGuideDialogs，服务器地址走
  * VITE_IDE_SSH_HOST / VITE_IDE_CLOUD_IDE_URL，原硬编码生产 IP 已消除）、
@@ -21,7 +20,7 @@
 
 import { useEffect, useState } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { projectApi, type DeliveryStatus, type Project as ContractProject } from '../api';
+import { projectApi, type DeliveryStatus, type Project } from '../api';
 import { workunitApi } from '../api/workunit';
 import { fanOut } from '../utils/fanOut';
 import { maintenanceApi } from '../api/maintenance';
@@ -51,13 +50,6 @@ import { WU_STATION_ORDER, type WuStation } from '../utils/wuLifecycle';
 import { buildProjectTimeline, projectChainMeta, type PipelineWorkUnit } from '../components/pmo/pipelineUtils';
 // E3：阶段步条复用 wu-bstep/wu-st-* 视觉语言（顶层作用域类，同 ChannelWorkBar 先例）
 import '../styles/wu-detail.css';
-
-// 详情页视图模型 = 契约 Project + 本页专有可选字段
-// （worktreePath/OKR 后端不下发——前端历史遗留字段，保留本地扩展不入契约）
-type Project = ContractProject & {
-  worktreePath?: string;
-  OKR?: { id: string; title: string; quarter: string };
-};
 
 // 🆕 AC-5: 项目状态 stepper（#399 §8.3 项目阶段专用词：讨论→开发→验收→交付，与 WU 状态词分开；delivered 归并到 completed）
 const PROJECT_STEPS = [
@@ -165,8 +157,7 @@ export function ProjectDetailPage() {
   // 复制路径
   const handleCopyPath = async () => {
     if (!project?.gitBranch) return;
-    const path = project.worktreePath || `~/.studio/worktrees/${project.gitBranch}`;
-    await navigator.clipboard.writeText(path);
+    await navigator.clipboard.writeText(`~/.studio/worktrees/${project.gitBranch}`);
     setCopySuccess(true);
     setTimeout(() => setCopySuccess(false), 2000);
   };
@@ -247,11 +238,6 @@ export function ProjectDetailPage() {
               <h1 className="page-title">{project.title}</h1>
             </div>
             <p className="page-subtitle">{project.description || '无描述'}</p>
-            {project.OKR && (
-              <div className="text-sm u-text-2 mt-1">
-                OKR: {project.OKR.title} ({project.OKR.quarter})
-              </div>
-            )}
             {/* 🆕 PMO-a + #440 Phase 3 + #474：meta strip——REQ 别名 / 涉及角色 / AC 数（有值才显示，缺项不占位）；
                 #474：分支/交付策略两项删除——与 DeliveryPanel 台账重复（同一事实只表达一次） */}
             <MetaStrip items={[

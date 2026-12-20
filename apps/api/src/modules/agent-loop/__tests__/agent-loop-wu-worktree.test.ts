@@ -6,8 +6,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { v4 as uuidv4 } from 'uuid';
-import { FileStore, type ChannelMessageData } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
+import type { ChannelMessageData } from '../../channels/persistence-types.js';
+import { trustedAgentGitArgs } from '@dommaker/studio-shared/node';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { ExecutionJournal } from '../../workunit/index.js';
+import { getChannelConfigStore, getChannelMessageStore, initStore } from '../../../core/store.js';
 import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
 
 const { mockExecSync, mockExecFile } = vi.hoisted(() => ({
@@ -25,14 +29,14 @@ vi.mock('child_process', () => ({
   }),
 }));
 
-const { mockHostExecFile, mockExecSh } = vi.hoisted(() => ({
-  mockHostExecFile: vi.fn(),
-  mockExecSh: vi.fn(),
-}));
+const { mockHostExecFile, mockExecSh, mockPrepareVerificationSandbox } = vi.hoisted(() => {
+  const execSh = vi.fn();
+  return { mockHostExecFile: execSh, mockExecSh: execSh, mockPrepareVerificationSandbox: vi.fn() };
+});
 
 vi.mock('@dommaker/studio-shared/node', async (importOriginal) => {
   const orig = await importOriginal() as Record<string, unknown>;
-  return { ...orig, execFile: mockHostExecFile, execSh: mockExecSh };
+  return { ...orig, execFile: mockHostExecFile, execSh: mockExecSh, prepareVerificationSandbox: mockPrepareVerificationSandbox };
 });
 
 const { mockResolveWorkspaceRoot, mockGetWorkspaceRecord } = vi.hoisted(() => ({
@@ -126,12 +130,12 @@ describe('B3b-i: 每 WU worktree 隔离 + 自动验证', () => {
     mockExecFile.mockImplementation((_cmd: string, _args: string[], _opts: unknown,
       cb: (err: Error | null, stdout: string, stderr: string) => void) => cb(null, '', ''));
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-loop-b3b-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
     wuService = new WorkUnitService(fileStore);
     channelId = `ch-b3b-${Date.now()}`;
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: channelId, name: '#b3b-test', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     });
@@ -170,6 +174,9 @@ describe('B3b-i: 每 WU worktree 隔离 + 自动验证', () => {
       };
     });
     mockHostExecFile.mockResolvedValue({ stdout: 'ok', stderr: '' });
+    mockPrepareVerificationSandbox.mockImplementation(async (opts: { command: string; env: NodeJS.ProcessEnv }) => ({
+      command: opts.command, env: opts.env, dispose: vi.fn(),
+    }));
     mockResolvePmoBranchForWU.mockResolvedValue(null);
     mockResolvePmoProjectIdForWU.mockResolvedValue(null);
     mockEnsureBranchExists.mockResolvedValue(undefined);
@@ -204,14 +211,20 @@ describe('B3b-i: 每 WU worktree 隔离 + 自动验证', () => {
         // 遗留自定义字段只作篡改夹具；固定 test 模板用于证明它不会成为执行定义。
         fs.writeFileSync(path.join(WT(), 'package.json'), JSON.stringify({ scripts: { test: 'x' } }));
       }
-      wu = await wuService.update(wu.id, { metadata: { ...metadata, worktreePath: WT() } });
+      await new ExecutionJournal().recordStepResult({
+        wu, metadata: {}, action: 'progress',
+        result: { action: 'progress', summary: 'seed worktree', metadataUpdates: { ...metadata, worktreePath: WT() } },
+        guardUpdates: {}, freshnessUpdates: {},
+        bookkeeping: { stepCount: 1, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
+      });
+      wu = (await wuService.getById(wu.id))!;
     }
     const anchor: ChannelMessageData = {
       id: uuidv4(), channelId, authorType: 'human', agentName: null,
       content: '@wt-agent 实现功能', replyToId: null, meta: '{}',
       workUnitId: wu.id, createdAt: new Date().toISOString(),
     };
-    await fileStore.appendMessage(channelId, anchor);
+    await getChannelMessageStore().appendMessage(channelId, anchor);
     return wu;
   }
 
@@ -221,7 +234,7 @@ describe('B3b-i: 每 WU worktree 隔离 + 自动验证', () => {
   }
 
   async function channelTexts(wuId: string): Promise<string[]> {
-    const messages = await fileStore.queryMessages(channelId, { workUnitId: wuId });
+    const messages = await getChannelMessageStore().queryMessages(channelId, { workUnitId: wuId });
     return messages.filter(m => m.authorType === 'agent').map(m => m.content);
   }
 
@@ -477,7 +490,7 @@ describe('B3b-i: 每 WU worktree 隔离 + 自动验证', () => {
 
     expect(mockExecFile).toHaveBeenCalledWith(
       'git',
-      ['status', '--porcelain'],
+      [...trustedAgentGitArgs([]), 'status', '--porcelain'],
       expect.objectContaining({ cwd: expect.stringMatching(/^\/proc\/\d+\/fd\/\d+$/) }),
       expect.any(Function),
     );
@@ -519,21 +532,22 @@ describe('B3b-i: 每 WU worktree 隔离 + 自动验证', () => {
   });
 
   it('metadata/workspace 自定义命令不生效：固定模板全绿 → in_review + verifyReport + 频道简报', async () => {
-    fs.writeFileSync(path.join(WT(), 'package.json'), JSON.stringify({ scripts: { test: 'x', typecheck: 'x' } }));
+    fs.writeFileSync(path.join(WT(), 'package.json'), JSON.stringify({ scripts: { test: 'x', typecheck: 'x', lint: 'x' } }));
     mockGetWorkspaceRecord.mockResolvedValue({ id: 'ws-1', verifyCommands: ['./ci.sh'] });
     const wu = await createWu('feature', {
       workspaceRoot: repoRoot, worktreePath: WT(),
       verifyCommands: ['test', './scripts/ci.sh'],
-    }, { workspaceId: 'ws-1' });
+    });
 
     await loop().recordResult({ workUnit: wu }, { action: 'complete', summary: '做完了' });
 
-    expect(mockHostExecFile).toHaveBeenCalledTimes(2);
-    expect(mockHostExecFile).toHaveBeenNthCalledWith(1, 'pnpm', ['exec', 'vitest', 'run'], expect.objectContaining({ cwd: expect.stringMatching(/^\/proc\/\d+\/fd\/\d+$/), timeoutMs: 600_000 }));
-    expect(mockHostExecFile).toHaveBeenNthCalledWith(2, 'pnpm', ['exec', 'tsc', '--noEmit'], expect.objectContaining({ cwd: expect.stringMatching(/^\/proc\/\d+\/fd\/\d+$/), timeoutMs: 600_000 }));
+    expect(mockExecSh).toHaveBeenCalledTimes(3);
+    expect(mockExecSh).toHaveBeenNthCalledWith(1, 'pnpm exec vitest run', expect.objectContaining({ cwd: expect.stringMatching(/^\/proc\/\d+\/fd\/\d+$/), timeoutMs: 600_000 }));
+    expect(mockExecSh).toHaveBeenNthCalledWith(2, 'pnpm exec tsc --noEmit', expect.objectContaining({ cwd: expect.stringMatching(/^\/proc\/\d+\/fd\/\d+$/), timeoutMs: 600_000 }));
+    expect(mockExecSh).toHaveBeenNthCalledWith(3, 'pnpm exec eslint .', expect.objectContaining({ cwd: expect.stringMatching(/^\/proc\/\d+\/fd\/\d+$/), timeoutMs: 600_000 }));
     expect((await wuService.getById(wu.id))!.status).toBe('in_review');
     const meta = await metaOf(wu.id);
-    expect(meta.verifyReport).toMatchObject({ commands: ['test', 'typecheck'], source: 'convention' });
+    expect(meta.verifyReport).toMatchObject({ commands: ['test', 'typecheck', 'lint'], source: 'convention' });
     expect(meta.verifyFailCount).toBe(0);
     const texts = await channelTexts(wu.id);
     expect(texts.some(t => t.includes('自动验证通过') && t.includes('test'))).toBe(true);
@@ -548,38 +562,64 @@ describe('B3b-i: 每 WU worktree 隔离 + 自动验证', () => {
 
     await loop().recordResult({ workUnit: wu }, { action: 'complete', summary: '做完了' });
 
-    expect(mockHostExecFile.mock.calls.map(c => c.slice(0, 2))).toEqual([
-      ['pnpm', ['exec', 'vitest', 'run']],
-      ['pnpm', ['exec', 'tsc', '--noEmit']],
-      ['pnpm', ['exec', 'eslint', '.']],
+    expect(mockExecSh.mock.calls.map(c => c[0])).toEqual([
+      'pnpm exec vitest run',
+      'pnpm exec tsc --noEmit',
+      'pnpm exec eslint .',
     ]);
     expect((await metaOf(wu.id)).verifyReport?.source).toBe('convention');
     expect((await wuService.getById(wu.id))!.status).toBe('in_review');
   });
 
-  it('约定：无 lockfile 仍用固定 argv；只有部分 script 时只跑存在的', async () => {
+  it('默认政策下只有部分 script → 只跑存在的，但因最低检查集不全打回 active 并清除旧 verifyReport/L1', async () => {
     fs.writeFileSync(path.join(WT(), 'package.json'), JSON.stringify({ scripts: { test: 'vitest' } }));
-    const wu = await createWu('task', { workspaceRoot: repoRoot, worktreePath: WT() });
+    const wu = await createWu('task', {
+      workspaceRoot: repoRoot, worktreePath: WT(),
+      verifyReport: { commands: ['test', 'typecheck', 'lint'], source: 'convention', passedAt: '2026-12-01T00:00:00Z' },
+      attestations: { l1: { verdict: 'approved', by: 'old', at: '2026-12-01T00:00:00Z', kind: 'verify' } },
+    });
 
     await loop().recordResult({ workUnit: wu }, { action: 'complete', summary: '做完了' });
 
-    expect(mockHostExecFile.mock.calls.map(c => c.slice(0, 2))).toEqual([['pnpm', ['exec', 'vitest', 'run']]]);
-    expect((await wuService.getById(wu.id))!.status).toBe('in_review');
+    expect(mockExecSh.mock.calls.map(c => c[0])).toEqual(['pnpm exec vitest run']);
+    expect((await wuService.getById(wu.id))!.status).toBe('active');
+    const meta = await metaOf(wu.id);
+    expect(meta.verifyReport).toBeUndefined();
+    expect(meta.attestations?.l1?.verdict).toBe('rejected');
+    expect(meta.verifyFailHint).toContain('typecheck');
+    expect(meta.verifyFailHint).toContain('lint');
   });
 
-  it('无 package.json / 无可跑 script → 跳过验证，正常 in_review', async () => {
+  it('无 package.json / 无可跑 script → 打回 active，不再跳过验证进 in_review', async () => {
     const wu = await createWu('task', { workspaceRoot: repoRoot, worktreePath: WT() });
 
     await loop().recordResult({ workUnit: wu }, { action: 'complete', summary: '做完了' });
 
     expect(mockHostExecFile).not.toHaveBeenCalled();
-    expect((await wuService.getById(wu.id))!.status).toBe('in_review');
+    expect((await wuService.getById(wu.id))!.status).toBe('active');
     expect((await metaOf(wu.id)).verifyReport).toBeUndefined();
+  });
+
+  it('PMO 项目声明 checks: [test] 子集 → 经 projectRead 端口生效，仅 test 脚本即可进 in_review', async () => {
+    const { projectService } = await import('../../pmo/index.js');
+    const project = await projectService.create({
+      title: '子集项目', gitRepo: repoRoot,
+      verificationPolicy: { checks: ['test'] },
+    });
+    mockResolvePmoProjectIdForWU.mockResolvedValue(project.id);
+    fs.writeFileSync(path.join(WT(), 'package.json'), JSON.stringify({ scripts: { test: 'vitest' } }));
+    const wu = await createWu('task', { workspaceRoot: repoRoot, worktreePath: WT(), pmoId: project.id });
+
+    await loop().recordResult({ workUnit: wu }, { action: 'complete', summary: '做完了' });
+
+    expect(mockExecSh.mock.calls.map(c => c[0])).toEqual(['pnpm exec vitest run']);
+    expect((await wuService.getById(wu.id))!.status).toBe('in_review');
+    expect((await metaOf(wu.id)).verifyReport?.commands).toEqual(['test']);
   });
 
   it('验证失败 → 降级 progress：失败命令+输出尾部（截 2000）注入下一轮 prompt，verifyFailCount 计数', async () => {
     const longOutput = `header-${'x'.repeat(3000)}-tail-marker`;
-    const err = Object.assign(new Error('Command exited with code 1'), { stderr: longOutput, stdout: '' });
+    const err = Object.assign(new Error('Command exited with code 1'), { code: 1, stderr: longOutput, stdout: '' });
     mockHostExecFile.mockRejectedValue(err);
     const wu = await createWu('task', {
       workspaceRoot: repoRoot, worktreePath: WT(), verifyCommands: ['test'],
@@ -643,16 +683,17 @@ describe('B3b-i: 每 WU worktree 隔离 + 自动验证', () => {
       workspaceRoot: repoRoot, worktreePath: WT(),
       verifyCommands: ['test'], stepCount: 15,
     });
+    fs.writeFileSync(path.join(WT(), 'package.json'), JSON.stringify({ scripts: { test: 'x', typecheck: 'x', lint: 'x' } }));
 
     await loop().recordResult({ workUnit: wu }, { action: 'progress', summary: '继续中' });
 
-    expect(mockHostExecFile).toHaveBeenCalledTimes(1);
-    expect(mockHostExecFile).toHaveBeenCalledWith('pnpm', ['exec', 'vitest', 'run'], expect.objectContaining({ cwd: expect.stringMatching(/^\/proc\/\d+\/fd\/\d+$/), timeoutMs: 600_000 }));
+    expect(mockHostExecFile).toHaveBeenCalledTimes(3);
+    expect(mockExecSh).toHaveBeenCalledWith('pnpm exec vitest run', expect.objectContaining({ cwd: expect.stringMatching(/^\/proc\/\d+\/fd\/\d+$/), timeoutMs: 600_000 }));
     expect((await wuService.getById(wu.id))!.status).toBe('in_review');
     const meta = await metaOf(wu.id);
     expect(meta.attestations?.l1?.verdict).toBe('approved');
     expect(meta.attestations?.l1?.kind).toBe('verify');
-    expect(meta.verifyReport?.commands).toEqual(['test']);
+    expect(meta.verifyReport?.commands).toEqual(['test', 'typecheck', 'lint']);
     const texts = await channelTexts(wu.id);
     expect(texts.some(t => t.includes('步骤数超限'))).toBe(true);
   });
@@ -696,15 +737,16 @@ describe('B3b-i: 每 WU worktree 隔离 + 自动验证', () => {
     expect((await metaOf(wu.id)).attestations?.l1).toBeUndefined();
   });
 
-  it('超限 + COMPLETE：COMPLETE 守卫本 step 已跑验证 → 强制收口不重复跑（execFile 仅一次）', async () => {
+  it('超限 + COMPLETE：COMPLETE 守卫本 step 已跑验证 → 强制收口不重复跑', async () => {
     const wu = await createWu('task', {
       workspaceRoot: repoRoot, worktreePath: WT(),
       verifyCommands: ['test'], stepCount: 15,
     });
+    fs.writeFileSync(path.join(WT(), 'package.json'), JSON.stringify({ scripts: { test: 'x', typecheck: 'x', lint: 'x' } }));
 
     await loop().recordResult({ workUnit: wu }, { action: 'complete', summary: '做完了' });
 
-    expect(mockHostExecFile).toHaveBeenCalledTimes(1);
+    expect(mockHostExecFile).toHaveBeenCalledTimes(3);
     expect((await wuService.getById(wu.id))!.status).toBe('in_review');
     expect((await metaOf(wu.id)).attestations?.l1?.verdict).toBe('approved');
   });

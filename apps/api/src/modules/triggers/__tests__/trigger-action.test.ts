@@ -5,8 +5,9 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import { executeCreateAction, setTriggerActionFileStore } from '../trigger-action';
 import { FileStore } from '@dommaker/studio-shared';
-import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { WorkUnitService, workUnitSnapshotReader } from '../../workunit/index.js';
 import type { TriggerAction } from '../trigger.types';
+import { getAgentStore, getChannelConfigStore, initStore } from '../../../core/store.js';
 
 describe('TriggerAction — CREATE WorkUnit', () => {
   let tmpDir: string;
@@ -15,7 +16,7 @@ describe('TriggerAction — CREATE WorkUnit', () => {
   beforeAll(() => {
     // Temp FileStore — 不触碰默认 ~/.studio/data（本机可能有运行中的 server 并发写）
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trigger-action-test-'));
-    fileStore = new FileStore(tmpDir);
+    fileStore = initStore(tmpDir);
     // trigger-action 模块级单例同样注入 tmp store
     setTriggerActionFileStore(fileStore);
   });
@@ -55,10 +56,10 @@ describe('TriggerAction — CREATE WorkUnit', () => {
     expect(result.status).toBe('pending');
 
     // 人工确认（T4 单层人闸的唯一出口）→ unassigned 进 frontier
-    const wuService = new WorkUnitService(fileStore);
+    const wuService = new WorkUnitService();
     await wuService.transitionStatus(result.id, 'unassigned');
 
-    const snapshots = await fileStore.getIndex();
+    const snapshots = await (await workUnitSnapshotReader()).list();
     const wu = snapshots.find(s => s.id === result.id);
     expect(wu?.status).toBe('unassigned');
   });
@@ -79,12 +80,12 @@ describe('TriggerAction — CREATE WorkUnit', () => {
   });
 
   it('sets channelId when provided', async () => {
-    // Create a channel first in FileStore
+    // Create a channel first in ChannelConfigStore
     const channelId = `trigger-test-ch-${Date.now()}`;
     const now = new Date().toISOString();
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: channelId, name: '#trigger-test-channel', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: '[]', createdAt: now, updatedAt: now,
     });
@@ -138,7 +139,7 @@ describe('TriggerAction — B3 幂等去重（2026-08-03 token-burn issue）', (
 
   beforeAll(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trigger-action-dedupe-'));
-    setTriggerActionFileStore(new FileStore(tmpDir));
+    setTriggerActionFileStore(initStore(tmpDir));
   });
 
   afterAll(() => {
@@ -185,10 +186,10 @@ describe('TriggerAction — assigneeRole 点名（系统维护任务钉死角色
 
   beforeAll(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'trigger-action-role-test-'));
-    fileStore = new FileStore(tmpDir);
+    fileStore = initStore(tmpDir);
     setTriggerActionFileStore(fileStore);
     const now = new Date().toISOString();
-    await fileStore.createProfile({
+    await getAgentStore().createProfile({
       id: 'studio-profile-id', name: 'studio', description: '系统任务执行身份',
       channels: '[]', status: 'active', provider: 'claude',
       createdAt: now, updatedAt: now,
@@ -209,7 +210,7 @@ describe('TriggerAction — assigneeRole 点名（系统维护任务钉死角色
     const result = await executeCreateAction(action, 'pinned-trigger');
     expect(result).not.toBeNull();
 
-    const snapshots = await fileStore.getIndex();
+    const snapshots = await (await workUnitSnapshotReader()).list();
     const wu = snapshots.find(s => s.id === result!.id);
     expect(wu?.assigneeId).toBe('studio-profile-id');
   });
@@ -224,7 +225,7 @@ describe('TriggerAction — assigneeRole 点名（系统维护任务钉死角色
     const result = await executeCreateAction(action, 'fallback-trigger');
     expect(result).not.toBeNull();
 
-    const snapshots = await fileStore.getIndex();
+    const snapshots = await (await workUnitSnapshotReader()).list();
     const wu = snapshots.find(s => s.id === result!.id);
     expect(wu?.assigneeId).toBeFalsy();
   });
@@ -237,7 +238,7 @@ describe('TriggerAction — assigneeRole 点名（系统维护任务钉死角色
     };
 
     const result = await executeCreateAction(action, 'plain-trigger');
-    const snapshots = await fileStore.getIndex();
+    const snapshots = await (await workUnitSnapshotReader()).list();
     const wu = snapshots.find(s => s.id === result!.id);
     expect(wu?.assigneeId).toBeFalsy();
   });

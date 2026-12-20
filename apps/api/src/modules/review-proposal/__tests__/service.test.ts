@@ -24,6 +24,7 @@ import {
 } from '../registry.js';
 import { submitProposal, repostProposal, approveProposal, rejectProposal, getProposalStatus } from '../service.js';
 import { registerChannelCardPoster } from '../card.js';
+import { getChannelConfigStore, initStore } from '../../../core/store.js';
 
 interface TestProposal {
   id: string;
@@ -47,7 +48,7 @@ function adapter() {
 beforeEach(() => {
   vi.clearAllMocks();
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'review-proposal-service-'));
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   mockCreateCardMessage.mockResolvedValue({ id: 'msg-1' });
   registerChannelCardPoster((post) =>
     mockCreateCardMessage(post.channelId, post.author, post.content, post.cardType, post.cardData),
@@ -74,9 +75,9 @@ afterEach(() => {
 
 async function seedSystemChannel(): Promise<void> {
   const now = new Date().toISOString();
-  await fileStore.createChannel({
+  await getChannelConfigStore().create({
     id: 'ch-system', name: '#系统', type: 'system',
-    defaultWorkspaceId: null, defaultPath: null, discordChannelId: null, discordWebhookUrl: null,
+     defaultPath: null, discordChannelId: null, discordWebhookUrl: null,
     members: '[]', createdAt: now, updatedAt: now,
   });
 }

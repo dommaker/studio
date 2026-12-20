@@ -29,15 +29,6 @@ export function getCompanyId(): string {
   return '';
 }
 
-export async function getToken(): Promise<string> {
-  const tokenFile = path.join(STUDIO_DIR, '.daemon', 'session-token');
-  if (fs.existsSync(tokenFile)) {
-    return fs.readFileSync(tokenFile, 'utf-8').trim();
-  }
-  // No token file — API calls may work without auth for localhost
-  return '';
-}
-
 export function extractConfigFlag(rawArgs: string[]): { configPath?: string; args: string[] } {
   const idx = rawArgs.indexOf('--config');
   if (idx !== -1 && idx + 1 < rawArgs.length) {

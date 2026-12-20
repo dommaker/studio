@@ -113,17 +113,21 @@ describe('resolveGateOptions', () => {
     expect(gateStages()).toEqual(['scale', 'browser', 'legacy']);
   });
 
-  it('当次内层 scale/browser 报告独立落盘，内容不引用独立运行结果', () => {
+  it('当次内层 scale/browser/legacy 报告独立落盘，内容不引用独立运行结果', () => {
     const runId = `test-${process.pid}-${Date.now()}`;
     const scalePath = writeGateInnerReport('scale', { marker: 'gate-scale' }, runId);
     const browserPath = writeGateInnerReport('browser', { marker: 'gate-browser' }, runId);
+    const legacyPath = writeGateInnerReport('legacy', { marker: 'gate-legacy' }, runId);
     try {
       expect(scalePath).not.toBe(browserPath);
+      expect(legacyPath).not.toBe(browserPath);
       expect(JSON.parse(readFileSync(scalePath, 'utf8'))).toEqual({ marker: 'gate-scale' });
       expect(JSON.parse(readFileSync(browserPath, 'utf8'))).toEqual({ marker: 'gate-browser' });
+      expect(JSON.parse(readFileSync(legacyPath, 'utf8'))).toEqual({ marker: 'gate-legacy' });
     } finally {
       rmSync(scalePath, { force: true });
       rmSync(browserPath, { force: true });
+      rmSync(legacyPath, { force: true });
     }
   });
 

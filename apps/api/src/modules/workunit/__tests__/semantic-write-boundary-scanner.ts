@@ -1,21 +1,39 @@
 import * as ts from 'typescript';
+import { APPROVAL_KEYS, DELIVERY_KEYS, EXECUTION_KEYS, WAIT_KEYS } from '../run-partitions.js';
 
 export interface SemanticWriteViolation {
-  kind: 'updateMetadata' | 'repository.mutate' | 'mutateSnapshot' | 'repository.mutateSnapshot';
+  kind: 'updateMetadata' | 'domain-metadata-patch' | 'partition-mutator' | 'repository.mutate' | 'mutateSnapshot' | 'repository.mutateSnapshot';
   line: number;
 }
 
 type WriteKind = SemanticWriteViolation['kind'];
 
-const SEMANTIC_COMMAND_FILES = [
-  'modules/workunit/execution-journal.ts',
+const LEGACY_METADATA_MUTATOR_FILES = [
   'modules/workunit/derivation-ledger.ts',
   'modules/workunit/trace-link.ts',
+  'modules/workunit/trigger-extensions.ts',
+];
+
+const PARTITION_MUTATOR_FILES = [
+  'modules/workunit/run-partitions.ts',
+  'modules/workunit/persistence/metadata-repository.ts',
+  'modules/workunit/execution-journal.ts',
   'modules/workunit/waiting-gate.ts',
   'modules/workunit/mandate.ts',
-  'modules/workunit/effects.ts',
+  'modules/workunit/workunit-crud.ts',
+  'modules/workunit/workunit-lifecycle.ts',
   'modules/workunit/legacy-migration.ts',
+  'modules/workunit/effects.ts',
 ];
+
+const DOMAIN_METADATA_KEYS = new Set<string>([
+  ...EXECUTION_KEYS,
+  ...WAIT_KEYS,
+  ...APPROVAL_KEYS,
+  ...DELIVERY_KEYS,
+]);
+
+const PARTITION_MUTATORS = new Set(['applyMetadataToSnapshot', 'replaceMetadataOnSnapshot', 'writeRunPartition']);
 
 const SEMANTIC_SERVICE_RECEIVERS = new Set([
   'svc',
@@ -60,7 +78,8 @@ function isSemanticServiceExpression(
 export function findSemanticWriteViolations(source: string, fileName: string): SemanticWriteViolation[] {
   const sourceFile = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   const normalizedFile = fileName.replaceAll('\\', '/');
-  const commandFile = SEMANTIC_COMMAND_FILES.some(suffix => normalizedFile.endsWith(suffix));
+  const commandFile = LEGACY_METADATA_MUTATOR_FILES.some(suffix => normalizedFile.endsWith(suffix));
+  const partitionFile = PARTITION_MUTATOR_FILES.some(suffix => normalizedFile.endsWith(suffix));
   const violations: SemanticWriteViolation[] = [];
   const physicalBindings = new Map<string, WriteKind>();
   const serviceUpdateBindings = new Set<string>();
@@ -117,7 +136,33 @@ export function findSemanticWriteViolations(source: string, fileName: string): S
         ? 'repository.mutate'
         : name === 'mutateSnapshot' ? 'repository.mutateSnapshot'
           : name === 'updateMetadata' ? 'updateMetadata' : boundKind;
-      if ((kind === 'repository.mutate' || kind === 'repository.mutateSnapshot' || kind === 'mutateSnapshot') && !commandFile) {
+      if (name && PARTITION_MUTATORS.has(name) && !partitionFile) {
+        violations.push({
+          kind: 'partition-mutator',
+          line: sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1,
+        });
+      }
+      if (name === 'update' && node.arguments[1] && ts.isObjectLiteralExpression(node.arguments[1])) {
+        for (const prop of node.arguments[1].properties) {
+          if (!ts.isPropertyAssignment(prop) || prop.name.getText(sourceFile) !== 'metadata'
+            || !ts.isObjectLiteralExpression(prop.initializer)) continue;
+          const hasDomain = prop.initializer.properties.some(item =>
+            (ts.isPropertyAssignment(item) || ts.isShorthandPropertyAssignment(item))
+            && DOMAIN_METADATA_KEYS.has(item.name.getText(sourceFile).replace(/^['"]|['"]$/g, '')));
+          if (hasDomain) {
+            violations.push({
+              kind: 'domain-metadata-patch',
+              line: sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1,
+            });
+          }
+        }
+      }
+      if (kind === 'repository.mutate' && !commandFile) {
+        violations.push({
+          kind,
+          line: sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1,
+        });
+      } else if ((kind === 'repository.mutateSnapshot' || kind === 'mutateSnapshot') && !commandFile && !partitionFile) {
         violations.push({
           kind,
           line: sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1,
@@ -129,6 +174,17 @@ export function findSemanticWriteViolations(source: string, fileName: string): S
         const semanticService = (name ? serviceUpdateBindings.has(name) : false)
           || ((ts.isPropertyAccessExpression(expression) || ts.isElementAccessExpression(expression))
             && isSemanticServiceExpression(expression.expression, sourceFile, serviceAliases));
+        if (ts.isObjectLiteralExpression(patch)) {
+          const domainProps = patch.properties.filter(prop =>
+            (ts.isPropertyAssignment(prop) || ts.isShorthandPropertyAssignment(prop))
+            && DOMAIN_METADATA_KEYS.has(prop.name.getText(sourceFile).replace(/^['"]|['"]$/g, '')));
+          if (domainProps.length > 0) {
+            violations.push({
+              kind: 'domain-metadata-patch',
+              line: sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile)).line + 1,
+            });
+          }
+        }
         if (functionMutator || (!ts.isObjectLiteralExpression(patch) && !semanticService)) {
           violations.push({
             kind,

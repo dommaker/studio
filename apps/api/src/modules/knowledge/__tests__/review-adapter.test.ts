@@ -29,7 +29,7 @@ const { mockCreateCardMessage, mockPromote, mockDemote } = vi.hoisted(() => ({
 
 // onApprove/onReject 经动态 import 取 lifecycle 窄口——mock 掉以隔离真实知识库
 vi.mock('../knowledge-service.js', () => ({
-  knowledgePorts: { lifecycle: { promote: mockPromote, demote: mockDemote } },
+  knowledgeService: { promote: mockPromote, demote: mockDemote },
 }));
 
 import { FileStore } from '@dommaker/studio-shared';
@@ -37,6 +37,7 @@ import { clearReviewProposalAdapters } from '../../review-proposal/registry.js';
 import { approveProposal, rejectProposal, getProposalStatus } from '../../review-proposal/service.js';
 import { registerChannelCardPoster } from '../../review-proposal/card.js';
 import { registerKnowledgeReviewAdapter, submitKnowledgeProposal } from '../review-adapter.js';
+import { registerChannelConfigReadPort } from '../../../core/channel-config-read-port.js';
 
 const ENTRIES = [
   { id: 'k-1', title: 'session 过期未刷新导致 401', type: 'pitfall' },
@@ -58,8 +59,10 @@ beforeEach(() => {
   registerChannelCardPoster((post) =>
     mockCreateCardMessage(post.channelId, post.author, post.content, post.cardType, post.cardData),
   );
-  // 发卡频道解析走 adapter.fileStore.listChannels——spy 控制 #系统 频道有无，其余 FileStore I/O 全真
-  listChannelsSpy = vi.spyOn(fileStore, 'listChannels').mockResolvedValue([]);
+  // 发卡频道解析走已注册 ChannelConfigReadPort——spy 控制 #系统 频道有无。
+  const channelRead = { get: vi.fn(), list: vi.fn() };
+  listChannelsSpy = vi.spyOn(channelRead, 'list').mockResolvedValue([]);
+  registerChannelConfigReadPort(channelRead as any);
   registerKnowledgeReviewAdapter({ fileStore, dataDir });
 });
 

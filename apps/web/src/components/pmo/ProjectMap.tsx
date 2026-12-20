@@ -12,6 +12,7 @@ import {
   type PmoMap,
   type NextActionCandidate,
 } from '../../utils/mapUtils';
+import type { RequirementChainWorkUnit } from '@dommaker/studio-contract';
 import { formatTimelineTime } from './pipelineUtils';
 import { IconTarget, IconHelpCircle, IconScroll, IconLink } from '../ui/icons';
 
@@ -19,8 +20,8 @@ interface ProjectMapProps {
   map: PmoMap;
   /** 决策单状态：fog.wuId → WU status（页面 best-effort 逐个拉取；拉不到按待认领兜底） */
   decisionStatusByWuId: Record<string, string>;
-  /** REQ 链路 WU（依赖图数据源，chain 已按创建时间升序） */
-  chainWus: Array<{ id: string; title: string; status: string; metadata?: string | null }>;
+  /** REQ 链路 WU（依赖图数据源，chain 已按创建时间升序；typed 分区随链路透出） */
+  chainWus: Array<Pick<RequirementChainWorkUnit, 'id' | 'title' | 'status' | 'task'>>;
 }
 
 export function ProjectMap({ map, decisionStatusByWuId, chainWus }: ProjectMapProps) {

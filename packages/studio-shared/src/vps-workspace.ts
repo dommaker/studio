@@ -15,7 +15,7 @@
 
 import * as path from 'path';
 import * as fs from 'fs/promises';
-import { getDefaultFileStore } from './file-store/file-store-default';
+import { getDefaultFileIo } from './file-io-default';
 import { studioPath } from './config/studio-dir';
 
 /** workspace 记录中与本判定相关的字段（记录其余字段经索引签名原样保留） */
@@ -46,7 +46,7 @@ export async function resolveVpsWorkspace(opts?: { workspacesDir?: string }): Pr
     let best: VpsWorkspaceRecord | null = null;
     for (const e of entries) {
       if (!e.isFile() || !e.name.endsWith('.json')) continue;
-      const data = await getDefaultFileStore().readJson<VpsWorkspaceRecord>(path.join(dir, e.name));
+      const data = await getDefaultFileIo().readJson<VpsWorkspaceRecord>(path.join(dir, e.name));
       if (data && data.name === 'VPS' && !data.tokenId) {
         if (!best || mtime(data) > mtime(best)) best = data;
       }

@@ -71,10 +71,11 @@ export interface LiveExecution {
 
 /**
  * active WU 列表 + 最新步事件索引 → 状态条模型（顺序保持输入序）。
- * 步号口径：SSE workunit.execution.step 事件 > metadata.stepCount；stepCount=0/缺失 → 不显步号。
+ * 步号口径：SSE workunit.execution.step 事件 > execution.stepCount（typed 读模型）；
+ * stepCount=0/缺失 → 不显步号。M2：不再解析原始 metadata。
  */
 export function deriveLiveExecutions(
-  activeWus: ReadonlyArray<{ id: string; metadata?: string | null }>,
+  activeWus: ReadonlyArray<{ id: string; stepCount?: number }>,
   latestStepByWu: Readonly<Record<string, { step: number; action?: string }>>,
 ): LiveExecution[] {
   return activeWus.map(wu => {
@@ -82,19 +83,9 @@ export function deriveLiveExecutions(
     if (live) {
       return { workUnitId: wu.id, step: live.step, ...(live.action ? { action: live.action } : {}) };
     }
-    const step = readStepCount(wu.metadata);
+    const step = typeof wu.stepCount === 'number' && wu.stepCount > 0 ? wu.stepCount : undefined;
     return { workUnitId: wu.id, ...(step !== undefined ? { step } : {}) };
   });
-}
-
-function readStepCount(metadata?: string | null): number | undefined {
-  if (!metadata) return undefined;
-  try {
-    const m = JSON.parse(metadata) as { stepCount?: unknown };
-    return typeof m.stepCount === 'number' && m.stepCount > 0 ? m.stepCount : undefined;
-  } catch {
-    return undefined;
-  }
 }
 
 /** workunit.execution.step SSE data → 轻量引用（坏数据 → null，跳过不编造）。
@@ -117,10 +108,11 @@ export function parseLiveStepRef(data: unknown): { workUnitId: string; step: num
 
 /** workunit.status_changed SSE data（{ workunit } 信封）→ 轻量引用（坏数据/缺 id/status → null）。
  *  type/scope 供 waitingWus chip 增量维护用（闸门类过滤 / 问题摘要兜底）；
- *  parentId 仅作负载透传（负载 = 全量 WorkUnitData，含 parentId；#447 静态建议映射退役后前端暂无消费方） */
+ *  parentId 仅作负载透传（负载 = 全量 WorkUnitData，含 parentId；#447 静态建议映射退役后前端暂无消费方）。
+ *  M2：不再从负载解析/透传原始 metadata（Web 消费方一律走 REST/SSE 统一投影的 typed 分区）。 */
 export function parseLiveWuRef(
   data: unknown,
-): { id: string; status: string; channelId: string | null; metadata: string | null; type: string | null; scope: string | null; parentId: string | null } | null {
+): { id: string; status: string; channelId: string | null; type: string | null; scope: string | null; parentId: string | null } | null {
   try {
     const p = (typeof data === 'string' ? JSON.parse(data) : data) as Record<string, unknown> | null;
     const wu = p?.workunit as Record<string, unknown> | undefined;
@@ -129,7 +121,6 @@ export function parseLiveWuRef(
       id: wu.id,
       status: wu.status,
       channelId: typeof wu.channelId === 'string' ? wu.channelId : null,
-      metadata: typeof wu.metadata === 'string' ? wu.metadata : null,
       type: typeof wu.type === 'string' ? wu.type : null,
       scope: typeof wu.scope === 'string' ? wu.scope : null,
       parentId: typeof wu.parentId === 'string' ? wu.parentId : null,

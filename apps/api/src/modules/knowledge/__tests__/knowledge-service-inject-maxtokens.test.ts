@@ -32,7 +32,7 @@ vi.mock('@dommaker/studio-shared', async (importOriginal) => {
   };
 });
 
-import { KnowledgeService, INJECT_TOKEN_BUDGET } from '../knowledge-service.js';
+import { createKnowledgeService, INJECT_TOKEN_BUDGET } from '../knowledge-service.js';
 
 function createKS() {
   const query = {
@@ -41,7 +41,7 @@ function createKS() {
     getIndexes: vi.fn().mockReturnValue([]),
     count: vi.fn().mockResolvedValue(0),
   };
-  const ks = new KnowledgeService({
+  const ks = createKnowledgeService({
     store: { list: vi.fn(() => []), get: vi.fn(), save: vi.fn(), update: vi.fn(), delete: vi.fn() } as any,
     lifecycle: { recordReference: vi.fn() } as any,
     ingest: { ingestEntry: vi.fn() } as any,
@@ -89,7 +89,7 @@ describe('injectContext maxTokens（§10：_opts 做实）', () => {
     expect(result.usage?.originalTokens).toBe(payload.originalTokens);
   });
 
-  it('defaults to INJECT_TOKEN_BUDGET (927) when maxTokens absent — behavior unchanged', async () => {
+  it('defaults to INJECT_TOKEN_BUDGET (927) when maxTokens absent and trims overflow', async () => {
     mockAppendJsonl.mockClear();
     const { ks, query } = createKS();
     query.queryEntries
@@ -98,11 +98,11 @@ describe('injectContext maxTokens（§10：_opts 做实）', () => {
 
     const result = await ks.injectContext('executor');
 
-    // 默认 927：两条 ~299 进预算（含段头 ~9 与 guidance 预留 ~213），第三条被裁
-    expect(result.injectedIds).toEqual(['r1', 'r2']);
+    // 默认 927：#761 本地 Grep/Read 指引占用的预算较旧 MCP 指引更多，只保留首条 ~299 的规则。
+    expect(result.injectedIds).toEqual(['r1']);
     const evt = mockAppendJsonl.mock.calls[0][1];
     const payload = JSON.parse(evt.payload);
     expect(payload.budgetTokens).toBe(INJECT_TOKEN_BUDGET);
-    expect(payload.trimmedIds).toEqual(['r3']);
+    expect(payload.trimmedIds).toEqual(['r2', 'r3']);
   });
 });

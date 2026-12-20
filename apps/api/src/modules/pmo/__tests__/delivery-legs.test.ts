@@ -14,9 +14,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
-import { FileStore, type WorkUnitSnapshot } from '@dommaker/studio-shared';
+import type { WorkUnitSnapshot } from '../../workunit/index.js';
 import { getDeliveryStatus, deliverProject, markProjectDelivered } from '../delivery.js';
 import type { ProjectData } from '../project.service.js';
+import { getChannelMessageStore, initStore } from '../../../core/store.js';
 
 const { mockExecSh, mockExecFile, mockGetDefaultBranch } = vi.hoisted(() => ({
   mockExecSh: vi.fn(),
@@ -79,14 +80,16 @@ function wu(overrides: Partial<WorkUnitSnapshot> & { metadataObj?: Record<string
 const att = (kind: string, extra: Record<string, unknown> = {}) => ({
   verdict: 'approved', by: 'x', at: '2026-07-29T00:30:00Z', kind, ...extra,
 });
-const fullEvidence = {
+/** #768：证据夹具按腿生成——receipt 目标必须等于当前腿分支，且带 mergeCleanedAt 清理哨兵 */
+const evidenceFor = (branch: string) => ({
   mergeReceipt: {
     id: 'merge-1', merged: true, mergedAt: '2026-07-29T00:45:00Z',
-    mergeCommit: 'c0ffee1234567890', targetBranch: 'PMO-11',
-    verification: { status: 'passed', ran: ['pnpm test'] },
+    mergeCommit: 'c0ffee1234567890', targetBranch: branch,
+    verification: { status: 'passed', ran: ['test', 'typecheck', 'lint'] },
   },
+  mergeCleanedAt: '2026-07-29T00:50:00Z',
   attestations: { l1: att('verify'), l2: att('agent-review'), l3: att('human-confirm') },
-};
+});
 
 function makeDeps(input: {
   project?: ProjectData | null;
@@ -125,7 +128,7 @@ beforeEach(() => {
 
 describe('getDeliveryStatus 多腿台账（#113 T7）', () => {
   it('逐腿证据独立汇总：腿 A 齐 / 腿 B 缺 l1+l3，各自 deliverable 独立', async () => {
-    const aReady = wu({ metadataObj: { workspaceRoot: '/repo/a', ...fullEvidence } });
+    const aReady = wu({ metadataObj: { workspaceRoot: '/repo/a', ...evidenceFor('PMO-11-a') } });
     const bGaps = wu({ metadataObj: { workspaceRoot: '/repo/b', attestations: { l2: att('agent-review') } } });
     const s = await getDeliveryStatus('proj-1', undefined, makeDeps({ snapshots: [aReady, bGaps] }));
 
@@ -153,9 +156,9 @@ describe('getDeliveryStatus 多腿台账（#113 T7）', () => {
   });
 
   it('归属口径：worktreeBaseRepo / pmoBranch 同样命中腿；未分腿公共 WU 保守计入每条腿', async () => {
-    const byBaseRepo = wu({ metadataObj: { worktreeBaseRepo: '/repo/a', ...fullEvidence } });
-    const byBranch = wu({ metadataObj: { pmoBranch: 'PMO-11-b', ...fullEvidence } });
-    const shared = wu({ metadataObj: { ...fullEvidence } }); // 无任何腿戳
+    const byBaseRepo = wu({ metadataObj: { worktreeBaseRepo: '/repo/a', ...evidenceFor('PMO-11-a') } });
+    const byBranch = wu({ metadataObj: { pmoBranch: 'PMO-11-b', ...evidenceFor('PMO-11-b') } });
+    const shared = wu({ metadataObj: { ...evidenceFor('PMO-11') } }); // 无任何腿戳
     const s = await getDeliveryStatus('proj-1', undefined, makeDeps({ snapshots: [byBaseRepo, byBranch, shared] }));
 
     const [legA, legB] = s!.legs!;
@@ -166,8 +169,20 @@ describe('getDeliveryStatus 多腿台账（#113 T7）', () => {
     expect(s!.deliverable).toBe(true);
   });
 
+  it('#768：腿命中 WU 的 receipt 目标 ≠ 当前腿分支（陈旧 PMO 分支记录）→ 该腿 mergeMissing，整体不可交付', async () => {
+    // 任务记录与 receipt 一致（都是旧分支），但当前腿已是 PMO-11-a——记录陈旧不放行
+    const stale = wu({ metadataObj: { workspaceRoot: '/repo/a', ...evidenceFor('PMO-11-old') } });
+    const s = await getDeliveryStatus('proj-1', undefined, makeDeps({ snapshots: [stale] }));
+
+    const [legA, legB] = s!.legs!;
+    expect(legA.evidence.mergeMissing).toEqual([stale.id]);
+    expect(legA.deliverable).toBe(false);
+    expect(legB.wu.total).toBe(0); // 唯一命中腿 A，不归腿 B
+    expect(s!.deliverable).toBe(false);
+  });
+
   it('零 WU 腿不阻断整体 deliverable；全项目无 WU 仍不可交付', async () => {
-    const aReady = wu({ metadataObj: { workspaceRoot: '/repo/a', ...fullEvidence } });
+    const aReady = wu({ metadataObj: { workspaceRoot: '/repo/a', ...evidenceFor('PMO-11-a') } });
     const deps = makeDeps({
       project: project({ deliveries: [
         { gitRepo: '/repo/a', branch: 'PMO-11-a', status: 'pending' },
@@ -185,7 +200,7 @@ describe('getDeliveryStatus 多腿台账（#113 T7）', () => {
   });
 
   it('单腿（无 deliveries / 合成单腿）不输出 legs 字段（回归硬要求）', async () => {
-    const ready = wu({ metadataObj: { ...fullEvidence } });
+    const ready = wu({ metadataObj: { ...evidenceFor('PMO-11') } });
     const s = await getDeliveryStatus('proj-1', undefined, makeDeps({ project: project({}), snapshots: [ready] }));
     expect(s!.deliverable).toBe(true);
     expect(s!.legs).toBeUndefined();
@@ -193,8 +208,8 @@ describe('getDeliveryStatus 多腿台账（#113 T7）', () => {
 });
 
 describe('deliverProject 多腿 auto-merge（#113 T7）', () => {
-  const readyA = () => wu({ metadataObj: { workspaceRoot: '/repo/a', ...fullEvidence } });
-  const readyB = () => wu({ metadataObj: { workspaceRoot: '/repo/b', ...fullEvidence } });
+  const readyA = () => wu({ metadataObj: { workspaceRoot: '/repo/a', ...evidenceFor('PMO-11-a') } });
+  const readyB = () => wu({ metadataObj: { workspaceRoot: '/repo/b', ...evidenceFor('PMO-11-b') } });
   const autoProject = () => project({ deliveryPolicy: 'auto-merge', deliveries: TWO_LEGS });
 
   it('全腿证据齐 → 逐腿合并 + 逐腿落档 delivered，全腿交付才写项目级交付记录', async () => {
@@ -231,12 +246,12 @@ describe('deliverProject 多腿 auto-merge（#113 T7）', () => {
       if (cmd.includes('rev-parse HEAD')) return { stdout: cmd.includes('/repo/a') ? 'aaaaaaa1\n' : 'bbbbbbb2\n', stderr: '' };
       return { stdout: '', stderr: '' };
     });
-    const tmpStore = new FileStore(fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'pmo-legs-notify-')));
+    const tmpStore = initStore(fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'pmo-legs-notify-')));
     const deps = makeDeps({ project: { ...autoProject(), channelId: 'ch-legs' }, snapshots: [readyA(), readyB()] });
     const r = await deliverProject('proj-1', 'Alice', tmpStore, deps);
 
     expect(r.delivered).toBe(true);
-    const msgs = await tmpStore.queryMessages('ch-legs', {});
+    const msgs = await getChannelMessageStore().queryMessages('ch-legs', {});
     expect(msgs).toHaveLength(1);
     expect(msgs[0].content).toContain('PMO-11');
     expect(msgs[0].content).toContain('2 条交付腿');
@@ -253,7 +268,7 @@ describe('deliverProject 多腿 auto-merge（#113 T7）', () => {
     });
     const a = readyA();
     const b = readyB();
-    const shared = wu({ metadataObj: { ...fullEvidence } });
+    const shared = wu({ metadataObj: { ...evidenceFor('PMO-11') } });
     const deps = makeDeps({ project: autoProject(), snapshots: [a, b, shared] });
     const r = await deliverProject('proj-1', 'Alice', undefined, deps);
 
@@ -329,8 +344,8 @@ describe('deliverProject 多腿 auto-merge（#113 T7）', () => {
     const oldRoots = process.env.PMO_GIT_REPO_ROOTS;
     process.env.PMO_GIT_REPO_ROOTS = root;
     try {
-      const snapshotA = wu({ metadataObj: { workspaceRoot: repoA, ...fullEvidence } });
-      const snapshotB = wu({ metadataObj: { workspaceRoot: repoB, ...fullEvidence } });
+      const snapshotA = wu({ metadataObj: { workspaceRoot: repoA, ...evidenceFor('PMO-11-a') } });
+      const snapshotB = wu({ metadataObj: { workspaceRoot: repoB, ...evidenceFor('PMO-11-b') } });
       snapshotA.mandate = { ...snapshotA.mandate!, repositories: [{ repo: repoA, leg: 'PMO-11-a' }] };
       snapshotB.mandate = { ...snapshotB.mandate!, repositories: [{ repo: repoB, leg: 'PMO-11-b' }] };
       const deps = makeDeps({
@@ -368,12 +383,12 @@ describe('deliverProject 多腿 auto-merge（#113 T7）', () => {
 });
 
 describe('#721 branch-only 逐腿人工交付', () => {
-  const readyA = () => wu({ metadataObj: { workspaceRoot: '/repo/a', ...fullEvidence } });
-  const readyB = () => wu({ metadataObj: { workspaceRoot: '/repo/b', ...fullEvidence } });
+  const readyA = () => wu({ metadataObj: { workspaceRoot: '/repo/a', ...evidenceFor('PMO-11-a') } });
+  const readyB = () => wu({ metadataObj: { workspaceRoot: '/repo/b', ...evidenceFor('PMO-11-b') } });
 
   it('逐腿记录 commit 与操作人；首腿后保持部分交付，全部必需腿落档后才写项目级回执', async () => {
     let current = project({ deliveryPolicy: 'branch-only', deliveries: TWO_LEGS });
-    const tmpStore = new FileStore(fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'pmo-branch-only-legs-')));
+    const tmpStore = initStore(fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'pmo-branch-only-legs-')));
     const deps = makeDeps({ project: current, snapshots: [readyA(), readyB()] });
     deps.getProject = async () => current;
     deps.updateProject = vi.fn(async (_id: string, patch: Record<string, unknown>) => {
@@ -408,7 +423,7 @@ describe('#721 branch-only 逐腿人工交付', () => {
 
   it('不同腿并发落档不丢失回执，项目完全交付只播报一次', async () => {
     let current = project({ deliveryPolicy: 'branch-only', channelId: 'ch-concurrent', deliveries: TWO_LEGS });
-    const tmpStore = new FileStore(fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'pmo-branch-only-concurrent-')));
+    const tmpStore = initStore(fs.mkdtempSync(path.join(process.env.TMPDIR || '/tmp', 'pmo-branch-only-concurrent-')));
     const deps = makeDeps({ project: current, snapshots: [readyA(), readyB()] });
     deps.getProject = async () => current;
     const lockTails = new Map<string, Promise<void>>();
@@ -441,13 +456,13 @@ describe('#721 branch-only 逐腿人工交付', () => {
       expect.objectContaining({ branch: 'PMO-11-b', status: 'delivered', deliverCommit: 'external-b' }),
     ]);
     expect(current.deliveredAt).toBeTruthy();
-    expect(await tmpStore.queryMessages('ch-concurrent', {})).toHaveLength(1);
+    expect(await getChannelMessageStore().queryMessages('ch-concurrent', {})).toHaveLength(1);
   });
 });
 
 describe('#720 整体评审最终交付门禁', () => {
-  const readyA = () => wu({ metadataObj: { workspaceRoot: '/repo/a', ...fullEvidence } });
-  const readyB = () => wu({ metadataObj: { workspaceRoot: '/repo/b', ...fullEvidence } });
+  const readyA = () => wu({ metadataObj: { workspaceRoot: '/repo/a', ...evidenceFor('PMO-11-a') } });
+  const readyB = () => wu({ metadataObj: { workspaceRoot: '/repo/b', ...evidenceFor('PMO-11-b') } });
   const candidate = { id: 'candidate-1', legs: [], implementerIds: [] };
 
   it('候选未批准时阻塞 auto-merge，批准后才允许逐腿交付', async () => {

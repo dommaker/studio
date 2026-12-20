@@ -8,7 +8,9 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
-import { FileStore, type AgentProfileData } from '@dommaker/studio-shared';
+import { createFileStoreCore } from '@dommaker/studio-shared/file-io';
+import type { AgentProfileData } from '../persistence-types.js';
+import { AgentStore } from '../persistence.js';
 import { resolveDefaultProvider, resolveDefaultProviderAsync, backfillProfileProviders } from '../default-provider.js';
 import type { DetectedRuntime } from '../../../daemon/cli-scanner.js';
 
@@ -45,11 +47,11 @@ describe('resolveDefaultProviderAsync (2026-10-03 请求路径异步变体)', ()
 
 describe('backfillProfileProviders (F1)', () => {
   let tmpDir: string;
-  let fileStore: FileStore;
+  let agentStore: AgentStore;
 
   beforeEach(() => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'default-provider-'));
-    fileStore = new FileStore(tmpDir);
+    agentStore = new AgentStore(createFileStoreCore(tmpDir));
   });
 
   afterEach(() => {
@@ -57,15 +59,15 @@ describe('backfillProfileProviders (F1)', () => {
   });
 
   it('空 provider 的 active 角色打戳；studio/inactive/已有 provider 不动', async () => {
-    await fileStore.createProfile(profile('p1', 'dev', null));
-    await fileStore.createProfile(profile('p2', 'reviewer', 'kimi'));
-    await fileStore.createProfile(profile('p3', 'studio', null));
-    await fileStore.createProfile(profile('p4', 'old', null, 'inactive'));
+    await agentStore.createProfile(profile('p1', 'dev', null));
+    await agentStore.createProfile(profile('p2', 'reviewer', 'kimi'));
+    await agentStore.createProfile(profile('p3', 'studio', null));
+    await agentStore.createProfile(profile('p4', 'old', null, 'inactive'));
 
-    const stamped = await backfillProfileProviders(fileStore, () => claudeDetected);
+    const stamped = await backfillProfileProviders(agentStore, () => claudeDetected);
     expect(stamped).toBe(1);
 
-    const all = await fileStore.listProfiles();
+    const all = await agentStore.listProfiles();
     expect(all.find(p => p.id === 'p1')!.provider).toBe('claude');
     expect(all.find(p => p.id === 'p2')!.provider).toBe('kimi');
     expect(all.find(p => p.id === 'p3')!.provider).toBeNull(); // studio 不自动打戳
@@ -73,16 +75,16 @@ describe('backfillProfileProviders (F1)', () => {
   });
 
   it('扫不到 CLI → 不动任何角色', async () => {
-    await fileStore.createProfile(profile('p1', 'dev', null));
-    const stamped = await backfillProfileProviders(fileStore, () => []);
+    await agentStore.createProfile(profile('p1', 'dev', null));
+    const stamped = await backfillProfileProviders(agentStore, () => []);
     expect(stamped).toBe(0);
-    expect((await fileStore.getProfile('p1'))!.provider).toBeNull();
+    expect((await agentStore.getProfile('p1'))!.provider).toBeNull();
   });
 
   it('幂等：第二次运行不再改动', async () => {
-    await fileStore.createProfile(profile('p1', 'dev', null));
-    await backfillProfileProviders(fileStore, () => claudeDetected);
-    const second = await backfillProfileProviders(fileStore, () => claudeDetected);
+    await agentStore.createProfile(profile('p1', 'dev', null));
+    await backfillProfileProviders(agentStore, () => claudeDetected);
+    const second = await backfillProfileProviders(agentStore, () => claudeDetected);
     expect(second).toBe(0);
   });
 });

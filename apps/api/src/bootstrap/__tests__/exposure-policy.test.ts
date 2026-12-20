@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { assertExposurePolicy, isExternalExposure } from '../exposure-policy.js';
+import {
+  assertExposurePolicy,
+  isExternalExposure,
+  isTrustedReverseProxy,
+  shouldEnableLurkWall,
+} from '../exposure-policy.js';
 
 const local = { HOST: '127.0.0.1', NODE_ENV: 'production' } as const;
 
@@ -40,4 +45,21 @@ describe('assertExposurePolicy', () => {
       expect(() => assertExposurePolicy({ ...local, STUDIO_AUTH: 'on', [key]: 'yes' })).toThrow(/boolean/i);
     },
   );
+});
+
+describe('runtime access policy', () => {
+  it.each(['development', 'test', 'production'])(
+    'enables Lurk Wall from auth policy in NODE_ENV=%s',
+    (NODE_ENV) => {
+      expect(shouldEnableLurkWall({ ...local, NODE_ENV, STUDIO_AUTH: 'on' })).toBe(true);
+      expect(shouldEnableLurkWall({ ...local, NODE_ENV, STUDIO_AUTH: 'none' })).toBe(false);
+    },
+  );
+
+  it('trusts reverse-proxy headers only after an explicit declaration', () => {
+    expect(isTrustedReverseProxy({ ...local, STUDIO_TRUSTED_REVERSE_PROXY: 'true' })).toBe(true);
+    expect(isTrustedReverseProxy({ ...local, CLOUDFLARED_ENABLED: 'true' })).toBe(true);
+    expect(isTrustedReverseProxy({ ...local, STUDIO_TRUSTED_REVERSE_PROXY: 'false' })).toBe(false);
+    expect(isTrustedReverseProxy(local)).toBe(false);
+  });
 });

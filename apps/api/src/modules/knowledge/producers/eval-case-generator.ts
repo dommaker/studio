@@ -5,9 +5,9 @@
  * 飞轮：失败 → eval case → harness 改进 → 回归验证 → 标记饱和。
  */
 
-import { getChannelMessageService } from '../../channels/index.js';
+import { channelConfigReadPort } from '../../../core/channel-config-read-port.js';
 import { listEvalCases, createEvalCase, updateEvalCase } from './eval-case-store.js';
-import { getStore } from '../../../core/store.js';
+import { postKnowledgeInsight } from '../knowledge-insight-poster.js';
 import { logger } from '@dommaker/studio-shared/node';
 
 const SYSTEM_CHANNEL_NAME = '#系统';
@@ -165,13 +165,6 @@ export class EvalCaseGenerator {
     return marked;
   }
 
-  /**
-   * 获取活跃 eval cases（供 harness 加载）
-   */
-  async getActiveEvals(): Promise<Record<string, any>[]> {
-    return listEvalCases({ status: 'active' })
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  }
 
   /**
    * 按标签分组统计
@@ -236,7 +229,7 @@ export class EvalCaseGenerator {
 
   private async pushToSystemChannel(created: number, total: number): Promise<void> {
     try {
-      const sysChannels = await getStore().listChannels({ name: SYSTEM_CHANNEL_NAME });
+      const sysChannels = await (await channelConfigReadPort()).list({ name: SYSTEM_CHANNEL_NAME });
       const channel = sysChannels[0] ?? null;
       if (!channel) return;
 
@@ -245,10 +238,10 @@ export class EvalCaseGenerator {
         .map(([tag, count]) => `- ${tag}: ${count}`)
         .join('\n');
 
-      await getChannelMessageService().createAgentMessage(
-        channel.id,
-        'Auditor',
-        [
+      await postKnowledgeInsight({
+        channelId: channel.id,
+        author: 'Auditor',
+        content: [
           '## 📋 Eval Cases 已生成',
           '',
           `从 ${total} 个失败中生成 ${created} 个新 eval cases。`,
@@ -256,8 +249,8 @@ export class EvalCaseGenerator {
           '### 当前 Eval 分布',
           statsLines || '(无)',
         ].join('\n'),
-        { meta: { cardType: 'audit-report', source: 'eval-case-generator' } },
-      );
+        meta: { cardType: 'audit-report', source: 'eval-case-generator' },
+      });
     } catch { /* non-blocking */ }
   }
 }

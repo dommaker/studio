@@ -1,0 +1,8 @@
+{
+  "web-workunit-metadata": {},
+  "agent-profile-channels": {
+    "apps/api/src/modules/agents/agent-profile.service.ts": 4,
+    "packages/studio-contract/src/agent-profiles.ts": 3
+  },
+  "workunit-open-metadata-write": {}
+}

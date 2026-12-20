@@ -46,4 +46,10 @@ describe('ProjectCard（#472 状态词与交付策略词表）', () => {
     render(<ProjectCard project={project({ status: 'cancelled' })} wuStats={{}} channels={[]} handlePublishClick={noop} />);
     expect(screen.getByText('已取消')).toBeTruthy();
   });
+
+  it('契约外的历史 OKR 字段不渲染', () => {
+    const legacyProject = { ...project({}), OKR: { id: 'okr-1', title: '历史 OKR' } } as Project;
+    render(<ProjectCard project={legacyProject} wuStats={{}} channels={[]} handlePublishClick={noop} />);
+    expect(screen.queryByText('历史 OKR')).toBeNull();
+  });
 });

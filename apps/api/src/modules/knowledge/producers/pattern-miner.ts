@@ -8,6 +8,7 @@
 import { skillStore } from '../../skills/index.js';
 import { sharedStore } from '../knowledge-singletons.js';
 import { listInteractionPatterns, parsePatternContent } from './pattern-entry.js';
+import { postKnowledgeInsight } from '../knowledge-insight-poster.js';
 import {
   resolveStudioEventsFile,
   parseStudioEventPayload,
@@ -15,7 +16,6 @@ import {
 } from '@dommaker/studio-shared';
 // #335：窗口读口（尾部倒读 + 窗口外早停），替代 readFileSync 全量读
 import { readStudioEventsSince } from '../../../utils/studio-events-tail.js';
-import { getStore } from '../../../core/store.js';
 import { logger } from '@dommaker/studio-shared/node';
 
 // D18: tool:call trace 读自统一事件文件（~/.studio/logs/studio-events.jsonl，测试期隔离）
@@ -123,18 +123,19 @@ export class PatternMiner {
           .slice(0, 3);
 
         if (activePatterns.length > 0) {
-          const { getChannelMessageService } = await import('../../channels/index.js');
-          const sysChannels = await getStore().listChannels({ name: '#系统' });
+          const sysChannels = await (await (await import('../../../core/channel-config-read-port.js')).channelConfigReadPort()).list({ name: '#系统' });
           const sysChannel = sysChannels[0] ?? null;
           if (sysChannel) {
             const insightLines = activePatterns.map((e) => {
               const d = parsePatternContent(e.content) ?? {};
               return `- **${e.title}**: ${d.insight || d.description} (置信度: ${Math.round((d.confidence || 0) * 100)}%)`;
             }).join('\n');
-            await getChannelMessageService().createAgentMessage(sysChannel.id, 'PatternMiner',
-              `发现 ${activePatterns.length} 个高置信度模式:\n${insightLines}`,
-              { meta: { cardType: 'pattern_insight', count: activePatterns.length } },
-            );
+            await postKnowledgeInsight({
+              channelId: sysChannel.id,
+              author: 'PatternMiner',
+              content: `发现 ${activePatterns.length} 个高置信度模式:\n${insightLines}`,
+              meta: { cardType: 'pattern_insight', count: activePatterns.length },
+            });
           }
         }
       } catch { /* non-blocking */ }

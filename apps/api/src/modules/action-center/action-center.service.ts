@@ -8,8 +8,9 @@
  */
 import { FileStore } from '@dommaker/studio-shared';
 import { NotificationService } from '../notifications/index.js';
-import { MANUAL_GATE_TYPES, parseWuMetadata, parseWuTitle, snapshotToData } from '../workunit/index.js';
+import { MANUAL_GATE_TYPES, parseWuMetadata, parseWuTitle, workUnitSnapshotReader, type WorkUnitSnapshot } from '../workunit/index.js';
 import { getStore } from '../../core/store.js';
+import { channelMessageReadPort } from '../../core/channel-message-read-port.js';
 
 
 export interface ActionCenterStateItem {
@@ -64,14 +65,18 @@ export class ActionCenterService {
 
   async getActionCenter(userId: string): Promise<ActionCenterPayload> {
     const [actionable, { notifications, unreadCount }] = await Promise.all([
-      this.fileStore.getIndex({ statuses: ['blocked', 'in_review', 'pending'] }),
+      workUnitSnapshotReader().then(reader =>
+        reader.listSummaries
+          ? reader.listSummaries({ statuses: ['blocked', 'in_review', 'pending'] })
+          : reader.list({ statuses: ['blocked', 'in_review', 'pending'] }),
+      ),
       this.notificationService.getUserNotificationView(userId, { limit: 50 }),
     ]);
-    const sortByCreatedAtDesc = <T extends { createdAt: Date }>(rows: T[]): T[] =>
-      rows.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
-    const blockedSorted = sortByCreatedAtDesc(actionable.filter(wu => wu.status === 'blocked').map(snapshotToData));
-    const inReviewSorted = sortByCreatedAtDesc(actionable.filter(wu => wu.status === 'in_review').map(snapshotToData));
-    const pendingSorted = sortByCreatedAtDesc(actionable.filter(wu => wu.status === 'pending').map(snapshotToData));
+    const sortByCreatedAtDesc = (rows: WorkUnitSnapshot[]): WorkUnitSnapshot[] =>
+      rows.sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+    const blockedSorted = sortByCreatedAtDesc(actionable.filter(wu => wu.status === 'blocked'));
+    const inReviewSorted = sortByCreatedAtDesc(actionable.filter(wu => wu.status === 'in_review'));
+    const pendingSorted = sortByCreatedAtDesc(actionable.filter(wu => wu.status === 'pending'));
     const activeWaitingKeys = new Set(blockedSorted
       .filter(wu => parseWuMetadata(wu.metadata).waitingForInput && wu.channelId)
       .map(wu => `${wu.id}:${wu.channelId}`));
@@ -134,11 +139,12 @@ export class ActionCenterService {
   private async resolveWaitingMessageId(wuId: string, channelId: string | null): Promise<string | null> {
     if (!channelId) return null;
     try {
-      const { lastMessageId: version } = await this.fileStore.getChannelVersion(channelId);
+      const messageReader = await channelMessageReadPort();
+      const { lastMessageId: version } = await messageReader.getChannelVersion(channelId);
       const key = `${wuId}:${channelId}`;
       const cached = this.waitingMessageCache.get(key);
       if (cached && cached.version === version) return cached.messageId;
-      const { messages } = await this.fileStore.readMessagesTail(channelId, {
+      const { messages } = await messageReader.readMessagesTail(channelId, {
         limit: 1,
         match: m => m.workUnitId === wuId && m.authorType !== 'human',
       });

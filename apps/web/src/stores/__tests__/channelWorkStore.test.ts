@@ -20,7 +20,7 @@ vi.mock('../../api/channel', () => ({
   channelApi: { getSuggestions: mockGetSuggestions },
 }));
 
-import { useChannelWorkStore, CHANNEL_WORK_TTL_MS, CHANNEL_WORK_CACHE_STATS, wuIdleOf } from '../channelWorkStore';
+import { useChannelWorkStore, CHANNEL_WORK_TTL_MS, CHANNEL_WORK_CACHE_STATS, wuIdleOf, WUS_INVALIDATE_DEBOUNCE_MS } from '../channelWorkStore';
 import type { WorkUnit } from '../../api/workunit';
 import type { Requirement } from '../../api/requirements';
 
@@ -174,6 +174,49 @@ describe('channelWorkStore — suggestions slice', () => {
   });
 });
 
+describe('channelWorkStore — invalidateWus（M4 成员失效：trailing 防抖 + single-flight）', () => {
+  beforeEach(() => {
+    mockWuList.mockResolvedValue({ data: { success: true, data: [wuFixture('wu-1')] } });
+  });
+
+  it('500ms trailing 防抖合并连发；force 语义 bypass TTL（锚点新鲜也重拉）', async () => {
+    await useChannelWorkStore.getState().ensureWus('ch-1'); // 打底后锚点新鲜
+    vi.useFakeTimers();
+    try {
+      useChannelWorkStore.getState().invalidateWus('ch-1');
+      vi.advanceTimersByTime(200);
+      useChannelWorkStore.getState().invalidateWus('ch-1');
+      expect(mockWuList).toHaveBeenCalledTimes(1); // 防抖窗口内未重拉
+      await vi.advanceTimersByTimeAsync(WUS_INVALIDATE_DEBOUNCE_MS);
+      expect(mockWuList).toHaveBeenCalledTimes(2); // maxAgeMs:0 force：TTL 不挡校准重拉
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('single-flight：重拉在途时新失效挂 pending，结束后恰补一轮', async () => {
+    await useChannelWorkStore.getState().ensureWus('ch-1'); // 打底（锚点新鲜，也满足失效守卫）
+    let resolveFirst: ((v: unknown) => void) | undefined;
+    mockWuList.mockImplementationOnce(() => new Promise((r) => { resolveFirst = r; }));
+    vi.useFakeTimers();
+    try {
+      useChannelWorkStore.getState().invalidateWus('ch-1');
+      await vi.advanceTimersByTimeAsync(WUS_INVALIDATE_DEBOUNCE_MS);
+      expect(mockWuList).toHaveBeenCalledTimes(2); // 打底 1 + force 重拉挂起在途
+
+      useChannelWorkStore.getState().invalidateWus('ch-1');
+      await vi.advanceTimersByTimeAsync(WUS_INVALIDATE_DEBOUNCE_MS);
+      expect(mockWuList).toHaveBeenCalledTimes(2); // single-flight：不并发起新一轮
+
+      resolveFirst!({ data: { success: true, data: [wuFixture('wu-1')] } });
+      await vi.advanceTimersByTimeAsync(0); // pending 补轮发起（默认 mock 立即解）
+      expect(mockWuList).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('channelWorkStore — applyWorkunitSnapshot（status_changed 全量快照直替）', () => {
   beforeEach(() => {
     mockWuList.mockResolvedValue({ data: { success: true, data: [wuFixture('wu-1', { scope: '旧范围' })] } });
@@ -192,32 +235,43 @@ describe('channelWorkStore — applyWorkunitSnapshot（status_changed 全量快�
     expect(list[0].completedAt).toBe('2026-09-02T03:04:05Z');
   });
 
-  it('未知 WU：插入（createdAt/updatedAt 取快照原值，不编造）；未打底的频道 no-op', async () => {
+  it('未知 WU（created / 新进频道）：不本地猜插入——标脏 wus slice，防抖 force 重拉由服务端校准全集', async () => {
     await useChannelWorkStore.getState().ensureWus('ch-1');
-    useChannelWorkStore.getState().applyWorkunitSnapshot('ch-1', wuFixture('wu-2', {
-      createdAt: '2026-09-02T00:00:00Z', updatedAt: '2026-09-02T00:00:00Z',
-    }));
-    const list = useChannelWorkStore.getState().wus['ch-1']!;
-    expect(list).toHaveLength(2);
-    expect(list[1].id).toBe('wu-2');
-    expect(list[1].createdAt).toBe('2026-09-02T00:00:00Z');
-
-    useChannelWorkStore.getState().applyWorkunitSnapshot('ch-9', wuFixture('wu-3', { channelId: 'ch-9' }));
-    expect(useChannelWorkStore.getState().wus['ch-9']).toBeUndefined();
+    vi.useFakeTimers();
+    try {
+      useChannelWorkStore.getState().applyWorkunitSnapshot('ch-1', wuFixture('wu-2', {
+        createdAt: '2026-09-02T00:00:00Z', updatedAt: '2026-09-02T00:00:00Z',
+      }));
+      expect(useChannelWorkStore.getState().wus['ch-1']).toHaveLength(1); // M4：不猜插入
+      expect(mockWuList).toHaveBeenCalledTimes(1); // 仅打底那次
+      await vi.advanceTimersByTimeAsync(WUS_INVALIDATE_DEBOUNCE_MS);
+      expect(mockWuList).toHaveBeenCalledTimes(2); // 防抖到点 force 重拉（bypass TTL）
+      expect(mockWuList).toHaveBeenLastCalledWith({ channelId: 'ch-1', limit: 100 });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
-  it('快照缺 dependsOn（快照契约无此字段）：既有条目保留旧值，新条目补空串', async () => {
+  it('未打底的频道：未知行 no-op（不建 slice、不发起重拉，等 REST 打底）', async () => {
+    vi.useFakeTimers();
+    try {
+      useChannelWorkStore.getState().applyWorkunitSnapshot('ch-9', wuFixture('wu-3', { channelId: 'ch-9' }));
+      expect(useChannelWorkStore.getState().wus['ch-9']).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(WUS_INVALIDATE_DEBOUNCE_MS);
+      expect(mockWuList).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('快照缺 dependsOn（快照契约无此字段）：既有条目保留旧值（就地直替不变）', async () => {
     mockWuList.mockResolvedValue({ data: { success: true, data: [wuFixture('wu-1', { dependsOn: 'wu-0' })] } });
     await useChannelWorkStore.getState().ensureWus('ch-1');
     const snapshot: Partial<WorkUnit> = { ...wuFixture('wu-1', { status: 'done' }) };
     delete snapshot.dependsOn;
     useChannelWorkStore.getState().applyWorkunitSnapshot('ch-1', snapshot as WorkUnit);
     expect(useChannelWorkStore.getState().wus['ch-1']![0].dependsOn).toBe('wu-0');
-
-    const snapshot2: Partial<WorkUnit> = { ...wuFixture('wu-2') };
-    delete snapshot2.dependsOn;
-    useChannelWorkStore.getState().applyWorkunitSnapshot('ch-1', snapshot2 as WorkUnit);
-    expect(useChannelWorkStore.getState().wus['ch-1']![1].dependsOn).toBe('');
+    expect(useChannelWorkStore.getState().wus['ch-1']![0].status).toBe('done');
   });
 
   it('坏负载（缺 id/status）no-op', async () => {
@@ -367,7 +421,7 @@ describe('channelWorkStore — PERF-06 有界驻留', () => {
     console.info('[PERF-06] 100 channels + 1000 file keys', stats);
     expect(stats.keys).toBeLessThanOrEqual(16);
     expect(stats.fileKeys).toBeLessThanOrEqual(256);
-    expect(stats.timers).toBeLessThanOrEqual(3); // channel + files + suggestions 各至多一个
+    expect(stats.timers).toBeLessThanOrEqual(4); // channel + files + suggestions + wus 失效各至多一个
   });
 
   it('超过 256 个当前 WU 也全部请求并返回，释放后驻留收敛', async () => {

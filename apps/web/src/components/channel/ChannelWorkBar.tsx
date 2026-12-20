@@ -15,12 +15,11 @@
 // （pending / in_review / done 缺 l3）时工作条右端直挂共享 WuGateActions（btn-sm 紧凑动作，不离开消息流
 // 完成闸门）；#545 起写路径内建于 WuGateActions（gateWriter 双写落点），本组件只挂载。
 import { useState } from 'react';
-import { deriveDisplayState, parseAttestations } from '@dommaker/studio-shared/web';
+import { deriveDisplayState } from '@dommaker/studio-shared/web';
 import type { WorkUnit } from '../../api/workunit';
 import { useChannelLiveExecutions } from '../../hooks/useChannelLiveExecutions';
 import { shortWuId } from '../../utils/id';
 import { buildLifecycle, type WuStation } from '../../utils/wuLifecycle';
-import { parseWuMeta } from '../../utils/wuMeta';
 import type { LiveExecution } from '../workunit/execution-rows';
 import { StationStepper } from '../workunit/StationStepper';
 import { DeliveryBadge } from '../workunit/DeliveryBadge';
@@ -73,13 +72,14 @@ export function ChannelWorkBar({ channelId, currentWu, onOpenWorkUnit, wuIdle = 
   const others = currentWu ? liveExecs.filter(e => e.workUnitId !== currentWu.id) : liveExecs;
 
   let stations: WuStation[] | null = null;
-  const derived = currentWu ? deriveDisplayState({ status: currentWu.status, metadata: currentWu.metadata }) : null;
+  const derived = currentWu ? deriveDisplayState({ status: currentWu.status, approval: currentWu.approval, delivery: currentWu.delivery }) : null;
   // D-2 项6：闸门态判定与 WuGateActions 内部渲染分支同口径（非闸门态挂空壳防 flex 占位）
   let gateState = false;
   if (currentWu && derived) {
     gateState = currentWu.status === 'pending' || currentWu.status === 'in_review'
       || (currentWu.status === 'done' && derived.needsHuman);
-    stations = buildLifecycle(currentWu, derived, parseWuMeta(currentWu.metadata), parseAttestations(currentWu.metadata)).stations;
+    // M2：生命周期事件/挂起等待输入改读 typed 读模型（waiting 分区 + approval.attestations），不再解析 metadata
+    stations = buildLifecycle(currentWu, derived, currentWu.approval?.attestations).stations;
   }
 
   return (

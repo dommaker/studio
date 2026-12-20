@@ -38,7 +38,7 @@ vi.mock('@dommaker/studio-shared', async (importOriginal) => {
 
 vi.mock('../../knowledge/knowledge-service', () => ({
   knowledgeService: { injectContext: mockInjectContext },
-  knowledgePorts: { consume: { injectContext: mockInjectContext } },
+  knowledgeService: { injectContext: mockInjectContext },
 }));
 
 vi.mock('../agent-loop-events', () => ({
@@ -58,7 +58,8 @@ vi.mock('../../workunit/wu-messenger.js', () => ({
 }));
 
 import { FileStore } from '@dommaker/studio-shared';
-import type { AgentProfileData } from '@dommaker/studio-shared';
+import type { AgentProfileData } from '../../agents/persistence-types.js';
+import { getAgentStore, getChannelConfigStore, initStore } from '../../../core/store.js';
 
 // 动态 import：保证 process.env.SKILLS_DIR 赋值先于 manifest-loader 模块加载
 const { composeStepPrompt } = await import('../prompt-composer');
@@ -103,22 +104,22 @@ describe('#671: composeStepPrompt 全段产出快照（拆分前后逐字节等�
     mockReadIndex.mockResolvedValue('topics/deploy.md — 部署链踩坑记录\ntopics/review.md — 评审口径沉淀');
 
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'prompt-composer-snap-fs-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
 
     const now = '2026-10-08T00:00:00.000Z';
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: 'ch-1', name: '#test', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null,
       members: JSON.stringify(['p-1', 'p-2']),
       createdAt: now, updatedAt: now,
     } as any);
-    await fileStore.createProfile({
+    await getAgentStore().createProfile({
       id: 'p-1', name: 'reviewer', description: '评审担当',
       channels: '[]', status: 'active', provider: 'claude',
       createdAt: now, updatedAt: now,
     } as any);
-    await fileStore.createProfile({
+    await getAgentStore().createProfile({
       id: 'p-2', name: 'dev-helper', description: '开发助手',
       channels: '[]', status: 'active', provider: 'kimi',
       createdAt: now, updatedAt: now,
@@ -153,7 +154,6 @@ describe('#671: composeStepPrompt 全段产出快照（拆分前后逐字节等�
     const metadata = {
       pmoId: 'pmo-1',
       stepCount: 2,
-      progressLog: [{ step: 1, action: 'PROGRESS', summary: '搭好登录模块骨架' }],
       pendingReplies: ['人类回复：按方案 B 继续'],
       waitingQuestion: '要不要连带改掉旧登录入口？',
       commitGuardHint: '上次 COMPLETE 缺测试被提交守卫打回',
@@ -170,7 +170,10 @@ describe('#671: composeStepPrompt 全段产出快照（拆分前后逐字节等�
     } as any;
 
     const out = await composeStepPrompt(
-      { wu, metadata, isNewSession: true },
+      {
+        wu, metadata, isNewSession: true,
+        progressLog: [{ step: 1, action: 'PROGRESS', summary: '搭好登录模块骨架' }],
+      },
       {
         role,
         acceptedTypes: ['implement'],

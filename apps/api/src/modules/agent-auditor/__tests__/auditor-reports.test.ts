@@ -5,6 +5,10 @@
 import { describe, it, expect, vi, beforeEach, afterAll } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
+import { getChannelConfigStore, getChannelMessageStore, initStore } from '../../../core/store.js';
+import { getChannelMessageService } from '../../channels/channel-message.service.js';
+import { registerChannelConfigReadPort } from '../../../core/channel-config-read-port.js';
+import { createChannelConfigReadAdapter } from '../../../bootstrap/persistence-adapters.js';
 
 const { tmpHome, tmpEvents, mockSave, origHomedir, origStudioHome, origStudioDataDir } = vi.hoisted(() => {
   const fs = require('node:fs');
@@ -41,7 +45,6 @@ vi.mock('../../knowledge/knowledge-singletons.js', () => ({
   sharedStore: { save: mockSave, list: vi.fn(() => []) },
 }));
 
-import { FileStore } from '@dommaker/studio-shared';
 import {
   analyzeSessionTrends,
   trackTrends,
@@ -236,19 +239,20 @@ describe('analyzeSessionTrends()', () => {
 
 describe('postToSystemChannel()', () => {
   it('resolves without posting when #系统 channel not found', async () => {
-    const emptyStore = new FileStore(path.join(tmpHome, 'empty-data'));
+    const emptyStore = initStore(path.join(tmpHome, 'empty-data'));
+    registerChannelConfigReadPort(createChannelConfigReadAdapter(getChannelConfigStore()));
     await expect(postToSystemChannel(emptyStore, 'content')).resolves.toBeUndefined();
   });
 
   it('posts audit report card to #系统 channel', async () => {
-    const fileStore = new FileStore(); // default baseDir → mocked homedir
+    const fileStore = initStore(process.env.STUDIO_DATA_DIR);
+    registerChannelConfigReadPort(createChannelConfigReadAdapter(getChannelConfigStore()));
     const channelId = `sys-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: channelId,
       name: '#系统',
       type: 'system',
-      defaultWorkspaceId: null,
-      defaultPath: null,
+       defaultPath: null,
       discordChannelId: null,
       discordWebhookUrl: null,
       members: '[]',
@@ -256,13 +260,14 @@ describe('postToSystemChannel()', () => {
       updatedAt: new Date().toISOString(),
     });
     // Clean up stale #系统 channels from other runs
-    for (const stale of await fileStore.listChannels({ name: '#系统' })) {
-      if (stale.id !== channelId) await fileStore.deleteChannel(stale.id).catch(() => {});
+    for (const stale of await getChannelConfigStore().list({ name: '#系统' })) {
+      if (stale.id !== channelId) await getChannelConfigStore().delete(stale.id).catch(() => {});
     }
 
+    getChannelMessageService().setFileStore(fileStore, getChannelConfigStore());
     await postToSystemChannel(fileStore, '测试审计报告内容');
 
-    const msgs = await fileStore.queryAllMessages({ agentNames: ['Auditor'] });
+    const msgs = await getChannelMessageStore().queryAllMessages({ agentNames: ['Auditor'] });
     const card = msgs.find(m => m.channelId === channelId && m.content.includes('测试审计报告内容'));
     expect(card).toBeDefined();
     const meta = typeof card!.meta === 'string' ? JSON.parse(card!.meta) : (card!.meta ?? {});

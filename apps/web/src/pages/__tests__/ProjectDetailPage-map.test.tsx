@@ -63,7 +63,7 @@ const chainWorkunits = [
   { id: 'wu-t1', title: '拆读模型', status: 'done', assigneeId: null, metadata: null, type: 'task', createdAt: '2026-08-01T08:00:00Z' },
   {
     id: 'wu-t2', title: '拆写模型', status: 'unassigned', assigneeId: null, type: 'task', createdAt: '2026-08-02T08:00:00Z',
-    metadata: JSON.stringify({ blockedBy: ['wu-t1'], pmoId: 'p1' }),
+    task: { blockedBy: ['wu-t1'], ac: undefined },
   },
 ];
 
@@ -71,15 +71,15 @@ const chainWorkunits = [
 const unassignedRows = [
   {
     id: 'wu-d2', type: 'decision', scope: '待决问题 PMO-11: 队列方案？', createdAt: '2026-08-02T09:00:00Z',
-    metadata: JSON.stringify({ pmoId: 'p1', fogId: 'fog-2' }), claimable: true,
+    task: { title: '待决问题 PMO-11: 队列方案？', pmoId: 'p1', fogId: 'fog-2' }, claimable: true,
   },
   {
     id: 'wu-other', type: 'task', scope: '别的项目的活', createdAt: '2026-08-01T07:00:00Z',
-    metadata: JSON.stringify({ pmoId: 'p-other' }), claimable: true,
+    task: { title: '别的项目的活', pmoId: 'p-other', fogId: null }, claimable: true,
   },
   {
     id: 'wu-t2', type: 'task', scope: '拆写模型', createdAt: '2026-08-02T08:00:00Z',
-    metadata: JSON.stringify({ pmoId: 'p1', blockedBy: ['wu-t1'] }), claimable: false,
+    task: { title: '拆写模型', pmoId: 'p1', fogId: null, blockedBy: ['wu-t1'] }, claimable: false,
   },
 ];
 
@@ -152,7 +152,7 @@ describe('#114：PMO 地图区 + 下一个该干什么', { testTimeout: 15000 },
       data: {
         data: [{
           id: 'wu-t9', type: 'task', scope: '独立任务', createdAt: '2026-08-03T00:00:00Z',
-          metadata: JSON.stringify({ pmoId: 'p1', title: '独立任务' }), claimable: true,
+          task: { title: '独立任务', pmoId: 'p1', fogId: null }, claimable: true,
         }],
         total: 1,
       },

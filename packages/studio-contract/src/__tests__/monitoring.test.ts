@@ -93,7 +93,32 @@ describe('flywheelStatsSchema / overheadStatsSchema', () => {
     quality: 0.8, hitRate: 42, improvement: 3, freshness: 0.9,
     source: 'events', proposalsPendingReview: 2,
     extraction: { count30d: 5, totalTokens30d: 12000 },
+    retrievalEval: {
+      status: 'insufficient-data', lastAttemptAt: null, lastSuccessAt: null,
+      lastError: null, stale: null, report: null,
+    },
     windowDays: 7, timestamp: '2026-07-27T00:00:00.000Z',
+  };
+
+  const retrievalEval = {
+    status: 'failed',
+    lastAttemptAt: '2026-12-04T01:00:00.000Z',
+    lastSuccessAt: '2026-12-03T23:00:00.000Z',
+    lastError: 'worker failed',
+    stale: true,
+    report: {
+      inputSignature: 'signature-1', knowledgeHash: 'knowledge-1', caseSetHash: 'cases-1',
+      snapshotsHash: 'snapshots-1', promptOverridesHash: 'overrides-1',
+      runnerVersion: 'runner-1', studioVersion: 'studio-1', harnessVersion: 'harness-1',
+      grep: { status: 'ok', macro: { recallAll: 0.75, completeMissRate: 0.25, archivedPollutionRate: null } },
+      keyword: { status: 'ok', macro: { recall5: 0.5, recall10: 0.75, archivedPollutionRate: null } },
+      injection: {
+        status: 'ok', macro: { preTrimRecall: 1, postTrimRecall: 0.5, archivedPollutionRate: 0 },
+        trimmedExpectedCount: 2,
+      },
+      searchCoverage: { status: 'ok', eligibleCount: 5, coveredCount: 3, coverageRate: 0.6, uncoveredCount: 2 },
+      injectionCoverage: { status: 'ok', eligibleCount: 4, coveredCount: 1, coverageRate: 0.25, uncoveredCount: 3 },
+    },
   };
 
   const overhead: OverheadStats = {
@@ -108,6 +133,18 @@ describe('flywheelStatsSchema / overheadStatsSchema', () => {
   it('flywheel source 词表 = events/insufficient-data，非法值即拒', () => {
     expect(flywheelStatsSchema.parse({ ...flywheel, source: 'insufficient-data' }).source).toBe('insufficient-data');
     expect(() => flywheelStatsSchema.parse({ ...flywheel, source: 'bogus' })).toThrow();
+  });
+
+  it('retrievalEval 保留失败与历史成功摘要、null 指标和未覆盖数量', () => {
+    expect(flywheelStatsSchema.parse({ ...flywheel, retrievalEval }).retrievalEval).toEqual(retrievalEval);
+    expect(flywheelStatsSchema.parse(flywheel).retrievalEval.stale).toBeNull();
+    expect(() => flywheelStatsSchema.parse({
+      ...flywheel,
+      retrievalEval: {
+        ...retrievalEval,
+        report: { ...retrievalEval.report, injectionCoverage: undefined },
+      },
+    })).toThrow();
   });
 
   it('overhead avgExecutionTokens/avgOverheadRatio null = 不编造（合法）；缺 avgExecutionTokens 即拒', () => {

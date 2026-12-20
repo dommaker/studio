@@ -40,9 +40,9 @@ export interface SkillReviewProposal extends ReviewProposalBase {
   description: string;
   category?: string;
   confidence?: number;
-  /** extraction = sourceGoalIds；distill = 原料条目 id 清单 */
+  /** 历史 extraction 记录 = sourceGoalIds；distill = 原料条目 id 清单 */
   sourceGoalIds?: string[];
-  /** 'system'（skill-extraction 提取链路）| 'distill'（蒸馏落地） */
+  /** 'system'（历史 extraction 记录）| 'distill'（蒸馏落地） */
   proposedBy: string;
   summary?: string;
 }

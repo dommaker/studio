@@ -3,7 +3,8 @@
  */
 
 import { estimateTokens } from '@dommaker/harness';
-import type { RecoveryPacket, WorkUnitData, WorkUnitMetadata } from '../../workunit/index.js';
+import type { ProgressLogEntry, RecoveryPacket, WorkUnitData, WorkUnitMetadata } from '../../workunit/index.js';
+import { currentWorktree } from '../../workunit/index.js';
 import { sliceToTokenBudget, type BuiltSection } from '../prompt-quota.js';
 
 /** #95：waitingQuestion 仅新会话回放的截断字符上限 */
@@ -33,8 +34,9 @@ function renderPurposeContext(context: PurposeContext, metadata: WorkUnitMetadat
     if (acceptanceCriteria.length > 0) {
       lines.push('', '### 验收标准', ...acceptanceCriteria.map(ac => `- ${ac}`));
     }
-    const base = metadata.worktreeBaseBranch ?? 'unknown';
-    const head = metadata.worktreeBranch ?? 'HEAD';
+    const worktree = currentWorktree(metadata);
+    const base = worktree.worktreeBaseBranch ?? 'unknown';
+    const head = worktree.worktreeBranch ?? 'HEAD';
     lines.push('', '### base/head diff', `- base: ${base}; head: ${head}`);
     const l1 = metadata.attestations?.l1;
     lines.push('', '### 验证证据');
@@ -86,6 +88,7 @@ export function buildHandoffSection(
   tokenBudget: number,
   recovery?: RecoveryPacket | null,
   purposeContext?: PurposeContext,
+  progressLog: readonly ProgressLogEntry[] = [],
 ): BuiltSection {
   const purpose = purposeContext ? renderPurposeContext(purposeContext, metadata) : '';
   let handoff = '';
@@ -94,7 +97,8 @@ export function buildHandoffSection(
     handoff = renderRecoveryPacket(recovery);
   } else if (isNewSession && (!purposeContext || purposeContext.purpose === 'implementation' || purposeContext.purpose === 'recovery')) {
     const stepCount = typeof metadata.stepCount === 'number' ? metadata.stepCount : 0;
-    const log = Array.isArray(metadata.progressLog) ? metadata.progressLog : [];
+    // M5-3：前序进展只消费投影后的 progressLog（StepRecord 派生），不再读 metadata.progressLog。
+    const log = Array.isArray(progressLog) ? progressLog : [];
     if (stepCount > 0 && (log.length > 0 || metadata.errorType)) {
       const lines = ['## 前序进展'];
       if (log.length > 0) {

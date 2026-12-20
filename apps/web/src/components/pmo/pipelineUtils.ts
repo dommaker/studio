@@ -1,7 +1,8 @@
 // PMO 进度管道 — 纯函数（泳道分组 / 完成度 / 耗时 / 项目动态拼装）
 // 组件见 ProjectPipeline.tsx / ProjectActivity.tsx；数据流见 ProjectDetailPage
-import { deriveDisplayState } from '@dommaker/studio-shared/web';
-import { parseWuMeta } from '../../utils/wuMeta';
+// M2：泳道/进度/AC 聚合一律吃 typed 公开读模型（contract RequirementChainWorkUnit.task/approval/delivery
+// 分区，服务端 getChain 与 snapshotToData 同一投影），不再解析原始 metadata。
+import { deriveDisplayState, type WuApprovalReadModel, type WuDeliveryReadModel } from '@dommaker/studio-shared/web';
 
 /** 进度管道六泳道（pending = #126 待确认人闸：扩范围单创建落点，人工确认才进待领取） */
 export type PipelineLane = 'pending' | 'unassigned' | 'active' | 'in_review' | 'blocked' | 'done';
@@ -17,6 +18,10 @@ export interface PipelineWorkUnit {
   status: string;
   assigneeId: string | null;
   metadata?: string | null;
+  /** M2：typed 公开读模型分区（chain 条目投影；泳道/徽章/AC 聚合消费，不解析 metadata） */
+  task?: { ac?: string[]; blockedBy?: string[] };
+  approval?: WuApprovalReadModel;
+  delivery?: WuDeliveryReadModel;
   /** 类型 chip */
   type?: string;
   createdAt?: string | null;
@@ -28,9 +33,9 @@ export interface PipelineWorkUnit {
  * WU → 泳道。F6 铁律：分列只准看 deriveDisplayState 派生列（done 缺 L3 回「待验收」列等人工确认）。
  * failed/completed 不在门模型状态词表内（防御性归并）：终结态直接进「完成」列。
  */
-export function laneOfWorkUnit(wu: Pick<PipelineWorkUnit, 'status' | 'metadata'>): PipelineLane {
+export function laneOfWorkUnit(wu: Pick<PipelineWorkUnit, 'status' | 'approval' | 'delivery'>): PipelineLane {
   if (wu.status === 'failed' || wu.status === 'completed') return 'done';
-  const column = deriveDisplayState({ status: wu.status, metadata: wu.metadata }).column;
+  const column = deriveDisplayState({ status: wu.status, approval: wu.approval, delivery: wu.delivery }).column;
   return column === 'done' || column === 'closed' ? 'done' : column;
 }
 
@@ -52,7 +57,7 @@ export function groupWorkUnitsByLane(wus: PipelineWorkUnit[]): Record<PipelineLa
 export function computePipelineProgress(wus: PipelineWorkUnit[]): { finished: number; total: number; percent: number } {
   const finished = wus.filter(wu => {
     if (wu.status === 'failed' || wu.status === 'completed') return true;
-    return deriveDisplayState({ status: wu.status, metadata: wu.metadata }).workFinished;
+    return deriveDisplayState({ status: wu.status, approval: wu.approval, delivery: wu.delivery }).workFinished;
   }).length;
   const total = wus.length;
   return { finished, total, percent: total > 0 ? Math.round((finished / total) * 100) : 0 };
@@ -132,7 +137,7 @@ export function formatTimelineTime(iso: string): string {
 
 /**
  * #440 Phase 3：PMO 项目页 meta strip 派生——涉及角色（chain WUs 认领人去重解名）+ AC 数聚合。
- * 无数据项返回 null（调用方省略不占位）；metadata 坏 JSON 经 parseWuMeta 静默容错（展示辅助数据）。
+ * 无数据项返回 null（调用方省略不占位）；AC 走 typed 读模型 task 分区（服务端投影已容错）。
  */
 export function projectChainMeta(
   chainWus: PipelineWorkUnit[],
@@ -142,8 +147,7 @@ export function projectChainMeta(
   const names = assigneeIds.map(id => agentNameById[id] ?? `@${id.slice(0, 8)}`);
   let ac = 0;
   for (const w of chainWus) {
-    const meta = parseWuMeta<{ ac?: unknown }>(w.metadata);
-    if (Array.isArray(meta.ac)) ac += meta.ac.filter(x => typeof x === 'string' && x.length > 0).length;
+    ac += (w.task?.ac ?? []).filter(x => typeof x === 'string' && x.length > 0).length;
   }
   return { roles: names.length > 0 ? names.join('、') : null, acCount: ac > 0 ? ac : null };
 }

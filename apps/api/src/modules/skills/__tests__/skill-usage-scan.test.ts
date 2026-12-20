@@ -7,6 +7,7 @@
  * eventBus / writeStudioEvent / consumeTranscript 均 mock，不落盘。
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { registerWorkUnitReadPorts } from '../../workunit/index.js';
 
 const { mockWriteStudioEvent, mockReadTranscript, mockConsumeTranscript, mockReconcile, mockSubscribe, state } = vi.hoisted(() => ({
   mockWriteStudioEvent: vi.fn().mockResolvedValue(true),
@@ -149,6 +150,9 @@ describe('SkillUsageScanner', () => {
       listCurrentSnapshots: vi.fn().mockResolvedValue([{ id: 'wu-done', status: 'done' }, { id: 'wu-active', status: 'active' }]),
       getIndex: vi.fn().mockResolvedValue([]),
     };
+    registerWorkUnitReadPorts({
+      snapshots: { list: fileStore.getIndex, listCurrent: fileStore.listCurrentSnapshots },
+    });
     const scanner = new SkillUsageScanner(fileStore as never);
 
     await scanner.recoverPending();

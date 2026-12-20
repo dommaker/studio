@@ -64,29 +64,6 @@ export class DecisionChainExtractor {
     return results.slice(0, params.limit || 20);
   }
 
-  /**
-   * 获取应重新审视的决策
-   */
-  async getRevisable(): Promise<Record<string, any>[]> {
-    const entries = sharedStore.list({ tags: ['decision'] });
-    return entries
-      .map(e => {
-        const data = JSON.parse((e as any).content || '{}');
-        if (!data.revisable || !data.revisitCondition) return null;
-        return {
-          id: e.id,
-          topic: e.title,
-          options: data.options || [],
-          chosen: data.chosen || '',
-          rationale: data.rationale || '',
-          tradeoffs: data.tradeoffs || '',
-          sourceType: data.sourceType || '',
-          revisitCondition: data.revisitCondition,
-          createdAt: e.created,
-        };
-      })
-      .filter(Boolean) as Record<string, any>[];
-  }
 
   /**
    * 格式化决策为 prompt 注入片段

@@ -73,8 +73,8 @@ export function RequirementChainPanel({ reqId, onClose }: Props) {
             ) : (
               <ul className="space-y-1.5">
                 {chain.workunits.map(wu => {
-                  // F6-b：徽章走派生列（唯一口径）
-                  const column = deriveDisplayState({ status: wu.status, metadata: wu.metadata }).column;
+                  // F6-b：徽章走派生列（唯一口径）；M2 起 typed approval/delivery 读模型，不解析 metadata
+                  const column = deriveDisplayState({ status: wu.status, approval: wu.approval, delivery: wu.delivery }).column;
                   return (
                   <li key={wu.id} className="flex items-center gap-2 text-sm">
                     <span className={`text-xs px-2 py-0.5 rounded flex-shrink-0 ${WU_STATUS_COLORS[column] ?? 'u-surface-2 u-text-3'}`}>

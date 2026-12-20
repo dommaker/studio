@@ -31,8 +31,6 @@ vi.mock('@dommaker/studio-shared/node', async (importOriginal) => {
 });
 
 vi.mock('@dommaker/studio-shared', () => ({ resolveStudioLogFile: (f) => "/tmp/studio-test-dir/" + f, resolveStudioLogsDir: () => "/tmp/studio-test-dir", isTestEnv: () => true, testTmpRoot: () => "/tmp/studio-test-dir", stripTrailingSlashes: (s) => s, createSettledTracker: () => ({ track: () => {}, waitForSettled: async () => {} }), FileStore: class {},
-  // wholesale mock 补出口：历史消费链（原 studio-notification 包单例）需要，#684 下沉后保留以防链上其余模块触碰
-  getDefaultFileStore: () => ({}),
   logger: mockLogger,
 }));
 
@@ -40,9 +38,11 @@ vi.mock('../../agents/system-executor.js', () => ({
   getSystemExecutor: () => ({ runJson: mockRunJson }),
 }));
 
-vi.mock('../../knowledge/knowledge-singletons.js', () => ({ sharedIngest: vi.fn(), sharedLifecycle: vi.fn(),
-  sharedStore: { list: mockStoreList, get: mockStoreGet, update: mockStoreUpdate },
-}));
+import { registerKnowledgeCuratorStorePort } from '../knowledge-store-port.js';
+
+beforeEach(() => {
+  registerKnowledgeCuratorStorePort({ list: mockStoreList, get: mockStoreGet, update: mockStoreUpdate } as any);
+});
 
 vi.mock('child_process', () => {
   const execFn: any = (_cmd: string, _opts: any, cb: any) => {
@@ -211,5 +211,18 @@ describe('resolveContradictions (F1d)', () => {
     mockStoreList.mockReturnValue([entry('a', { tags: ['x'] }), entry('b', { tags: ['y'] })]);
     expect(await resolveContradictions()).toBe(0);
     expect(mockRunJson).not.toHaveBeenCalled();
+  });
+});
+
+describe('M4 T3 出口缝未注册语义', () => {
+  it('未注册 → warn 一次 + 维护操作按空库空转（不抛、不调 LLM）', async () => {
+    registerKnowledgeCuratorStorePort(null);
+
+    expect(await semanticDedup()).toBe(0);
+    expect(await assessQuality()).toBe(0);
+    expect(await resolveContradictions()).toBe(0);
+    expect(mockRunJson).not.toHaveBeenCalled();
+    expect(mockLogger.warn).toHaveBeenCalledTimes(1);
+    expect(mockLogger.warn).toHaveBeenCalledWith(expect.stringContaining('KnowledgeCuratorStorePort 未注册'));
   });
 });

@@ -18,6 +18,10 @@ vi.mock('child_process', () => ({
     if (typeof callback === 'function') callback(null, '', '');
   }),
   execSync: mockExecSync,
+  execFile: vi.fn((_cmd: any, _args: any, opts: any, cb: any) => {
+    const callback = typeof opts === 'function' ? opts : cb;
+    if (typeof callback === 'function') callback(null, '', '');
+  }),
 }));
 
 const { mockExecuteLightweight } = vi.hoisted(() => ({ mockExecuteLightweight: vi.fn() }));
@@ -69,6 +73,8 @@ import {
   tokenBudgetGuardEnabled,
 } from '../daily-token-budget';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { WaitingGate } from '../../workunit/index.js';
+import { initStore } from '../../../core/store.js';
 import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
 import type { WorkUnitData } from '../../workunit/workunit-crud.js';
 
@@ -133,7 +139,7 @@ beforeEach(async () => {
   mockExecSync.mockReturnValue('Claude Code CLI version 1.0.0');
   resetDailyTokenBudgetState();
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'daily-token-budget-'));
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   wuService = new WorkUnitService(fileStore);
   eventsFile = path.join(tmpDir, 'studio-events.jsonl');
   process.env.STUDIO_EVENTS_FILE = eventsFile;
@@ -155,7 +161,17 @@ afterEach(async () => {
   else process.env.STUDIO_DAILY_TOKEN_BUDGET = prevBudgetEnv;
   if (prevEventsJsonl === undefined) delete process.env.STUDIO_EVENTS_FILE;
   else process.env.STUDIO_EVENTS_FILE = prevEventsJsonl;
-  fs.rmSync(tmpDir, { recursive: true, force: true });
+  // 后台 runLoop 放行后可能仍在写 tmpDir，递归删除与写入竞态可报 ENOTEMPTY（CI 全量实测）；
+  // 失败短间隔重试等后台写沉降——正常路径零开销，flake 时多等至多 ~1s。
+  for (let attempt = 0; ; attempt++) {
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+      break;
+    } catch (error) {
+      if (attempt >= 5) throw error;
+      await new Promise(resolve => setTimeout(resolve, 200));
+    }
+  }
 }, 5000);
 
 // ── 开关与预算解析 ──
@@ -421,9 +437,7 @@ describe('#162（T8-E1）: WU 级 tokenBudget 熔断（与日预算无关，字�
     await wuService.authorizeMandate(wu.id, { id: 'operator-1', type: 'Operator' }, {
       budget: { tokens: 3000 },
     });
-    await wuService.update(wu.id, {
-      metadata: { ...meta, waitingForInput: false, waitingReason: undefined },
-    });
+    await new WaitingGate().apply(wu.id, { kind: 'clear-wait' });
     const resumed = (await wuService.getById(wu.id))!;
     const next = await stepOf(agentLoop)({ workUnit: resumed });
 

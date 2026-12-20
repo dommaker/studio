@@ -103,8 +103,6 @@ export interface DistillServiceDeps {
   dataDir: string;
   /** studio-events.jsonl 路径（预算统计与事件落盘共用） */
   eventsFile: string;
-  /** 产物入库后的回调（运行时装配 scheduleVectorDbSync）；可选 */
-  onProductsSaved?: (productIds: string[]) => void;
   /** #145 产物落地通道（运行时装配 distill-landings）；缺省/返回 null → 回落知识条目 */
   landings?: DistillLandings;
   /** 临时失败最多执行次数（含首次），默认 3 */
@@ -428,7 +426,6 @@ export class DistillService {
         error: undefined,
       };
       await this.runsStore.appendRun(run);
-      this.deps.onProductsSaved?.(productIds);
       logger.info('[Distill] run succeeded', {
         proposalId, materialCount: materials.length, productCount: productIds.length, landings, durationMs: Date.now() - startMs,
       });
@@ -590,7 +587,6 @@ export class DistillService {
       archivedIds.push(c.entryId);
     }
 
-    if (archivedIds.length > 0) this.deps.onProductsSaved?.(archivedIds); // 知识库变动 → 向量库同步
     logger.info('[Distill] GC executed', { gcProposalId, archivedCount: archivedIds.length });
     await this.emitEvent({
       stage: 'gc-executed',

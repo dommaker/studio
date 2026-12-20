@@ -20,12 +20,12 @@ const map: PmoMap = {
 };
 
 const chainWus = [
-  { id: 'wu-t1', title: '拆订单读模型', status: 'done', metadata: null },
+  { id: 'wu-t1', title: '拆订单读模型', status: 'done' },
   {
     id: 'wu-t2', title: '拆订单写模型', status: 'unassigned',
-    metadata: JSON.stringify({ blockedBy: ['wu-t1', 'wu-ghost'] }),
+    task: { blockedBy: ['wu-t1', 'wu-ghost'] },
   },
-  { id: 'wu-t3', title: '无依赖的杂活', status: 'active', metadata: null },
+  { id: 'wu-t3', title: '无依赖的杂活', status: 'active' },
 ];
 
 const renderMap = (decisionStatusByWuId: Record<string, string> = {}) =>
@@ -101,7 +101,7 @@ describe('ProjectMap：地图区', () => {
         <ProjectMap
           map={{ destination: '小需求', decisions: [], fog: [] }}
           decisionStatusByWuId={{}}
-          chainWus={[{ id: 'wu-1', title: '独立任务', status: 'done', metadata: null }]}
+          chainWus={[{ id: 'wu-1', title: '独立任务', status: 'done' }]}
         />
       </MemoryRouter>,
     );

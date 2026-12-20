@@ -9,20 +9,25 @@
 
 import * as fs from 'fs';
 
-import type { FileStore, WorkUnitSnapshot } from '@dommaker/studio-shared';
+import type { FileStore } from '@dommaker/studio-shared';
 import {
   POOL_STAGNATION_WARN_MS,
   POOL_STAGNATION_CRIT_MS,
   REVIEW_STAGNATION_WARN_MS,
   REVIEW_STAGNATION_CRIT_MS,
   isStaleClaimSleep,
-  WorkUnitMetadataRepository,
 } from '@dommaker/studio-shared';
 import { agentRunner } from '@dommaker/studio-agent';
 import type { MonitorAlert } from './types.js';
-import { WorkUnitService } from '../workunit/index.js';
-import { buildDeadLetterNotice } from '../workunit/index.js';
-import { parseWuMetadata } from '../workunit/index.js';
+import {
+  WorkUnitService,
+  workUnitMaintenancePort,
+  workUnitSnapshotReader,
+  type WorkUnitSnapshot,
+} from '../workunit/index.js';
+import { assignedRoleId, hasDesignatedRole } from '../workunit/index.js';
+import { buildDeadLetterNotice, DerivationLedger } from '../workunit/index.js';
+import { parseSnapshotMetadata, parseWuMetadata } from '../workunit/index.js';
 import { postWuSystemMessage } from '../workunit/index.js';
 import { snapshotToData } from '../workunit/index.js';
 import { DECISION_SPEC_TYPES } from '../workunit/index.js';
@@ -126,8 +131,8 @@ export async function checkPoolStagnation(snapshots: WorkUnitSnapshot[]): Promis
   const unassigned = snapshots.filter(s => s.status === 'unassigned');
 
   const groups: Array<{ label: string; items: typeof unassigned }> = [
-    { label: '无人认领', items: unassigned.filter(w => !w.assigneeId) },
-    { label: '指名未认领', items: unassigned.filter(w => w.assigneeId) },
+    { label: '无人认领', items: unassigned.filter(w => !hasDesignatedRole(w)) },
+    { label: '指名未认领', items: unassigned.filter(w => hasDesignatedRole(w)) },
   ];
 
   for (const { label, items } of groups) {
@@ -135,7 +140,7 @@ export async function checkPoolStagnation(snapshots: WorkUnitSnapshot[]): Promis
     const oldest = items.reduce((a, b) => (new Date(a.createdAt).getTime() <= new Date(b.createdAt).getTime() ? a : b));
     const stalledMs = Date.now() - new Date(oldest.createdAt).getTime();
     const hours = Math.floor(stalledMs / 3_600_000);
-    const designated = oldest.assigneeId ? `（@${oldest.assigneeId}）` : '';
+    const designated = assignedRoleId(oldest) ? `（@${assignedRoleId(oldest)}）` : '';
 
     const level = stagnationLevel(stalledMs, POOL_STAGNATION_WARN_MS, POOL_STAGNATION_CRIT_MS);
     if (level) {
@@ -203,16 +208,16 @@ export async function checkStaleClaimGuard(fileStore: FileStore, snapshots: Work
   // 先 slice 会让第 21 条起的新沉睡 WU 永久静默（#221 review 修复）。
   const pending = snapshots.filter(s => s.status === 'unassigned')
     .filter(s => isStaleClaimSleep(s.updatedAt, now))
-    .filter(s => parseWuMetadata(s.metadata).staleGuardBlockedAt !== s.updatedAt) // 本次沉睡已出过声
+    .filter(s => parseSnapshotMetadata(s).staleGuardBlockedAt !== s.updatedAt) // 本次沉睡已出过声
     .slice(0, 20); // 周期上限只压未出声者，防存量清点刷屏
 
   for (const s of pending) {
-    const written = await new WorkUnitMetadataRepository(fileStore).markStaleClaim(s.id, s.updatedAt);
+    const written = await (await workUnitMaintenancePort()).markStaleClaim(s.id, s.updatedAt);
     // 扫描到取锁之间 WU 被外部写复活（updatedAt 已变）→ 本轮不出声；
     // 落盘标记与现 updatedAt 不一致，若再沉睡下轮会正常告警（自愈）。
     if (!written || written.updatedAt !== s.updatedAt) continue;
     const days = Math.floor((now - new Date(s.updatedAt).getTime()) / 86_400_000);
-    const designated = s.assigneeId ? `（指名 @${s.assigneeId}）` : '';
+    const designated = assignedRoleId(s) ? `（指名 @${assignedRoleId(s)}）` : '';
     alerts.push({
       source: 'stale_claim_guard',
       level: 'warning',
@@ -303,7 +308,7 @@ export async function checkTotalExecutionTime(fileStore: FileStore, snapshots: W
       // 推向终态（closed）必须双出声（#176，决策 #62 §3）：结构化事件 + 频道说明，
       // #550 起统一走 WorkUnitService.close 状态机单口（幂等：已 closed 直返现状）
       try {
-        const current = (await fileStore.getIndex({ id: exec.id }))[0];
+        const current = (await (await workUnitSnapshotReader()).list({ id: exec.id }))[0];
         if (current) {
           await new WorkUnitService(fileStore).close(exec.id, {
             reason: `执行超过 2.5h（已 ${elapsedMin} 分钟），系统强制关闭`,
@@ -350,7 +355,7 @@ export async function autoAbandonStaleBlocked(fileStore: FileStore, snapshots: W
     // #471：plan 同豁免——blocked 多为等裁决轮/额度授权的人闸挂起，可能等多天
     .filter(s => !DECISION_SPEC_TYPES.has(s.type) && s.type !== 'plan')
     .filter(s => {
-      const blockedAt = parseWuMetadata(s.metadata).blockedAt;
+      const blockedAt = parseSnapshotMetadata(s).blockedAt;
       const basis = new Date(typeof blockedAt === 'string' ? blockedAt : s.createdAt).getTime();
       return Number.isFinite(basis) && basis < cutoff;
     })
@@ -359,9 +364,9 @@ export async function autoAbandonStaleBlocked(fileStore: FileStore, snapshots: W
   for (const exec of stale) {
     logger.warn('[MonitorService] Auto-abandoning stale blocked workUnit', { workUnitId: exec.id });
     try {
-      const current = (await fileStore.getIndex({ id: exec.id }))[0];
+      const current = (await (await workUnitSnapshotReader()).list({ id: exec.id }))[0];
       if (current && current.status === 'blocked') {
-        const meta = parseWuMetadata(current.metadata);
+        const meta = parseSnapshotMetadata(current);
         const title = (meta.title ?? current.scope ?? current.id).slice(0, 50);
         await new WorkUnitService(fileStore).close(current.id, {
           reason: 'blocked 超 24h 无人工介入，自动关闭',
@@ -410,13 +415,10 @@ export async function expireTriggerPendingWorkUnits(fileStore: FileStore, snapsh
   for (const wu of expired) {
     logger.warn('[MonitorService] Auto-closing expired trigger pending workUnit', { workUnitId: wu.id });
     try {
-      const current = (await fileStore.getIndex({ id: wu.id }))[0];
+      const current = (await (await workUnitSnapshotReader()).list({ id: wu.id }))[0];
       if (current && current.status === 'pending') {
         const svc = new WorkUnitService(fileStore);
-        await svc.updateMetadata(wu.id, {
-          autoClosedBy: 'trigger-pending-expiry',
-          autoClosedAt: new Date().toISOString(),
-        });
+        await new DerivationLedger().markAutoClosed(wu.id, new Date().toISOString());
         await svc.close(wu.id, {
           reason: `trigger 建单超 ${expiryDays} 天未确认，自动关闭`,
           closedBy: 'trigger-pending-expiry',

@@ -17,12 +17,10 @@
  *
  * discord-notifier.ts（可选渠道）在同模块，不经 notifyAlert fan-out。
  */
-import { FileStore } from '@dommaker/studio-shared';
 import { getNotificationService } from './notification-service.js';
 import { loadNotifyChannelsConfig, resolveWeComWebhookUrl } from './channels/config-store.js';
 import { sendText } from './channels/clawbot-client.js';
 import { postWeComMarkdown } from './channels/wecom-client.js';
-import { getStore } from '../../core/store.js';
 import { logger } from '@dommaker/studio-shared/node';
 
 export type AlertLevel = 'info' | 'warning' | 'critical';
@@ -100,8 +98,7 @@ async function persistAlertNotification(
  * 返回 false = 无可用频道（已跳过）；true = 已投递。
  */
 async function postToAlertChannel(level: AlertLevel, title: string, body: string): Promise<boolean> {
-  const fs = getStore();
-  const channelId = await resolveAlertChannelId(fs);
+  const channelId = await resolveAlertChannelId();
   if (!channelId) {
     logger.warn('[Notifier] No alert channel found (set STUDIO_ALERT_CHANNEL_ID or create a 系统/system channel), skipping');
     return false;
@@ -125,11 +122,11 @@ async function postToAlertChannel(level: AlertLevel, title: string, body: string
 }
 
 /** 目标频道解析：env STUDIO_ALERT_CHANNEL_ID → 名为「系统」/system 的频道 → null */
-async function resolveAlertChannelId(fs: FileStore): Promise<string | null> {
+async function resolveAlertChannelId(): Promise<string | null> {
   const envId = process.env.STUDIO_ALERT_CHANNEL_ID?.trim();
   if (envId) return envId;
 
-  const channels = await fs.listChannels();
+  const channels = await (await (await import('../../core/channel-config-read-port.js')).channelConfigReadPort()).list();
   const hit = channels.find(c => ALERT_CHANNEL_NAMES.has(c.name) || ALERT_CHANNEL_NAMES.has(c.name.toLowerCase()));
   return hit?.id ?? null;
 }

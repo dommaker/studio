@@ -243,6 +243,49 @@ describe('MtimeMemoKnowledgeStore', () => {
     expect(spy).toHaveBeenCalledTimes(2);
   });
 
+  it('兼容 harness 原子写：index.json 经 tmp+rename 重写（换 inode）必被 generation 指纹看见', () => {
+    // RunFacts Phase 4 预备（架构评估 §8.10）：harness 知识存储改原子替换后，
+    // index.json 写路径变为 tmp+renameSync——rename 换新 inode，memo 的
+    // dev/ino/mtimeNs/ctimeNs/size 指纹必须随之失效，绝不能 stale-hit 旧快照。
+    const spy = vi.spyOn(raw, 'readIndex');
+    expect(store.readIndex().length).toBe(3);
+    expect(store.readIndex().length).toBe(3);
+    expect(spy).toHaveBeenCalledTimes(1);
+
+    const indexPath = path.join(dir, 'index.json');
+    const tmpPath = `${indexPath}.tmp-atomic`;
+    // 格式无关：5.1 裸数组 / 新版 {schemaVersion, generation, entries} 包装都支持
+    const parsed = JSON.parse(fs.readFileSync(indexPath, 'utf-8')) as {
+      entries?: Array<Record<string, unknown>>;
+    } & Array<Record<string, unknown>>;
+    const list = Array.isArray(parsed) ? parsed : parsed.entries!;
+    list[0].title = 'atomic-renamed-title';
+    fs.writeFileSync(tmpPath, JSON.stringify(parsed), 'utf-8');
+    fs.renameSync(tmpPath, indexPath);
+
+    const fresh = store.readIndex();
+    expect(spy).toHaveBeenCalledTimes(2);
+    expect(fresh.some(e => e.title === 'atomic-renamed-title')).toBe(true);
+  });
+
+  it('兼容 harness 原子写：rebuild 后 atomic rename 的 index（条目增减）list 不复用旧 memo', () => {
+    store.list({});
+    const indexPath = path.join(dir, 'index.json');
+    const tmpPath = `${indexPath}.tmp-atomic`;
+    // 模拟 rebuildIndex 原子落盘：条目集合缩小（kb3 被移出索引）
+    const parsed = JSON.parse(fs.readFileSync(indexPath, 'utf-8')) as {
+      entries?: Array<{ id?: string }>;
+    } & Array<{ id?: string }>;
+    const kept = (Array.isArray(parsed) ? parsed : parsed.entries!).filter(e => e.id !== 'kb3');
+    if (Array.isArray(parsed)) fs.writeFileSync(tmpPath, JSON.stringify(kept), 'utf-8');
+    else fs.writeFileSync(tmpPath, JSON.stringify({ ...parsed, entries: kept }), 'utf-8');
+    fs.renameSync(tmpPath, indexPath);
+
+    const ids = store.list({}).map(e => e.id);
+    expect(ids).not.toContain('kb3');
+    expect(ids).toContain('kb1');
+  });
+
   it('snapshot and getSurvivalRate pass through', () => {
     const snapPath = store.snapshot();
     expect(fs.existsSync(snapPath)).toBe(true);

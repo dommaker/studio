@@ -4,13 +4,13 @@
  * 从 routes.ts 提取（T3 大文件拆分），harness 0.17.0 适配（ADR-0001 决策 8）：
  * - GET  /constraints                 列出生效约束集（getEffectiveConstraints）
  * - GET  /constraints/stats           生效集统计（注册于 /constraints/:id 之前）
- * - GET  /constraints/retired         已退役约束元数据：config.yml（唯一落点；读取豁免见下）
+ * - GET  /constraints/retired         已退役约束元数据（listRetiredConstraints 公共读口，#657）
  * - GET  /constraints/:id             约束详情（生效集内查找）
- * - POST /constraints/:id/rollback    撤销 retire：spawn harness `constraints reactivate` CLI（#646）
+ * - POST /constraints/:id/rollback    撤销 retire：harness reactivateConstraint 库函数直调（#766）
  * - POST /constraints/propose-upgrade 升级提案发起（ADR-0033 子项 8）：校验应用层约束 →
  *   建 constraint kind 提案卡（action='upgrade'）；approve 后 pack-proposal 打包脱敏材料
- * - POST /check-constraints           M2 质量门：约束检查（RequirementsDoc UI）；block 模式
- *   违规抛 → 捕获转部分视图数据（violationPartialView），500 只留真实 harness 故障
+ * - POST /check-constraints           M2 质量门：RunFacts 接线（collectConstraintFacts
+ *   source=http：harness ≥6 直采事实报告，<6 legacy 归一化），响应带 facts/结构化 incomplete（2026-12）
  *
  * 0.17.0 移除：ConstraintRegistry（layer/deprecationStatus/permanent 概念随之删除）、
  * POST /constraints/:id/degrade、POST /constraints/:id/schedule（deprecationSchedule 删除）。
@@ -19,17 +19,16 @@
  * custom-constraints.yml 装载机制已随 harness 1.10.0 退役（studio#606），本仓的
  * custom 落点通道（retired 清单 source:custom / rollback 删 retired 段 / customConstraintsPath）
  * 已随 #617 拆除——retired/rollback 恒为 config.yml 单落点。
- * #646（.harness/ 所有权裁定）：config.yml 归 harness，rollback 写操作改走 harness
- * `constraints reactivate` CLI（spawn，同 constraint-adapter 解析纪律）；
- * retired 墓碑读取暂无 harness 公共面，直读记豁免，待 dommaker/harness#188
- * （listRetiredConstraints）发布升级后切换并清除本豁免。
+ * #646（.harness/ 所有权裁定）起 rollback 写操作归 harness；#766 起由 spawn CLI 改为
+ * 直调 reactivateConstraint 库函数（openKnowledgeStore 注入 FileKnowledgeStore），
+ * 前置/写后复查读取走 listRetiredConstraints 公共读口（#657），不再直读 config.yml。
  *
  * 契约驱动迁移（2026-10 批次 6/7）：走 core/http.ts defineRoute——
  * propose-upgrade constraintId 合法字符集与 check-constraints operation 必填收进 zod
  * （原手写 400 退役）；列表壳内层 data 键改名词键进 `{ data }` 壳
  * （constraints/retired；stats 内层 data 剥掉直进壳形状不变）；propose-upgrade
  * `{ success, data }` success 标志退役；rollback `{ data, rolledBack }` 兄弟键与
- * check-constraints 标注键（strippedEvidenceFlags/violationPartialView）收进 data 内；
+ * check-constraints 的 strippedEvidenceFlags 标注收进 data 内（#748 删除 violationPartialView）；
  * 错误统一 `{ error: { code, message } }`（503 SERVICE_UNAVAILABLE；
  * 500 message 由固定串变为实际错误消息）。
  */
@@ -38,9 +37,15 @@ import { Router } from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
 import yaml from 'js-yaml';
-import { buildConstraintsUsageReport, ConstraintViolationError, type ConstraintCheckResult, type ConstraintResult } from '@dommaker/harness';
+import {
+  FileKnowledgeStore,
+  buildConstraintsUsageReport,
+  listRetiredConstraints,
+  reactivateConstraint,
+} from '@dommaker/harness';
 
 import { defineRoute, HttpError } from '../../core/http.js';
+import { collectConstraintFacts, toCheckConstraintsWire } from './run-facts.js';
 import {
   constraintIdParamsSchema,
   proposeUpgradeBodySchema,
@@ -54,12 +59,11 @@ import {
   checkConstraintsResponseSchema,
 } from '@dommaker/studio-contract';
 import { loadHarness, harnessModule } from './runtime.js';
-import { sanitizeConstraintContext, downgradeAnnotation, violationAsPartialView, VIOLATION_PARTIAL_VIEW } from './sanitize-context.js';
+import { sanitizeConstraintContext, downgradeAnnotation } from './sanitize-context.js';
 import {
   getConstraintReviewAdapter,
   submitConstraintUpgradeProposal,
 } from '../evolution/index.js';
-import { resolveHarnessBin, runCmd } from '../evolution/index.js';
 import { UNIFIED_KNOWLEDGE_DIR } from '../knowledge/index.js';
 import { formatConstraintStats } from '../evolution/index.js';
 import { logger } from '@dommaker/studio-shared/node';
@@ -68,34 +72,9 @@ export const constraintsRoutes = Router();
 
 const HARNESS_UNAVAILABLE = () => new HttpError(503, 'SERVICE_UNAVAILABLE', 'Harness not available');
 
-function constraintResultWire(result: ConstraintResult) {
-  return { ...result, message: result.message ?? '' };
-}
-
-function constraintCheckWire(result: ConstraintCheckResult) {
-  return {
-    ...result,
-    errors: result.errors.map(constraintResultWire),
-    warnings: result.warnings.map(constraintResultWire),
-  };
-}
-
 /** 项目根（harness 配置 .harness/ 所在目录）：与 harness CLI 一致，缺省 process.cwd() */
 function projectRoot(): string {
   return process.cwd();
-}
-
-/**
- * 读 config.yml 的 constraints 段（含 retired 墓碑与裸 disable 条目；墓碑过滤在调用方）。
- * 豁免（#646）：config.yml 所有权归 harness，retired 清单读取暂无 harness 公共面，
- * 待 dommaker/harness#188（listRetiredConstraints 库导出）发布并升级依赖后切换、清除本豁免。
- * 写操作不走此口——rollback 一律 spawn harness `constraints reactivate` CLI。
- */
-function readConfigConstraints(root: string): Record<string, Record<string, unknown>> {
-  const file = path.join(root, '.harness', 'config.yml');
-  if (!fs.existsSync(file)) return {};
-  const raw = (yaml.load(fs.readFileSync(file, 'utf-8')) as Record<string, unknown>) ?? {};
-  return (raw.constraints ?? {}) as Record<string, Record<string, unknown>>;
 }
 
 // ─── Constraint Lifecycle (T-002) ───
@@ -142,15 +121,7 @@ constraintsRoutes.get('/constraints/stats', defineRoute({ response: constraintSt
  * 已退役约束元数据：config.yml constraints.<id>.retired（唯一落点）。
  */
 constraintsRoutes.get('/constraints/retired', defineRoute({ response: retiredConstraintListResponseSchema }, async () => {
-  const retired: Array<{ id: string; enabled: boolean; source: 'config'; retired: unknown }> = [];
-
-  const configured = readConfigConstraints(projectRoot());
-  for (const [id, v] of Object.entries(configured)) {
-    if (v && typeof v === 'object' && v.retired) {
-      retired.push({ id, enabled: v.enabled === true, source: 'config', retired: v.retired });
-    }
-  }
-
+  const retired = listRetiredConstraints(projectRoot()).map(entry => ({ ...entry, source: 'config' as const }));
   return { retired, total: retired.length };
 }));
 
@@ -233,37 +204,39 @@ constraintsRoutes.post('/constraints/propose-upgrade', defineRoute(
 
 /**
  * POST /api/v1/harness/constraints/:id/rollback
- * 撤销 retire（#646）：spawn harness `constraints reactivate <id> --yes -p <projectRoot>`
- * （config.yml 写操作归 harness，与 constraint-adapter 同一 spawn 纪律，不走 npx）。
- * reactivate 只认 retired 墓碑（enabled:false + retired），裸 disable / 无条目 → not_retired
- * → 404；接受其 knowledge 沉淀副作用（constraint-reactivated-<id>，与 retire 对称的治理留痕——
- * 故与 applier retire 路径同纪律显式钉 KNOWLEDGE_BASE_DIR=UNIFIED_KNOWLEDGE_DIR，
- * 否则沉淀落 harness 缺省 ~/.harness/knowledge，与退役沉淀不同根，ADR-0034）。
- * 判定不依赖 CLI stdout 文案（skip 与成功退出码同为 0）：前置墓碑检查定 404，
- * 写后复查墓碑已摘除定成功，CLI 非零退出 → 500。
+ * 撤销 retire（#646 → #766）：直调 harness `reactivateConstraint` 库函数
+ * （config.yml 写操作归 harness，不再 spawn CLI）。
+ * reactivate 只认 retired 墓碑（enabled:false + retired），裸 disable / 无条目 → 前置
+ * listRetiredConstraints 检查定 404；unknown_id / not_retired 同样 404；库函数抛异常 → 500。
+ * 接受其 knowledge 沉淀副作用（constraint-reactivated-<id>，与 retire 对称的治理留痕）——
+ * 经 openKnowledgeStore 注入 FileKnowledgeStore(UNIFIED_KNOWLEDGE_DIR)，与 applier retire
+ * 路径同纪律钉唯一正本，否则沉淀落 harness 缺省 ~/.harness/knowledge（ADR-0034）。
+ * 写后经 listRetiredConstraints 公共读口复查墓碑已摘除，未摘除（如内部 skip）→ 500 不冒报。
  */
 constraintsRoutes.post('/constraints/:id/rollback', defineRoute(
   { params: constraintIdParamsSchema, response: rollbackConstraintResponseSchema },
   async (_req, _res, { params }) => {
     const root = projectRoot();
-    const before = readConfigConstraints(root);
-    const entry = before[params.id];
-    if (!(entry && typeof entry === 'object' && entry.retired && entry.enabled === false)) {
+    if (!listRetiredConstraints(root).some(entry => entry.id === params.id)) {
       throw new HttpError(404, 'NOT_FOUND', `No retired entry for constraint: ${params.id}`);
     }
 
-    const spawned = await runCmd(process.execPath, [
-      resolveHarnessBin(), 'constraints', 'reactivate', params.id, '--yes', '-p', root,
-    ], { KNOWLEDGE_BASE_DIR: UNIFIED_KNOWLEDGE_DIR });
-    if (spawned.code !== 0) {
-      logger.error('harness constraints reactivate failed', { id: params.id, code: spawned.code, stderr: spawned.stderr.slice(0, 400) });
-      throw new HttpError(500, 'INTERNAL', 'Failed to rollback constraint (harness CLI error)');
+    let reactivated;
+    try {
+      reactivated = reactivateConstraint(root, params.id, {
+        openKnowledgeStore: () => new FileKnowledgeStore({ baseDir: UNIFIED_KNOWLEDGE_DIR }),
+      });
+    } catch (err) {
+      logger.error('harness reactivateConstraint failed', { id: params.id, error: String(err) });
+      throw new HttpError(500, 'INTERNAL', 'Failed to rollback constraint (harness error)');
+    }
+    if (reactivated.status === 'unknown_id' || reactivated.status === 'not_retired') {
+      throw new HttpError(404, 'NOT_FOUND', `No retired entry for constraint: ${params.id}`);
     }
 
-    // 写后复查：墓碑仍在 = CLI skip（如 unknown_id），不冒报成功
-    const after = readConfigConstraints(root);
-    if (params.id in after) {
-      logger.error('harness constraints reactivate skipped (tombstone still present)', { id: params.id, stdout: spawned.stdout.slice(0, 400) });
+    // 写后复查：墓碑仍在 = reactivate 未真正生效（如内部 skip），不冒报成功
+    if (listRetiredConstraints(root).some(entry => entry.id === params.id)) {
+      logger.error('harness reactivateConstraint skipped (tombstone still present)', { id: params.id });
       throw new HttpError(500, 'INTERNAL', `Failed to rollback constraint: ${params.id}（reactivate 未生效）`);
     }
 
@@ -282,7 +255,11 @@ constraintsRoutes.post('/constraints/:id/rollback', defineRoute(
 
 /**
  * POST /api/v1/harness/check-constraints
- * M2: RequirementsDoc quality gate — run non-throwing constraint check for UI
+ * M2: RequirementsDoc quality gate — run non-throwing constraint check for UI.
+ * RunFacts 接线（2026-12 Phase 0b）：经 collectConstraintFacts(source=http) 统一取五轴事实
+ * （harness ≥6 直采报告 + 结构化 incomplete 投影；<6 legacy 归一化），
+ * 响应带 schemaVersion/facts/结构化 incomplete；incomplete 非空 ⇒ passed=false，
+ * 未评估项绝不投影 satisfied:true（反假绿，架构评估 §3.2/§8.6）。
  */
 constraintsRoutes.post('/check-constraints', defineRoute(
   { body: checkConstraintsBodySchema, response: checkConstraintsResponseSchema },
@@ -290,7 +267,6 @@ constraintsRoutes.post('/check-constraints', defineRoute(
     const loaded = await loadHarness();
     if (!loaded) throw HARNESS_UNAVAILABLE();
 
-    // Use checkConstraints (checkConstraintsSafe removed in harness 0.13.0)
     // #641：证据标志不可由调用方自报——hasRequirement 在入口剥离，绝不进 harness context。
     // harness 3.0.0（ADR-0041）已把这些死标志出清类型面，剥离管道保留为 studio 侧 wire 卫生
     // （入参类型见 sanitize-context.ts 注释）。
@@ -300,21 +276,7 @@ constraintsRoutes.post('/check-constraints', defineRoute(
       projectPath: body.projectPath,
       hasRequirement: body.hasRequirement,
     });
-    try {
-      const result = await harnessModule!.checkConstraints(sanitized.context);
-      return { ...constraintCheckWire(result), ...downgradeAnnotation(sanitized.strippedFlags) };
-    } catch (error) {
-      // block 模式首个 error 级违规即抛（ConstraintViolationError 只带该条结果）：
-      // 违规是判定数据不是服务故障——转部分视图数据返回，500 只留给真实调不通 harness
-      if (error instanceof ConstraintViolationError) {
-        logger.warn('[Harness] check-constraints violation (partial view)', { id: error.result.id });
-        return {
-          ...constraintCheckWire(violationAsPartialView(error)),
-          ...downgradeAnnotation(sanitized.strippedFlags),
-          violationPartialView: VIOLATION_PARTIAL_VIEW,
-        };
-      }
-      throw error;
-    }
+    const facts = await collectConstraintFacts(sanitized.context, 'http');
+    return { ...toCheckConstraintsWire(facts), ...downgradeAnnotation(sanitized.strippedFlags) };
   },
 ));

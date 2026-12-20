@@ -15,7 +15,7 @@
  * REQ 列表读取失败记日志降级——返回已得结果（仅 current 或 []），绝不抛出。
  */
 
-// P2-c 拆环：projectService 转闭包内动态 import（channels→pmo 静态边清零）
+import { channelPmoProjectReadPort } from './pmo-project-read-port.js';
 import type { CurrentPmoDeps, CurrentPmoProject } from './current-pmo.js';
 import { listChannelReqPmoProjects } from '../requirements/index.js';
 import { logger } from '@dommaker/studio-shared/node';
@@ -55,8 +55,7 @@ export async function deriveChannelPmoCandidates(
   // 无挂接（含读取失败降级）→ 杂务 PMO 回退（只查不建，同 current-pmo 第二级容错）
   let current: ChannelPmoCandidate | null = links.length > 0 ? toCandidate(links[0].project) : null;
   if (!current && links.length === 0) {
-    const findChoreProject = deps.findChoreProject
-      ?? (async (id: string) => (await import('../pmo/index.js')).projectService.findChoreProject(id));
+    const findChoreProject = deps.findChoreProject ?? channelPmoProjectReadPort().findChoreProject;
     try {
       const chore = await findChoreProject(channelId);
       current = chore ? toCandidate(chore) : null;

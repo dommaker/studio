@@ -7,7 +7,13 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import type { Server } from 'http';
 import { app } from '../../app.js';
-import { markReady, isReady, readyTimestamp, resetReadiness } from '../readiness.js';
+import {
+  markReady,
+  isReady,
+  readyTimestamp,
+  resetReadiness,
+  reportCapabilityStatus,
+} from '../readiness.js';
 
 describe('readiness 状态机', () => {
   beforeEach(() => resetReadiness());
@@ -47,21 +53,65 @@ describe('/readyz 端点', () => {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   });
 
-  it('未就绪 → 503 {status:"starting"}；/health 不受影响恒 200', async () => {
+  it('未就绪 → 503 {status:"starting", ready:false}；/health 不受影响恒 200', async () => {
     const res = await fetch(`${baseUrl}/readyz`);
     expect(res.status).toBe(503);
-    expect(await res.json()).toEqual({ status: 'starting' });
+    expect(await res.json()).toMatchObject({ status: 'starting', ready: false });
 
     const health = await fetch(`${baseUrl}/health`);
     expect(health.status).toBe(200);
   });
 
-  it('markReady 后 → 200 {status:"ready", timestamp}', async () => {
+  it('markReady 后 → 200 {status:"ready", ready:true, timestamp, capabilities}', async () => {
     markReady();
     const res = await fetch(`${baseUrl}/readyz`);
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body.status).toBe('ready');
+    expect(body.ready).toBe(true);
     expect(body.timestamp).toBe(readyTimestamp());
+    expect(Object.keys(body.capabilities)).toEqual(['required', 'execution', 'optional']);
+    expect(body.capabilities.required.migrations.status).toBe('pending');
+  });
+
+  it('执行或可选能力失败 → 200 {status:"degraded", ready:true}，保留 soft start 可用性', async () => {
+    reportCapabilityStatus('migrations', 'ok');
+    reportCapabilityStatus('coreWrite', 'ok');
+    reportCapabilityStatus('runRecovery', 'ok');
+    reportCapabilityStatus('queue', 'ok');
+    reportCapabilityStatus('roleWorkers', 'ok');
+    reportCapabilityStatus('review', 'ok');
+    reportCapabilityStatus('delivery', 'ok');
+    reportCapabilityStatus('knowledge', 'ok');
+    reportCapabilityStatus('audit', 'ok');
+    reportCapabilityStatus('evolution', 'failed', new Error('evolution boom'));
+    reportCapabilityStatus('notifications', 'ok');
+    markReady();
+
+    const res = await fetch(`${baseUrl}/readyz`);
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.status).toBe('degraded');
+    expect(body.ready).toBe(true);
+    expect(body.capabilities.required.migrations.status).toBe('ok');
+    expect(body.capabilities.execution.delivery.status).toBe('ok');
+    expect(body.capabilities.optional.evolution.status).toBe('failed');
+    expect(body.capabilities.optional.evolution.error).toContain('evolution boom');
+    expect(isReady()).toBe(true);
+  });
+
+  it('必需能力失败 → 503 {status:"starting", ready:false}，即使已 markReady', async () => {
+    reportCapabilityStatus('migrations', 'ok');
+    reportCapabilityStatus('runRecovery', 'failed', new Error('corrupt state.json'));
+    markReady();
+
+    const res = await fetch(`${baseUrl}/readyz`);
+    expect(res.status).toBe(503);
+    const body = await res.json();
+    expect(body.status).toBe('starting');
+    expect(body.ready).toBe(false);
+    expect(body.capabilities.required.runRecovery.status).toBe('failed');
+    expect(body.capabilities.required.runRecovery.error).toContain('corrupt state.json');
+    expect(isReady()).toBe(false);
   });
 });

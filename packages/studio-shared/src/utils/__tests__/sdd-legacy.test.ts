@@ -8,7 +8,7 @@
 import { describe, test, expect, beforeAll, afterAll } from 'vitest';
 import { mkdirSync, rmSync } from 'fs';
 import { join } from 'path';
-import { FileStore } from '../../file-store';
+import { createFileIo } from '../../file-io';
 import {
   toKebab,
   parseSddFrontmatter,
@@ -20,7 +20,7 @@ import {
 } from '../sdd-legacy';
 
 const TEST_BASE_DIR = join('/tmp', `sdd-legacy-test-${Date.now()}`);
-const store = new FileStore();
+const store = createFileIo();
 
 beforeAll(async () => {
   mkdirSync(TEST_BASE_DIR, { recursive: true });

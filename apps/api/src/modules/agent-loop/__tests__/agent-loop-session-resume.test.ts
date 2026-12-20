@@ -3,7 +3,7 @@
 // ~/.claude/projects/<cwd-slug>/<sessionId>.jsonl 存在（cwd = 本步最终 workspaceRoot）；
 // 续用步报「会话不存在」→ 换发新 sessionId 降级重试一次。
 // HOME 经 vi.stubEnv 指向 tmpdir 造会话文件；真实 FileStore（tmpdir）+ 真实 WorkUnitService；
-// CLI 执行 mock；#481：执行根经 metadata.workspaceRoot 注入（wu.workspaceId 不再参与 cwd 决策）。
+// CLI 执行 mock；#481/#760：执行根只经 metadata.workspaceRoot 注入，WU legacy workspaceId 已删除。
 // #543：降级重试序收编 loop/step-retry-policy 后，重试细节断言（占额/簿记/prompt 重算）
 // 移 loop/__tests__/step-retry-policy.test.ts 直测（fake executor），本文件只留整类构造的
 // 续用判定/形态接线与降级路径冒烟。
@@ -11,8 +11,11 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { FileStore, type ChannelMessageData } from '@dommaker/studio-shared';
+import { FileStore } from '@dommaker/studio-shared';
+import type { ChannelMessageData } from '../../channels/persistence-types.js';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { ExecutionJournal } from '../../workunit/index.js';
+import { getAgentStore, getChannelConfigStore, getChannelMessageStore, initStore } from '../../../core/store.js';
 import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
 import type { AgentTask } from '@dommaker/studio-agent';
 import { claudeCwdSlug } from '../session-resume.js';
@@ -35,7 +38,6 @@ vi.mock('../../knowledge/knowledge-service', () => {
   };
   return {
     knowledgeService,
-    knowledgePorts: { consume: knowledgeService, produce: knowledgeService, track: knowledgeService },
   };
 });
 
@@ -84,12 +86,12 @@ describe('#94: 会话号 per-WU 化与续用降级', () => {
     fs.mkdirSync(FAKE_CWD);
     homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-loop-home-'));
     vi.stubEnv('HOME', homeDir);
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
     wuService = new WorkUnitService(fileStore);
     channelId = `ch-resume-${Date.now()}`;
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: channelId, name: '#resume-test', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     });
@@ -114,7 +116,7 @@ describe('#94: 会话号 per-WU 化与续用降级', () => {
       content: '@resume-agent 实现登录功能', replyToId: null, meta: '{}',
       workUnitId: wu.id, createdAt: new Date().toISOString(),
     };
-    await fileStore.appendMessage(channelId, anchor);
+    await getChannelMessageStore().appendMessage(channelId, anchor);
     return wu;
   }
 
@@ -134,7 +136,7 @@ describe('#94: 会话号 per-WU 化与续用降级', () => {
       startedAt: new Date().toISOString(), terminatedAt: null,
       lastHeartbeat: null, metadata: null, pid: process.pid,
     };
-    await fileStore.createState(instanceId, instance);
+    await getAgentStore().createState(instanceId, instance);
     agentLoop = new AgentLoop(mockRole, fileStore, { instance });
     return instanceId;
   }
@@ -234,8 +236,11 @@ describe('#94: 会话号 per-WU 化与续用降级', () => {
     expect(typeof step1.metadataUpdates?.sessionId).toBe('string');
 
     // 同一 WU 第二步：档案有 CLI 会话号 → 点名续用（cli-adapter 侧转 --session <id>）
-    await wuService.update(wu.id, {
-      metadata: { sessionId: step1.metadataUpdates!.sessionId!, sessionCount: 1, cliSessionId: 'session_6bc14e1d' },
+    await new ExecutionJournal().recordStepResult({
+      wu, metadata: {}, action: 'progress',
+      result: { action: 'progress', summary: 'seed cli session', metadataUpdates: { sessionId: step1.metadataUpdates!.sessionId!, sessionCount: 1, cliSessionId: 'session_6bc14e1d' } },
+      guardUpdates: {}, freshnessUpdates: {},
+      bookkeeping: { stepCount: 1, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
     });
     const wu2 = (await wuService.getById(wu.id))!;
     const step2 = await (kimiLoop).agentStep({ workUnit: wu2 });
@@ -309,7 +314,7 @@ describe('#94: 会话号 per-WU 化与续用降级', () => {
 
     await (agentLoop).agentStep({ workUnit: wu });
 
-    const state = await fileStore.getState(instanceId);
+    const state = await getAgentStore().getState(instanceId);
     expect(state?.sessionId).toBe('sess-stale');
     expect(agentLoop.currentInstance?.sessionId).toBe('sess-stale');
   });
@@ -433,6 +438,16 @@ describe('#94: 会话号 per-WU 化与续用降级', () => {
     // 会话簿记不清（会话本身仍在，保留给下一步续用）
     expect(step.metadataUpdates).not.toHaveProperty('sessionId');
     expect(step.metadataUpdates).not.toHaveProperty('sessionCount');
+  });
+
+  it('失败步 fire-and-forget 事件在数据目录清理后不产生未处理拒绝', async () => {
+    const wu = await setupWorkUnit();
+    mockExecuteLightweight.mockRejectedValue(new Error('spawn claude ENOENT'));
+
+    const step = await (agentLoop).agentStep({ workUnit: wu });
+    expect(step.action).toBe('need_input');
+    fs.rmSync(path.join(testDir, 'workunits', 'runs', wu.id), { recursive: true, force: true });
+    await new Promise(resolve => setTimeout(resolve, 30));
   });
 
   it('#95: 续用不命中（会话文件缺）且 stepCount>0 → task.prompt 注入前序进展段', async () => {

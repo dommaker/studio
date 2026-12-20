@@ -122,6 +122,36 @@ export function withAttestation(
   return { ...(existing ?? {}), [level]: entry };
 }
 
+/** M2：typed 公开读模型输入（与 contract WorkUnit.approval 同形；服务端投影已逐层容错）。
+ *  优先于 metadata 解析——Web 消费方一律传 typed 分区，不再解析原始 metadata。 */
+export interface WuApprovalReadModel {
+  attestations?: WuAttestations;
+  selfReview?: boolean;
+}
+
+/** M2：typed 公开读模型输入（与 contract WorkUnit.delivery 同形；字段宽松收窄，坏形状按缺失处理）。 */
+export interface WuDeliveryReadModel {
+  /** M5-4 additive：merge 生命周期投影（Effect/Receipt 派生），优先于旧 mergeIntent.state。 */
+  mergeStage?: unknown;
+  mergeIntent?: { state?: unknown } | undefined;
+  mergeReceipt?: {
+    merged?: unknown;
+    mergeCommit?: unknown;
+    targetBranch?: unknown;
+    verification?: { status?: unknown } | undefined;
+  } | undefined;
+}
+
+export interface DeriveDisplayStateInput {
+  status: string;
+  /** M2 起优先读模型：approval/delivery typed 分区（REST/SSE snapshotToData 统一投影）。 */
+  approval?: WuApprovalReadModel;
+  delivery?: WuDeliveryReadModel;
+  /** @deprecated 旧读模型（服务端内部快照等）；按分区独立回退——approval 未给定时台账、
+   *  delivery 未给定时合并意图/回执仍从 metadata 安全解析（坏形状按缺失处理）。 */
+  metadata?: unknown;
+}
+
 /**
  * 唯一派生口径：WU 存储状态 + 证据台账 → 展示列/证据快照/人类待办。
  *
@@ -132,31 +162,48 @@ export function withAttestation(
  *   - done 且无证据（legacy 存量）→ done 原样透传；
  *   - done 且证据已介入 → l3 approved 才出 done 列，否则回 in_review 列（等人工确认）。
  *     l3 是最终闸门：人工直接验收（无 l2）同样出 done 列，l2 缺失不阻断人工。
+ *   - approval/delivery typed 分区按分区独立优先：只给 approval 时合并意图/回执仍回退
+ *     metadata 安全解析（反之亦然）；typed 分区给定的部分 metadata 同键被忽略。
  */
-export function deriveDisplayState(input: { status: string; metadata?: unknown }): DerivedWuState {
-  const attestations = parseAttestations(input.metadata);
+export function deriveDisplayState(input: DeriveDisplayStateInput): DerivedWuState {
+  // M2：typed 分区按分区独立优先——只给 approval 时 delivery 仍安全回退 metadata（反之亦然），
+  // 两个分区都未给定的旧调用方整体回退 metadata 解析。
+  let attestations: WuAttestations | undefined;
+  let intent: Record<string, unknown> | undefined;
+  let receipt: Record<string, unknown> | undefined;
+  let mergeStage: unknown;
+  if (input.approval !== undefined) {
+    attestations = input.approval.attestations;
+  } else {
+    attestations = parseAttestations(input.metadata);
+  }
+  if (input.delivery !== undefined) {
+    intent = isRecord(input.delivery.mergeIntent) ? input.delivery.mergeIntent : undefined;
+    receipt = isRecord(input.delivery.mergeReceipt) ? input.delivery.mergeReceipt : undefined;
+    mergeStage = input.delivery.mergeStage;
+  } else {
+    let rawMetadata = input.metadata;
+    if (typeof rawMetadata === 'string') {
+      try { rawMetadata = JSON.parse(rawMetadata); } catch { rawMetadata = undefined; }
+    }
+    const metadata = isRecord(rawMetadata) ? rawMetadata : undefined;
+    intent = isRecord(metadata?.mergeIntent) ? metadata.mergeIntent : undefined;
+    receipt = isRecord(metadata?.mergeReceipt) ? metadata.mergeReceipt : undefined;
+  }
+  const verification = isRecord(receipt?.verification) ? receipt.verification : undefined;
   const l1 = attestations?.l1?.verdict === 'approved';
   const l2 = attestations?.l2?.verdict === 'approved';
   const l3 = attestations?.l3?.verdict === 'approved';
   const selfReview = attestations?.l2?.selfReview === true;
   const evidence = { l1, l2, l3, selfReview };
-
-  let rawMetadata = input.metadata;
-  if (typeof rawMetadata === 'string') {
-    try { rawMetadata = JSON.parse(rawMetadata); } catch { rawMetadata = undefined; }
-  }
-  const metadata = isRecord(rawMetadata) ? rawMetadata : undefined;
-  const intent = isRecord(metadata?.mergeIntent) ? metadata.mergeIntent : undefined;
-  const receipt = isRecord(metadata?.mergeReceipt) ? metadata.mergeReceipt : undefined;
-  const verification = isRecord(receipt?.verification) ? receipt.verification : undefined;
   let delivery: WuDeliveryState | null = null;
   if (receipt?.merged === true && verification?.status === 'failed') {
     delivery = 'merged-with-failed-verification';
   } else if (input.status === 'in_review' && !l3 && receipt?.merged === true && verification?.status === 'unavailable') {
     delivery = 'verification-unavailable';
-  } else if (input.status === 'in_review' && intent?.state === 'queued') {
+  } else if (input.status === 'in_review' && (mergeStage === 'queued' || (mergeStage === undefined && intent?.state === 'queued'))) {
     delivery = 'merge-queued';
-  } else if (input.status === 'in_review' && intent?.state === 'running') {
+  } else if (input.status === 'in_review' && (mergeStage === 'running' || (mergeStage === undefined && intent?.state === 'running'))) {
     delivery = 'merge-running';
   }
 

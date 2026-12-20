@@ -6,9 +6,13 @@ import { describe, it, expect, vi } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import type { WorkUnitSnapshot } from '@dommaker/studio-shared';
 import { aggregateCacheHitRate, aggregateContextComparison, aggregateSectionTrim, MetricsService } from '../metrics.service.js';
-import { buildAssigneeProfileResolver } from '../../workunit/assignee-resolver.js';
+import {
+  buildAssigneeProfileResolver,
+  registerWorkUnitReadPorts,
+  type WorkUnitSnapshot,
+} from '../../workunit/index.js';
+import { registerAgentReadPorts } from '../../agents/agent-read-ports.js';
 
 const T = new Date('2026-07-27T12:00:00.000Z').getTime();
 const H = 3600_000;
@@ -264,6 +268,14 @@ describe('MetricsService.getEfficiencyMetrics', () => {
         listProfiles: vi.fn(async () => [{ id: 'dev', name: '开发' }, { id: 'reviewer', name: '评审' }]),
       };
 
+      registerAgentReadPorts({
+        profile: { get: async () => null, list: fileStoreStub.listProfiles },
+        state: { get: async () => null, list: fileStoreStub.listStates },
+        directoryMaintenance: { sweepEmptyAgentDirs: async () => ({ removed: 0 }) },
+      });
+      registerWorkUnitReadPorts({
+        snapshots: { list: fileStoreStub.getIndex, listCurrent: fileStoreStub.getIndex },
+      });
       const svc = new MetricsService(fileStoreStub as never);
       const m = await svc.getEfficiencyMetrics({ eventsFile, now: T });
       expect(m.cacheHitRate.source).toBe('events');
@@ -279,8 +291,9 @@ describe('MetricsService.getEfficiencyMetrics', () => {
   it('事件文件不存在 → source=insufficient-data，不抛出', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'efficiency-empty-'));
     try {
+      const empty = vi.fn(async () => [] as WorkUnitSnapshot[]);
+      registerWorkUnitReadPorts({ snapshots: { list: empty, listCurrent: empty } });
       const svc = new MetricsService({
-        getIndex: vi.fn(async () => [] as WorkUnitSnapshot[]),
         listStates: vi.fn(async () => []),
         listProfiles: vi.fn(async () => []),
       } as never);

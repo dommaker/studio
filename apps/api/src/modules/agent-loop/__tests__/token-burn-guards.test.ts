@@ -18,6 +18,10 @@ vi.mock('child_process', () => ({
     if (typeof callback === 'function') callback(null, '', '');
   }),
   execSync: mockExecSync,
+  execFile: vi.fn((_cmd: any, _args: any, opts: any, cb: any) => {
+    const callback = typeof opts === 'function' ? opts : cb;
+    if (typeof callback === 'function') callback(null, '', '');
+  }),
 }));
 
 const { mockExecuteLightweight } = vi.hoisted(() => ({ mockExecuteLightweight: vi.fn() }));
@@ -56,7 +60,6 @@ vi.mock('../../knowledge/knowledge-service', () => {
   };
   return {
     knowledgeService,
-    knowledgePorts: { consume: knowledgeService, produce: knowledgeService, track: knowledgeService },
   };
 });
 
@@ -64,6 +67,7 @@ import { AgentLoop, type StepResult } from '../agent-loop';
 import { isTestLikeWorkUnit, testWuGuardEnabled } from '../agent-loop-guards';
 import { resolveRealUsage, writeWorkunitTokenEvent } from '../agent-loop-events';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { initStore } from '../../../core/store.js';
 import type { WorkUnitMetadata } from '../../workunit/workunit.types.js';
 import type { WorkUnitData } from '../../workunit/workunit-crud.js';
 import type { ExecutionResult } from '@dommaker/studio-agent';
@@ -118,7 +122,7 @@ beforeEach(async () => {
   vi.clearAllMocks();
   mockExecSync.mockReturnValue('Claude Code CLI version 1.0.0');
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'token-burn-guards-'));
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   wuService = new WorkUnitService(fileStore);
   eventsFile = path.join(tmpDir, 'studio-events.jsonl');
   process.env.STUDIO_EVENTS_FILE = eventsFile;
@@ -138,7 +142,17 @@ afterEach(async () => {
   else process.env.STUDIO_TEST_WU_GUARD = prevGuardEnv;
   if (prevEventsJsonl === undefined) delete process.env.STUDIO_EVENTS_FILE;
   else process.env.STUDIO_EVENTS_FILE = prevEventsJsonl;
-  fs.rmSync(tmpDir, { recursive: true, force: true });
+  // 后台 runLoop 放行后可能仍在写 tmpDir，递归删除与写入竞态可报 ENOTEMPTY（pre-push 全量实测）；
+  // 失败短间隔重试等后台写沉降——正常路径零开销，flake 时多等至多 ~1s。
+  for (let attempt = 0; ; attempt++) {
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+      break;
+    } catch (error) {
+      if (attempt >= 5) throw error;
+      await new Promise(resolve => setTimeout(resolve, 200));
+    }
+  }
 }, 5000);
 
 // ── B2: 测试特征 WU 守卫 ──
@@ -270,7 +284,7 @@ describe('B5: 会话数上限（MAX_SESSIONS_PER_WU=5，#95 2→5）', () => {
     const sessionId = first.metadataUpdates!.sessionId as string;
 
     // 第二 step：档案有 sessionId → 续用（#94：cwd 解析不出时 claude 无法校验会话文件，
-    // 按续用处理、交给 CLI 错误 + 降级兜底；本用例 WU 无 workspaceId/workspaceRoot → cwd=null）
+    // 按续用处理、交给 CLI 错误 + 降级兜底；本用例 WU 无 workspaceRoot → cwd=null）
     const wu2 = await createActiveWu({ sessionCount: 1, sessionId });
     const second = await stepOf(agentLoop)({ workUnit: wu2 });
     expect(second.metadataUpdates!.sessionResumes).toBe(1);

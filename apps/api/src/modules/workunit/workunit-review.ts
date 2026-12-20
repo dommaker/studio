@@ -9,20 +9,30 @@
  * waitForReviewPassSettled（#228 测试可观测性）与 ManualVerifyResult。
  */
 
-import { withAttestation, deriveDisplayState, createSettledTracker, WorkUnitSnapshotConflictError, type AttestationEntry, type FileStore, type WorkUnitSnapshot, type WorkUnitEvent } from '@dommaker/studio-shared';
+import { withAttestation, deriveDisplayState, createSettledTracker, type AttestationEntry, type FileStore } from '@dommaker/studio-shared';
+import { WorkUnitSnapshotConflictError, type WorkUnitStore } from './persistence.js';
+import type { WorkUnitSnapshot, WorkUnitEvent, MandatePrincipal } from './persistence-types.js';
 import { mergeWorktreeBranchOnReviewPass, performMergeEffect, cleanupPrototypeWorktreeOnReviewPass } from './merge-on-review-pass.js';
 import { MandateService, type MandateExpansion } from './mandate.js';
-import type { MandatePrincipal } from '@dommaker/studio-shared';
-import { parseWuMetadata } from './wu-metadata.js';
+import { parseSnapshotMetadata, projectSnapshotMetadata } from './run-partitions.js';
+import { currentWorktree } from './current-attempt.js';
+import { clearedAssignment } from './assignment-identity.js';
+import { WorkUnitMetadataRepository } from './persistence/metadata-repository.js';
 import { isAcceptedMergeReceipt, type WorkUnitMetadata, type ReviewAttestationSource, type WorkUnitMergeIntent, type WorkUnitMergeReceipt } from './workunit.types.js';
 import { snapshotToData, WorkUnitCrudService, type WorkUnitData, type WorkUnitLifecycleRepository, type WorkUnitRepository } from './workunit-crud.js';
 import { WorkUnitLifecycleService, type WorkUnitLifecycle, type WorkUnitLifecyclePersistence } from './workunit-lifecycle.js';
 import { WorkUnitQueryService, type WorkUnitQuery } from './workunit-query.js';
 import { workUnitPort, type WorkUnitAuditActor } from './workunit-ports.js';
+import { resolveWuRequiredChecks } from './wu-required-checks.js';
 import { logger } from '@dommaker/studio-shared/node';
 import { HostExecutionPolicyError } from '../../core/host-execution-policy.js';
-import { getStore } from '../../core/store.js';
+import {
+  describeVerificationGap,
+  reconcileWuVerification,
+} from '../../core/wu-verification-policy.js';
+import { getStore, getWorkUnitStore } from '../../core/store.js';
 import { EffectService, mergeCleanupIdempotencyKey, newMergeEffect } from './effects.js';
+import { isMergeInFlight } from './merge-projection.js';
 
 /**
  * #228 测试可观测性（纯增量，不改变行为）：登记 reviewPassed 的 best-effort
@@ -41,6 +51,7 @@ export type ManualVerifyResult =
   | { kind: 'no-worktree' }
   | { kind: 'invalid-worktree' }
   | { kind: 'no-commands' }
+  | { kind: 'incomplete'; detail: string }
   | { kind: 'failed'; failure: { command: string; tail: string } }
   | { kind: 'verified'; report: unknown };
 
@@ -75,11 +86,15 @@ export interface WorkUnitReview {
   reviewRejected(id: string, reason?: string, attestation?: ReviewAttestationSource): Promise<WorkUnitData>;
   recordMergeProgress(id: string, intent: WorkUnitMergeIntent): Promise<WorkUnitData>;
   settleMerge(id: string, settlement: WorkUnitMergeSettlement): Promise<WorkUnitData>;
+  markMergeCleaned(id: string, cleanedAt: string): Promise<WorkUnitData>;
+  recordMergeResolution(id: string, resolution: NonNullable<WorkUnitMetadata['mergeResolution']>): Promise<WorkUnitData>;
   recordL1Verification(id: string, input: {
     by: string;
     ran: string[];
     source: 'override' | 'convention';
     failure?: { command: string; tail: string };
+    /** 政策对账未通过的原因（区别于具体检查命令失败） */
+    reason?: string;
   }): Promise<WorkUnitData>;
   verifyManually(id: string, opts: { by: string }): Promise<ManualVerifyResult>;
   blockForMergeFailure(id: string, conflictFiles: string[], opts?: { blockReason?: string; mergeConflict?: boolean }): Promise<WorkUnitData>;
@@ -93,6 +108,7 @@ export class WorkUnitReviewService implements WorkUnitReview {
     private readonly query: WorkUnitQuery,
     private readonly repository: WorkUnitRepository,
     private readonly fileStore: FileStore = getStore(),
+    private readonly workUnitStore: WorkUnitStore = getWorkUnitStore(),
   ) {}
 
   private readonly persistSnapshot: WorkUnitLifecyclePersistence['persistSnapshot'] =
@@ -111,21 +127,22 @@ export class WorkUnitReviewService implements WorkUnitReview {
    * （人工直推 done 抢跑评审链，迟到的评审结论无处落账的补票口），同不改状态、不触发合并。
    */
   async reviewPassed(id: string, attestation?: ReviewAttestationSource, options?: { defaultTaskAssigneeId?: string; analysisTasks?: string[]; analysisTaskDetails?: WorkUnitMetadata['analysisTaskDetails'] }): Promise<WorkUnitData> {
-    const current = (await this.fileStore.getIndex({ id }))[0];
+    const current = (await this.workUnitStore.getIndex({ id }))[0];
     if (!current) throw new Error('WorkUnit not found');
     if (current.status !== 'in_review') {
       if (current.status === 'done' && attestation?.kind === 'human-confirm') {
         return this.writeHumanConfirmation(current, attestation);
       }
       if (current.status === 'done' && attestation?.kind === 'agent-review'
-        && !deriveDisplayState({ status: current.status, metadata: current.metadata }).evidence.l2) {
+        && !deriveDisplayState({ status: current.status, metadata: parseSnapshotMetadata(current) }).evidence.l2) {
         return this.writeAgentReviewAttestation(current, attestation);
       }
       throw new Error(`Cannot review: current status is ${current.status}, expected in_review`);
     }
 
-    const existing = parseWuMetadata(current.metadata);
-    const mergeInFlight = existing.mergeIntent?.state === 'queued' || existing.mergeIntent?.state === 'running';
+    const existing = parseSnapshotMetadata(current);
+    const failedReceipt = existing.mergeReceipt?.failure ? existing.mergeReceipt : null;
+    const mergeInFlight = !failedReceipt && isMergeInFlight(current);
     const awaitingUnavailableConfirmation = existing.mergeReceipt?.merged === true
       && existing.mergeReceipt.verification.status === 'unavailable'
       && attestation?.kind === 'human-confirm';
@@ -148,16 +165,25 @@ export class WorkUnitReviewService implements WorkUnitReview {
       }));
     }
 
+    const worktree = currentWorktree(current);
     const requiresMerge = ['task', 'bug', 'feature', 'refactor'].includes(current.type)
-      && Boolean(metadata.worktreeBranch && metadata.worktreeBaseRepo && metadata.worktreeBaseBranch);
+      && Boolean(worktree.worktreeBranch && worktree.worktreeBaseRepo && worktree.worktreeBaseBranch);
+    if (requiresMerge && failedReceipt) {
+      metadata.mergeReceiptHistory = [...(metadata.mergeReceiptHistory ?? []), failedReceipt];
+      delete metadata.mergeReceipt;
+      delete metadata.mergedAt;
+      delete metadata.mergeCommit;
+      delete metadata.mergeCleanedAt;
+      delete metadata.mergeConflict;
+      delete metadata.conflictFiles;
+    }
     if (requiresMerge && !metadata.mergeReceipt) {
       const now = new Date().toISOString();
       metadata.mergeIntent = {
-        id: metadata.mergeIntent?.id ?? `merge:${id}`,
-        state: 'queued',
-        requestedAt: metadata.mergeIntent?.requestedAt ?? now,
-        sourceBranch: metadata.worktreeBranch!,
-        targetBranch: metadata.pmoBranch ?? metadata.worktreeBaseBranch!,
+        id: failedReceipt ? `merge:${id}:attempt:${metadata.mergeReceiptHistory!.length + 1}` : metadata.mergeIntent?.id ?? `merge:${id}`,
+        requestedAt: failedReceipt ? now : metadata.mergeIntent?.requestedAt ?? now,
+        sourceBranch: worktree.worktreeBranch!,
+        targetBranch: metadata.pmoBranch ?? worktree.worktreeBaseBranch!,
       };
     }
     const mergeEffect = requiresMerge && !metadata.mergeReceipt
@@ -166,19 +192,21 @@ export class WorkUnitReviewService implements WorkUnitReview {
 
     const updated = await this.persistSnapshot(current, metadata, requiresMerge
       ? {
+          commandType: 'approval',
           eventType: 'updated',
           auditActor: attestationActor(attestation),
           ...(mergeEffect ? { patch: { effects: [...(current.effects ?? []).filter(effect => effect.id !== mergeEffect.id), mergeEffect] } } : {}),
         }
-      : { eventType: 'completed', status: 'done', markCompleted: true, auditActor: attestationActor(attestation) });
+      : { commandType: 'approval', eventType: 'completed', status: 'done', markCompleted: true, auditActor: attestationActor(attestation) });
 
     const updatedData = snapshotToData(updated);
     const mergePort = {
       getById: (wuId: string) => this.query.getById(wuId),
-      update: (wuId: string, input: Parameters<WorkUnitRepository['update']>[1]) => this.repository.update(wuId, input),
       blockForMergeFailure: (wuId: string, files: string[], opts?: { blockReason?: string }) => this.blockForMergeFailure(wuId, files, opts),
       recordMergeProgress: (wuId: string, intent: WorkUnitMergeIntent) => this.recordMergeProgress(wuId, intent),
       settleMerge: (wuId: string, settlement: WorkUnitMergeSettlement) => this.settleMerge(wuId, settlement),
+      markMergeCleaned: (wuId: string, cleanedAt: string) => this.markMergeCleaned(wuId, cleanedAt),
+      recordMergeResolution: (wuId: string, resolution: NonNullable<WorkUnitMetadata['mergeResolution']>) => this.recordMergeResolution(wuId, resolution),
     };
     if (updatedData.type === 'analysis') {
       trackReviewPassEffect(cleanupPrototypeWorktreeOnReviewPass(updatedData).catch(err =>
@@ -187,7 +215,7 @@ export class WorkUnitReviewService implements WorkUnitReview {
     } else if (!mergeEffect && !metadata.mergeReceipt) {
       trackReviewPassEffect(mergeWorktreeBranchOnReviewPass(mergePort, updatedData, this.fileStore));
     } else if (mergeEffect) {
-      const effects = new EffectService(this.fileStore);
+      const effects = new EffectService(this.workUnitStore);
       const existingEffect = reviewPassMergeEffects.get(id);
       const effect = existingEffect ?? effects.execute(id, mergeEffect.id,
         context => performMergeEffect(mergePort, this.fileStore, context))
@@ -208,8 +236,8 @@ export class WorkUnitReviewService implements WorkUnitReview {
 
     if (awaitingUnavailableConfirmation) {
       const settled = await this.settleMerge(id, { receipt: metadata.mergeReceipt!, outcome: 'done' });
-      if (settled.status === 'done' && !parseWuMetadata(settled.metadata).mergeCleanedAt) {
-        const effects = new EffectService(this.fileStore);
+      if (settled.status === 'done' && !parseSnapshotMetadata(settled).mergeCleanedAt) {
+        const effects = new EffectService(this.workUnitStore);
         const cleanup = await effects.enqueue(id, {
           kind: 'merge', idempotencyKey: mergeCleanupIdempotencyKey(id), trigger: 'automatic',
         });
@@ -223,15 +251,58 @@ export class WorkUnitReviewService implements WorkUnitReview {
     return snapshotToData(updated);
   }
 
+  async markMergeCleaned(id: string, cleanedAt: string): Promise<WorkUnitData> {
+    const updated = await new WorkUnitMetadataRepository(this.workUnitStore, 'delivery')
+      .mutatePartition(id, 'delivery', current => ({ ...current, mergeCleanedAt: cleanedAt }));
+    if (!updated) throw new Error('WorkUnit not found');
+    return snapshotToData(updated);
+  }
+
+  async recordMergeResolution(id: string, resolution: NonNullable<WorkUnitMetadata['mergeResolution']>): Promise<WorkUnitData> {
+    const updated = await new WorkUnitMetadataRepository(this.workUnitStore, 'delivery')
+      .mutatePartition(id, 'delivery', current => ({ ...current, mergeResolution: resolution }));
+    if (!updated) throw new Error('WorkUnit not found');
+    return snapshotToData(updated);
+  }
+
+  /**
+   * M5-4：merge 生命周期正本是 Effect（kind='merge'，幂等键 = intent.id）。
+   * 本方法只更新意图元数据与对应 Effect 的状态/尝试计数，不写 mergeIntent.state。
+   */
   async recordMergeProgress(id: string, intent: WorkUnitMergeIntent): Promise<WorkUnitData> {
     for (let attempt = 0; attempt < 3; attempt++) {
-      const current = (await this.fileStore.getIndex({ id }))[0];
+      const current = (await this.workUnitStore.getIndex({ id }))[0];
       if (!current) throw new Error('WorkUnit not found');
       if (current.status === 'done' || current.status === 'closed') return snapshotToData(current);
-      const metadata = parseWuMetadata(current.metadata);
-      metadata.mergeIntent = intent;
+      const metadata = parseSnapshotMetadata(current);
+      const { state: _legacyState, startedAt: _legacyStartedAt, ...intentMeta } = intent as WorkUnitMergeIntent & { state?: unknown; startedAt?: unknown };
+      metadata.mergeIntent = intentMeta;
+      const now = new Date().toISOString();
+      const effects = [...(current.effects ?? [])];
+      const index = effects.findIndex(effect => effect.kind === 'merge' && effect.idempotencyKey === intent.id);
+      if (index >= 0) {
+        const effect = effects[index];
+        const terminal = effect.status === 'succeeded' || effect.status === 'failed' || effect.status === 'cancelled';
+        if (!terminal) {
+          effects[index] = {
+            ...effect,
+            status: 'running',
+            attempts: Math.max(effect.attempts, 1),
+            startedAt: effect.startedAt ?? now,
+            updatedAt: now,
+          };
+        }
+      } else {
+        const created = newMergeEffect(id, intent.id);
+        effects.push({ ...created, status: 'running', attempts: 1, startedAt: now, updatedAt: now });
+      }
       try {
-        const updated = await this.persistSnapshot(current, metadata, { eventType: 'updated', expectedUpdatedAt: current.updatedAt });
+        const updated = await this.persistSnapshot(current, metadata, {
+          commandType: 'delivery',
+          eventType: 'updated',
+          expectedUpdatedAt: current.updatedAt,
+          patch: { effects },
+        });
         return snapshotToData(updated);
       } catch (err) {
         const conflict = err instanceof WorkUnitSnapshotConflictError;
@@ -243,12 +314,19 @@ export class WorkUnitReviewService implements WorkUnitReview {
 
   async settleMerge(id: string, settlement: WorkUnitMergeSettlement): Promise<WorkUnitData> {
     for (let attempt = 0; attempt < 3; attempt++) {
-      const current = (await this.fileStore.getIndex({ id }))[0];
+      const current = (await this.workUnitStore.getIndex({ id }))[0];
       if (!current) throw new Error('WorkUnit not found');
       if (current.status === 'done' || current.status === 'closed') return snapshotToData(current);
 
-      const metadata = parseWuMetadata(current.metadata);
+      const metadata = parseSnapshotMetadata(current);
       const { receipt } = settlement;
+      const activeIntentId = metadata.mergeIntent?.id;
+      const ownsReceipt = activeIntentId
+        ? receipt.id === activeIntentId
+        : receipt.id === `merge:${id}` || receipt.id.startsWith(`merge:${id}:attempt:`);
+      if (!ownsReceipt) {
+        throw new Error(`merge-receipt-mismatch: 回执 ${receipt.id} 不属于当前任务 ${id} 的合并意图`);
+      }
       metadata.mergeReceipt = receipt;
       if (receipt.merged) {
         metadata.mergedAt = receipt.mergedAt ?? new Date().toISOString();
@@ -258,7 +336,10 @@ export class WorkUnitReviewService implements WorkUnitReview {
       delete metadata.conflictFiles;
 
       let outcome = settlement.outcome;
-      if (outcome === 'done' && !isAcceptedMergeReceipt(metadata)) outcome = 'in_review';
+      if (outcome === 'done') {
+        const requiredChecks = await resolveWuRequiredChecks(current, this.fileStore);
+        if (!isAcceptedMergeReceipt(metadata, requiredChecks)) outcome = 'in_review';
+      }
 
       if (outcome === 'done' && receipt.verification.status === 'passed') {
         const now = new Date().toISOString();
@@ -283,6 +364,7 @@ export class WorkUnitReviewService implements WorkUnitReview {
 
       try {
         const updated = await this.persistSnapshot(current, metadata, {
+          commandType: 'delivery',
           eventType: outcome === 'done' ? 'completed' : outcome === 'blocked' ? 'blocked' : 'updated',
           status: outcome,
           markCompleted: outcome === 'done',
@@ -307,7 +389,7 @@ export class WorkUnitReviewService implements WorkUnitReview {
     current: WorkUnitSnapshot,
     attestation: ReviewAttestationSource,
   ): Promise<WorkUnitData> {
-    const metadata: WorkUnitMetadata = parseWuMetadata(current.metadata);
+    const metadata: WorkUnitMetadata = parseSnapshotMetadata(current);
     metadata.attestations = withAttestation(metadata.attestations, 'l3', this.buildAttestationEntry({
       verdict: 'approved',
       by: attestation.by,
@@ -316,7 +398,7 @@ export class WorkUnitReviewService implements WorkUnitReview {
     }));
 
     // 状态值不变也发 status_changed（persistSnapshot 尾部）：让 pmo rollup 即时重估交付证据
-    const updated = await this.persistSnapshot(current, metadata, { eventType: 'updated' });
+    const updated = await this.persistSnapshot(current, metadata, { commandType: 'approval', eventType: 'updated' });
     return snapshotToData(updated);
   }
 
@@ -330,7 +412,7 @@ export class WorkUnitReviewService implements WorkUnitReview {
     current: WorkUnitSnapshot,
     attestation: ReviewAttestationSource,
   ): Promise<WorkUnitData> {
-    const metadata: WorkUnitMetadata = parseWuMetadata(current.metadata);
+    const metadata: WorkUnitMetadata = parseSnapshotMetadata(current);
     metadata.attestations = withAttestation(metadata.attestations, 'l2', this.buildAttestationEntry({
       verdict: 'approved',
       by: attestation.by,
@@ -340,7 +422,7 @@ export class WorkUnitReviewService implements WorkUnitReview {
       ref: attestation.ref,
     }));
 
-    const updated = await this.persistSnapshot(current, metadata, { eventType: 'updated' });
+    const updated = await this.persistSnapshot(current, metadata, { commandType: 'approval', eventType: 'updated' });
     return snapshotToData(updated);
   }
 
@@ -355,19 +437,23 @@ export class WorkUnitReviewService implements WorkUnitReview {
     ran: string[];
     source: 'override' | 'convention';
     failure?: { command: string; tail: string };
+    reason?: string;
   }): Promise<WorkUnitData> {
-    const current = (await this.fileStore.getIndex({ id }))[0];
+    const current = (await this.workUnitStore.getIndex({ id }))[0];
     if (!current) throw new Error('WorkUnit not found');
 
     const now = new Date().toISOString();
-    const metadata: WorkUnitMetadata = parseWuMetadata(current.metadata);
-    metadata.attestations = withAttestation(metadata.attestations, 'l1', input.failure
+    const metadata: WorkUnitMetadata = parseSnapshotMetadata(current);
+    const rejectionSummary = input.failure
+      ? `失败命令: ${input.failure.command}`
+      : input.reason;
+    metadata.attestations = withAttestation(metadata.attestations, 'l1', rejectionSummary !== undefined
       ? {
           verdict: 'rejected',
           by: input.by,
           at: now,
           kind: 'verify',
-          summary: `失败命令: ${input.failure.command}`.slice(0, 300),
+          summary: rejectionSummary.slice(0, 300),
         }
       : {
           verdict: 'approved',
@@ -376,11 +462,13 @@ export class WorkUnitReviewService implements WorkUnitReview {
           kind: 'verify',
           summary: input.ran.join('；').slice(0, 300),
         });
-    if (!input.failure) {
+    if (rejectionSummary === undefined) {
       metadata.verifyReport = { commands: input.ran, source: input.source, passedAt: now };
+    } else {
+      delete metadata.verifyReport;
     }
 
-    const updated = await this.persistSnapshot(current, metadata, { eventType: 'updated' });
+    const updated = await this.persistSnapshot(current, metadata, { commandType: 'approval', eventType: 'updated' });
     return snapshotToData(updated);
   }
 
@@ -399,40 +487,47 @@ export class WorkUnitReviewService implements WorkUnitReview {
     const verification = await workUnitPort('verification');
     if (!verification.isCodeWorktreeType(wu.type)) return { kind: 'not-code-type', wuType: wu.type };
 
-    const metadata: WorkUnitMetadata = parseWuMetadata(wu.metadata);
-    const worktreePath = typeof metadata.worktreePath === 'string' && metadata.worktreePath.length > 0
-      ? metadata.worktreePath
-      : null;
+    const metadata: WorkUnitMetadata = parseSnapshotMetadata(wu);
+    const worktreePath = currentWorktree(wu).worktreePath ?? null;
     if (!worktreePath) return { kind: 'no-worktree' };
+
+    const requiredChecks = await resolveWuRequiredChecks(wu, this.fileStore);
 
     let outcome;
     try {
-      outcome = await verification.run(wu, metadata, worktreePath);
+      outcome = await verification.run(wu, metadata, worktreePath, { requiredChecks });
     } catch (error) {
       if (error instanceof HostExecutionPolicyError) return { kind: 'invalid-worktree' };
       throw error;
     }
-    if (outcome.ran.length === 0 && !outcome.failure) return { kind: 'no-commands' };
+    const reconciliation = reconcileWuVerification({ required: requiredChecks, ...outcome });
+    if (outcome.ran.length === 0 && reconciliation.status === 'not_run') return { kind: 'no-commands' };
 
     const updated = await this.recordL1Verification(wu.id, {
       by: opts.by,
       ran: outcome.ran,
       source: outcome.source,
-      failure: outcome.failure,
+      failure: reconciliation.failed,
+      ...(reconciliation.status === 'not_run' || reconciliation.status === 'unavailable'
+        ? { reason: describeVerificationGap(reconciliation) }
+        : {}),
     });
+    if (reconciliation.status === 'not_run' || reconciliation.status === 'unavailable') {
+      return { kind: 'incomplete', detail: describeVerificationGap(reconciliation) };
+    }
 
     if (outcome.failure) return { kind: 'failed', failure: outcome.failure };
-    const report = parseWuMetadata(updated.metadata).verifyReport
+    const report = parseSnapshotMetadata(updated).verifyReport
       ?? { commands: outcome.ran, source: outcome.source };
     return { kind: 'verified', report };
   }
 
   async blockForMergeFailure(id: string, conflictFiles: string[], opts?: { blockReason?: string; mergeConflict?: boolean }): Promise<WorkUnitData> {
-    const current = (await this.fileStore.getIndex({ id }))[0];
+    const current = (await this.workUnitStore.getIndex({ id }))[0];
     if (!current) throw new Error('WorkUnit not found');
     if (current.status === 'done' || current.status === 'closed') return snapshotToData(current);
 
-    const metadata: WorkUnitMetadata = parseWuMetadata(current.metadata);
+    const metadata: WorkUnitMetadata = parseSnapshotMetadata(current);
     if (opts?.mergeConflict === false) {
       delete metadata.mergeConflict;
       delete metadata.conflictFiles;
@@ -459,7 +554,7 @@ export class WorkUnitReviewService implements WorkUnitReview {
     metadata.blockReason = opts?.blockReason ?? `merge-conflict: 自动合并冲突（${conflictFiles.length} 个文件）`;
 
     metadata.blockedAt = new Date().toISOString(); // #176（决策 #57 D4）：死信计时基准
-    const updated = await this.persistSnapshot(current, metadata, { eventType: 'blocked', status: 'blocked' });
+    const updated = await this.persistSnapshot(current, metadata, { commandType: 'delivery', eventType: 'blocked', status: 'blocked' });
     return snapshotToData(updated);
   }
 
@@ -472,14 +567,14 @@ export class WorkUnitReviewService implements WorkUnitReview {
    * 终态（done/closed）WU 不动——工作已收口，无可释放（terminate 与完成的竞态防护）。
    */
   async blockForManualRelease(id: string, reason: string): Promise<WorkUnitData> {
-    const current = (await this.fileStore.getIndex({ id }))[0];
+    const current = (await this.workUnitStore.getIndex({ id }))[0];
     if (!current) throw new Error('WorkUnit not found');
 
     if (current.status === 'done' || current.status === 'closed') {
       return snapshotToData(current);
     }
 
-    const metadata: WorkUnitMetadata = parseWuMetadata(current.metadata);
+    const metadata: WorkUnitMetadata = parseSnapshotMetadata(current);
     metadata.manualRelease = true;
     metadata.manualReleaseReason = reason;
     // B4: blocked 原因落盘（2026-08-03 token-burn issue P0-2）
@@ -489,7 +584,7 @@ export class WorkUnitReviewService implements WorkUnitReview {
     const updated = await this.persistSnapshot(current, metadata, {
       eventType: 'blocked',
       status: 'blocked',
-      patch: { assigneeId: null, claimedAt: null },
+      patch: { ...clearedAssignment(), claimedAt: null },
     });
     return snapshotToData(updated);
   }
@@ -502,11 +597,11 @@ export class WorkUnitReviewService implements WorkUnitReview {
    * unfitRoles 已由调用方（agent-loop recordClaimUnfit）先行落档。
    */
   async blockForAllUnfit(id: string, reason: string): Promise<WorkUnitData | null> {
-    const current = (await this.fileStore.getIndex({ id }))[0];
+    const current = (await this.workUnitStore.getIndex({ id }))[0];
     if (!current) throw new Error('WorkUnit not found');
     if (current.status !== 'unassigned') return null;
 
-    const metadata: WorkUnitMetadata = parseWuMetadata(current.metadata);
+    const metadata: WorkUnitMetadata = parseSnapshotMetadata(current);
     // B4: blocked 原因落盘（2026-08-03 token-burn issue P0-2）
     metadata.blockReason = reason;
     metadata.blockedAt = new Date().toISOString(); // #176（决策 #57 D4）：死信计时基准
@@ -521,16 +616,16 @@ export class WorkUnitReviewService implements WorkUnitReview {
    * F6（决策 1）：attestation 入参带来源时写台账（verdict=rejected 留痕；返工后重审 approved 覆盖）。
    */
   async reviewRejected(id: string, reason?: string, attestation?: ReviewAttestationSource): Promise<WorkUnitData> {
-    const current = (await this.fileStore.getIndex({ id }))[0];
+    const current = (await this.workUnitStore.getIndex({ id }))[0];
     if (!current) throw new Error('WorkUnit not found');
     if (current.status !== 'in_review') {
       throw new Error(`Cannot review: current status is ${current.status}, expected in_review`);
     }
 
-    const metadata: WorkUnitMetadata = parseWuMetadata(current.metadata);
-    if (metadata.mergeIntent?.state === 'queued' || metadata.mergeIntent?.state === 'running') {
+    if (isMergeInFlight(current)) {
       throw new Error('Cannot reject while merge is queued or running');
     }
+    const metadata: WorkUnitMetadata = parseSnapshotMetadata(current);
     const rejections = (metadata._consecutiveReviewRejections ?? 0) + 1;
     metadata._consecutiveReviewRejections = rejections;
     if (reason) metadata._lastRejectionReason = reason;
@@ -557,7 +652,7 @@ export class WorkUnitReviewService implements WorkUnitReview {
     // in_review → active/blocked 也是状态变化：status_changed 由 persistSnapshot 尾部补发（列表实时刷新）。
     // 本方法历史口径不做父聚合（aggregateParent: false 保留原行为，勿顺手改）
     const eventType: WorkUnitEvent['type'] = newStatus === 'blocked' ? 'blocked' : 'updated';
-    const updated = await this.persistSnapshot(current, metadata, { eventType, status: newStatus, aggregateParent: false, auditActor: attestationActor(attestation) });
+    const updated = await this.persistSnapshot(current, metadata, { commandType: 'approval', eventType, status: newStatus, aggregateParent: false, auditActor: attestationActor(attestation) });
 
     if (newStatus === 'blocked') {
       logger.warn('[WorkUnit] Auto-blocked after 3 consecutive review rejections', { workUnitId: id });
@@ -600,13 +695,17 @@ export class WorkUnitService implements WorkUnitRepository, WorkUnitQuery, WorkU
   private readonly review: WorkUnitReview;
   private readonly mandates: MandateService;
 
-  constructor(fileStore?: FileStore, messageService?: ConstructorParameters<typeof WorkUnitCrudService>[1]) {
+  constructor(
+    fileStore?: FileStore,
+    messageService?: ConstructorParameters<typeof WorkUnitCrudService>[1],
+    workUnitStore: WorkUnitStore = getWorkUnitStore(),
+  ) {
     const store = fileStore ?? getStore();
-    this.repository = new WorkUnitCrudService(store, messageService);
-    this.query = new WorkUnitQueryService(store);
-    this.lifecycle = new WorkUnitLifecycleService(store, this.repository);
-    this.review = new WorkUnitReviewService(this.lifecycle, this.query, this.repository, store);
-    this.mandates = new MandateService(store);
+    this.repository = new WorkUnitCrudService(store, messageService, workUnitStore);
+    this.query = new WorkUnitQueryService(store, workUnitStore);
+    this.lifecycle = new WorkUnitLifecycleService(store, this.repository, workUnitStore);
+    this.review = new WorkUnitReviewService(this.lifecycle, this.query, this.repository, store, workUnitStore);
+    this.mandates = new MandateService(workUnitStore);
   }
 
   create(...args: Parameters<WorkUnitRepository['create']>) { return this.repository.create(...args); }
@@ -616,6 +715,7 @@ export class WorkUnitService implements WorkUnitRepository, WorkUnitQuery, WorkU
   updateMetadata(...args: Parameters<WorkUnitRepository['updateMetadata']>) { return this.repository.updateMetadata(...args); }
   delete(...args: Parameters<WorkUnitRepository['delete']>) { return this.repository.delete(...args); }
   claim(...args: Parameters<WorkUnitRepository['claim']>) { return this.repository.claim(...args); }
+  claimForQueue(...args: Parameters<WorkUnitRepository['claimForQueue']>) { return this.repository.claimForQueue(...args); }
   unclaim(...args: Parameters<WorkUnitRepository['unclaim']>) { return this.repository.unclaim(...args); }
   aggregateParentStatus(...args: Parameters<WorkUnitRepository['aggregateParentStatus']>) { return this.repository.aggregateParentStatus(...args); }
 
@@ -631,6 +731,8 @@ export class WorkUnitService implements WorkUnitRepository, WorkUnitQuery, WorkU
   reviewRejected(...args: Parameters<WorkUnitReview['reviewRejected']>) { return this.review.reviewRejected(...args); }
   recordMergeProgress(...args: Parameters<WorkUnitReview['recordMergeProgress']>) { return this.review.recordMergeProgress(...args); }
   settleMerge(...args: Parameters<WorkUnitReview['settleMerge']>) { return this.review.settleMerge(...args); }
+  markMergeCleaned(...args: Parameters<WorkUnitReview['markMergeCleaned']>) { return this.review.markMergeCleaned(...args); }
+  recordMergeResolution(...args: Parameters<WorkUnitReview['recordMergeResolution']>) { return this.review.recordMergeResolution(...args); }
   recordL1Verification(...args: Parameters<WorkUnitReview['recordL1Verification']>) { return this.review.recordL1Verification(...args); }
   verifyManually(...args: Parameters<WorkUnitReview['verifyManually']>) { return this.review.verifyManually(...args); }
   blockForMergeFailure(...args: Parameters<WorkUnitReview['blockForMergeFailure']>) { return this.review.blockForMergeFailure(...args); }

@@ -17,6 +17,7 @@ import { FileStore } from '@dommaker/studio-shared';
 import { WorkUnitService } from '../workunit-review.js';
 import { WU_LEASE_TTL_MS, type WorkUnitMetadata } from '../workunit.types.js';
 import { scanTimedOutWorkUnits } from '../timeout-release.js';
+import { getAgentStore, getChannelConfigStore, getWorkUnitStore, initStore } from '../../../core/store.js';
 
 vi.mock('../wu-messenger.js', () => ({
   postWuSystemMessage: vi.fn().mockResolvedValue(null),
@@ -30,12 +31,12 @@ const spawned: ChildProcess[] = [];
 
 beforeEach(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wu-lease-test-'));
-  fileStore = new FileStore(tmpDir);
+  fileStore = initStore(tmpDir);
   wuService = new WorkUnitService(fileStore);
   channelId = `ch-lease-${Date.now()}`;
-  await fileStore.createChannel({
+  await getChannelConfigStore().create({
     id: channelId, name: '#lease-test', type: 'rnd',
-    defaultWorkspaceId: null, defaultPath: null,
+     defaultPath: null,
     discordChannelId: null, discordWebhookUrl: null, members: '[]',
     createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
   });
@@ -112,6 +113,11 @@ describe('#178: claim 写固定 5min 租约（废除按 type 默认）', () => {
 
 describe('#178: refreshWorkUnitLease（锁内 fencing + 推前 timeoutAt）', () => {
   async function createClaimed() {
+    await getAgentStore().createState('inst-1', {
+      id: 'inst-1', roleId: 'role-1', sessionId: null, status: 'active',
+      currentWorkUnitId: null, startedAt: new Date().toISOString(),
+      terminatedAt: null, lastHeartbeat: null, metadata: null,
+    });
     const wu = await createClaimable('task');
     return wuService.claim(wu.id, 'inst-1');
   }
@@ -120,7 +126,7 @@ describe('#178: refreshWorkUnitLease（锁内 fencing + 推前 timeoutAt）', ()
     const claimed = await createClaimed();
     const next = new Date(Date.now() + WU_LEASE_TTL_MS);
 
-    const result = await fileStore.refreshWorkUnitLease(
+    const result = await getWorkUnitStore().refreshWorkUnitLease(
       claimed.id, 'inst-1', claimed.claimedAt!.toISOString(), next,
     );
 
@@ -129,11 +135,13 @@ describe('#178: refreshWorkUnitLease（锁内 fencing + 推前 timeoutAt）', ()
     const beforeFlush = (await wuService.getById(claimed.id))!;
     expect(beforeFlush.timeoutAt!.toISOString()).toBe(claimed.timeoutAt!.toISOString());
 
-    await fileStore.flushWorkUnitLeases();
+    await getWorkUnitStore().flushWorkUnitLeases();
     const after = (await wuService.getById(claimed.id))!;
     expect(after.timeoutAt!.toISOString()).toBe(next.toISOString());
     // 其余字段不动
-    expect(after.assigneeId).toBe('inst-1');
+    expect(after.assigneeId).toBe('role-1');
+    expect(after.assigneeRoleId).toBe('role-1');
+    expect(after.assigneeInstanceId).toBe('inst-1');
     expect(after.claimedAt!.toISOString()).toBe(claimed.claimedAt!.toISOString());
   });
 
@@ -141,7 +149,7 @@ describe('#178: refreshWorkUnitLease（锁内 fencing + 推前 timeoutAt）', ()
     const claimed = await createClaimed();
     const before = (await wuService.getById(claimed.id))!;
 
-    const result = await fileStore.refreshWorkUnitLease(
+    const result = await getWorkUnitStore().refreshWorkUnitLease(
       claimed.id, 'inst-1', '2000-01-01T00:00:00.000Z', new Date(Date.now() + 999_000),
     );
 
@@ -154,10 +162,10 @@ describe('#178: refreshWorkUnitLease（锁内 fencing + 推前 timeoutAt）', ()
   it('assigneeId 不匹配 → lost；WU 不存在 → missing', async () => {
     const claimed = await createClaimed();
 
-    await expect(fileStore.refreshWorkUnitLease(
+    await expect(getWorkUnitStore().refreshWorkUnitLease(
       claimed.id, 'inst-2', claimed.claimedAt!.toISOString(), new Date(),
     )).resolves.toBe('lost');
-    await expect(fileStore.refreshWorkUnitLease(
+    await expect(getWorkUnitStore().refreshWorkUnitLease(
       'wu-gone', 'inst-1', claimed.claimedAt!.toISOString(), new Date(),
     )).resolves.toBe('missing');
   });
@@ -172,17 +180,17 @@ describe('#178: timeout-release 释放即杀原 holder 进程组', () => {
   }
 
   async function registerHolder(instanceId: string, pid: number, startedAt?: string) {
-    await fileStore.createState(instanceId, {
+    await getAgentStore().createState(instanceId, {
       id: instanceId, roleId: 'role-1', sessionId: null, status: 'active',
       currentWorkUnitId: null, startedAt: startedAt ?? new Date().toISOString(),
       terminatedAt: null, lastHeartbeat: null, metadata: null, pid,
     });
   }
 
-  async function createTimedOut(assigneeId: string) {
+  async function createTimedOut(instanceId: string) {
     return wuService.create({
       scope: '超时任务', type: 'task', channelId,
-      status: 'active', assigneeId,
+      status: 'active', assigneeRoleId: 'role-1', assigneeInstanceId: instanceId,
       timeoutAt: new Date(Date.now() - 60_000),
     });
   }
@@ -205,7 +213,7 @@ describe('#178: timeout-release 释放即杀原 holder 进程组', () => {
     await registerHolder('inst-holder', holder.pid!);
     const wu = await wuService.create({
       scope: '超时任务', type: 'task', channelId,
-      status: 'active', assigneeId: 'inst-holder',
+      status: 'active', assigneeRoleId: 'role-1', assigneeInstanceId: 'inst-holder',
       timeoutAt: new Date(Date.now() - 60_000),
       metadata: { timeoutReleaseCount: 2 },
     });

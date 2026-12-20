@@ -112,7 +112,6 @@ const sseHandler = (msg: { event_type: string; data?: unknown }) => sseHandlers.
 const WU = {
   id: 'WU-1017',
   parentId: null,
-  dependsOn: '',
   type: 'dev',
   scope: '方向稿 A/B 原型页搭建',
   assigneeId: 'coder-1',
@@ -122,7 +121,9 @@ const WU = {
   timeoutAt: null,
   channelId: 'ch-1',
   reqId: 'REQ-0042',
-  metadata: JSON.stringify({ stepCount: 7 }),
+  metadata: null,
+  task: { title: '方向稿 A/B 原型页搭建', pmoId: null, fogId: null },
+  execution: { stepCount: 7 },
   createdAt: '2026-07-19T09:00:00Z',
   updatedAt: '2026-07-19T10:00:00Z',
   claimedAt: '2026-07-19T09:01:00Z',
@@ -490,13 +491,12 @@ describe('WorkUnitDrawer', () => {
     mockWuGet.mockResolvedValue({
       ...WU,
       status: 'in_review',
-      metadata: JSON.stringify({
-        stepCount: 7,
+      delivery: {
         mergeReceipt: {
           id: 'merge-1', merged: true, mergeCommit: 'abc123def', targetBranch: 'main',
           verification: { status: 'unavailable', ran: [] },
         },
-      }),
+      },
     });
     renderDrawer({ kind: 'wu', id: 'WU-1017' });
 
@@ -515,12 +515,12 @@ describe('WorkUnitDrawer', () => {
       ...WU,
       status: 'done',
       completedAt: '2026-07-19T11:00:00Z',
-      metadata: JSON.stringify({
-      attestations: {
-      l1: { verdict: 'approved', by: 'verify', at: '2026-07-19T10:50:00Z', kind: 'verify' },
-      l2: { verdict: 'approved', by: '76d96d35-c35e', at: '2026-07-19T10:55:00Z', kind: 'agent-review', summary: '实现正确' },
+      approval: {
+        attestations: {
+          l1: { verdict: 'approved', by: 'verify', at: '2026-07-19T10:50:00Z', kind: 'verify' },
+          l2: { verdict: 'approved', by: '76d96d35-c35e', at: '2026-07-19T10:55:00Z', kind: 'agent-review', summary: '实现正确' },
+        },
       },
-      }),
     });
     renderDrawer({ kind: 'wu', id: 'WU-1017' });
     await waitFor(() => expect(screen.getByText(/评审结论：实现正确/)).toBeTruthy());
@@ -543,10 +543,10 @@ describe('WorkUnitDrawer', () => {
       ...WU,
       type: 'analysis',
       status: 'in_review',
-      metadata: JSON.stringify({
-      analysisDestination: '三仓特性联动上线',
-      analysisFog: ['存储选型用哪个？'],
-      }),
+      analysis: {
+        analysisDestination: '三仓特性联动上线',
+        analysisFog: ['存储选型用哪个？'],
+      },
     });
     renderDrawer({ kind: 'wu', id: 'WU-1017' });
     await waitFor(() => expect(screen.getByText('通过验收')).toBeTruthy());
@@ -580,7 +580,7 @@ describe('WorkUnitDrawer', () => {
       ...WU,
       type: 'analysis',
       status: 'in_review',
-      metadata: JSON.stringify({ analysisDestination: '三仓特性联动上线', analysisFog: ['存储选型用哪个？'] }),
+      analysis: { analysisDestination: '三仓特性联动上线', analysisFog: ['存储选型用哪个？'] },
     });
     renderDrawer({ kind: 'wu', id: 'WU-1017', autoApprove: true });
     // #463 起结构化预填（buildAnalysisConfirmPrefill 吸收原 buildMapOpeningPrefill）
@@ -636,7 +636,7 @@ describe('WorkUnitDrawer', () => {
   });
 
   it('#185（决策 #87 D4）：blocked 卡住型 WU 显示处置组件（继续执行/关闭任务），点继续执行调 resume', async () => {
-    mockWuGet.mockResolvedValue({ ...WU, status: 'blocked', metadata: JSON.stringify({ title: '方向稿 A/B 原型页搭建', blockReason: 'stuck: 连续 3 步无进展' }) });
+    mockWuGet.mockResolvedValue({ ...WU, status: 'blocked' });
     renderDrawer({ kind: 'wu', id: 'WU-1017' });
     const resumeBtn = await screen.findByRole('button', { name: '继续执行' });
     expect(screen.getByRole('button', { name: '关闭任务' })).toBeTruthy();
@@ -645,7 +645,11 @@ describe('WorkUnitDrawer', () => {
   });
 
   it('#185（决策 #87 D3）：blocked NEED_INPUT 型不显示「继续执行」（维持引导回复），仅「关闭任务」', async () => {
-    mockWuGet.mockResolvedValue({ ...WU, status: 'blocked', metadata: JSON.stringify({ title: '方向稿', waitingForInput: true, waitingQuestion: '用 OAuth 吗？' }) });
+    mockWuGet.mockResolvedValue({
+      ...WU,
+      status: 'blocked',
+      waiting: { waitingForInput: true, waitingQuestion: '用 OAuth 吗？' },
+    });
     renderDrawer({ kind: 'wu', id: 'WU-1017' });
     await screen.findByRole('button', { name: '关闭任务' });
     expect(screen.queryByRole('button', { name: '继续执行' })).toBeNull();

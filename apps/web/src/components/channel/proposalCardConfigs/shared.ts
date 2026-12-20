@@ -27,6 +27,8 @@ export interface ProposalCardConfig {
   countText: (cardData: Record<string, unknown> | undefined) => string;
   approveLabel: string;
   rejectLabel: string;
+  /** 内容级人审闸口：返回原因时只读展示，不渲染正常审批按钮。 */
+  validateCardData?: (cardData: Record<string, unknown> | undefined) => string | null;
   /** 条目清单 + 说明文案（卡间唯一真正的 diff） */
   renderContent: (cardData: Record<string, unknown> | undefined) => ReactNode;
 }

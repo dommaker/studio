@@ -102,21 +102,22 @@ describe('derivePersistedToolRows — Layer A 落盘步（无逐工具结果，�
 });
 
 // #242：频道 live 状态条模型推导（复用本模块推导层，不另起一套）
+// M2：步号回退改吃 typed 读模型 execution.stepCount（REST/SSE 统一投影），不再解析 metadata。
 describe('deriveLiveExecutions — 频道 live 状态条模型', () => {
   it('SSE 步事件优先：步号/动作取最新事件', () => {
     const rows = deriveLiveExecutions(
-      [{ id: 'WU-1', metadata: JSON.stringify({ stepCount: 3 }) }],
+      [{ id: 'WU-1', stepCount: 3 }],
       { 'WU-1': { step: 5, action: 'progress' } },
     );
     expect(rows).toEqual([{ workUnitId: 'WU-1', step: 5, action: 'progress' }]);
   });
 
-  it('无步事件 → 回退 metadata.stepCount；metadata 坏/无 → step undefined', () => {
+  it('无步事件 → 回退 execution.stepCount；无分区/未开始 → step undefined', () => {
     const rows = deriveLiveExecutions(
       [
-        { id: 'WU-1', metadata: JSON.stringify({ stepCount: 2 }) },
-        { id: 'WU-2', metadata: '{broken' },
-        { id: 'WU-3', metadata: null },
+        { id: 'WU-1', stepCount: 2 },
+        { id: 'WU-2' },
+        { id: 'WU-3', stepCount: 0 },
       ],
       {},
     );
@@ -128,13 +129,13 @@ describe('deriveLiveExecutions — 频道 live 状态条模型', () => {
   });
 
   it('stepCount=0（未开始执行）→ step undefined（不显示「第 0 步」）', () => {
-    const rows = deriveLiveExecutions([{ id: 'WU-1', metadata: JSON.stringify({ stepCount: 0 }) }], {});
+    const rows = deriveLiveExecutions([{ id: 'WU-1', stepCount: 0 }], {});
     expect(rows).toEqual([{ workUnitId: 'WU-1' }]);
   });
 
   it('多个执行中 WU 保持输入顺序，各自取步号', () => {
     const rows = deriveLiveExecutions(
-      [{ id: 'WU-1', metadata: null }, { id: 'WU-2', metadata: null }],
+      [{ id: 'WU-1' }, { id: 'WU-2' }],
       { 'WU-2': { step: 7 } },
     );
     expect(rows.map(r => r.workUnitId)).toEqual(['WU-1', 'WU-2']);
@@ -163,11 +164,12 @@ describe('parseLiveStepRef / parseLiveWuRef — SSE data 防御解析', () => {
       .toEqual({ workUnitId: 'WU-1', step: 3 });
   });
 
+  // M2：轻量引用不再解析/透传原始 metadata（Web 消费方走 typed 分区）
   it('parseLiveWuRef：从 { workunit } 信封解析；坏数据/缺字段 → null', () => {
-    expect(parseLiveWuRef({ workunit: { id: 'WU-1', status: 'active', channelId: 'ch-1', metadata: '{}', type: 'task', scope: 's' } }))
-      .toEqual({ id: 'WU-1', status: 'active', channelId: 'ch-1', metadata: '{}', type: 'task', scope: 's', parentId: null });
+    expect(parseLiveWuRef({ workunit: { id: 'WU-1', status: 'active', channelId: 'ch-1', type: 'task', scope: 's' } }))
+      .toEqual({ id: 'WU-1', status: 'active', channelId: 'ch-1', type: 'task', scope: 's', parentId: null });
     expect(parseLiveWuRef({ workunit: { id: 'WU-1', status: 'done' } }))
-      .toEqual({ id: 'WU-1', status: 'done', channelId: null, metadata: null, type: null, scope: null, parentId: null });
+      .toEqual({ id: 'WU-1', status: 'done', channelId: null, type: null, scope: null, parentId: null });
     expect(parseLiveWuRef({})).toBeNull();
     expect(parseLiveWuRef({ workunit: { status: 'active' } })).toBeNull();
     expect(parseLiveWuRef('broken')).toBeNull();

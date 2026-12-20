@@ -17,13 +17,14 @@ import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vite
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { FileStore, eventBus, WorkUnitMetadataRepository, type WorkUnitSnapshot } from '@dommaker/studio-shared';
-import { WorkUnitService } from '../../workunit/workunit-review.js';
-import type { WorkUnitData } from '../../workunit/workunit-crud.js';
+import { FileStore, eventBus } from '@dommaker/studio-shared';
+import { ExecutionJournal, WorkUnitService, type WorkUnitData, type WorkUnitSnapshot } from '../../workunit/index.js';
 import { appendTranscriptStep, finalizeTranscriptAssignment, transcriptsDir } from '../../transcripts/transcript-archive.js';
 import { roleMemoryRoot, roleMemoryStore } from '../role-memory.js';
 import { roleMemoryMaintenance } from '../maintenance.js';
-import { resetDailyTokenBudgetState } from '../../agent-loop/daily-token-budget.js';
+import { resetDailyTokenBudgetState, tokenBudgetGuardEnabled, resolveDailyTokenBudget, getDailyTokenUsage } from '../../agent-loop/daily-token-budget.js';
+import { registerRoleMemoryTokenBudgetPort } from '../token-budget-port.js';
+import { logger } from '@dommaker/studio-shared/node';
 
 const { mockRun, mockSubmit } = vi.hoisted(() => ({ mockRun: vi.fn(), mockSubmit: vi.fn() }));
 
@@ -51,13 +52,12 @@ import {
   normalizeDraftInput,
   MEMORY_EXTRACTION_SYSTEM_PROMPT,
 } from '../completion-extraction.js';
+import { getAgentStore, initStore } from '../../../core/store.js';
 
 // 仅在直接依赖测试消除 barrel 冷启动；生产加载顺序与 AC 的 3s 窗口均不变。
+// M4 T4 起 role-memory→agent-loop 边改装配期 DI（token-budget-port），agent-loop barrel 不再被本模块触达。
 beforeAll(async () => {
-  await Promise.all([
-    import('../../agent-loop/index.js'),
-    import('../../agents/index.js'),
-  ]);
+  await import('../../agents/index.js');
 });
 
 const ROLE_MEMORY_TEST_ROOT = roleMemoryRoot();
@@ -98,11 +98,16 @@ beforeEach(async () => {
   delete process.env.STUDIO_TOKEN_BUDGET_GUARD;
   delete process.env.STUDIO_DAILY_TOKEN_BUDGET;
   delete process.env.STUDIO_EVENTS_FILE;
+  registerRoleMemoryTokenBudgetPort({
+    guardEnabled: () => tokenBudgetGuardEnabled(),
+    resolveDailyBudget: () => resolveDailyTokenBudget(),
+    getDailyUsage: (opts) => getDailyTokenUsage(opts),
+  });
 
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'completion-extraction-'));
   eventsFile = path.join(tmpDir, 'studio-events.jsonl');
-  fileStore = new FileStore(tmpDir);
-  wuService = new WorkUnitService(fileStore);
+  fileStore = initStore(tmpDir);
+  wuService = new WorkUnitService();
   eventBus.unsubscribeAll?.('workunit.status_changed');
   extractor = new WuCompletionExtractor(fileStore, wuService, eventsFile);
   extractor.subscribeToEvents();
@@ -119,6 +124,7 @@ beforeEach(async () => {
 afterEach(() => {
   eventBus.unsubscribeAll?.('workunit.status_changed');
   resetDailyTokenBudgetState();
+  registerRoleMemoryTokenBudgetPort(null);
   delete process.env.STUDIO_TOKEN_BUDGET_GUARD;
   delete process.env.STUDIO_DAILY_TOKEN_BUDGET;
   delete process.env.STUDIO_EVENTS_FILE;
@@ -134,7 +140,7 @@ afterEach(() => {
 
 async function createProfile(roleId: string): Promise<void> {
   createdRoleIds.push(roleId);
-  await fileStore.createProfile({
+  await getAgentStore().createProfile({
     id: roleId,
     name: `role-${roleId}`,
     description: null,
@@ -248,26 +254,29 @@ describe('buildCompletionLearningMetadata（#718）', () => {
     const wu = await wuService.create({ type: 'task', scope: '带来源提取', status: 'done', assigneeId: roleId });
     createdWuIds.push(wu.id);
     const at = new Date().toISOString();
-    await new WorkUnitMetadataRepository(fileStore).mutateSnapshot(wu.id, current => ({
-      ...current,
-      currentAssignmentId: 'assignment-learning',
-      assignments: [{
-        id: 'assignment-learning', workUnitId: wu.id, attempt: 1, previousAssignmentId: null,
-        status: 'succeeded', reason: 'claim', createdAt: at, updatedAt: at,
-        tokenCount: 0, transcriptCount: 1, progress: [], evidence: [],
-      }],
-      stepRecords: [{
-        id: 'step-learning', workUnitId: wu.id, assignmentId: 'assignment-learning', step: 1,
-        action: 'complete', result: 'done', at,
-        verification: { status: 'passed', commands: ['pnpm test'], at },
-        nextStep: null, acProgress: [], modifiedFiles: [], commands: [], decisions: [],
-        artifacts: ['evidence.txt'], transcriptRefs: ['transcript.jsonl'],
-      }],
-    }));
-    await appendTranscriptStep({
-      workUnitId: wu.id, assignmentId: 'assignment-learning', step: 1, action: 'complete', rawOutput: 'LEARNING-RAW',
+    const journal = new ExecutionJournal();
+    const started = await journal.beginStep({ wu, provider: 'test' });
+    const assignmentId = started!.currentAssignmentId!;
+    const recorded = await journal.recordStepResult({
+      wu,
+      metadata: {},
+      action: 'complete',
+      result: {
+        action: 'complete', summary: 'done', assignmentId, transcriptRecorded: true,
+        stepRecord: {
+          verification: { status: 'passed', commands: ['pnpm test'], at },
+          artifacts: ['evidence.txt'], transcriptRefs: ['transcript.jsonl'],
+        },
+      },
+      guardUpdates: {},
+      freshnessUpdates: {},
+      bookkeeping: { stepCount: 1, consecutiveStuck: 0, waitingUpdates: {}, blockReasonUpdates: {} },
     });
-    await finalizeTranscriptAssignment({ workUnitId: wu.id, assignmentId: 'assignment-learning', status: 'succeeded' });
+    const stepRecordId = recorded!.stepRecords![0].id;
+    await appendTranscriptStep({
+      workUnitId: wu.id, assignmentId, step: 1, action: 'complete', rawOutput: 'LEARNING-RAW',
+    });
+    await finalizeTranscriptAssignment({ workUnitId: wu.id, assignmentId, status: 'succeeded' });
     mockRun.mockResolvedValue({
       output: JSON.stringify({ entries: [
         { kind: 'execution-knowledge', title: 'Auto Learning', content: 'auto', review: 'auto' },
@@ -282,8 +291,8 @@ describe('buildCompletionLearningMetadata（#718）', () => {
     const manual = await roleMemoryStore.readDraft(roleId);
     expect(auto?.learning).toMatchObject({
       workUnitId: wu.id,
-      assignmentId: 'assignment-learning',
-      stepRecordId: 'step-learning',
+      assignmentId,
+      stepRecordId,
       extractionVersion: 'memory-1',
       outcome: { execution: 'succeeded', verification: 'passed', delivery: 'unmerged' },
     });
@@ -466,6 +475,42 @@ describe('WuCompletionExtractor（#99 AC）', () => {
 
     const fresh = await wuService.getById(wu.id);
     expect(JSON.parse(fresh!.metadata ?? '{}').memoryExtractedAt).toBeUndefined();
+  });
+
+  it('M4 T4：预算 port 未注册 → warn 一次 + fail-open（不熔断，提取照常完成）', async () => {
+    registerRoleMemoryTokenBudgetPort(null);
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {});
+    // 即使环境要求熔断，未注册也必须 fail-open
+    process.env.STUDIO_TOKEN_BUDGET_GUARD = 'on';
+    process.env.STUDIO_DAILY_TOKEN_BUDGET = '1000';
+    await fileStore.appendJsonl(eventsFile, {
+      type: 'workunit:tokens',
+      payload: JSON.stringify({ billedTokens: 2000 }),
+      createdAt: new Date().toISOString(),
+    });
+
+    const roleId = `role-${Date.now()}-t4`;
+    await createProfile(roleId);
+    const wu = await createDoneWu(roleId);
+    await appendTranscriptStep({ workUnitId: wu.id, step: 1, action: 'complete', rawOutput: 'SOME-OUTPUT' });
+    mockRun.mockResolvedValue({ output: JSON.stringify({ entries: [{ kind: 'pitfall', title: 't', content: 'c' }] }), usage: undefined });
+
+    emitStatus(wu, 'done');
+    const ok = await waitFor(async () => {
+      const events = await readExtractionEvents();
+      return events.some(e => JSON.parse(String(e.payload)).outcome === 'completed');
+    });
+    expect(ok).toBe(true);
+    expect(mockRun).toHaveBeenCalled();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('RoleMemoryTokenBudgetPort 未注册'));
+    warn.mockRestore();
+
+    // completed 事件先于哨兵落盘（emitEvent → markMemoryExtracted 顺序），轮询等哨兵落定再断言
+    const marked = await waitFor(async () => {
+      const fresh = await wuService.getById(wu.id);
+      return Boolean(JSON.parse(fresh!.metadata ?? '{}').memoryExtractedAt);
+    });
+    expect(marked).toBe(true);
   });
 
   it('done 上补证据（previousStatus=done）不重复触发学习提取', async () => {

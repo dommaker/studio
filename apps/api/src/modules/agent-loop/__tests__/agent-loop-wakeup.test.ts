@@ -7,6 +7,8 @@ import path from 'node:path';
 import os from 'node:os';
 import { FileStore, eventBus } from '@dommaker/studio-shared';
 import { WorkUnitService } from '../../workunit/workunit-review.js';
+import { workUnitObservationReader, workUnitSnapshotReader } from '../../workunit/index.js';
+import { getChannelConfigStore, getChannelMessageStore, getWorkUnitStore, initStore } from '../../../core/store.js';
 
 const { mockExecSync } = vi.hoisted(() => ({
   mockExecSync: vi.fn().mockReturnValue('Claude Code CLI version 1.0.0'),
@@ -19,6 +21,10 @@ vi.mock('child_process', () => ({
     if (typeof callback === 'function') callback(null, '', '');
   }),
   execSync: mockExecSync,
+  execFile: vi.fn((_cmd: any, _args: any, opts: any, cb: any) => {
+    const callback = typeof opts === 'function' ? opts : cb;
+    if (typeof callback === 'function') callback(null, '', '');
+  }),
 }));
 
 vi.mock('@dommaker/studio-agent', () => ({
@@ -77,12 +83,12 @@ describe('#330: observe 扫描裁剪 + 事件驱动唤醒', () => {
     vi.clearAllMocks();
     mockExecSync.mockReturnValue('Claude Code CLI version 1.0.0');
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-loop-wakeup-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
     wuService = new WorkUnitService(fileStore);
     channelId = `ch-wakeup-${Date.now()}`;
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: channelId, name: '#wakeup-test', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
       createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(),
     });
@@ -103,7 +109,7 @@ describe('#330: observe 扫描裁剪 + 事件驱动唤醒', () => {
   /** 启动 loop 并等首轮 observe 完成（getIndex 被调 = observe 跑过） */
   async function startAndWaitFirstObserve(): Promise<string> {
     agentLoop = new AgentLoop(mockRole, fileStore);
-    const indexSpy = vi.spyOn(fileStore, 'getIndex');
+    const indexSpy = vi.spyOn(await workUnitObservationReader(), 'list');
     await agentLoop.start();
     await vi.waitFor(() => {
       expect(indexSpy.mock.calls.length).toBeGreaterThanOrEqual(1);
@@ -116,7 +122,7 @@ describe('#330: observe 扫描裁剪 + 事件驱动唤醒', () => {
   async function createBlockedWu(instanceId: string, ch: string | null) {
     return wuService.create({
       scope: '挂起等回复的任务', channelId: ch, type: 'task',
-      status: 'blocked', assigneeId: instanceId,
+      status: 'blocked', assigneeRoleId: mockRole.id, assigneeInstanceId: instanceId,
       metadata: { waitingForInput: true, waitingSince: new Date().toISOString() },
     });
   }
@@ -135,13 +141,13 @@ describe('#330: observe 扫描裁剪 + 事件驱动唤醒', () => {
     await createBlockedWu(instanceId, channelId);
     // 与活跃 WU 无关的另一频道（目录存在 = 在枚举面内，但应被频道过滤排除）
     const now = new Date().toISOString();
-    await fileStore.createChannel({
+    await getChannelConfigStore().create({
       id: 'ch-other', name: '#other', type: 'rnd',
-      defaultWorkspaceId: null, defaultPath: null,
+       defaultPath: null,
       discordChannelId: null, discordWebhookUrl: null, members: '[]',
       createdAt: now, updatedAt: now,
     });
-    const deltaSpy = vi.spyOn(fileStore, 'readChannelMessagesDelta');
+    const deltaSpy = vi.spyOn(getChannelMessageStore(), 'readChannelMessagesDelta');
 
     await refreshObserve();
 
@@ -152,7 +158,7 @@ describe('#330: observe 扫描裁剪 + 事件驱动唤醒', () => {
   it('活跃 WU 无 channelId 时退全扫（不做频道过滤）', async () => {
     const instanceId = await startAndWaitFirstObserve();
     await createBlockedWu(instanceId, null); // channelId=null → 退全扫
-    const deltaSpy = vi.spyOn(fileStore, 'readChannelMessagesDelta');
+    const deltaSpy = vi.spyOn(getChannelMessageStore(), 'readChannelMessagesDelta');
 
     await refreshObserve();
 
@@ -241,7 +247,7 @@ describe('#493: 新回复同毫秒边界 + 唤醒闩锁', () => {
 
   beforeEach(() => {
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-loop-493-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
     wuService = new WorkUnitService(fileStore);
     channelId = `ch-493-${Date.now()}`;
   });
@@ -267,8 +273,8 @@ describe('#493: 新回复同毫秒边界 + 唤醒闩锁', () => {
     });
     const sameMs = wu.updatedAt.toISOString();
     const olderMs = new Date(wu.updatedAt.getTime() - 1).toISOString();
-    await fileStore.appendMessage(channelId, humanMsg('m-same-ms', wu.id, sameMs));
-    await fileStore.appendMessage(channelId, humanMsg('m-older', wu.id, olderMs));
+    await getChannelMessageStore().appendMessage(channelId, humanMsg('m-same-ms', wu.id, sameMs));
+    await getChannelMessageStore().appendMessage(channelId, humanMsg('m-older', wu.id, olderMs));
 
     const obs = await seam.observe();
 
@@ -328,7 +334,7 @@ describe('#523: workunit 认领真唤醒（created + status_changed）', () => {
     vi.clearAllMocks();
     mockExecSync.mockReturnValue('Claude Code CLI version 1.0.0');
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-loop-523-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
   });
 
   afterEach(async () => {
@@ -346,7 +352,7 @@ describe('#523: workunit 认领真唤醒（created + status_changed）', () => {
   /** 启动 loop 并等首轮 observe 完成；返回本实例 id（assigneeId 口径） */
   async function startAndWaitFirstObserve(): Promise<string> {
     agentLoop = new AgentLoop(mockRole, fileStore);
-    const indexSpy = vi.spyOn(fileStore, 'getIndex');
+    const indexSpy = vi.spyOn(await workUnitObservationReader(), 'list');
     await agentLoop.start();
     await vi.waitFor(() => {
       expect(indexSpy.mock.calls.length).toBeGreaterThanOrEqual(1);
@@ -367,7 +373,7 @@ describe('#523: workunit 认领真唤醒（created + status_changed）', () => {
   it('workunit.created（claimable=true）→ 叫醒 loop 立即跑一轮 observe（不等 15s 地板）', async () => {
     await startAndWaitFirstObserve();
 
-    const indexSpy = vi.spyOn(fileStore, 'getIndex');
+    const indexSpy = vi.spyOn(await workUnitObservationReader(), 'list');
     const before = indexSpy.mock.calls.length;
 
     await createdHandler()({ workunit: { id: 'wu-new', claimable: true } });
@@ -381,7 +387,7 @@ describe('#523: workunit 认领真唤醒（created + status_changed）', () => {
   it('workunit.created claimable=false / 缺字段 → 不唤醒', async () => {
     await startAndWaitFirstObserve();
 
-    const indexSpy = vi.spyOn(fileStore, 'getIndex');
+    const indexSpy = vi.spyOn(await workUnitObservationReader(), 'list');
     const before = indexSpy.mock.calls.length;
 
     const handler = createdHandler();
@@ -397,7 +403,7 @@ describe('#523: workunit 认领真唤醒（created + status_changed）', () => {
   it('workunit.status_changed（claimable=true）→ 同样唤醒（人闸确认/unclaim/reopen 同口径）', async () => {
     await startAndWaitFirstObserve();
 
-    const indexSpy = vi.spyOn(fileStore, 'getIndex');
+    const indexSpy = vi.spyOn(await workUnitObservationReader(), 'list');
     const before = indexSpy.mock.calls.length;
 
     eventBus.publish('workunit.status_changed', { workunit: { id: 'wu-confirmed', claimable: true } });
@@ -413,7 +419,7 @@ describe('#523: workunit 认领真唤醒（created + status_changed）', () => {
   it('status_changed：claimable=false 但 assigneeId=本实例（NEED_INPUT 复活）→ 唤醒', async () => {
     const instanceId = await startAndWaitFirstObserve();
 
-    const indexSpy = vi.spyOn(fileStore, 'getIndex');
+    const indexSpy = vi.spyOn(await workUnitObservationReader(), 'list');
     const before = indexSpy.mock.calls.length;
 
     eventBus.publish('workunit.status_changed', {
@@ -428,7 +434,7 @@ describe('#523: workunit 认领真唤醒（created + status_changed）', () => {
   it('status_changed：assigneeId 是别人的 WU → 不唤醒', async () => {
     await startAndWaitFirstObserve();
 
-    const indexSpy = vi.spyOn(fileStore, 'getIndex');
+    const indexSpy = vi.spyOn(await workUnitObservationReader(), 'list');
     const before = indexSpy.mock.calls.length;
 
     eventBus.publish('workunit.status_changed', {
@@ -461,7 +467,7 @@ describe('#523: 步间 sleep 可中断（seam 直驱）', () => {
 
   beforeEach(() => {
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-loop-523-seam-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
   });
 
   afterEach(() => {
@@ -517,7 +523,7 @@ describe('B5: observe 回复检测增量水位线', () => {
 
   beforeEach(() => {
     testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-loop-b5-'));
-    fileStore = new FileStore(testDir);
+    fileStore = initStore(testDir);
     wuService = new WorkUnitService(fileStore);
     channelId = `ch-b5-${Date.now()}`;
   });
@@ -548,7 +554,7 @@ describe('B5: observe 回复检测增量水位线', () => {
     expect(obs.newReplies).toEqual([]);
 
     // 追加新回复（createdAt > wu.updatedAt）→ 增量窗口检出
-    await fileStore.appendMessage(channelId, humanMsg('m-new', wu.id, new Date(wu.updatedAt.getTime() + 1000).toISOString()));
+    await getChannelMessageStore().appendMessage(channelId, humanMsg('m-new', wu.id, new Date(wu.updatedAt.getTime() + 1000).toISOString()));
     obs = await seam.observe();
     expect(obs.newReplies.map(m => m.id)).toEqual(['m-new']);
 
@@ -557,7 +563,7 @@ describe('B5: observe 回复检测增量水位线', () => {
     expect(obs.newReplies.map(m => m.id)).toEqual(['m-new']);
 
     // 过期回复（createdAt < wu.updatedAt）中途落盘 → 不检出
-    await fileStore.appendMessage(channelId, humanMsg('m-stale', wu.id, new Date(wu.updatedAt.getTime() - 1000).toISOString()));
+    await getChannelMessageStore().appendMessage(channelId, humanMsg('m-stale', wu.id, new Date(wu.updatedAt.getTime() - 1000).toISOString()));
     obs = await seam.observe();
     expect(obs.newReplies.map(m => m.id)).toEqual(['m-new']);
   });
@@ -567,13 +573,13 @@ describe('B5: observe 回复检测增量水位线', () => {
     const wu = await createBlockedWu('等回复');
     const seam = seamOf(loop);
 
-    await fileStore.appendMessage(channelId, humanMsg('m-consumed', wu.id, new Date(wu.updatedAt.getTime() - 1000).toISOString()));
-    await fileStore.appendMessage(channelId, humanMsg('m-1', wu.id, new Date(wu.updatedAt.getTime() + 1000).toISOString()));
+    await getChannelMessageStore().appendMessage(channelId, humanMsg('m-consumed', wu.id, new Date(wu.updatedAt.getTime() - 1000).toISOString()));
+    await getChannelMessageStore().appendMessage(channelId, humanMsg('m-1', wu.id, new Date(wu.updatedAt.getTime() + 1000).toISOString()));
     const obs1 = await seam.observe();
     expect(obs1.newReplies.map(m => m.id)).toEqual(['m-1']);
 
     // 压实/重写经 readChannelMessagesDelta 的 valid=false 契约上报；观察段必须当轮回退 0。
-    const deltaSpy = vi.spyOn(fileStore, 'readChannelMessagesDelta');
+    const deltaSpy = vi.spyOn(getChannelMessageStore(), 'readChannelMessagesDelta');
     deltaSpy.mockImplementationOnce(async () => ({ valid: false, messages: [], newOffset: 0, endOffset: 0 }));
     const obs2 = await seam.observe();
     expect(obs2.newReplies.map(m => m.id)).toEqual(['m-1']);
@@ -586,8 +592,8 @@ describe('B5: observe 回复检测增量水位线', () => {
 
     // wuOld：updatedAt 旧（1 小时前），createdAt 最旧 → 被 slice(0,20) 挤出 myActive
     const wuOld = await createBlockedWu('老 blocked 单');
-    const oldSnap = (await fileStore.getIndex()).find(s => s.id === wuOld.id)!;
-    await fileStore.upsertSnapshot({
+    const oldSnap = (await (await workUnitSnapshotReader()).list()).find(s => s.id === wuOld.id)!;
+    await getWorkUnitStore().upsertSnapshot({
       ...oldSnap,
       createdAt: new Date(Date.now() - 3_600_000).toISOString(),
       updatedAt: new Date(Date.now() - 3_600_000).toISOString(),
@@ -596,7 +602,7 @@ describe('B5: observe 回复检测增量水位线', () => {
     for (let i = 0; i < 20; i++) await createBlockedWu(`新单-${i}`);
     // wuOld 的未消费回复：createdAt ∈ (wuOld.updatedAt, 其他 WU 的 updatedAt)
     // ——边界锚若漏算 slice 外的 wuOld，水位会越过这条回复造成永久漏检
-    await fileStore.appendMessage(channelId, humanMsg('m-old-wu', wuOld.id, new Date(Date.now() - 1_800_000).toISOString()));
+    await getChannelMessageStore().appendMessage(channelId, humanMsg('m-old-wu', wuOld.id, new Date(Date.now() - 1_800_000).toISOString()));
 
     // 第一轮：wuOld 不在 myActive → 不投递（与全扫一致）；但水位不得越过 m-old-wu
     const obs1 = await seam.observe();
@@ -604,8 +610,8 @@ describe('B5: observe 回复检测增量水位线', () => {
     expect(obs1.newReplies.some(m => m.id === 'm-old-wu')).toBe(false);
 
     // wuOld 经 createdAt 排序挤入 slice（不改 updatedAt——纯排序进入视野，无任何簿记事件）
-    const snap = (await fileStore.getIndex()).find(s => s.id === wuOld.id)!;
-    await fileStore.upsertSnapshot({ ...snap, createdAt: new Date().toISOString() });
+    const snap = (await (await workUnitSnapshotReader()).list()).find(s => s.id === wuOld.id)!;
+    await getWorkUnitStore().upsertSnapshot({ ...snap, createdAt: new Date().toISOString() });
 
     const obs2 = await seam.observe();
     expect(obs2.myActive.some(w => w.id === wuOld.id)).toBe(true);

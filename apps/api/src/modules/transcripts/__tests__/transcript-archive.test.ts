@@ -5,7 +5,7 @@
  * committed prefix、contentId/terminal、独立 consumer watermark、失败重试与对账恢复。
  * 通过模块公共接口验证，不测 FileStore 内部实现。
  */
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -84,8 +84,11 @@ describe('transcriptsDir / transcriptPath', () => {
 });
 
 describe('appendTranscriptStep + readTranscript', () => {
-  // 默认 env（vitest 进程 VITEST 已设置）→ 写到隔离目录；用唯一 id 防跨用例碰撞
-  const wuId = `wu-test-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  // 默认 env（vitest 进程 VITEST 已设置）→ 写到隔离目录；每用例唯一 id 防同 mtime 粒度内复用路径读到旧缓存
+  let wuId: string;
+  beforeEach(() => {
+    wuId = `wu-test-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  });
 
   afterEach(() => {
     fs.rmSync(transcriptPath(wuId), { force: true });
@@ -261,6 +264,33 @@ describe('appendTranscriptStep + readTranscript', () => {
     });
     const entries = await readTranscript(wuId);
     expect(entries[0].rawOutput).toBe('legacy-output-1');
+    expect(entries.at(-1)).toMatchObject({ assignmentId: 'legacy-a', kind: 'terminal', status: 'succeeded', step: 2 });
+  });
+
+  it('外部直接清理后同 mtime 粒度内重建归档：对账读取真实新文件而非旧缓存', async () => {
+    const archive = transcriptPath(wuId);
+    fs.mkdirSync(path.dirname(archive), { recursive: true });
+    fs.writeFileSync(archive, JSON.stringify({ workUnitId: wuId, assignmentId: 'old-a', step: 1, rawOutput: 'old' }) + '\n');
+    const { getStore } = await import('../../../core/store.js');
+    const staleMtime = Math.floor((await fs.promises.stat(archive)).mtimeMs);
+    fs.utimesSync(archive, staleMtime / 1000, staleMtime / 1000);
+    await getStore().readJsonl(archive);
+
+    fs.rmSync(archive, { force: true });
+    fs.writeFileSync(archive, [1, 2].map(step => JSON.stringify({
+      workUnitId: wuId, assignmentId: 'legacy-a', step,
+      action: step === 2 ? 'complete' : 'progress',
+      rawOutput: `legacy-output-${step}`, createdAt: '2026-11-01T00:00:00.000Z',
+    })).join('\n') + '\n');
+    fs.utimesSync(archive, staleMtime / 1000, staleMtime / 1000);
+
+    await reconcileTranscriptAssignments({
+      id: wuId,
+      assignments: [{ id: 'legacy-a', status: 'succeeded', transcriptCount: 2 }],
+      stepRecords: [{ assignmentId: 'legacy-a', transcriptRefs: [`${transcriptPath(wuId)}#step=1`, `${transcriptPath(wuId)}#step=2`] }],
+    });
+    const entries = await readTranscript(wuId);
+    expect(entries[0]?.rawOutput).toBe('legacy-output-1');
     expect(entries.at(-1)).toMatchObject({ assignmentId: 'legacy-a', kind: 'terminal', status: 'succeeded', step: 2 });
   });
 

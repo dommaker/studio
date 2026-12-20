@@ -1,7 +1,13 @@
 // Triage Service — incident response: diagnose → classify → act → resolve/escalate
 import { eventBus, FileStore, resolveStudioLogFile } from '@dommaker/studio-shared';
+import { workUnitSnapshotReader } from '../workunit/index.js';
 import { classifySystemError } from './error-class.js';
-import { knowledgePorts } from '../knowledge/index.js';
+import {
+  triageCreateResolution,
+  triageMatchResolutions,
+  triageRecordPattern,
+  triageVerifyResolution,
+} from './triage-knowledge-port.js';
 import type { SystemTriageResult } from './error-class.js';
 import type { TriageIncidentInput, TriageLogEntry } from './types.js';
 import { appendIncidentUpdate } from './incident-store.js';
@@ -183,7 +189,7 @@ class TriageService {
       // Cross-execution pattern diagnosis (Phase 3: Auditor)
       if (input.type === 'agent_type_failure_trend') {
         try {
-          const runningCount = (await this.fileStore.getIndex()).filter(s => ['active', 'unassigned'].includes(s.status) && s.parentId !== null).length;
+          const runningCount = (await (await workUnitSnapshotReader()).list()).filter(s => ['active', 'unassigned'].includes(s.status) && s.parentId !== null).length;
           findings.push(`Running/pending executions: ${runningCount}`);
         } catch {
           findings.push('Unable to query execution counts');
@@ -278,18 +284,15 @@ class TriageService {
     const phaseStart = Date.now();
     const incidentType = input.type;
 
-    // B11-007: Resolution 查询 — 已知解法匹配
+    // B11-007: Resolution 查询 — 已知解法匹配（出口缝 accessor 自带 best-effort：未注册/失败 → []）
     let resolutionHint = '';
-    try {
-      const { resolutionService } = await import('../knowledge/index.js');
-      const matched = await resolutionService.matchResolutions({ errorMessage: input.message });
-      if (matched.resolutions.length > 0) {
-        resolutionHint = matched.resolutions[0].fix;
-        logger.info('[TriageService] Resolution matched', { incidentType, title: matched.resolutions[0].title });
-        // B13-001: Verify matched resolution (pending→verified→canonical)
-        try { await resolutionService.verifyResolution(matched.resolutions[0].id); } catch { /* non-blocking */ }
-      }
-    } catch { /* best-effort */ }
+    const matched = await triageMatchResolutions({ errorMessage: input.message });
+    if (matched.length > 0) {
+      resolutionHint = matched[0].fix;
+      logger.info('[TriageService] Resolution matched', { incidentType, title: matched[0].title });
+      // B13-001: Verify matched resolution (pending→verified→canonical)
+      await triageVerifyResolution(matched[0].id);
+    }
 
     const actions: Record<string, string[]> = {
       // 系统级（已有）
@@ -432,25 +435,24 @@ class TriageService {
     eventBus.publish('incident.resolved', { incidentId, resolution });
 
     // H4: Record fix strategy to KnowledgeService so KK can extract later
-    knowledgePorts.produce.recordPattern({
+    // （出口缝 accessor 自带 best-effort：未注册 warn 一次 + 丢弃，失败只记日志）
+    triageRecordPattern({
       type: 'fix',
       title: `[Triage Fix] ${resolution.slice(0, 80)}`,
       content: `${resolution}\nIncident: ${incidentId}`,
       tags: ['triage'],
-    }).catch(() => { /* non-blocking */ });
+    });
 
     // B13-002: Triage→Resolution 回写 — 将修复方案写入 Resolution KB
     // M1：layer 写 harness StorageLayer 合法值 'project'，原分层值挪进 tags 保信息
-    try {
-      await knowledgePorts.resolve.createResolution({
-        pattern: resolution.slice(0, 200),
-        errorClass: 'triage_fix',
-        layer: 'project',
-        title: `[Triage] ${resolution.slice(0, 60)}`,
-        fix: resolution,
-        tags: ['triage', 'auto-resolved', 'L3_tool_behavior'],
-      });
-    } catch { /* non-blocking */ }
+    await triageCreateResolution({
+      pattern: resolution.slice(0, 200),
+      errorClass: 'triage_fix',
+      layer: 'project',
+      title: `[Triage] ${resolution.slice(0, 60)}`,
+      fix: resolution,
+      tags: ['triage', 'auto-resolved', 'L3_tool_behavior'],
+    });
 
     logger.info('[TriageService] Incident resolved', { incidentId, resolution });
     return { incidentId, resolved: true, resolution };

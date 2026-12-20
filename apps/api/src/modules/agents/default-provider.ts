@@ -12,7 +12,7 @@
  * （不含 studio —— studio 的 provider 由 StudioRoleSetupModal 引导用户显式选择，
  * 系统身份模型档位是用户决策，不自动打戳）。幂等：provider 非空不动。
  */
-import { type FileStore } from '@dommaker/studio-shared';
+import type { AgentStore } from './persistence.js';
 import { scanAllProviders, scanAllProvidersAsync, type DetectedRuntime } from '../../daemon/cli-scanner.js';
 import { isSystemRole } from '../../core/system-role.js';
 import { logger } from '@dommaker/studio-shared/node';
@@ -55,16 +55,16 @@ function pickFirst(detected: DetectedRuntime[]): string | null {
  * sync 版仅余 CLI 一次性路径。
  */
 export async function backfillProfileProviders(
-  fileStore: FileStore,
+  agentStore: AgentStore,
   scan: () => DetectedRuntime[] | Promise<DetectedRuntime[]> = scanAllProvidersAsync,
 ): Promise<number> {
   const provider = pickFirst(await scan());
   if (!provider) return 0;
-  const all = await fileStore.listProfiles();
+  const all = await agentStore.listProfiles();
   let stamped = 0;
   for (const p of all) {
     if (isSystemRole(p) || p.status !== 'active' || p.provider) continue;
-    await fileStore.updateProfile(p.id, { provider });
+    await agentStore.updateProfile(p.id, { provider });
     stamped++;
     logger.info('[DefaultProvider] Backfilled profile provider', { name: p.name, provider });
   }

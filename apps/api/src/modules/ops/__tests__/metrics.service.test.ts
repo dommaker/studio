@@ -5,9 +5,16 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import type { WorkUnitSnapshot, WorkUnitEvent } from '@dommaker/studio-shared';
 import { aggregateOverview, MetricsService, type OverviewAggregateInput } from '../metrics.service.js';
-import { buildAssigneeProfileResolver } from '../../workunit/assignee-resolver.js';
+import {
+  buildAssigneeProfileResolver,
+  registerWorkUnitReadPorts,
+  resetWorkUnitReadPorts,
+  type WorkUnitEvent,
+  type WorkUnitEventLogReader,
+  type WorkUnitSnapshot,
+} from '../../workunit/index.js';
+import { registerAgentReadPorts } from '../../agents/agent-read-ports.js';
 
 const T = new Date('2026-07-27T12:00:00.000Z').getTime();
 const H = 3600_000;
@@ -386,12 +393,21 @@ describe('aggregateOverview — #456 行动面计数（stuck + failure24h，Need
 describe('MetricsService', () => {
   let dir: string;
   let eventsFile: string;
-  let wuEventsFile: string;
 
   const input = makeInput();
+  const wuEventLogReader: WorkUnitEventLogReader = {
+    sourceId: 'metrics-service-test',
+    withProjectionLock: async fn => fn(),
+    readCommitted: async previous => {
+      const head = { dev: 1, ino: 1, offset: 1 };
+      return previous
+        ? { head, events: [], reset: false }
+        : { head, events: input.wuEvents, reset: false };
+    },
+  };
 
   const fileStoreStub = {
-    getIndex: vi.fn(async () => input.snapshots),
+    listCurrentSnapshots: vi.fn(async () => input.snapshots),
     readJsonl: vi.fn(async (fp: string) => {
       const real = await import('node:fs/promises');
       try {
@@ -416,19 +432,29 @@ describe('MetricsService', () => {
   beforeEach(() => {
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'metrics-service-'));
     eventsFile = path.join(dir, 'studio-events.jsonl');
-    wuEventsFile = path.join(dir, 'wu-events.jsonl');
     fs.writeFileSync(eventsFile, input.events.map(r => JSON.stringify(r)).join('\n') + '\n', 'utf-8');
-    fs.writeFileSync(wuEventsFile, input.wuEvents.map(r => JSON.stringify(r)).join('\n') + '\n', 'utf-8');
     vi.clearAllMocks();
+    registerAgentReadPorts({
+      profile: { get: async () => null, list: fileStoreStub.listProfiles },
+      state: { get: async () => null, list: fileStoreStub.listStates },
+      directoryMaintenance: { sweepEmptyAgentDirs: async () => ({ removed: 0 }) },
+    });
+    registerWorkUnitReadPorts({
+      snapshots: {
+        list: fileStoreStub.listCurrentSnapshots,
+        listCurrent: fileStoreStub.listCurrentSnapshots,
+      },
+    });
   });
 
   afterEach(() => {
+    resetWorkUnitReadPorts();
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
   it('从文件聚合出与纯函数一致的结果', async () => {
     const svc = new MetricsService(fileStoreStub as never);
-    const m = await svc.getOverviewMetrics({ eventsFile, wuEventsFile, now: T });
+    const m = await svc.getOverviewMetrics({ eventsFile, wuEventLogReader, now: T });
     expect(m.source).toBe('events');
     expect(m.tokens.totals.executionTokens).toBe(1700);
     expect(m.humanIntervention.avgPerCompletedWu).toBe(2);
@@ -443,7 +469,7 @@ describe('MetricsService', () => {
       signals: { topicTags: [], manualCount: 0 }, materialIds: [], productIds: [], attempts: 3, lastError: 'disk full',
     }) + '\n');
 
-    const m = await new MetricsService(fileStoreStub as never).getOverviewMetrics({ eventsFile, wuEventsFile, distillDataDir, now: T });
+    const m = await new MetricsService(fileStoreStub as never).getOverviewMetrics({ eventsFile, wuEventLogReader, distillDataDir, now: T });
     expect(m.knowledgePublishing.failed).toBe(1);
     expect(m.knowledgePublishing.items).toEqual([
       expect.objectContaining({ id: 'dr-file', kind: 'distill', state: 'failed', lastError: 'disk full' }),
@@ -452,25 +478,25 @@ describe('MetricsService', () => {
 
   it('60s 缓存：窗口内第二次调用不重新扫文件；invalidateCache 后重扫', async () => {
     const svc = new MetricsService(fileStoreStub as never);
-    const first = await svc.getOverviewMetrics({ eventsFile, wuEventsFile });
-    expect(fileStoreStub.getIndex).toHaveBeenCalledTimes(1);
+    const first = await svc.getOverviewMetrics({ eventsFile, wuEventLogReader });
+    expect(fileStoreStub.listCurrentSnapshots).toHaveBeenCalledTimes(1);
 
-    const second = await svc.getOverviewMetrics({ eventsFile, wuEventsFile });
+    const second = await svc.getOverviewMetrics({ eventsFile, wuEventLogReader });
     expect(second).toBe(first); // 缓存命中返回同一对象
-    expect(fileStoreStub.getIndex).toHaveBeenCalledTimes(1);
+    expect(fileStoreStub.listCurrentSnapshots).toHaveBeenCalledTimes(1);
 
     svc.invalidateCache();
-    await svc.getOverviewMetrics({ eventsFile, wuEventsFile });
-    expect(fileStoreStub.getIndex).toHaveBeenCalledTimes(2);
+    await svc.getOverviewMetrics({ eventsFile, wuEventLogReader });
+    expect(fileStoreStub.listCurrentSnapshots).toHaveBeenCalledTimes(2);
   });
 
   it('PERF-05：投影建立后冷/暖 overview 不再全量读 WU events 与 human messages', async () => {
-    await new MetricsService(fileStoreStub as never).getOverviewMetrics({ eventsFile, wuEventsFile });
+    await new MetricsService(fileStoreStub as never).getOverviewMetrics({ eventsFile, wuEventLogReader });
     vi.clearAllMocks();
 
     const cold = new MetricsService(fileStoreStub as never);
-    await cold.getOverviewMetrics({ eventsFile, wuEventsFile });
-    await cold.getOverviewMetrics({ eventsFile, wuEventsFile });
+    await cold.getOverviewMetrics({ eventsFile, wuEventLogReader });
+    await cold.getOverviewMetrics({ eventsFile, wuEventLogReader });
 
     // #716 新增的小体量蒸馏状态读口；WU events 与 human messages 仍由持久投影直读，不全量回放。
     expect(fileStoreStub.readJsonl).toHaveBeenCalledTimes(1);
@@ -481,38 +507,42 @@ describe('MetricsService', () => {
   it('PERF-05：并发 60s 缓存 miss 合并为一次加载', async () => {
     const svc = new MetricsService(fileStoreStub as never);
     await Promise.all([
-      svc.getOverviewMetrics({ eventsFile, wuEventsFile }),
-      svc.getOverviewMetrics({ eventsFile, wuEventsFile }),
+      svc.getOverviewMetrics({ eventsFile, wuEventLogReader }),
+      svc.getOverviewMetrics({ eventsFile, wuEventLogReader }),
     ]);
-    expect(fileStoreStub.getIndex).toHaveBeenCalledTimes(1);
+    expect(fileStoreStub.listCurrentSnapshots).toHaveBeenCalledTimes(1);
   });
 
   it('不同 windowDays 走不同缓存键', async () => {
     const svc = new MetricsService(fileStoreStub as never);
-    await svc.getOverviewMetrics({ eventsFile, wuEventsFile, windowDays: 7 });
-    await svc.getOverviewMetrics({ eventsFile, wuEventsFile, windowDays: 30 });
-    expect(fileStoreStub.getIndex).toHaveBeenCalledTimes(2);
+    await svc.getOverviewMetrics({ eventsFile, wuEventLogReader, windowDays: 7 });
+    await svc.getOverviewMetrics({ eventsFile, wuEventLogReader, windowDays: 30 });
+    expect(fileStoreStub.listCurrentSnapshots).toHaveBeenCalledTimes(2);
 
-    await svc.getOverviewMetrics({ eventsFile, wuEventsFile, windowDays: 7 });
-    expect(fileStoreStub.getIndex).toHaveBeenCalledTimes(2); // 7d 命中缓存
+    await svc.getOverviewMetrics({ eventsFile, wuEventLogReader, windowDays: 7 });
+    expect(fileStoreStub.listCurrentSnapshots).toHaveBeenCalledTimes(2); // 7d 命中缓存
   });
 
   it('注入 now 时跳过缓存（测试/排障口径）', async () => {
     const svc = new MetricsService(fileStoreStub as never);
-    await svc.getOverviewMetrics({ eventsFile, wuEventsFile, now: T });
-    await svc.getOverviewMetrics({ eventsFile, wuEventsFile, now: T });
-    expect(fileStoreStub.getIndex).toHaveBeenCalledTimes(2);
+    await svc.getOverviewMetrics({ eventsFile, wuEventLogReader, now: T });
+    await svc.getOverviewMetrics({ eventsFile, wuEventLogReader, now: T });
+    expect(fileStoreStub.listCurrentSnapshots).toHaveBeenCalledTimes(2);
   });
 
   it('依赖全失败 → 空数据 insufficient-data，绝不抛出', async () => {
+    const fail = async () => { throw new Error('x'); };
+    registerWorkUnitReadPorts({ snapshots: { list: fail, listCurrent: fail } });
     const svc = new MetricsService({
-      getIndex: vi.fn(async () => { throw new Error('x'); }),
-      readJsonl: vi.fn(async () => { throw new Error('x'); }),
-      queryAllMessages: vi.fn(async () => { throw new Error('x'); }),
-      listStates: vi.fn(async () => { throw new Error('x'); }),
-      listProfiles: vi.fn(async () => { throw new Error('x'); }),
+      readJsonl: vi.fn(fail),
+      queryAllMessages: vi.fn(fail),
+      listStates: vi.fn(fail),
+      listProfiles: vi.fn(fail),
     } as never);
-    const m = await svc.getOverviewMetrics({ eventsFile: path.join(dir, 'none.jsonl'), wuEventsFile: path.join(dir, 'none2.jsonl') });
+    const m = await svc.getOverviewMetrics({
+      eventsFile: path.join(dir, 'none.jsonl'),
+      wuEventLogReader: { sourceId: 'failing', withProjectionLock: async fn => fn(), readCommitted: fail },
+    });
     expect(m.source).toBe('insufficient-data');
     expect(m.taskFlow.byStatus).toEqual({});
   });
@@ -524,7 +554,7 @@ describe('MetricsService', () => {
       { type: 'workunit:execution_step', payload: JSON.stringify({ status: 'failed' }), createdAt: iso(T - 30 * H) },
     ].map(r => JSON.stringify(r)).join('\n') + '\n', 'utf-8');
     const svc = new MetricsService(fileStoreStub as never);
-    const m = await svc.getOverviewMetrics({ eventsFile, wuEventsFile, windowDays: 1, now: T });
+    const m = await svc.getOverviewMetrics({ eventsFile, wuEventLogReader, windowDays: 1, now: T });
     // 读取窗口若未扩到 48h，T-30h 事件进不来 → trend 会是 null
     expect(m.failure24h.rate).toBe(0);
     expect(m.failure24h.trend).toBe('down');

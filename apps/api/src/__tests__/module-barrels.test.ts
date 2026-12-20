@@ -57,7 +57,23 @@ describe('模块 barrel 完整性', () => {
     expect(typeof workunit.postWuSystemMessage).toBe('function');
     const channels = await import('../modules/channels/index.js');
     expect(channels.getChannelMessageService()).toBeTruthy();
+    expect('ChannelMessageStore' in channels).toBe(false);
     const agents = await import('../modules/agents/index.js');
     expect(typeof agents.getSystemExecutor).toBe('function');
+    expect(typeof agents.agentProfileReadPort).toBe('function');
+    // canonical 类型可 type-only 导出，但物理 store/repository/通用写原语不进公共 value 面。
+    expect('AgentStore' in agents).toBe(false);
+    for (const name of [
+      'WorkUnitStore',
+      'WorkUnitMetadataRepository',
+      'appendEvent',
+      'commitSnapshot',
+      'commitRemoval',
+      'upsertSnapshot',
+      'mutateSnapshot',
+      'parseWorkUnitIndexContent',
+    ]) {
+      expect(name in workunit, `workunit barrel 不应导出 ${name}`).toBe(false);
+    }
   });
 });

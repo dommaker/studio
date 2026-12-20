@@ -27,7 +27,9 @@ import path from 'node:path';
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
-import { FileStore, parseWorkUnitIndexContent } from '/root/projects/studio/packages/studio-shared/src/file-store/index.ts';
+import { createFileStoreCore } from '@dommaker/studio-shared/file-io';
+import { ChannelMessageStore } from '../src/modules/channels/persistence.js';
+import { parseWorkUnitIndexContent, WorkUnitStore } from '../src/modules/workunit/persistence.js';
 import { iterateJsonlLinesBackward } from '/root/projects/studio/packages/studio-shared/src/jsonl-tail.ts';
 
 const REAL_DATA = path.join(os.homedir(), '.studio', 'data');
@@ -169,7 +171,9 @@ async function main(): Promise<void> {
     const label = `${scale}x`;
     const root = path.join(benchRoot, label);
     const info = synthesize(root, scale);
-    const store = new FileStore(root);
+    const core = createFileStoreCore(root);
+    const store = new ChannelMessageStore(core, { listArchiveAnchors: async () => [] });
+    const wuStore = new WorkUnitStore(core);
     const bigFile = path.join(root, 'channels', info.largestCid, 'messages.jsonl');
     // getMessageById 目标：取最小频道（非最大频道）的首条消息 id —— 模拟 replyTo 父消息在普通频道
     const smallCid = info.channelIds.find(c => c !== info.largestCid)!;
@@ -223,12 +227,12 @@ async function main(): Promise<void> {
       // F: 对照暖命中
       if (enabled('F')) await time(samples, 'F.getMessageById.inChannel.warm', () => store.getMessageById(smallFirst.id, smallCid));
       // G: WU 点读
-      if (enabled('G')) await time(samples, 'G.getIndex.pointRead', () => store.getIndex({ id: String(wuTemplate.id) }));
+      if (enabled('G')) await time(samples, 'G.getIndex.pointRead', () => wuStore.getIndex({ id: String(wuTemplate.id) }));
       // H: 建 WU 持久化（锁内 appendEvent + 索引 append-only upsert，#524 P1-2 起不再全量重写）
       if (enabled('H')) {
         const wu = { ...wuTemplate, id: randomUUID(), updatedAt: new Date().toISOString() };
         await time(samples, 'H.commitSnapshot', () =>
-          store.commitSnapshot(
+          wuStore.commitSnapshot(
             { type: 'created', wuId: String(wu.id), timestamp: new Date().toISOString(), data: wu as Record<string, unknown> },
             wu as never,
           ));
@@ -277,12 +281,12 @@ async function main(): Promise<void> {
       if (fs.existsSync(path.join(srcWu, 'events.jsonl'))) {
         fs.copyFileSync(path.join(srcWu, 'events.jsonl'), path.join(wuDir, 'events.jsonl'));
       }
-      const store = new FileStore(root);
+      const wuStore = new WorkUnitStore(createFileStoreCore(root));
       const samples: Samples = {};
       for (let r = 0; r < ROUNDS; r++) {
         const wu = { ...template, id: randomUUID(), updatedAt: new Date().toISOString() };
         await time(samples, 'H.commitSnapshot', () =>
-          store.commitSnapshot(
+          wuStore.commitSnapshot(
             { type: 'created', wuId: String(wu.id), timestamp: new Date().toISOString(), data: wu as Record<string, unknown> },
             wu as never,
           ));

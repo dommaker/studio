@@ -14,12 +14,14 @@ export const libraryRoutes = Router();
 
 /**
  * GET /api/v1/library
- * 聚合列表：?project=<projectId> 收窄单项目，?search= 匹配 title/正文
+ * 聚合列表：?project=<projectId> 收窄单项目，?search= 匹配 title/正文；
+ * legacy-sdd 默认排除，?includeArchived=true 显式加入。
  */
 libraryRoutes.get('/', defineRoute({ query: listLibraryDocsQuerySchema, response: libraryListResponseSchema }, async (_req, _res, { query }) => {
   return listLibraryDocs({
     projectId: query.project,
     search: query.search,
+    includeArchived: query.includeArchived,
   });
 }));
 

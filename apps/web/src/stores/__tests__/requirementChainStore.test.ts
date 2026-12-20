@@ -14,7 +14,7 @@ vi.mock('../../api/requirements', () => ({
 import { useRequirementChainStore, REQUIREMENT_CHAIN_TTL_MS, REQUIREMENT_CHAIN_CACHE_STATS } from '../requirementChainStore';
 import type { RequirementChain } from '../../api/requirements';
 
-function chainFixture(reqId: string, workunits: Array<{ id: string; status: string; assigneeId?: string | null; title?: string; metadata?: string | null }>): RequirementChain {
+function chainFixture(reqId: string, workunits: Array<{ id: string; status: string; assigneeId?: string | null; title?: string; task?: { ac?: string[]; blockedBy?: string[] }; approval?: RequirementChain['workunits'][number]['approval'] }>): RequirementChain {
   return {
     requirement: {
       id: reqId, seq: 1, title: `需求${reqId}`, status: 'in-progress',
@@ -22,7 +22,9 @@ function chainFixture(reqId: string, workunits: Array<{ id: string; status: stri
     },
     workunits: workunits.map(w => ({
       id: w.id, title: w.title ?? `任务${w.id}`, status: w.status,
-      assigneeId: w.assigneeId ?? null, metadata: w.metadata ?? null,
+      assigneeId: w.assigneeId ?? null, metadata: null,
+      ...(w.task !== undefined ? { task: w.task } : {}),
+      ...(w.approval !== undefined ? { approval: w.approval } : {}),
     })),
   };
 }
@@ -118,16 +120,16 @@ describe('requirementChainStore — status_changed 本地推导（#412 验收：
 
     useRequirementChainStore.getState().applyWorkunitStatusChanged({
       id: 'wu-1', reqId: 'REQ-1', status: 'done', scope: '新的范围文本', assigneeId: null,
-      metadata: JSON.stringify({ title: '新标题' }),
+      task: { title: '新标题', pmoId: null, fogId: null },
       claimedAt: '2026-08-01T01:00:00Z', completedAt: '2026-08-01T02:00:00Z',
-    });
+    } as unknown as import('../../api/workunit').WorkUnit);
 
     const s = useRequirementChainStore.getState();
     const wus = s.chains['REQ-1']!.workunits;
     expect(mockGetChain).toHaveBeenCalledTimes(1); // 未重拉
     expect(wus.map(w => w.id)).toEqual(['wu-1', 'wu-2']); // 顺序不变
     expect(wus[0]).toMatchObject({ id: 'wu-1', status: 'done', assigneeId: null, completedAt: '2026-08-01T02:00:00Z' });
-    expect(wus[0].title).toBe('新标题'); // metadata.title 优先（对齐服务端 extractWorkUnitTitle）
+    expect(wus[0].title).toBe('新标题'); // task.title 优先（typed 读模型，对齐服务端 extractWorkUnitTitle）
     expect(wus[1].status).toBe('done'); // 其他 WU 不动
   });
 

@@ -27,6 +27,10 @@ import {
   workUnitResponseSchema,
   workUnitListResponseSchema,
   lastDoneResponseSchema,
+  mergeIntentSchema,
+  mergeReceiptSchema,
+  taskSpecSchema,
+  inspectionOpportunitySchema,
 } from '../workunit.js';
 import * as contractIndex from '../index.js';
 
@@ -43,7 +47,6 @@ const wuRow = {
   timeoutAt: null,
   channelId: 'ch-1',
   projectPath: null,
-  workspaceId: null,
   reqId: null,
   assigneeRoleId: null,
   metadata: null,
@@ -57,8 +60,123 @@ describe('workUnitSchema', () => {
   it('接受后端 wire 形状（含可选项缺失/claimable 列表标记）', () => {
     expect(workUnitSchema.parse(wuRow)).toEqual(wuRow);
     expect(workUnitSchema.parse({ ...wuRow, claimable: true }).claimable).toBe(true);
-    const { workspaceId: _w, reqId: _r, assigneeRoleId: _a, ...sparse } = wuRow;
+    const { reqId: _r, assigneeRoleId: _a, ...sparse } = wuRow;
     expect(workUnitSchema.safeParse(sparse).success).toBe(true);
+  });
+
+  it('M1 additive 读模型与原始 metadata 可同时通过 wire 契约', () => {
+    const readModels = {
+      task: { title: '公开标题' },
+      waiting: {
+        waitingForInput: true,
+        waitingQuestion: '选择哪个方案？',
+        waitingReason: 'plan-ruling',
+        planRulings: [{ question: '存储选型？', suggestion: '文件存储' }],
+      },
+      execution: {
+        current: null,
+        assignments: [],
+        stepCount: 2,
+        progressLog: [{ step: 2, action: 'progress', summary: '执行中', at: '2026-09-01T00:00:00.000Z' }],
+        hasWorktree: true,
+        totals: { tokenCount: 0, transcriptCount: 0, progressCount: 1, evidenceCount: 0 },
+      },
+    };
+    const parsed = workUnitSchema.parse({ ...wuRow, metadata: '{"legacy":true}', ...readModels });
+
+    expect(parsed).toMatchObject(readModels);
+    expect(parsed.metadata).toBe('{"legacy":true}');
+    expect(workUnitSchema.safeParse({
+      ...wuRow,
+      execution: { ...readModels.execution, hasWorktree: '/private/path' },
+    }).success).toBe(false);
+  });
+
+  it('M2-B1 additive 读模型：task 依赖/归因、approval、delivery、analysis、execution.staleSleeping 过 wire 契约', () => {
+    const readModels = {
+      task: {
+        title: '公开标题',
+        ac: ['单测通过'],
+        blockedBy: ['wu-0'],
+        pmoId: 'PMO-1',
+        fogId: 'fog-1',
+      },
+      approval: {
+        attestations: {
+          l1: { verdict: 'approved', by: 'dev', at: '2026-09-01T00:00:00.000Z', kind: 'verify' },
+          l2: {
+            verdict: 'approved', by: 'reviewer', at: '2026-09-01T01:00:00.000Z',
+            kind: 'agent-review', selfReview: true, summary: '通过',
+          },
+        },
+        selfReview: true,
+      },
+      delivery: {
+        mergeIntent: {
+          id: 'merge-1', state: 'queued', requestedAt: '2026-09-01T00:00:00.000Z',
+          sourceBranch: 'task/wu-1', targetBranch: 'main',
+        },
+        mergeReceipt: {
+          id: 'receipt-1', merged: true, mergedAt: '2026-09-01T02:00:00.000Z',
+          mergeCommit: 'abc123', sourceCommit: 'def456', targetBranch: 'main',
+          verification: { status: 'passed', ran: ['pnpm test'] },
+        },
+      },
+      analysis: {
+        opportunities: [{ id: 'opp-1', problem: '重复代码', suggestion: '抽取函数', status: 'pending' }],
+        analysisTasks: ['实现存储层'],
+        analysisTaskDetails: [{ title: '实现存储层', ac: ['单测通过'], blockedBy: [] }],
+        analysisFog: ['存储选型用哪个？'],
+        analysisDestination: '三仓特性联动上线',
+        specTasks: [{ title: '物化任务', ac: ['验收'], blockedBy: ['wu-9'], leg: '/repo/api' }],
+        decisionSuggestion: '选型用 SQLite',
+      },
+      execution: {
+        current: null,
+        assignments: [],
+        stepCount: 0,
+        progressLog: [],
+        hasWorktree: false,
+        staleSleeping: true,
+        totals: { tokenCount: 0, transcriptCount: 0, progressCount: 0, evidenceCount: 0 },
+      },
+    };
+    const parsed = workUnitSchema.parse({ ...wuRow, metadata: '{"legacy":true}', ...readModels });
+
+    expect(parsed).toMatchObject(readModels);
+    expect(parsed.metadata).toBe('{"legacy":true}');
+    // 拒绝面：枚举非法 / 形状漂移 / staleSleeping 非布尔
+    expect(workUnitSchema.safeParse({
+      ...wuRow,
+      analysis: { opportunities: [{ id: 'o', problem: 'p', suggestion: 's', status: 'bogus' }] },
+    }).success).toBe(false);
+    expect(workUnitSchema.safeParse({
+      ...wuRow,
+      delivery: { mergeIntent: { id: 'm', state: 'bogus', requestedAt: 't', sourceBranch: 'a', targetBranch: 'b' } },
+    }).success).toBe(false);
+    expect(workUnitSchema.safeParse({
+      ...wuRow,
+      delivery: { mergeReceipt: { id: 'r', merged: true, targetBranch: 'main', verification: { status: 'maybe', ran: [] } } },
+    }).success).toBe(false);
+    expect(mergeReceiptSchema.parse({
+      id: 'r', merged: true, mergeCommit: 'abc', targetBranch: 'main',
+      verification: { status: 'unavailable', ran: ['test'], missing: ['lint'], unavailable: ['typecheck'], reason: 'bwrap missing' },
+    }).verification).toEqual({ status: 'unavailable', ran: ['test'], missing: ['lint'], unavailable: ['typecheck'], reason: 'bwrap missing' });
+    expect(workUnitSchema.safeParse({ ...wuRow, task: { title: 't', ac: 'not-array' } }).success).toBe(false);
+    expect(workUnitSchema.safeParse({
+      ...wuRow,
+      execution: { ...readModels.execution, staleSleeping: 'yes' },
+    }).success).toBe(false);
+    expect(workUnitSchema.safeParse({
+      ...wuRow,
+      approval: { attestations: { l1: { verdict: 'maybe', by: 'x', at: 't', kind: 'verify' } } },
+    }).success).toBe(false);
+  });
+
+  it('legacy workspaceId 不进入实体或创建/更新输入的公开解析结果', () => {
+    expect(workUnitSchema.parse({ ...wuRow, workspaceId: 'ws-legacy' })).not.toHaveProperty('workspaceId');
+    expect(createWorkUnitBodySchema.parse({ scope: 'x', workspaceId: 'ws-legacy' })).not.toHaveProperty('workspaceId');
+    expect(updateWorkUnitBodySchema.parse({ workspaceId: 'ws-legacy' })).not.toHaveProperty('workspaceId');
   });
 
   it('缺必填字段/类型错误 → 拒绝', () => {
@@ -223,5 +341,12 @@ describe('index 出口', () => {
     expect(contractIndex.workUnitSchema).toBe(workUnitSchema);
     expect(contractIndex.createWorkUnitBodySchema).toBe(createWorkUnitBodySchema);
     expect(contractIndex.reviewConfirmPayloadSchema).toBe(reviewConfirmPayloadSchema);
+  });
+
+  it('投影层 sanitize 复用的最窄子 schema 经 index 出口（服务端 workunit-crud safeParse 正本）', () => {
+    expect(contractIndex.inspectionOpportunitySchema).toBe(inspectionOpportunitySchema);
+    expect(contractIndex.mergeIntentSchema).toBe(mergeIntentSchema);
+    expect(contractIndex.mergeReceiptSchema).toBe(mergeReceiptSchema);
+    expect(contractIndex.taskSpecSchema).toBe(taskSpecSchema);
   });
 });

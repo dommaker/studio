@@ -22,10 +22,6 @@ import { workunitTools } from './workunit.tools.js';
 import { channelTools } from './channel.tools.js';
 import { requirementTools } from './requirement.tools.js';
 
-// ─── 类型（向后兼容） ───
-
-export type MCPTool = RegisteredTool;
-
 // ─── 注册所有 tools ───
 
 const allTools: RegisteredTool[] = [
@@ -56,7 +52,7 @@ const allTools: RegisteredTool[] = [
 // FL-026: Register all tools into the registry on module load
 // G2: assign risk levels based on operation type
 for (const tool of allTools) {
-  if (/^(create|store|extract|settle|spawn|approve|send|end|assign|update)/.test(tool.name)) {
+  if (/^(create|store|extract|settle|spawn|approve|send|end|assign|update|request)/.test(tool.name)) {
     tool.riskLevel = 'medium';
   } else if (/^delete|^drop|^truncate/.test(tool.name)) {
     tool.riskLevel = 'high';

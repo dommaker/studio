@@ -30,6 +30,14 @@ vi.mock('@dommaker/studio-shared', async (importOriginal) => {
   };
 });
 
+vi.mock('../../../core/store.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../../../core/store.js')>(),
+  getWorkUnitStore: () => ({
+    getIndex: mockGetIndex,
+    querySummaries: async () => ({ items: await mockGetIndex(), total: 1 }),
+  }),
+}));
+
 import { workunitOpenRoutes, workunitWriteRoutes } from '../workunit.routes.js';
 import { requireAuth, requireNotGuest } from '../../../middleware/auth.js';
 
@@ -45,7 +53,6 @@ const wu = (id: string, status: string, metadata: Record<string, unknown> | null
   timeoutAt: null,
   channelId: 'ch-1',
   projectPath: null,
-  workspaceId: null,
   reqId: null,
   metadata: metadata ? JSON.stringify(metadata) : null,
   createdAt: new Date(),
