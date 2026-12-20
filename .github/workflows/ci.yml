@@ -67,6 +67,10 @@ jobs:
         run: sudo npm install -g --prefix /opt/pnpm-global pnpm@11.19.0
       - name: Test (root; verification sandbox requires uid 0)
         run: sudo --preserve-env=HOME,SKIP_E2E_SERVER,CI,GITHUB_TOKEN env "PATH=/opt/pnpm-global/bin:$PATH" pnpm test
+      # root 测试步留下的 root 属主文件（.harness/logs/traces.log 实测 EACCES 挡 harness check）
+      # 清掉让其以 runner 身份重建；其余步骤只读不受影响。
+      - name: Reset root-owned harness logs after root test run
+        run: sudo rm -rf .harness/logs
       # 「知识入口」行与目录结构表随 gitignored 目录的存在性变化（.harness/knowledge 知识入口行、
       # dist-npm/node-compile-cache 两行目录表——diff 实测）；干净 checkout 缺失会让 sync-docs
       # 再生成时删行 → --gate 漂移假红。按生产形态建空目录对齐。
