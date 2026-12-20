@@ -5,7 +5,9 @@ checkpoints:
       - id: build-command
         type: command_success
         config:
-          command: npm run build
+          # 串行构建：pnpm -r 并行构建全包的峰值内存触 earlyoom（连杀实测）；
+          # 同套构建同判定口径，仅更慢（2026-12-20 治理人闸）。
+          command: pnpm -r --workspace-concurrency=1 build
         message: 构建命令必须成功执行
   - id: test-pass
     name: 测试通过
