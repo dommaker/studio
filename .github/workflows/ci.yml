@@ -67,24 +67,18 @@ jobs:
         run: sudo npm install -g --prefix /opt/pnpm-global pnpm@11.19.0
       - name: Test (root; verification sandbox requires uid 0)
         run: sudo --preserve-env=HOME,SKIP_E2E_SERVER,CI,GITHUB_TOKEN env "PATH=/opt/pnpm-global/bin:$PATH" pnpm test
-      # 「知识入口」行随 .harness/knowledge 目录存在性变化；目录 gitignored，干净 checkout
-      # 缺失会让 sync-docs 再生成时删行 → --gate 漂移假红。按生产形态建空目录对齐。
-      - name: Ensure knowledge dir for sync-docs determinism
-        run: mkdir -p .harness/knowledge
+      # 「知识入口」行与目录结构表随 gitignored 目录的存在性变化（.harness/knowledge 知识入口行、
+      # dist-npm/node-compile-cache 两行目录表——diff 实测）；干净 checkout 缺失会让 sync-docs
+      # 再生成时删行 → --gate 漂移假红。按生产形态建空目录对齐。
+      - name: Ensure env-dependent dirs for sync-docs determinism
+        run: mkdir -p .harness/knowledge dist-npm node-compile-cache
       # 顺序约束：本步骤必须在 pnpm test 之后串行执行（不可提前或并行）。
       # 历史原因：旧版 sync-docs 在 AGENTS.md 写入知识库条数（harness ≤0.16.5），测试写知识库导致计数抖动误报；
       # 0.16.6 起条数已移除、测试也已隔离，但保留串行作为防御（2026-07-27 治理共识，见 docs/plans/2026-07-27-agents-md-skill-governance.md）。
       # 步骤内顺序：sync-docs 必须在 check 之前——≥0.16.8 的 sync-docs 会主动剔除 CAPABILITIES.md 幽灵条目（含 basename 碰撞），
       # 先 sync 自愈再 check，最后 --check 验证收敛；check 若跑在 sync 前，幽灵会先撞 check，自愈永远轮不到（2026-08-08）。
-      - name: 'Governance debug — dump drift diff'
-        run: |
-          pnpm exec harness sync-docs --agents || true
-          git --no-pager diff AGENTS.md | head -120
-          echo "== top-level =="
-          ls -a | head -50
-          echo "== status =="
-          git --no-pager status --short | head -40
-          exit 1
+      - name: Governance
+        run: pnpm exec harness sync-docs --gate --agents && pnpm exec harness check && pnpm exec harness sync-docs --check --agents
       # required_dirs 漂移门（#694）：清单由 scripts/gen-required-dirs.mjs 自动发现生成，
       # 新增模块/包未重跑生成器即红。
       - name: Gate on stale required_dirs
