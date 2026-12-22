@@ -42,6 +42,15 @@ export async function bootstrap(): Promise<void> {
   // Phase 5 SCC 第一刀：装配期注入跨模块 sink（auth 审计 → audit-logs），须在路由流量前完成
   registerModuleSinks();
   const standby = process.env.STUDIO_AGENT_LOOP_ENABLED === 'false';
+  // 默认频道与 admin 依赖 channel 配置端口；必须在 registerModuleSinks() 之后初始化。
+  if (!standby) {
+    try {
+      const { createOpsService } = await import('../modules/ops/index.js');
+      await createOpsService(Number(getPort())).ensureDefaults();
+    } catch (e) {
+      logger.warn('Defaults init failed (non-blocking)', { error: String(e) });
+    }
+  }
   try {
     try {
       await runDataMigrations();

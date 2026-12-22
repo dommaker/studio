@@ -77,7 +77,7 @@ describe('result-bookkeeping: stepCount / consecutiveStuck 推导', () => {
     expect(out.stepCount).toBe(1);
   });
 
-  it('非 progress action → consecutiveStuck +1（缺省视为 0）', () => {
+  it('非 progress/complete action → consecutiveStuck +1（缺省视为 0）', () => {
     const out = prepareRecordBookkeeping(makeInput({
       action: 'failed',
       result: makeResult({ action: 'failed', summary: 'boom' }),
@@ -85,10 +85,20 @@ describe('result-bookkeeping: stepCount / consecutiveStuck 推导', () => {
     }));
     expect(out.consecutiveStuck).toBe(3);
     const fresh = prepareRecordBookkeeping(makeInput({
-      action: 'complete',
-      result: makeResult({ action: 'complete' }),
+      action: 'failed',
+      result: makeResult({ action: 'failed', summary: 'boom' }),
     }));
     expect(fresh.consecutiveStuck).toBe(1);
+  });
+
+  it('complete 成功收口清零旧 stuck 计数，不被连续 3 步守卫截成 blocked', () => {
+    const out = prepareRecordBookkeeping(makeInput({
+      action: 'complete',
+      result: makeResult({ action: 'complete', summary: 'done' }),
+      metadata: { stepCount: 3, consecutiveStuck: 3, blockReason: 'stuck: 连续 3 步无进展' },
+    }));
+    expect(out.consecutiveStuck).toBe(0);
+    expect(out.blockReasonUpdates.blockReason).toBeUndefined();
   });
 });
 

@@ -126,10 +126,7 @@ export async function studioUp(configPath?: string) {
       process.exit(1);
     }
 
-    // FileStore auto-creates directories on first write (Spec 4 Phase 4)
-
-    const defaults = await ops.ensureDefaults();
-    console.log(`Defaults: ${defaults.channels} channels, admin ${defaults.admin ? 'exists' : 'created'}`);
+    // 模式与默认频道/ admin 在 bootstrap 的 registerModuleSinks() 之后初始化。
   } catch (err: any) {
     console.error('Pre-flight failed:', err.message?.slice(0, 200));
   }

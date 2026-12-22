@@ -10,6 +10,7 @@
 import { randomUUID } from 'crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import yaml from 'js-yaml';
 import { eventBus, FileStore } from '@dommaker/studio-shared';
 import { parseChannels } from '../../core/persistence/string-array-codec.js';
@@ -73,9 +74,29 @@ export interface RolePreset {
   constraints?: Record<string, unknown>;
 }
 
-/** .agents/roles 目录（默认 <cwd>/.agents/roles；STUDIO_ROLES_DIR 可覆盖——测试注入用） */
+/**
+ * .agents/roles 目录。
+ * 优先级：STUDIO_ROLES_DIR（测试/显式覆盖）→ 当前项目 .agents/roles →
+ * npm 包自带的 roles/ → 从模块位置向上找 monorepo 的 .agents/roles。
+ */
 function resolveRolesDir(): string {
-  return process.env.STUDIO_ROLES_DIR || path.join(process.cwd(), '.agents', 'roles');
+  if (process.env.STUDIO_ROLES_DIR) return process.env.STUDIO_ROLES_DIR;
+  const cwdRoles = path.join(process.cwd(), '.agents', 'roles');
+  if (fs.existsSync(cwdRoles)) return cwdRoles;
+
+  const moduleDir = path.dirname(fileURLToPath(import.meta.url));
+  const bundledRoles = path.resolve(moduleDir, '..', 'roles');
+  if (fs.existsSync(bundledRoles)) return bundledRoles;
+
+  let dir = moduleDir;
+  for (let i = 0; i < 8; i++) {
+    const candidate = path.join(dir, '.agents', 'roles');
+    if (fs.existsSync(candidate)) return candidate;
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return cwdRoles;
 }
 
 /**

@@ -73,7 +73,7 @@
     "web-vitals": "^6.2.3"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
   "packageManager": "pnpm@11.19.0",
   "dependencies": {

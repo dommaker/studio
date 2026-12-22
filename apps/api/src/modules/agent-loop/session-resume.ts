@@ -30,6 +30,11 @@ export function claudeSessionFileExists(sessionId: string, cwd: string, projects
   return fs.existsSync(path.join(projectsDir ?? defaultClaudeProjectsDir(), claudeCwdSlug(cwd), `${sessionId}.jsonl`));
 }
 
+/** 沙箱 CLI 的 HOME 指向 <worktree>/.daemon/home，会话文件也落在那里（不是服务进程的 HOME）。 */
+export function sandboxClaudeProjectsDir(worktree: string): string {
+  return path.join(worktree, '.daemon', 'home', '.claude', 'projects');
+}
+
 /**
  * 续用判定：只信档案候选号（claude = metadata.sessionId；非 claude = metadata.cliSessionId，
  * 由调用方选取传入）。
@@ -42,7 +47,8 @@ export function shouldResumeSession(provider: string, sessionId: string | undefi
   if (!sessionId) return false;
   if (provider !== 'claude') return true;
   if (!cwd) return true;
-  return claudeSessionFileExists(sessionId, cwd);
+  return claudeSessionFileExists(sessionId, cwd)
+    || claudeSessionFileExists(sessionId, cwd, sandboxClaudeProjectsDir(cwd));
 }
 
 /** 续用失败错误识别（降级触发条件）：「会话不存在」类。

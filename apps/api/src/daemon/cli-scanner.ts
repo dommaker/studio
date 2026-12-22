@@ -7,6 +7,8 @@
  */
 
 import { execFile, execFileSync, execSync } from 'child_process';
+import fs from 'node:fs';
+import path from 'node:path';
 import { promisify } from 'node:util';
 import { listScanProviders, resolveProviderDefinition, warmCapabilityProbe, warmCapabilityProbeAsync, getProviderModels, getProviderModelsAsync, type ProviderId } from '@dommaker/studio-shared/node';
 
@@ -17,6 +19,139 @@ const execFileAsync = (file: string, args: string[], options: object): Promise<{
 /** Known agent CLI providers (from the provider registry, built-ins + user config) */
 export const KNOWN_PROVIDERS: readonly string[] = listScanProviders();
 export type ProviderName = ProviderId;
+
+/**
+ * 按平台选探测来源：POSIX 先查当前 PATH，再查登录 shell 的 PATH；
+ * Windows 先查当前 PATH，再查用户/系统环境 PATH。未列入支持的平台不猜目录。
+ */
+export function isSupportedCliPlatform(platform: NodeJS.Platform = process.platform): boolean {
+  return platform === 'darwin' || platform === 'linux' || platform === 'win32';
+}
+
+/** 在给定 PATH 中按平台规则找可执行文件候选（不执行它，版本探测随后验证）。 */
+export function findBinaryOnPath(
+  binary: string,
+  pathEnv: string | undefined,
+  platform: NodeJS.Platform = process.platform,
+): string | null {
+  if (!pathEnv) return null;
+  const delimiter = platform === 'win32' ? ';' : ':';
+  const extensions = platform === 'win32'
+    ? (process.env.PATHEXT || '.EXE;.CMD;.BAT;.COM').split(';').filter(Boolean)
+    : [''];
+  for (const rawDir of pathEnv.split(delimiter)) {
+    const dir = rawDir.trim().replace(/^"|"$/g, '');
+    if (!dir) continue;
+    for (const ext of extensions) {
+      const candidate = path.join(dir, `${binary}${ext}`);
+      try {
+        if (fs.statSync(candidate).isFile()) return candidate;
+      } catch { /* 不在这个目录 */ }
+    }
+  }
+  return null;
+}
+
+const LOGIN_PATH_MARKER = '__STUDIO_LOGIN_PATH__';
+const LOGIN_PATH_SCRIPT = `printf '${LOGIN_PATH_MARKER}%s' "$PATH"`;
+
+function loginShellCandidates(platform: NodeJS.Platform): string[] {
+  if (platform !== 'darwin' && platform !== 'linux') return [];
+  const defaults = platform === 'darwin' ? ['/bin/zsh'] : ['/bin/bash', '/bin/sh'];
+  return [...new Set([...(process.env.SHELL ? [process.env.SHELL] : []), ...defaults])];
+}
+
+function parseLoginPath(output: string): string | null {
+  const index = output.lastIndexOf(LOGIN_PATH_MARKER);
+  if (index < 0) return null;
+  const value = output.slice(index + LOGIN_PATH_MARKER.length).split(/\r?\n/, 1)[0].trim();
+  return value || null;
+}
+
+/** POSIX：从登录 shell 取 PATH（读取用户环境，不在启动进程的 PATH 里猜目录）。 */
+export function readLoginShellPathSync(platform: NodeJS.Platform = process.platform): string | null {
+  for (const shell of loginShellCandidates(platform)) {
+    try {
+      const out = execFileSync(shell, ['-ilc', LOGIN_PATH_SCRIPT], {
+        encoding: 'utf-8', stdio: 'pipe', timeout: 5_000,
+      });
+      const value = parseLoginPath(String(out));
+      if (value) return value;
+    } catch { /* 换下一个 shell；没有 PATH 不阻断扫描 */ }
+  }
+  return null;
+}
+
+async function readLoginShellPathAsync(platform: NodeJS.Platform = process.platform): Promise<string | null> {
+  for (const shell of loginShellCandidates(platform)) {
+    try {
+      const { stdout } = await execFileAsync(shell, ['-ilc', LOGIN_PATH_SCRIPT], {
+        encoding: 'utf-8', timeout: 5_000,
+      });
+      const value = parseLoginPath(String(stdout));
+      if (value) return value;
+    } catch { /* 换下一个 shell */ }
+  }
+  return null;
+}
+
+/** Windows：读取用户/系统环境里的 PATH（从注册表读取的值可能比启动进程 PATH 更全）。 */
+function readWindowsEnvPathSync(): string | null {
+  try {
+    const out = execFileSync('powershell.exe', [
+      '-NoProfile', '-NonInteractive', '-Command',
+      "[Console]::Out.Write([Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User'))",
+    ], { encoding: 'utf-8', stdio: 'pipe', timeout: 10_000 });
+    return String(out).trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+async function readWindowsEnvPathAsync(): Promise<string | null> {
+  try {
+    const { stdout } = await execFileAsync('powershell.exe', [
+      '-NoProfile', '-NonInteractive', '-Command',
+      "[Console]::Out.Write([Environment]::GetEnvironmentVariable('Path','Machine') + ';' + [Environment]::GetEnvironmentVariable('Path','User'))",
+    ], { encoding: 'utf-8', timeout: 10_000 });
+    return String(stdout).trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+function findCliSync(binary: string): string | null {
+  if (!isSupportedCliPlatform()) return null;
+  if (process.platform === 'win32') {
+    const fromPath = findBinaryOnPath(binary, process.env.PATH ?? process.env.Path, 'win32');
+    if (fromPath) return fromPath;
+    const envPath = readWindowsEnvPathSync();
+    return envPath ? findBinaryOnPath(binary, envPath, 'win32') : null;
+  }
+  try {
+    const cliPath = execFileSync('which', [binary], { encoding: 'utf-8', stdio: 'pipe' }).trim();
+    if (cliPath) return cliPath;
+  } catch { /* 当前 PATH 没找到，继续查登录 shell PATH */ }
+  const loginPath = readLoginShellPathSync(process.platform);
+  return loginPath ? findBinaryOnPath(binary, loginPath, process.platform) : null;
+}
+
+async function findCliAsync(binary: string): Promise<string | null> {
+  if (!isSupportedCliPlatform()) return null;
+  if (process.platform === 'win32') {
+    const fromPath = findBinaryOnPath(binary, process.env.PATH ?? process.env.Path, 'win32');
+    if (fromPath) return fromPath;
+    const envPath = await readWindowsEnvPathAsync();
+    return envPath ? findBinaryOnPath(binary, envPath, 'win32') : null;
+  }
+  try {
+    const { stdout: whichOut } = await execFileAsync('which', [binary], { encoding: 'utf-8' });
+    const cliPath = whichOut.trim();
+    if (cliPath) return cliPath;
+  } catch { /* 当前 PATH 没找到 */ }
+  const loginPath = await readLoginShellPathAsync(process.platform);
+  return loginPath ? findBinaryOnPath(binary, loginPath, process.platform) : null;
+}
 
 export interface DetectedRuntime {
   provider: ProviderName;
@@ -87,13 +222,14 @@ export function detectProvider(name: ProviderName): DetectedRuntime | null {
   const def = resolveProviderDefinition(name);
   for (const binary of def.binaries) {
     try {
-      // execFileSync 数组参数不经 shell（2026-08-25 安全收口）
-      const cliPath = execFileSync('which', [binary], { encoding: 'utf-8', stdio: 'pipe' }).trim();
+      // execFileSync 数组参数不经 shell（2026-08-25 安全收口）；
+      // 找不到二进制时按平台查登录 shell / Windows 用户环境 PATH。
+      const cliPath = findCliSync(binary);
       if (!cliPath) continue;
 
       let version = 'unknown';
       try {
-        version = execFileSync(binary, def.versionArgs, {
+        version = execFileSync(cliPath, def.versionArgs, {
           encoding: 'utf-8',
           stdio: 'pipe',
           timeout: 5_000,
@@ -101,7 +237,7 @@ export function detectProvider(name: ProviderName): DetectedRuntime | null {
       } catch {
         // version command may not be supported; try -v
         try {
-          version = execFileSync(binary, ['-v'], {
+          version = execFileSync(cliPath, ['-v'], {
             encoding: 'utf-8',
             stdio: 'pipe',
             timeout: 5_000,
@@ -151,6 +287,7 @@ export function scanAllProviders(): DetectedRuntime[] {
     const detected = detectProvider(name);
     if (detected) results.push(detected);
   }
+  exposeDetectedCliPaths(results);
   return results;
 }
 
@@ -200,13 +337,12 @@ export async function detectProviderAsync(name: ProviderName): Promise<DetectedR
   const def = resolveProviderDefinition(name);
   for (const binary of def.binaries) {
     try {
-      const { stdout: whichOut } = await execFileAsync('which', [binary], { encoding: 'utf-8' });
-      const cliPath = whichOut.trim();
+      const cliPath = await findCliAsync(binary);
       if (!cliPath) continue;
 
       let version = 'unknown';
       try {
-        const { stdout } = await execFileAsync(binary, def.versionArgs, {
+        const { stdout } = await execFileAsync(cliPath, def.versionArgs, {
           encoding: 'utf-8',
           timeout: 5_000,
         });
@@ -214,7 +350,7 @@ export async function detectProviderAsync(name: ProviderName): Promise<DetectedR
       } catch {
         // version command may not be supported; try -v
         try {
-          const { stdout } = await execFileAsync(binary, ['-v'], {
+          const { stdout } = await execFileAsync(cliPath, ['-v'], {
             encoding: 'utf-8',
             timeout: 5_000,
           });
@@ -257,7 +393,22 @@ export async function detectProviderAsync(name: ProviderName): Promise<DetectedR
  */
 export async function scanAllProvidersAsync(): Promise<DetectedRuntime[]> {
   const detected = await Promise.all(KNOWN_PROVIDERS.map(name => detectProviderAsync(name)));
-  return detected.filter((d): d is DetectedRuntime => d !== null);
+  const results = detected.filter((d): d is DetectedRuntime => d !== null);
+  exposeDetectedCliPaths(results);
+  return results;
+}
+
+/**
+ * CLI 可能只出现在登录 shell / Windows 用户 PATH 里（见上方探测链），而健康探测、
+ * AgentLoop 拉起的 CLI 子进程继承的是启动进程的 PATH。把扫描到的可执行文件目录
+ * 前补到 process.env.PATH，避免“扫描看得到、执行时找不到”。
+ */
+export function exposeDetectedCliPaths(providers: readonly DetectedRuntime[]): void {
+  const dirs = [...new Set(providers.map(p => path.dirname(p.path)))];
+  const current = process.env.PATH ?? '';
+  const existing = new Set(current.split(path.delimiter).filter(Boolean));
+  const missing = dirs.filter(dir => !existing.has(dir));
+  if (missing.length > 0) process.env.PATH = [missing.join(path.delimiter), current].filter(Boolean).join(path.delimiter);
 }
 
 /**

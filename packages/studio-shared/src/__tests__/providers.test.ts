@@ -127,9 +127,9 @@ describe('health probe resolution', () => {
 });
 
 describe('spawn-args templates', () => {
-  test('claude defaults are byte-identical to the pre-F4 adapter', () => {
+  test('claude 默认带显式权限模式（-p 不再读取 project/local settings 的 defaultMode）', () => {
     const { args, promptViaStdin } = buildArgsFromTemplate(BUILTIN_PROVIDERS.claude, {});
-    expect(args).toEqual(['--print', '--output-format', 'stream-json', '--verbose']);
+    expect(args).toEqual(['--print', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'bypassPermissions']);
     expect(promptViaStdin).toBe(true);
   });
 
@@ -141,7 +141,7 @@ describe('spawn-args templates', () => {
       extraArgs: ['--allowedTools', 'Read'],
     });
     expect(args).toEqual([
-      '--print', '--output-format', 'json', '--verbose',
+      '--print', '--output-format', 'json', '--verbose', '--permission-mode', 'bypassPermissions',
       '--session-id', 'abc-123',
       '--max-turns', '10',
       '--allowedTools', 'Read',

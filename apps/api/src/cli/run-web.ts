@@ -40,6 +40,10 @@ export function findMonorepoRoot(from: string): string | null {
 }
 
 export async function studioRunWeb(rawArgs: string[]): Promise<void> {
+  if (rawArgs.includes('--help') || rawArgs.includes('-h')) {
+    console.log('Usage: studio run web [--port <n>]');
+    return;
+  }
   const { port: flagPort } = parsePortFlag(rawArgs);
 
   // 1. 数据目录 + 密钥自举（必须先于任何 .env/配置加载，占位值不得覆盖已生成密钥）
@@ -61,7 +65,7 @@ export async function studioRunWeb(rawArgs: string[]): Promise<void> {
   const providers = scanAllProviders();
   console.log(buildFirstRunPanel({
     nodeVersion: process.version,
-    minNodeMajor: 20,
+    minNodeMajor: 22,
     providers,
     dataRoot: STUDIO_DIR,
     listenHost: host,
@@ -83,16 +87,8 @@ export async function studioRunWeb(rawArgs: string[]): Promise<void> {
     if (frontend.corrupt) process.exit(1);
   }
 
-  // 6. 首启默认数据（默认频道 + admin，幂等）
-  try {
-    const { createOpsService } = await import('../modules/ops/index.js');
-    const defaults = await createOpsService(resolved.port).ensureDefaults();
-    console.log(`Defaults: ${defaults.channels} channels, admin ${defaults.admin ? 'exists' : 'created'}`);
-  } catch (e: any) {
-    console.error('Defaults init failed (non-blocking):', String(e?.message ?? e).slice(0, 200));
-  }
-
-  // 7. 起服务（index.ts 于 import 时自启；SIGINT/SIGTERM 走其 shutdown 处理器）
+  // 6. 起服务（index.ts 于 import 时自启；SIGINT/SIGTERM 走其 shutdown 处理器）
+  // 默认频道与 admin 在 bootstrap 的 registerModuleSinks() 之后初始化；这里不能提前调，否则端口未装配。
   process.env.PORT = String(resolved.port);
   console.log('Starting server...');
   await import('../index.js');

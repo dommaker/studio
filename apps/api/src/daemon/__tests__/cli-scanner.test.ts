@@ -1,7 +1,10 @@
 import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest';
 import { promisify } from 'node:util';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { resetCapabilityProbeCache, resetModelProbeCache } from '@dommaker/studio-shared/node';
-import { detectProvider, detectProviderAsync, scanAllProviders, scanAllProvidersAsync, hasDocker, KNOWN_PROVIDERS } from '../cli-scanner';
+import { detectProvider, detectProviderAsync, scanAllProviders, scanAllProvidersAsync, hasDocker, KNOWN_PROVIDERS, findBinaryOnPath } from '../cli-scanner';
 
 // Mock child_process（detectProvider 走 execFileSync，hasDocker 走 execSync，
 // detectProviderAsync 走 execFile 的 promisify.custom——模块 import 期即取值，必须挂在 mock 上）
@@ -17,7 +20,9 @@ const mockExecFileSync = vi.mocked(execFileSync);
 const mockExecFileAsync = vi.mocked((execFile as any)[promisify.custom] as (...args: any[]) => Promise<{ stdout: string; stderr: string }>);
 
 describe('cli-scanner', () => {
+  let originalPath: string | undefined;
   beforeEach(() => {
+    originalPath = process.env.PATH;
     vi.clearAllMocks();
     // #565/#574: studio-shared 探测模块是进程内缓存（key=binary@version），
     // 用例间必须复位，避免跨用例污染
@@ -26,6 +31,8 @@ describe('cli-scanner', () => {
   });
 
   afterEach(() => {
+    if (originalPath === undefined) delete process.env.PATH;
+    else process.env.PATH = originalPath;
     vi.restoreAllMocks();
   });
 
@@ -379,6 +386,54 @@ describe('cli-scanner', () => {
       expect(probeCalls.length).toBe(1);
       // 第二次扫描仍有 which/version/auth 开销，仅探测进程被缓存省掉
       expect(mockExecFileSync.mock.calls.length).toBeGreaterThan(callsAfterFirst);
+    });
+  });
+
+  describe('按平台探测与 PATH 继承', () => {
+    test('findBinaryOnPath 按平台分隔符和 PATHEXT 找可执行文件', () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-cli-scan-win-'));
+      const prev = process.env.PATHEXT;
+      try {
+        fs.writeFileSync(path.join(dir, 'claude.exe'), '');
+        process.env.PATHEXT = '.exe';
+        expect(findBinaryOnPath('claude', `/does-not-exist;${dir}`, 'win32')).toBe(path.join(dir, 'claude.exe'));
+      } finally {
+        if (prev === undefined) delete process.env.PATHEXT; else process.env.PATHEXT = prev;
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    test('detectProvider 在 which 失败后从登录 shell PATH 找并继续探测', () => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'studio-cli-scan-login-'));
+      const cli = path.join(dir, 'claude');
+      fs.writeFileSync(cli, '');
+      try {
+        mockExecFileSync.mockImplementation(((cmd: string, args?: readonly string[]) => {
+          if (cmd === 'which') throw new Error('not in current PATH');
+          if (args?.[0] === '-ilc') return `echo noise\n__STUDIO_LOGIN_PATH__${dir}`;
+          if (cmd === cli && args?.includes('--version')) return 'claude 1.2.3\n';
+          if (cmd === cli) return '{"loggedIn":true}\n';
+          throw new Error(`unexpected ${cmd} ${args?.join(' ')}`);
+        }) as typeof execFileSync);
+
+        const result = detectProvider('claude');
+        expect(result?.path).toBe(cli);
+        expect(result?.version).toContain('1.2.3');
+      } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+      }
+    });
+
+    test('scan 找到的 CLI 目录会补进 process.env.PATH（供后续健康探测与 spawn 使用）', () => {
+      mockExecFileSync.mockImplementation(((cmd: string, args?: readonly string[]) => {
+        if (cmd === 'which' && args?.[0] === 'claude') return '/opt/claude/bin/claude\n';
+        if (cmd === '/opt/claude/bin/claude' && args?.includes('--version')) return 'claude 1.2.3\n';
+        if (cmd === '/opt/claude/bin/claude') return '{"loggedIn":true}\n';
+        throw new Error('not found');
+      }) as typeof execFileSync);
+
+      scanAllProviders();
+      expect((process.env.PATH ?? '').split(path.delimiter)[0]).toBe('/opt/claude/bin');
     });
   });
 

@@ -459,14 +459,15 @@ describe('B3b-i: 每 WU worktree 隔离 + 自动验证', () => {
     }
   });
 
-  it('review WU：父 metadata 有 worktreePath → 评审在父 worktree 执行', async () => {
-    const parent = await createWu('task', { workspaceRoot: repoRoot, worktreePath: WT() });
+  it('review WU：父 metadata 有 worktreePath → 评审在父 worktree 执行并继承 baseRepo', async () => {
+    const parent = await createWu('task', { workspaceRoot: repoRoot, worktreePath: WT(), worktreeBaseRepo: repoRoot });
     const reviewWu = await createWu('review', undefined, { parentId: parent.id });
 
     await loop().agentStep({ workUnit: reviewWu });
 
     expect(mockEnsureWuWorktree).not.toHaveBeenCalled();
     expect(mockExecuteLightweight.mock.calls[0][0].parameters.workspaceRoot).toBe(WT());
+    expect(mockExecuteLightweight.mock.calls[0][0].parameters.worktreeBaseRepo).toBe(repoRoot);
   });
 
   it('review WU：父无 worktreePath → 维持现状（不传 workspaceRoot）', async () => {

@@ -106,6 +106,18 @@ describe('shouldResumeSession', () => {
     fs.writeFileSync(path.join(dir, 'sess-1.jsonl'), '');
     expect(shouldResumeSession('claude', 'sess-1', cwd)).toBe(true);
   });
+
+  it('claude 在沙箱 worktree 的 HOME 下：会话文件在 → true', () => {
+    const worktree = fs.mkdtempSync(path.join(os.tmpdir(), 'session-resume-wt-'));
+    try {
+      const dir = path.join(worktree, '.daemon', 'home', '.claude', 'projects', claudeCwdSlug(worktree));
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, 'sess-sandbox.jsonl'), '');
+      expect(shouldResumeSession('claude', 'sess-sandbox', worktree)).toBe(true);
+    } finally {
+      fs.rmSync(worktree, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('RESUME_FAILURE_RE（降级触发条件）', () => {

@@ -353,16 +353,21 @@ async function prepareSandboxPermissions(
   };
 }
 
-function findExecutable(binary: string, pathEnv: string | undefined): string | null {
-  if (binary.includes('/')) return fs.existsSync(binary) ? fs.realpathSync(binary) : null;
+function findExecutableCandidate(binary: string, pathEnv: string | undefined): string | null {
+  if (binary.includes('/')) return fs.existsSync(binary) ? binary : null;
   for (const dir of (pathEnv ?? '').split(path.delimiter)) {
     if (!dir) continue;
     const candidate = path.join(dir, binary);
     try {
-      if (fs.statSync(candidate).isFile()) return fs.realpathSync(candidate);
+      if (fs.statSync(candidate).isFile()) return candidate;
     } catch { /* try the next PATH entry */ }
   }
   return null;
+}
+
+function findExecutable(binary: string, pathEnv: string | undefined): string | null {
+  const candidate = findExecutableCandidate(binary, pathEnv);
+  return candidate ? fs.realpathSync(candidate) : null;
 }
 
 function hasNodeShebang(file: string): boolean {
@@ -396,7 +401,13 @@ function addExecutableMounts(args: string[], provider: string | null, sourcePath
     args.push('--ro-bind', source, source);
   };
   const binaries = provider === null ? ['pnpm'] : resolveProviderDefinition(provider).binaries;
-  const binary = binaries.map(candidate => findExecutable(candidate, sourcePath)).find(Boolean);
+  const binaryCandidate = binaries.map(candidate => findExecutableCandidate(candidate, sourcePath)).find(Boolean);
+  const binary = binaryCandidate ? fs.realpathSync(binaryCandidate) : null;
+  if (binaryCandidate && binary && binaryCandidate !== binary) {
+    // nvm 等安装器把 claude 这类 CLI 放成 bin/<name> → ../lib/node_modules/... 的符号链接。
+    // 只挂 realpath 目标时，PATH 里的入口名在沙箱内不存在（which 可见、spawn 报 command not found）。
+    mount(path.dirname(binaryCandidate));
+  }
   if (binary) {
     const marker = `${path.sep}node_modules${path.sep}`;
     const index = binary.indexOf(marker);
@@ -463,24 +474,45 @@ function addParentAccess(args: string[], destination: string): void {
   }
 }
 
+/**
+ * Give the sandboxed CLI a private copy of the config files it normally reads
+ * from the user's home. The CLI owns their meaning; Studio never parses or
+ * validates provider settings or credentials. Copying also makes files that
+ * are 0600 under the host user readable by the low-privileged agent UID and
+ * keeps any CLI writes away from the host config.
+ */
 function addCredentialMounts(args: string[], provider: string, home: string, sandboxHome: string): void {
   const workspace = path.dirname(path.dirname(sandboxHome));
+  const copyFile = (source: string, destination: string): void => {
+    try {
+      const stat = fs.statSync(source);
+      if (!stat.isFile()) return;
+      fs.mkdirSync(path.dirname(destination), { recursive: true });
+      fs.copyFileSync(source, destination);
+      fs.chmodSync(destination, stat.mode & 0o111 ? 0o755 : 0o644);
+    } catch { /* best-effort, same as the previous --ro-bind-try mounts */ }
+  };
+  const copyTopLevelFiles = (sourceDir: string, destinationDir: string): void => {
+    let entries: string[];
+    try { entries = fs.readdirSync(sourceDir); } catch { return; }
+    for (const entry of entries) copyFile(path.join(sourceDir, entry), path.join(destinationDir, entry));
+  };
   const mount = (source: string, destination: string): void => {
     if (!destination.startsWith(workspace + path.sep)) addParentAccess(args, destination);
     args.push('--ro-bind-try', source, destination);
   };
   if (provider === 'claude') {
-    mount(path.join(home, '.claude/.credentials.json'), path.join(sandboxHome, '.claude/.credentials.json'));
-    mount(path.join(home, '.claude.json'), path.join(sandboxHome, '.claude.json'));
+    copyTopLevelFiles(path.join(home, '.claude'), path.join(sandboxHome, '.claude'));
+    copyFile(path.join(home, '.claude.json'), path.join(sandboxHome, '.claude.json'));
   } else if (provider === 'codex') {
-    mount(path.join(home, '.codex/auth.json'), path.join(sandboxHome, '.codex/auth.json'));
-    mount(path.join(home, '.codex/config.toml'), path.join(sandboxHome, '.codex/config.toml'));
+    copyTopLevelFiles(path.join(home, '.codex'), path.join(sandboxHome, '.codex'));
   } else if (provider === 'kimi') {
     // Per-worktree config links only these provider-auth directories to the host.
     mount(path.join(home, '.kimi-code/credentials'), path.join(home, '.kimi-code/credentials'));
     mount(path.join(home, '.kimi-code/oauth'), path.join(home, '.kimi-code/oauth'));
   } else if (provider === 'opencode') {
-    mount(path.join(home, '.local/share/opencode/auth.json'), path.join(sandboxHome, '.local/share/opencode/auth.json'));
+    copyTopLevelFiles(path.join(home, '.config/opencode'), path.join(sandboxHome, '.config/opencode'));
+    copyFile(path.join(home, '.local/share/opencode/auth.json'), path.join(sandboxHome, '.local/share/opencode/auth.json'));
   }
 }
 

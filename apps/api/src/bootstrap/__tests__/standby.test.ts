@@ -75,7 +75,10 @@ vi.mock('../../core/store.js', () => ({
 
 vi.mock('../../modules/ops/index.js', () => ({
   getMonitorService: () => ({ start: () => { sideEffects.push('monitor.start'); }, stop: () => {} }),
-  createOpsService: () => ({ start: () => { sideEffects.push('ops.start'); } }),
+  createOpsService: () => ({
+    start: () => { sideEffects.push('ops.start'); },
+    ensureDefaults: async () => ({ channels: 0, admin: false }),
+  }),
   initLockEventsBridge: () => { sideEffects.push('initLockEventsBridge'); },
 }));
 vi.mock('../../modules/agent-auditor/index.js', () => ({
