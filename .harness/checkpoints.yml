@@ -7,7 +7,9 @@ checkpoints:
         config:
           # 串行构建：pnpm -r 并行构建全包的峰值内存触 earlyoom（连杀实测）；
           # 同套构建同判定口径，仅更慢（2026-12-20 治理人闸）。
-          command: pnpm -r --workspace-concurrency=1 build
+          # STUDIO_SHIP_PUSH=1（studio-ship 的 push）：本地门禁已改为只做 git 检查，
+          # 构建/测试统一交给 CI 跑一次，这里跳过避免重复；手动 push 仍全跑。
+          command: test "${STUDIO_SHIP_PUSH:-}" = "1" || pnpm -r --workspace-concurrency=1 build
         message: 构建命令必须成功执行
   - id: test-pass
     name: 测试通过
@@ -27,6 +29,8 @@ checkpoints:
           # 改到的测试文件 *.test.ts(x)（实测 14 文件 15.7s），与 studio-ship / studio-deploy-quick
           # 快速口径一致；build-success 仍跑整包 tsc 类型检查（已开 incremental，warm ~7s），
           # 全量测试门禁仍由 CI 负责。
-          command: B="origin/$(git branch --show-current)"; git rev-parse --verify --quiet "$B" >/dev/null 2>&1 || B=origin/master; F=$(git diff --name-only --diff-filter=ACMR "$B"...HEAD; git diff --cached --name-only --diff-filter=ACMR; git diff --name-only --diff-filter=ACMR); F=$(printf '%s\n' "$F" | grep -E '\.test\.tsx?$' || true); [ -z "$F" ] || npx vitest run $F --maxWorkers=3
+          # STUDIO_SHIP_PUSH=1（studio-ship 的 push）：skip——CI 的 PR job 会跑 build + 变更测试，
+          # 本地不再重复跑一遍（2026-12-23 流程去重）；手动 push 仍全跑。
+          command: test "${STUDIO_SHIP_PUSH:-}" = "1" || { B="origin/$(git branch --show-current)"; git rev-parse --verify --quiet "$B" >/dev/null 2>&1 || B=origin/master; F=$(git diff --name-only --diff-filter=ACMR "$B"...HEAD; git diff --cached --name-only --diff-filter=ACMR; git diff --name-only --diff-filter=ACMR); F=$(printf '%s\n' "$F" | grep -E '\.test\.tsx?$' || true); [ -z "$F" ] || npx vitest run $F --maxWorkers=3; }
           timeout: 1200000
         message: 测试命令必须成功执行
