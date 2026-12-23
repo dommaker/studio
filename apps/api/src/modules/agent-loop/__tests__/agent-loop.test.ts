@@ -838,11 +838,14 @@ describe('AgentLoop', () => {
       await agentLoop.start();
       await agentLoop.agentStep(await makeTarget());
 
-      // 0 条 tool:call → writeToolCallEvents 提前返回；文件里只允许有 workunit:tokens 记账行
-      const toolCalls = fs.existsSync(traceFile())
-        ? fs.readFileSync(traceFile(), 'utf-8').trim().split('\n')
-          .map(l => JSON.parse(l)).filter(e => e.type === 'tool:call')
+      // 0 条 tool:call → writeToolCallEvents 提前返回；文件里只允许有 workunit:tokens 记账行。
+      // workunit:tokens / execution_step 事件都是 fire-and-forget 异步写：可能在文件已 open
+      // 但内容尚未落盘的窗口被读到（空串 trim().split('\n') 得 ['']，JSON.parse 抛
+      // Unexpected end of JSON input）→ 过滤空行再 parse。
+      const lines = fs.existsSync(traceFile())
+        ? fs.readFileSync(traceFile(), 'utf-8').trim().split('\n').filter(Boolean)
         : [];
+      const toolCalls = lines.map(l => JSON.parse(l)).filter(e => e.type === 'tool:call');
       expect(toolCalls.length).toBe(0);
     });
   });

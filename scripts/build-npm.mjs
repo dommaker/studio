@@ -82,6 +82,11 @@ const skillsSrc = path.join(ROOT, 'packages', 'studio-skill', 'skills');
 if (!fs.existsSync(skillsSrc)) throw new Error(`[build-npm] builtin skills source missing: ${skillsSrc}`);
 copyDir(skillsSrc, path.join(API_OUT, 'skills'));
 
+// 3b. 内置角色预设（.agents/roles → apps/api/roles；agent-profile 从 bundle 上一级找 roles/）
+const rolesSrc = path.join(ROOT, '.agents', 'roles');
+if (!fs.existsSync(rolesSrc)) throw new Error(`[build-npm] builtin roles source missing: ${rolesSrc}`);
+copyDir(rolesSrc, path.join(API_OUT, 'roles'));
+
 // 4. 体积报告
 const bundleSize = fs.statSync(path.join(API_OUT, 'dist', 'studio-cli.mjs')).size;
 const dirSize = (dir) => {

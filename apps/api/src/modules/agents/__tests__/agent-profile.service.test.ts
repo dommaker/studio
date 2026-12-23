@@ -881,6 +881,21 @@ describe('#633: listRolePresets 角色 preset 清单', () => {
     fs.rmSync(rolesDir, { recursive: true, force: true });
     expect(listRolePresets()).toEqual([]);
   });
+
+  it('cwd 没有 .agents/roles 时回退到包内置角色', () => {
+    const prevCwd = process.cwd();
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'role-presets-fallback-test-'));
+    delete process.env.STUDIO_ROLES_DIR;
+    process.chdir(tmpDir);
+    try {
+      const names = listRolePresets().map(p => p.name);
+      expect(names).toEqual(expect.arrayContaining(['developer', 'pm', 'reviewer']));
+    } finally {
+      process.chdir(prevCwd);
+      process.env.STUDIO_ROLES_DIR = rolesDir;
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('#298: update name uniqueness (与 create 同口径)', () => {

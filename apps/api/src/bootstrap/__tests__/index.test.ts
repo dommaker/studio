@@ -66,6 +66,14 @@ vi.mock('../readiness.js', () => ({
 vi.mock('../module-sinks.js', () => ({
   registerModuleSinks: () => calls.push('registerModuleSinks'),
 }));
+vi.mock('../../modules/ops/index.js', () => ({
+  createOpsService: () => ({
+    ensureDefaults: async () => {
+      calls.push('ensureDefaults');
+      return { channels: 7, admin: true };
+    },
+  }),
+}));
 vi.mock('../knowledge.js', () => ({
   registerKnowledgeAdapters: () => calls.push('registerKnowledgeAdapters'),
 }));
@@ -102,6 +110,7 @@ describe('bootstrap 装配', () => {
       'capability:coreWrite:ok',
       'registerKnowledgeAdapters',
       'registerModuleSinks',
+      'ensureDefaults',
       'runDataMigrations',
       'capability:migrations:ok',
       'reconcileWorkUnitIndex',
@@ -136,6 +145,7 @@ describe('bootstrap 装配', () => {
       'capability:coreWrite:ok',
       'registerKnowledgeAdapters',
       'registerModuleSinks',
+      'ensureDefaults',
       'runDataMigrations',
       'capability:migrations:failed:Error: MigrationError: boom',
     ]);
@@ -151,6 +161,7 @@ describe('bootstrap 装配', () => {
       'capability:coreWrite:ok',
       'registerKnowledgeAdapters',
       'registerModuleSinks',
+      'ensureDefaults',
       'runDataMigrations',
       'capability:migrations:ok',
       'reconcileWorkUnitIndex',

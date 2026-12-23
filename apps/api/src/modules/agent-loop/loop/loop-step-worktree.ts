@@ -119,7 +119,14 @@ export async function resolveStepWorktree(
   } else if (wu.type === 'review') {
     // B3b-i: review WU 继承父 WU worktree（评审能看到 diff）；父无 worktree → 维持现状
     const parentWorktree = await resolveParentWorktreePath(wu, cwdDeps);
-    if (parentWorktree) workspaceRoot = parentWorktree;
+    if (parentWorktree) {
+      workspaceRoot = parentWorktree;
+      // review 子 WU 不继承 worktree 簿记（clearSessionBookkeeping），但 sandbox 校验
+      // trusted commonDir 仍需要父仓根；否则 review 的 linked worktree 会被拒绝。
+      const parent = wu.parentId ? await deps.workUnits.getById(wu.parentId) : null;
+      const parentBaseRepo = parent ? currentWorktree(parent).worktreeBaseRepo : undefined;
+      if (parentBaseRepo) metadataUpdates.worktreeBaseRepo = parentBaseRepo;
+    }
   }
 
   return { workspaceRoot };

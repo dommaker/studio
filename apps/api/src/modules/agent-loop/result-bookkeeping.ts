@@ -21,7 +21,8 @@ export function prepareRecordBookkeeping(input: RecordBookkeepingInput): StepBoo
   const { verifyBlocked, diffEmptyBlocked, contractArtifactBlocked } = input.notices;
 
   const stepCount = (metadata.stepCount ?? 0) + 1;
-  const consecutiveStuck = action === 'progress' ? 0 : (metadata.consecutiveStuck ?? 0) + 1;
+  // complete 也是成功推进：从 old stuck 计数恢复后，成功收口不能被 stuck 守卫截成 blocked。
+  const consecutiveStuck = action === 'progress' || action === 'complete' ? 0 : (metadata.consecutiveStuck ?? 0) + 1;
 
   // M5-3：进度唯一正本是 snapshot.stepRecords（ExecutionJournal 追加）；公开 progressLog 由
   // progress-projection 从 StepRecord 派生。本模块不再写 progressLog/sessionSummary 副本。

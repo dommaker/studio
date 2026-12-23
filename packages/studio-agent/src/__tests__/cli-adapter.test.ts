@@ -37,6 +37,13 @@ describe('buildSpawnArgs', () => {
       const result = buildSpawnArgs('claude', { worktreeDir: '/tmp/test' });
       expect(result.args).not.toContain('--max-turns');
     });
+
+    it('显式带 --permission-mode bypassPermissions；-p 2.1.302+ 不采用 settings defaultMode，resume 也一样', () => {
+      const fresh = buildSpawnArgs('claude', { worktreeDir: '/tmp/test' });
+      expect(fresh.args[fresh.args.indexOf('--permission-mode') + 1]).toBe('bypassPermissions');
+      const resumed = buildSpawnArgs('claude', { worktreeDir: '/tmp/test', sessionId: 'sess-123', sessionResume: true });
+      expect(resumed.args[resumed.args.indexOf('--permission-mode') + 1]).toBe('bypassPermissions');
+    });
   });
 
   describe('sessionResume (fix/guard-and-resume)', () => {
@@ -175,7 +182,7 @@ describe('buildSpawnArgs', () => {
         worktreeDir: '/tmp/test',
         supportedFlags: new Set([]),
       });
-      expect(result.args).toEqual(['--print', '--output-format', 'stream-json', '--verbose']);
+      expect(result.args).toEqual(['--print', '--output-format', 'stream-json', '--verbose', '--permission-mode', 'bypassPermissions']);
     });
   });
 });

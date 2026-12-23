@@ -196,7 +196,10 @@ export const BUILTIN_PROVIDERS: Record<string, ProviderDefinition> = {
     healthProbeArgs: ['--version'],
     spawn: {
       // Verified against claude 2.1.80. Model is selected via env (ANTHROPIC_MODEL), not a CLI flag.
-      baseArgs: ['--print', '--output-format', '{outputFormat}', '--verbose'],
+      // Claude Code 2.1.302+ 的 -p 从 Manual 开始，不再采用项目/用户 .claude/settings*.json 的
+      // permissions.defaultMode。worktree 的权限基线原本就是 bypassPermissions，外层另有 bwrap
+      // 与环境过滤；非交互模式必须用 flag 显式带出，不能用 settings 代替。
+      baseArgs: ['--print', '--output-format', '{outputFormat}', '--verbose', '--permission-mode', 'bypassPermissions'],
       defaultOutputFormat: 'stream-json',
       sessionIdFlag: '--session-id',
       maxTurnsFlag: '--max-turns',

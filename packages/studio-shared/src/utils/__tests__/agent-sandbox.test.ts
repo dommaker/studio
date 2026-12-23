@@ -292,6 +292,51 @@ describe('Linux Agent runner boundary', () => {
     expect(stdout.trim()).toBe('fake-claude-version-sec05');
   });
 
+  it.skipIf(!hasLinuxSandbox)('keeps a PATH-named CLI whose realpath is a symlink target', async () => {
+    const bin = path.join(root, 'provider-linked-bin');
+    const real = path.join(root, 'provider-real');
+    fs.mkdirSync(bin);
+    fs.mkdirSync(real);
+    fs.writeFileSync(path.join(real, 'claude-real'), '#!/bin/sh\necho fake-symlinked-claude-sec05\n', { mode: 0o755 });
+    fs.symlinkSync(path.join(real, 'claude-real'), path.join(bin, 'claude'));
+    handle = await prepareAgentSandbox({
+      command: 'claude --version', worktree, provider: 'claude', executionId: 'exec-cli-symlink-sec05',
+      env: { PATH: `${bin}:${process.env.PATH}` }, egress: [],
+    });
+    const { stdout } = await execSh(handle.command, {
+      cwd: worktree, env: handle.env, inheritProcessEnv: false, timeoutMs: 10_000,
+    });
+    expect(stdout.trim()).toBe('fake-symlinked-claude-sec05');
+  });
+
+  it.skipIf(!hasLinuxSandbox)('copies host CLI config files into the sandbox so the CLI reads them as on the host', async () => {
+    const originalHome = process.env.HOME;
+    const operatorHome = path.join(root, 'operator-home');
+    const configDir = path.join(operatorHome, '.claude');
+    fs.mkdirSync(configDir, { recursive: true });
+    const settingsFile = path.join(configDir, 'settings.json');
+    const credentialsFile = path.join(configDir, '.credentials.json');
+    fs.writeFileSync(settingsFile, '{"env":{"ANTHROPIC_MODEL":"operator-configured-model"}}\n', { mode: 0o600 });
+    fs.writeFileSync(credentialsFile, 'operator-configured-token\n', { mode: 0o600 });
+    process.env.HOME = operatorHome;
+    try {
+      handle = await prepareAgentSandbox({
+        command: 'cat "$HOME/.claude/settings.json" && cat "$HOME/.claude/.credentials.json"',
+        worktree, provider: 'claude', executionId: 'exec-cli-config-sec05',
+        env: { PATH: process.env.PATH }, egress: [],
+      });
+      const { stdout } = await execSh(handle.command, {
+        cwd: worktree, env: handle.env, inheritProcessEnv: false, timeoutMs: 10_000,
+      });
+      expect(stdout).toContain('operator-configured-model');
+      expect(stdout).toContain('operator-configured-token');
+      expect(fs.readFileSync(settingsFile, 'utf8')).toContain('operator-configured-model');
+      expect(fs.statSync(settingsFile).mode & 0o777).toBe(0o600);
+    } finally {
+      process.env.HOME = originalHome;
+    }
+  });
+
   it.skipIf(!hasLinuxSandbox).each(['after-identity', 'broker-listen', 'broker-chmod', 'after-broker'])('rolls back identity, broker, directories and permissions after %s failure', async failureStage => {
     clearAgentServiceIdentitiesForTesting();
     const beforeDirectories = brokerDirectories();

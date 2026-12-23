@@ -2,11 +2,11 @@
  * run-web.ts 单元测试（#571）：frontend dist 路径解析与 monorepo 根探测。
  * 全链路（起服务/首启面板/SIGINT）由同目录 run-web.e2e.test.ts（STUDIO_E2E_LIVE=1）覆盖。
  */
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { resolveFrontendDistFrom, findMonorepoRoot } from '../run-web.js';
+import { resolveFrontendDistFrom, findMonorepoRoot, studioRunWeb } from '../run-web.js';
 
 describe('resolveFrontendDistFrom', () => {
   it('src/tsc 形态（.../cli/ 下）→ 上溯两级', () => {
@@ -46,5 +46,19 @@ describe('findMonorepoRoot', () => {
     const isolated = path.join(tmp, 'prefix/lib/node_modules/@dommaker/studio/dist-npm/apps/api/dist');
     fs.mkdirSync(isolated, { recursive: true });
     expect(findMonorepoRoot(isolated)).toBeNull();
+  });
+});
+
+describe('studioRunWeb --help', () => {
+  it('只打印用法，不启动服务也不改运行时环境', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const before = { ...process.env };
+    try {
+      await studioRunWeb(['web', '--help']);
+      expect(log).toHaveBeenCalledWith('Usage: studio run web [--port <n>]');
+      expect(process.env.PORT).toBe(before.PORT);
+    } finally {
+      log.mockRestore();
+    }
   });
 });

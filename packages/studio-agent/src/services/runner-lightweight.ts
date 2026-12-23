@@ -75,7 +75,8 @@ export async function executeLightweightSession(state: RunnerExecutionState, tas
 
   try {
     // Prerequisite checks (keep — fast validation)
-    const checks = await checkPrerequisites(config, task.provider || 'claude');
+    // 本次任务的实际工作目录可能是已解析出的 worktree；不能拿全局 install dir 当 Git 仓库检查。
+    const checks = await checkPrerequisites({ ...config, repoDir: worktree }, task.provider || 'claude');
     const errors = checks.filter(c => !c.passed && !c.isWarning);
     if (errors.length > 0) {
       throw new Error(`前置检查失败: ${errors.map(e => e.message).join(', ')}`);
