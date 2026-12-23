@@ -39,6 +39,8 @@ function runWorker(worker: number, operation: string): Promise<Record<string, un
       const { projectRepository } = imported.default ?? imported;
       const result = await projectRepository.${operation};
       (await import('node:fs')).writeFileSync(${JSON.stringify(outputPath)}, JSON.stringify(result));
+      // 显式退出：tsx 子进程偶发残留句柄导致事件循环不排空（2026-12-23 实测 600s 超时挂起）
+      process.exit(0);
     })().catch(error => { console.error(error); process.exit(1); });
   `;
   return new Promise((resolve, reject) => {

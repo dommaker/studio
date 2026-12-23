@@ -362,6 +362,8 @@ describe('#320 token 账本', () => {
               injectedTokens: 1, executionTokens: i + 1,
             });
           }
+          // 显式退出：同 project-repository-concurrency（tsx 子进程残留句柄会挂住 exit 事件）
+          process.exit(0);
         })();
       `;
       return new Promise<void>((resolve, reject) => {
